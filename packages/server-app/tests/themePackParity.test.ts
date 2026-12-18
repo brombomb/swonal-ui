@@ -149,7 +149,7 @@ describe('the WEIGHT ON pulse', () => {
 describe('custom accent advice', () => {
   it("measures the idle dial over the custom accent's idle spotlight, as the kiosk's accentFailures does", () => {
     // ThemeContrastTest's pack: passes with every swatch's spotlight and glow, not with a white accent's.
-    const disk = '#80000000';
+    const disk = '#78000000';
     const result = parseThemePack(
       JSON.stringify({
         format: 'swonal-theme',

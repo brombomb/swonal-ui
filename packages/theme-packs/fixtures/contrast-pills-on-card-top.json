@@ -7,7 +7,6 @@
   "author": "Alex",
   "dark": {
     "surfaceTop": "#32FFFFFF",
-    "elevated": "#20FFFFFF",
-    "gridLine": "#00000000"
+    "elevated": "#20FFFFFF"
   }
 }

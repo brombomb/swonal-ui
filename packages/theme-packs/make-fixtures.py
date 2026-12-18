@@ -186,7 +186,7 @@ add("contrast-translucent-text-composited", dump(base(dark={"textPrimary": "#40F
     reason="contrast check failed: dark: textPrimary on canvas is", note="#F8FAFC passes; at 25% alpha it is composited first and fails")
 add("contrast-cards-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "surfaceTop": "#32FFFFFF", "surfaceBottom": "#32FFFFFF", "gridLine": "#00000000"})), False,
     reason="contrast check failed: dark: textMuted on surface top over the canvas center is",
-    note="see-through cards pass over the plain canvas but not over a bright center glow (no grid: Classic's faint grid line under these cards fails them too)")
+    note="see-through cards pass over the plain canvas but not over a bright center glow (no grid: textMuted directly on a line of Classic's grid over this grey glow fails on its own, 3.92:1)")
 add("contrast-engaged-unit-label", dump(base(dark={"textPrimary": "#A6A6A6"})), False,
     reason="dial weight on the engaged disk center is",
     note="the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow (the unit label in results.json)")
@@ -194,11 +194,12 @@ add("contrast-pill-over-glow", dump(base(dark={"surfaceSolid": "#00000000"})), F
     reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
     note="a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)")
 add("contrast-dial-over-center-glow", dump(base(dark={"canvasCenter": "#303030", "textPrimary": "#F8F8F8"})), False,
-    reason="dark, Electric Cyan: dial weight on the engaged disk center is 2.72:1, needs 2.88:1",
-    note="passes over the canvas; the dial also sits over the brighter center glow (with a grid line under it, on both sides)")
+    reason="dark, Electric Cyan: dial weight on the engaged disk center is 2.88:1, needs 3.02:1",
+    note="passes over the canvas; the dial also sits over the brighter center glow (textMuted directly on a grid line over the glow fails first, 4.44:1)")
 add("contrast-dialog-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "dialog": "#32FFFFFF", "gridLine": "#00000000"})), False,
-    reason="contrast check failed: dark: textMuted on dialog over the canvas center is")
-add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF", "gridLine": "#00000000"})), False,
+    reason="contrast check failed: dark: textMuted on dialog over the canvas center is",
+    note="no grid: textMuted directly on a line of Classic's grid over this grey glow fails on its own")
+add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF"})), False,
     reason="contrast check failed: dark: textMuted on elevated on a card top is",
     note="see-through pills on the see-through top of a card")
 add("contrast-idle-disk-over-spotlight",
@@ -207,7 +208,7 @@ add("contrast-idle-disk-over-spotlight",
     note="a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1 (the engaged glow fading out as weight goes off fails the weight and unit label there too)")
 add("contrast-idle-dial-over-center-glow",
     dump(base(dark={"canvasCenter": "#1E2A40", "dialIdleCenter": "#80FFFFFF", "dialIdleMid": "#80FFFFFF", "dialIdleEdge": "#80FFFFFF"})), False,
-    reason="contrast check failed: dark: dial weight on the idle disk center is 1.58:1, needs 4.50:1",
+    reason="contrast check failed: dark: dial weight on the idle disk center is 1.63:1, needs 4.50:1",
     note="a half-see-through white idle disk, lowest over the lit center glow with the engaged glow fading out beneath it")
 add("contrast-tick-ring-over-center-glow", dump(base(dark={"canvasCenter": "#4A5260"})), False,
     reason="contrast check failed: dark: textMuted on canvas center is",
@@ -247,10 +248,14 @@ add("contrast-award-gold-over-glow", dump(base(dark={"canvasCenter": "#606060", 
 add("contrast-grid-line-white",
     dump(base(id="bright-grid", dark=dict(json.load(open(os.path.join(os.path.dirname(D), "builtins", "high-contrast.json")))["dark"], gridLine="#FFFFFF"))), False,
     reason="contrast check failed: dark: textPrimary on grid line on canvas is 1.00:1, needs 4.50:1",
-    note="High Contrast's dark colors with a white grid: its white text is invisible on a grid line")
+    note="High Contrast's dark colors with a white grid: its white text is invisible on a grid line (only text directly on a grid line fails, in results.json)")
+add("contrast-card-over-grid-line",
+    dump(base(dark={"canvasCenter": "#06090E", "surfaceTop": "#32FFFFFF", "surfaceBottom": "#32FFFFFF"})), False,
+    reason="contrast check failed: dark, ",
+    note="a 20% white card over Classic's grid: textMuted reads 4.51:1 on it, 3.88:1 with a grid line under it, and isn't measured there; only accent ink on so light a card fails (results.json)")
 add("contrast-idle-disk-as-weight-goes-off",
     dump(base(dark={"canvasCenter": "#06090E", "dialIdleCenter": "#2FFFFFFF", "dialIdleMid": "#2FFFFFFF", "dialIdleEdge": "#2FFFFFFF"})), False,
-    reason="contrast check failed: dark: dial weight on the idle disk center is 2.64:1, needs 4.50:1",
+    reason="contrast check failed: dark: dial weight on the idle disk center is 2.78:1, needs 4.50:1",
     note="passes over each swatch's idle spotlight; the engaged spotlight and glow at the start of their fade show through it")
 add("contrast-engaged-weight-across-disk",
     dump(base(light={"canvas": "#F300CD", "canvasCenter": "#F300CD", "surfaceSolid": "#2D9A19"})), False,
@@ -258,13 +263,14 @@ add("contrast-engaged-weight-across-disk",
     note="before the glow comes up, Volt Lime's tint and the green edge each keep the weight above 4.5:1; the disk between them doesn't (in results.json)")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
-add("near-light-text-pass", dump(base(light={"textMuted": "#666687", "gridLine": "#00000000"})), True, note="textMuted on elevated is 4.506:1 (no grid line under it)")
+add("near-light-text-pass", dump(base(light={"textMuted": "#666687", "gridLine": "#00000000"})), True,
+    note="textMuted on elevated is 4.506:1 (no grid: directly on a line of Classic's light grid it reads 4.39:1)")
 add("near-light-text-fail", dump(base(light={"textMuted": "#666688", "gridLine": "#00000000"})), False,
     reason="contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1", note="4.4993:1, printed as 4.50")
-add("near-alpha-pass", dump(base(dark={"textPrimary": "#E9F8FAFC"})), True, note="translucent text, composited before measuring")
-add("near-alpha-fail", dump(base(dark={"textPrimary": "#E8F8FAFC"})), False,
-    reason="contrast check failed: dark, Emerald Green: dial weight on the engaged disk center is 4.47:1, needs 4.50:1",
-    note="the weight on Emerald's tint, with a line of Classic's grid under the see-through disk (alpha 0xE8; 0xE9 passes)")
+add("near-alpha-pass", dump(base(dark={"textPrimary": "#E7F8FAFC"})), True, note="translucent text, composited before measuring")
+add("near-alpha-fail", dump(base(dark={"textPrimary": "#E6F8FAFC"})), False,
+    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 3.00:1, needs 3.02:1",
+    note="the weight over the cyan spotlight and disk glow, held to 90% of Classic's 3.36:1")
 add("near-dial-pass", dump(base(dark={"dialIdleCenter": "#454545"})), True)
 add("near-dial-fail", dump(base(dark={"dialIdleCenter": "#464646"})), False,
     reason="contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1")

@@ -438,14 +438,18 @@ class Over {
  * The palette's backgrounds as drawn, composited onto the (opaque) canvas: the backdrop (a radial
  * gradient from the center glow to the canvas, unpremultiplied) and the card gradient (surface top to
  * surface bottom, premultiplied) measured at their ends and between them. The backdrop also has the
- * pack's grid drawn over all of it, so text on the canvas is also measured on a grid line, and
- * everything see-through over the backdrop with and without a grid line under it.
- * ThemePackValidator.Backgrounds.
+ * pack's grid drawn over all of it, so text drawn directly on the backdrop is also measured on a grid
+ * line. Everything see-through over the backdrop (cards, pills, the secondary bar, dialogs and the
+ * dial) is measured over its gradient alone: the grid is a faint 1 px line, and counting it under them
+ * would fail reasonable see-through cards. ThemePackValidator.Backgrounds.
  */
 class Backgrounds {
   canvas: Color;
   canvasCenter: Color;
-  /** The whole backdrop: its gradient, with and without a grid line over it. */
+  /**
+   * The backdrop's gradient, from the center glow to the canvas: what the dial and dialogs are
+   * measured over (not the grid).
+   */
   backdrop: Color[];
   private parts: Bg[];
   private gridParts: Bg[];
@@ -457,23 +461,22 @@ class Backgrounds {
     this.canvas = c('canvas');
     this.canvasCenter = composite(c('canvasCenter'), this.canvas);
     const gridOver = (colors: Color[]) => colors.map((col) => composite(c('gridLine'), col));
-    const withGrid = (b: Bg) => bgOf(b.name, [...b.colors, ...gridOver(b.colors)], [...b.span, ...gridOver(b.span)]);
     const canvasBetween = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(c('canvasCenter'), this.canvas, t), this.canvas));
-    const gradient = [this.canvasCenter, ...canvasBetween, this.canvas];
-    this.backdrop = [...gradient, ...gridOver(gradient)];
+    this.backdrop = [this.canvasCenter, ...canvasBetween, this.canvas];
     this.parts = [
       bgOf('canvas', [this.canvas]),
       bgOf('canvas center', [this.canvasCenter]),
-      bgOf('canvas between center and edge', canvasBetween, gradient),
+      bgOf('canvas between center and edge', canvasBetween, this.backdrop),
     ];
+    // Text drawn directly on a grid line on the backdrop (only there).
     this.gridParts = [
       bgOf('grid line on canvas', gridOver([this.canvas])),
       bgOf('grid line on canvas center', gridOver([this.canvasCenter])),
-      bgOf('grid line on canvas between center and edge', gridOver(canvasBetween), gridOver(gradient)),
+      bgOf('grid line on canvas between center and edge', gridOver(canvasBetween), gridOver(this.backdrop)),
     ];
-    this.overCanvas = new Over(p, withGrid(this.parts[0]), '');
-    this.overCenter = new Over(p, withGrid(this.parts[1]), ' over the canvas center');
-    this.overBetween = new Over(p, withGrid(this.parts[2]), ' over the canvas between center and edge');
+    this.overCanvas = new Over(p, this.parts[0], '');
+    this.overCenter = new Over(p, this.parts[1], ' over the canvas center');
+    this.overBetween = new Over(p, this.parts[2], ' over the canvas between center and edge');
   }
 
   /** The backdrop's gradient by name, without the grid: the canvas, the center glow, and between them. */
@@ -517,7 +520,7 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
 /**
  * The idle dial's text and pills at each idle disk stop and between them (the disk is one gradient,
  * mixed unpremultiplied), each by its lowest ratio over what LoadDialView draws beneath the disk: the
- * backdrop (anywhere between the canvas and the center glow, a grid line or not) alone and with each of
+ * backdrop (anywhere between the canvas and the center glow; not the grid) alone and with each of
  * [spotlights] (accentGlow colors) as the idle spotlight, and as the engaged spotlight and disk glow at
  * full strength, where their fade starts when weight goes off. A translucent disk shows them through.
  * All need CONTRAST.minText.
