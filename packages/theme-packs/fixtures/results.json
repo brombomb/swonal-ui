@@ -322,6 +322,12 @@
         "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"deep-ok\",\n    \"name\": \"A\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
     },
     {
+        "file": "deep-32-too-deep.json",
+        "ok": false,
+        "reason": "not a JSON object",
+        "failures": []
+    },
+    {
         "file": "duplicate-keys-last-wins.json",
         "ok": true,
         "warnings": [],

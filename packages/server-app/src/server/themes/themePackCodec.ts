@@ -113,6 +113,8 @@ export function javaUtf8Length(s: string): number {
 
 /** Java's `String.format("%.2f", v)` for a finite, non-negative v below 1e21: half up on the shortest decimal form. */
 export function javaFixed2(v: number): string {
+  // Below 1e-6 String(v) is exponential ("1e-7"); everything below 0.005 prints as 0.00 anyway.
+  if (v < 0.005) return '0.00';
   const text = String(v);
   const [intPart, frac = ''] = text.split('.');
   const digits = (intPart + (frac + '000').slice(0, 2)).split('').map(Number);

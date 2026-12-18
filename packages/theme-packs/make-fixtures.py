@@ -99,6 +99,8 @@ deep = '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","version"
 add("too-deep", deep, False, reason="not a JSON object", note="nesting over 32 levels")
 ok_deep = '{"format":"swonal-theme","schemaVersion":1,"id":"deep-ok","name":"A","version":1,"dark":{},"deep":' + "[" * 31 + "]" * 31 + "}"
 add("deep-31-ok", ok_deep, True, note="the root object is level 1, so 31 nested arrays make 32")
+add("deep-32-too-deep", ok_deep.replace("[" * 31, "[" * 32).replace("]" * 31, "]" * 32).replace('"deep-ok"', '"a"'), False,
+    reason="not a JSON object", note="33 levels, one over: with deep-31-ok it pins both readers to exactly 32")
 
 # --- fields
 add("format-wrong", dump(base(format="swonal-skin")), False, reason='format must be "swonal-theme"')

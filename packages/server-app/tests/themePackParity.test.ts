@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { canonicalJson, parseStrictJson, plainInt } from '../src/server/themes/strictJson';
+import { canonicalJson, MAX_DEPTH, parseStrictJson, plainInt } from '../src/server/themes/strictJson';
 import * as C from '../src/server/themes/themePackConstants';
 import {
   accentColors,
@@ -43,7 +43,7 @@ describe('theme pack constants match the kiosk', () => {
     expect(C.MAX_BYTES).toBe(k.maxBytes);
     expect(C.MAX_NAME_LENGTH).toBe(k.maxNameLength);
     expect(C.MAX_AUTHOR_LENGTH).toBe(k.maxAuthorLength);
-    expect(32).toBe(k.strictJsonMaxDepth);
+    expect(MAX_DEPTH).toBe(k.strictJsonMaxDepth);
     expect(C.LONE_SURROGATE).toBe(k.loneSurrogateReason);
     expect(C.UNKNOWN_FONT_WARNING).toBe(k.warnings.unknownFont);
     expect(C.UNKNOWN_CORNERS_WARNING).toBe(k.warnings.unknownCorners);
@@ -152,6 +152,10 @@ describe('Kotlin and Java behaviour the port copies', () => {
     expect(javaFixed2(9.999)).toBe('10.00');
     expect(javaFixed2(21)).toBe('21.00');
     expect(javaFixed2(1.6551)).toBe('1.66');
+    expect(javaFixed2(0)).toBe('0.00');
+    expect(javaFixed2(1e-7)).toBe('0.00');
+    expect(javaFixed2(0.004999)).toBe('0.00');
+    expect(javaFixed2(0.005)).toBe('0.01');
   });
 
   it('reads only strict JSON, numbers as written, and canonicalizes', () => {

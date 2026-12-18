@@ -291,6 +291,12 @@
       "note": "the root object is level 1, so 31 nested arrays make 32"
     },
     {
+      "file": "deep-32-too-deep.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "33 levels, one over: with deep-31-ok it pins both readers to exactly 32"
+    },
+    {
       "file": "format-wrong.json",
       "ok": false,
       "reason": "format must be \"swonal-theme\""
