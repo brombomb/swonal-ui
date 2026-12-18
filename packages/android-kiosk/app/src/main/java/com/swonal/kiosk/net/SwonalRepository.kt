@@ -2748,7 +2748,7 @@ class SwonalRepository(
                     // Nor does a frame from before it say what the motor has now.
                     lastServerLiveFrame = null
                     // Its daemon link went or came back, maybe to another daemon: a weight sent before it is no load
-                    // to step from ([tapBaseLocked]); a tap goes from the load the next frame shows.
+                    // to step from once a frame from after this shows the motor's ([tapBaseLocked]).
                     retireTapBaseFrom(via ?: serverWs)
                     _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
                     if (msg.connected) {
@@ -5557,11 +5557,18 @@ class SwonalRepository(
     private var lastWeightSend: WeightSend? = null
 
     /**
-     * Whether a live frame ([settleTapBase]) or a change of the server's daemon link
-     * ([retireTapBaseFrom]) settled [lastWeightSend]: a +/- tap steps from the load shown alone again
+     * Whether a live frame ([settleTapBase]: one late enough, or the first since a change of the server's daemon
+     * link, [retireTapBaseFrom]) settled [lastWeightSend]: a +/- tap steps from the load shown alone again
      * ([tapBaseLocked]). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
      */
     private var lastWeightSendSettled = false
+
+    /**
+     * The server's daemon link changed since [lastWeightSend] went out on it ([retireTapBaseFrom]): the next live
+     * frame settles it, however soon. Until then a tap still goes from the lighter of it and the load shown (which
+     * can be from before the change). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
+     */
+    private var settleTapBaseOnNextFrame = false
 
     /**
      * The load of the last `set_weight` that went out, unless the daemon refused it (then the one
@@ -5733,6 +5740,7 @@ class SwonalRepository(
         lastWeightLoad = command
         lastWeightLoadShownOn = null
         lastWeightSendSettled = false
+        settleTapBaseOnNextFrame = false
         return seq
     }
 
@@ -6056,13 +6064,13 @@ class SwonalRepository(
 
     /**
      * The server socket [via]'s daemon link changed ([WsInboundMessage.DaemonStatus]): a weight sent on it before
-     * is settled for [tapBaseLocked], as a frame built after it would settle it ([settleTapBase]). Still matched to
-     * a refusal. Takes [weightSendLock].
+     * is settled for [tapBaseLocked] by the next live frame, built after the change ([settleTapBaseOnNextFrame],
+     * [settleTapBase]), not by its age. Still matched to a refusal. Takes [weightSendLock].
      */
     private fun retireTapBaseFrom(via: WebSocket?) {
         if (via == null) return
         synchronized(weightSendLock) {
-            if (lastWeightSend?.via === via) lastWeightSendSettled = true
+            if (lastWeightSend?.via === via) settleTapBaseOnNextFrame = true
         }
     }
 
@@ -6074,12 +6082,15 @@ class SwonalRepository(
      * since, or a load the daemon kept) is the motor's. Not on a frame merely showing the send's load:
      * one built before an earlier send can show the same load (50, then 55, then 50 lb), with the motor
      * still to take that 55. A frame relayed slower than that only loses a tap's step from the send: the
-     * tap then steps from the load shown alone. Takes [weightSendLock]; allocation-free, for the 30 Hz path.
+     * tap then steps from the load shown alone. Also the first live frame since the server's daemon link changed
+     * ([settleTapBaseOnNextFrame]), however soon. Takes [weightSendLock]; allocation-free, for the 30 Hz path.
      */
     private fun settleTapBase(arrivedAtMs: Long) {
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
-            if (!lastWeightSendSettled && arrivedAtMs - sent.atMs >= tapBaseSettleMs) lastWeightSendSettled = true
+            if (!lastWeightSendSettled && (settleTapBaseOnNextFrame || arrivedAtMs - sent.atMs >= tapBaseSettleMs)) {
+                lastWeightSendSettled = true
+            }
         }
     }
 
