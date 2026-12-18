@@ -5,6 +5,7 @@ import { parseThemePack } from '../src/server/themes/themePackCodec';
 import * as C from '../src/server/themes/themePackConstants';
 import {
   bumpVersionText,
+  defaultCopyName,
   deleteTheme,
   duplicateAsNew,
   idFromName,
@@ -19,6 +20,7 @@ import {
   setTopLevelNumber,
   stripCodeFence,
   ThemeRecord,
+  truncateUnits,
   validateThemeText,
 } from '../src/client/src/utils/themeLibraryApi';
 import { builtInEntries, libraryEntries, takenIds } from '../src/client/src/utils/themeEntries';
@@ -188,6 +190,26 @@ describe('save', () => {
     expect(await saveThemeText(SUNRISE, fetchImpl)).toMatchObject({ kind: 'conflict', storedVersion: 7 });
   });
 
+  it('the conflict wording fits the maximum version and an unknown version', () => {
+    const conflict = (storedVersion: number | null, deleted: boolean) =>
+      saveOutcomeMessage({ kind: 'conflict', id: 'sunrise', message: '', storedVersion, deleted });
+    // At the maximum, deleted or not, only a new id works.
+    for (const deleted of [false, true]) {
+      expect(conflict(MAX_VERSION, deleted)).toMatch(/highest version there is \(2147483647\)\. Change its id/);
+      expect(conflict(MAX_VERSION, deleted)).not.toMatch(/higher version|button below/);
+    }
+    // Version unknown: no "?" and no button to point at.
+    for (const deleted of [false, true]) {
+      expect(conflict(null, deleted)).not.toMatch(/\?|button below/);
+    }
+    expect(conflict(null, false)).toBe(
+      'This theme is already in the library. To replace it with your changes, raise its version; to keep both instead, give this one a new id.'
+    );
+    expect(conflict(null, true)).toBe('This theme was deleted. To add it back, save it with a higher version.');
+    expect(conflict(3, true)).toBe('This theme was deleted at version 3. To add it back, save it with a higher version.');
+    expect(conflict(3, false)).toMatch(/save it as version 4 \(the button below\)/);
+  });
+
   it('a full library, a kiosk following a home server and a rejected pack each get their own outcome', async () => {
     const full = await saveThemeText(
       SUNRISE,
@@ -301,6 +323,27 @@ describe('export and duplicate', () => {
     expect(long).toBe(`${'a'.repeat(38)}-2`);
     for (const id of [long, idFromName('-- weird -- name --', [])]) expect(id).toMatch(/^[a-z0-9][a-z0-9-]{0,39}$/);
     expect(idFromName('-- weird -- name --', [])).toBe('weird-name');
+  });
+
+  it('shortening a name or author never leaves half an emoji', () => {
+    const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+    expect(truncateUnits('ab🔥', 3)).toBe('ab');
+    expect(truncateUnits('ab🔥', 4)).toBe('ab🔥');
+    expect(truncateUnits('abc', 5)).toBe('abc');
+    // 36 UTF-16 units, a valid name; the emoji straddles the cut for " copy".
+    const name = `${'A'.repeat(34)}🔥`;
+    const copyName = defaultCopyName(name);
+    expect(copyName).toBe(`${'A'.repeat(34)} copy`);
+    expect(copyName).not.toMatch(loneSurrogate);
+    expect(copyName.length).toBeLessThanOrEqual(C.MAX_NAME_LENGTH);
+    const named = SUNRISE.replace('"Sunrise"', JSON.stringify(name));
+    expect(parseThemePack(named).ok).toBe(true);
+    expect(parseThemePack(duplicateAsNew(named, [])).ok).toBe(true);
+    // A chosen name and author cut at their limits (40 and 60 units) too.
+    const chosen = JSON.parse(duplicateAsNew(SUNRISE, [], { name: `${'N'.repeat(39)}🔥`, author: `${'W'.repeat(59)}🔥` }));
+    expect(chosen.name).toBe('N'.repeat(39));
+    expect(chosen.author).toBe('W'.repeat(59));
+    expect(parseThemePack(duplicateAsNew(SUNRISE, [], { name: `${'N'.repeat(39)}🔥`, author: `${'W'.repeat(59)}🔥` })).ok).toBe(true);
   });
 
   it('a duplicate avoids taken ids (tombstones included) and keeps the name within 40 characters', () => {
@@ -436,6 +479,13 @@ describe('the preview', () => {
   it('describes every color key', () => {
     expect(Object.keys(COLOR_KEY_DESCRIPTIONS)).toEqual([...C.COLOR_KEYS]);
   });
+
+  it('draws every color key (the guide\'s checklist for a new key)', () => {
+    const preview = src('components/ThemePreview.tsx');
+    const missing = C.COLOR_KEYS.filter((key) => !new RegExp(`\\bk\\.${key}\\b`).test(preview));
+    expect(missing).toEqual([]);
+    expect(preview).toContain('background: k.surfaceSolid');
+  });
 });
 
 describe('the page\'s browser helpers', () => {
@@ -550,6 +600,27 @@ describe('the page\'s wiring (from source)', () => {
     expect(check).not.toMatch(/<div id="theme-check"[^>]*aria-live/);
     expect(panel).toContain('window.confirm(');
     expect(panel).toContain('Classic until a theme with the id');
+  });
+
+  it('while a save is in flight, nothing can replace the editor\'s text', () => {
+    const panel = src('components/ThemesPanel.tsx');
+    const editor = panel.slice(panel.indexOf('<textarea\n                id="theme-json"'), panel.indexOf('{fenceNote &&'));
+    expect(editor).toContain('readOnly={saving}');
+    expect(panel).toContain("onClick={() => openEditor('')} disabled={saving}>");
+    expect(panel).toContain('onClick={() => fileRef.current?.click()} disabled={saving}>');
+    expect(panel).toContain('onClick={closeEditor} disabled={saving}>');
+    expect(panel).toContain('disabled={!dupName.trim() || saving}');
+    expect(panel.match(/busy=\{saving\}/g)).toHaveLength(2); // built-in and library rows
+    expect(panel).toMatch(/onClick=\{onDuplicate\} disabled=\{busy\}/);
+    expect(panel).toMatch(/onClick=\{onEdit\} disabled=\{busy\}/);
+  });
+
+  it('a list reply that a later refresh has superseded is dropped', () => {
+    const panel = src('components/ThemesPanel.tsx');
+    const refresh = panel.slice(panel.indexOf('const refresh = useCallback('), panel.indexOf('}, []);', panel.indexOf('const refresh = useCallback(')));
+    expect(refresh).toContain('const seq = ++refreshSeqRef.current;');
+    expect(refresh.match(/if \(seq !== refreshSeqRef\.current\) return;/g)).toHaveLength(2);
+    expect(refresh).toContain('if (seq === refreshSeqRef.current) setLoading(false);');
   });
 
   it('the preview draws the locked parts from constants, not from the pack', () => {

@@ -3,10 +3,10 @@ import { cornerRadius, PreviewPack, previewColors, previewFontStack } from '../u
 
 /**
  * An approximate HTML mock of the kiosk's workout screen, drawn from a theme pack: the background
- * (canvas, center glow, grid), cards, raised buttons, a dialog, text, borders, the load dial's idle
- * disk with a weight, the music dock and the accent. The parts no pack can change (the WEIGHT OFF
- * pill, the warning banner, the dial's fonts) are drawn from Classic and the fixed safety colors,
- * and outlined when [showLocked] is on.
+ * (canvas, center glow, grid), cards, raised buttons, a quick preferences popup, a dialog, text,
+ * borders, the load dial's idle disk with a weight, the music dock and the accent. The parts no pack
+ * can change (the WEIGHT OFF pill, the warning banner, the dial's fonts) are drawn from Classic and
+ * the fixed safety colors, and outlined when [showLocked] is on.
  */
 interface ThemePreviewProps {
   pack: PreviewPack;
@@ -285,6 +285,19 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({ pack, isDark, accent
             <div className="absolute inset-x-0 top-[3px] h-2 rounded-full" style={{ background: k.elevated, boxShadow: `inset 0 0 0 1px ${k.borderSubtle}` }} />
             <div className="absolute top-0 h-3.5" style={{ left: 'calc(50% - 0.75px)', width: 1.5, background: k.notchTick }} />
             <div className="absolute top-[4px] h-1.5 w-4 rounded-full" style={{ left: 'calc(52% - 8px)', background: c.accent }} />
+          </div>
+        </div>
+
+        {/* A solid popup (quick preferences) */}
+        <div className="ml-auto w-[72%] px-3 py-2.5 space-y-1.5" style={{ ...bevel(14), background: k.surfaceSolid }}>
+          <p className="text-[10px] font-extrabold tracking-wider">SETTINGS</p>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px]" style={{ color: k.textMuted }}>
+              Brightness
+            </span>
+            <span className="px-2 py-0.5 text-[10px] font-bold" style={raised(8)}>
+              80%
+            </span>
           </div>
         </div>
 

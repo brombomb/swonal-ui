@@ -313,10 +313,20 @@ export function idFromName(name: string, takenIds: Iterable<string>): string {
   }
 }
 
+/**
+ * [s] cut to at most [max] UTF-16 units (the codec counts lengths in units), without leaving half an
+ * emoji: a high surrogate left at the end is dropped too, since the codec rejects a lone surrogate.
+ */
+export function truncateUnits(s: string, max: number): string {
+  const cut = s.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 /** The name a duplicate of [source] starts with: its name plus " copy", within the length limit. */
 export function defaultCopyName(sourceName: string): string {
   const baseName = sourceName.trim() || 'Theme';
-  return `${baseName.slice(0, MAX_NAME_LENGTH - ' copy'.length).trim()} copy`;
+  return `${truncateUnits(baseName, MAX_NAME_LENGTH - ' copy'.length).trim()} copy`;
 }
 
 /**
@@ -335,7 +345,7 @@ export function duplicateAsNew(
   const takenList = [...takenIds];
   const taken = new Set<string>([...BUILT_IN_IDS, ...takenList]);
   const sourceName = typeof source.name === 'string' ? source.name : '';
-  const chosenName = options?.name?.trim().slice(0, MAX_NAME_LENGTH).trim();
+  const chosenName = options?.name ? truncateUnits(options.name.trim(), MAX_NAME_LENGTH).trim() : '';
   let id = '';
   let name: string;
   if (chosenName) {
@@ -350,7 +360,7 @@ export function duplicateAsNew(
     }
     name = defaultCopyName(sourceName);
   }
-  const author = options?.author?.trim().slice(0, MAX_AUTHOR_LENGTH).trim() ?? '';
+  const author = options?.author ? truncateUnits(options.author.trim(), MAX_AUTHOR_LENGTH).trim() : '';
   const { id: _id, name: _name, version: _version, author: _author, format, schemaVersion, ...rest } = source;
   const copy = { format: format ?? 'swonal-theme', schemaVersion: schemaVersion ?? 1, id, name, version: 1, author, ...rest };
   return JSON.stringify(copy, null, 4);
@@ -531,11 +541,18 @@ export function errorHint(error: string): string | null {
 export function saveOutcomeMessage(outcome: Exclude<SaveOutcome, { kind: 'saved' }>): string {
   switch (outcome.kind) {
     case 'conflict':
-      return outcome.deleted
-        ? `This theme was deleted at version ${outcome.storedVersion ?? '?'}. To add it back, save it with a higher version.`
-        : outcome.storedVersion !== null && nextVersion(outcome.storedVersion) === null
-          ? `The library already has "${outcome.id}" at the highest version there is (${MAX_VERSION}). Change its id to save it as a new theme.`
-          : `This theme is already saved at version ${outcome.storedVersion ?? '?'}. To replace it with your changes, save it as version ${nextVersion(outcome.storedVersion) ?? '?'} (the button below). To keep both instead, give this one a new id.`;
+      // At the maximum version (deleted or not) only a new id works; with the version unknown there's no button.
+      if (outcome.storedVersion !== null && nextVersion(outcome.storedVersion) === null) {
+        return `The library already has "${outcome.id}" at the highest version there is (${MAX_VERSION}). Change its id to save it as a new theme.`;
+      }
+      if (outcome.deleted) {
+        return outcome.storedVersion === null
+          ? 'This theme was deleted. To add it back, save it with a higher version.'
+          : `This theme was deleted at version ${outcome.storedVersion}. To add it back, save it with a higher version.`;
+      }
+      return outcome.storedVersion === null
+        ? 'This theme is already in the library. To replace it with your changes, raise its version; to keep both instead, give this one a new id.'
+        : `This theme is already saved at version ${outcome.storedVersion}. To replace it with your changes, save it as version ${nextVersion(outcome.storedVersion)} (the button below). To keep both instead, give this one a new id.`;
     case 'full':
       return 'The theme library is full. Delete a theme you don\'t use, then save again.';
     case 'server_managed':

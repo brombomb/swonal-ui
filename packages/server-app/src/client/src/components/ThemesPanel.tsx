@@ -141,15 +141,21 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
     );
   }
 
+  // Only the latest list request is shown: one started before a save can answer after a later one.
+  const refreshSeqRef = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     try {
-      setListing(await listThemes());
+      const next = await listThemes();
+      if (seq !== refreshSeqRef.current) return;
+      setListing(next);
       setListError(null);
     } catch (err) {
+      if (seq !== refreshSeqRef.current) return;
       setListError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === refreshSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -237,6 +243,8 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
     else say(upload.message, 'error');
   };
 
+  // While saving, the editor is read-only and Close, New, Upload, Edit, Duplicate and Create copy are
+  // off, so the outcome (closing the editor, or a conflict's "Save as version N+1") is for the text sent.
   const save = async (value: string) => {
     setSaving(true);
     setSaveOutcome(null);
@@ -357,11 +365,11 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={pill} onClick={() => openEditor('')}>
+          <button type="button" className={pill} onClick={() => openEditor('')} disabled={saving}>
             <Plus size={14} />
             <span>New theme</span>
           </button>
-          <button type="button" className={pill} onClick={() => fileRef.current?.click()}>
+          <button type="button" className={pill} onClick={() => fileRef.current?.click()} disabled={saving}>
             <Upload size={14} />
             <span>Upload .json</span>
           </button>
@@ -439,7 +447,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
               {dupName.trim() ? <>Its id will be <code>{idFromName(dupName, takenIds(listing))}</code>.</> : 'Type a name for the copy.'}
             </p>
             <div className="flex flex-wrap gap-2">
-              <button type="submit" className={pill} disabled={!dupName.trim()}>
+              <button type="submit" className={pill} disabled={!dupName.trim() || saving}>
                 <CopyPlus size={14} />
                 <span>Create copy</span>
               </button>
@@ -483,6 +491,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                 onCopy={() => void copy(`json:${entry.key}`, `"${entry.name}" JSON`, entry.text)}
                 onDownload={() => downloadText(themeFileName(entry.id), entry.text)}
                 onDuplicate={() => duplicate(entry)}
+                busy={saving}
               />
             ))}
           </ul>
@@ -515,6 +524,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                   onDuplicate={() => duplicate(entry)}
                   onEdit={() => openEditor(entry.text)}
                   onDelete={() => void remove(entry)}
+                  busy={saving}
                 />
               ))}
             </ul>
@@ -529,7 +539,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
             <h2 id="theme-editor-heading" className="text-lg font-black">
               Theme editor
             </h2>
-            <button type="button" className={smallPill} onClick={closeEditor}>
+            <button type="button" className={smallPill} onClick={closeEditor} disabled={saving}>
               <X size={12} />
               <span>Close</span>
             </button>
@@ -544,6 +554,7 @@ export const ThemesPanel: React.FC<ThemesPanelProps> = ({ themesRevision, accent
                 ref={editorRef}
                 value={text}
                 onChange={(e) => changeText(e.target.value)}
+                readOnly={saving}
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
@@ -775,9 +786,11 @@ interface ThemeRowProps {
   onDuplicate: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
+  /** A save is in flight: Duplicate and Edit would replace the editor's text under it. */
+  busy?: boolean;
 }
 
-function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDuplicate, onEdit, onDelete }: ThemeRowProps) {
+function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDuplicate, onEdit, onDelete, busy = false }: ThemeRowProps) {
   const strip = entry.pack ? swatchStrip(entry.pack) : [];
   const meta = [
     entry.author ? `by ${entry.author}` : null,
@@ -830,12 +843,12 @@ function ThemeRow({ entry, selected, copied, onPreview, onCopy, onDownload, onDu
           <Download size={12} />
           <span>.json</span>
         </button>
-        <button type="button" className={smallPill} onClick={onDuplicate} aria-label={`Duplicate ${entry.name} as a new theme`}>
+        <button type="button" className={smallPill} onClick={onDuplicate} disabled={busy} aria-label={`Duplicate ${entry.name} as a new theme`}>
           <CopyPlus size={12} />
           <span>Duplicate</span>
         </button>
         {onEdit && (
-          <button type="button" className={smallPill} onClick={onEdit} aria-label={`Edit ${entry.name}`}>
+          <button type="button" className={smallPill} onClick={onEdit} disabled={busy} aria-label={`Edit ${entry.name}`}>
             <Pencil size={12} />
             <span>Edit</span>
           </button>
