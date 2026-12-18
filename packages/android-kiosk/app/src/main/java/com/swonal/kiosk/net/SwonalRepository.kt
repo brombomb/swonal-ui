@@ -5934,12 +5934,13 @@ class SwonalRepository(
      * alone loses that weight: two quick -5 taps from 50 lb both sent 45. So, while the last weight sent
      * is still the one to step from ([tapBaseLocked]: the newest asked for, on a current link, and no
      * frame since came in late enough to show the motor's own load), the tap is stepped from both it and the load shown, and
-     * the lighter step (by total, [totalLoadLb]) goes out: a lighter frame can be another client's pick
-     * since that send (its mode too), never to be stepped up from, and a stale one only shows a load from
+     * the lighter step (by total, [totalLoadLb]) goes out: a lighter frame, mode and all, can be another
+     * client's pick since that send, never to be stepped up from, and a stale one only shows a load from
      * before the send. So quick taps the same way down are exact, and a quick tap after a stale lighter
      * frame can land lighter than tapped, never heavier. Otherwise it steps from the load shown. Both are
-     * worked out as the lifter tapped, as on main: a load the kiosk sends meanwhile under [telemetryLock]
-     * (a launch restore, or a lifter switch's load) goes out first, and the tap after it. Its mode and
+     * worked out from the dial and the last send as tapped, not as sent: a load the kiosk sends meanwhile
+     * under [telemetryLock] (a launch restore, or a lifter switch's load) goes out first, and the tap after
+     * it. Its mode and
      * modifier come from the load it steps from.
      *
      * No link took it while a motor is expected ([sentUnlessMotorExpected]): the dial goes back to the

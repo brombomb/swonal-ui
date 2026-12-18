@@ -94,6 +94,7 @@ class WeightTapTest {
             frame(40.0)
             repo.stepWeight(5.0)
             awaitSentWeights(45.0, 40.0, 35.0, 35.0, 40.0, 35.0, 40.0)
+            assertEquals(40.0, repo.latestTelemetryFrame().targetWeightLb)
             // A frame late enough after the tap (here: any) was built after the daemon had it: another client's
             // heavier 60 lb is the motor's load then, and the next tap steps from it.
             repo.tapBaseSettleMs = 0L
