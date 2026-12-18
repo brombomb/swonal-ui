@@ -10560,7 +10560,7 @@ def test_startup_confirm_failure_keeps_the_daemon_up_in_fault(monkeypatch):
         assert health["state"] == "FAULT"
         assert health["weight_enabled"] is True
         assert bridge._loop_task is not None and not bridge._loop_task.done()
-        assert _motor_writes(log, "ctrl") == ["disable_resistance"]
+        assert _motor_writes(log, "ctrl") == ["disable_resistance", "disable_resistance"]
 
         # WEIGHT OFF still works (and doesn't clear FAULT)
         assert client.post("/api/motor/disable").status_code == 200
@@ -10709,8 +10709,8 @@ async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     real_confirm = bridge._send_disengage_after_reconnect
 
-    async def confirm_and_record():
-        result = await real_confirm()
+    async def confirm_and_record(*args, **kwargs):
+        result = await real_confirm(*args, **kwargs)
         confirmed.append(result)
         return result
 

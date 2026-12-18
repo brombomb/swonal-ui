@@ -134,7 +134,7 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 - **Transports**:
   - Streamable HTTP (`2025-03-26`, recommended): `http://<SERVER_IP>:3000/mcp`
   - Legacy HTTP Server-Sent Events (SSE): `http://<SERVER_IP>:3000/mcp/sse`
-  - Local Stdio: `node packages/server-app/dist/server/mcp/stdio.js`
+  - Local Stdio: `node packages/server-app/dist/server/mcp/stdio.js` (set `SWONAL_SERVER_URL` if the running HTTP server isn't on `http://127.0.0.1:${PORT:-3000}` so exercise edits refresh connected clients immediately)
 - **Resources**:
   - `swonal://exercises/catalog`: Complete library of movements, mechanics, and recommended arm positions.
   - `swonal://users/{userId}/profile-and-prs`: Lifter strength profiles, estimated 1RMs, and weight unit preferences.

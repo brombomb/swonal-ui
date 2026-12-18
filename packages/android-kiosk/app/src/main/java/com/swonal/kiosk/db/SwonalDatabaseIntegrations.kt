@@ -424,13 +424,13 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         }
         out
     }
-    val users = readUsers("dirty_sync = 1")
+    val users = readUsers("dirty_sync = 1").filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
     // The unchanged profile of every lifter a pushed set records: the server stores a lifter only if
     // it has that profile (it may never have had it, e.g. after a restore). Sent apart from users, so
     // the server only creates a missing profile from it and never merges it over one it has.
     val lifterProfiles = readUsers(
         "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
-    )
+    ).filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
     c.prepare(
@@ -796,6 +796,36 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
 private fun StoredExerciseSyncRecord.withStoredFields(f: StoredExerciseFields) =
     copy(muscleGroups = f.muscleGroups, place = f.place, sides = f.sides, tracking = f.tracking)
 
+private val LEGACY_DEMO_SEED_USER_IDS = setOf(
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222"
+)
+
+private fun isUntouchedDemoSeedUser(id: String, updatedAtMs: Long): Boolean =
+    id in LEGACY_DEMO_SEED_USER_IDS && updatedAtMs <= 1L
+
+/**
+ * Marks all real (non-demo-seed) local user data dirty so the first cloud sync pushes local
+ * profiles, routines, sessions, sets, PRs, and preferences to the server before pulling.
+ */
+suspend fun SwonalDatabase.markAllLocalDataDirtyForInitialPush() = withTx { c ->
+    c.prepare(
+        """
+        UPDATE users SET dirty_sync = 1
+        WHERE NOT (id IN ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222') AND updated_at_ms <= 1)
+        """.trimIndent()
+    ).useStmt { it.step() }
+    for (table in listOf(
+        "workout_templates",
+        "workout_sessions",
+        "set_logs",
+        "personal_records",
+        "friends"
+    )) {
+        c.prepare("UPDATE $table SET dirty_sync = 1").useStmt { it.step() }
+    }
+}
+
 /** A managedHash: 64 lowercase hex digits. */
 private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 
@@ -929,8 +959,9 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // 2. Users (LWW by updatedAtMs; untouched local seeds yield to server on initial import)
+    // 2. Users (LWW by updatedAtMs; untouched demo seed users are never imported)
     for (u in pull.users) {
+        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) continue
         c.prepare(
             """
             INSERT INTO users(

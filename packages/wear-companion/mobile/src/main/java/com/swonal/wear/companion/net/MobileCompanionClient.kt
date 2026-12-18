@@ -3,10 +3,22 @@ package com.swonal.wear.companion.net
 import com.swonal.wear.shared.SwonalNetworkClient
 import com.swonal.wear.shared.SwonalWearJson
 import com.swonal.wear.shared.SwonalWorkoutSession
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+/** Refusal or error reported by the Kiosk, server-app, or motor daemon over `/ws`. */
+data class RemoteCommandError(
+    val id: Long,
+    val code: String?,
+    val command: String?,
+    val message: String
+)
 
 /**
  * Android Phone Companion remote client extending [SwonalNetworkClient].
@@ -19,6 +31,27 @@ import java.util.Locale
  *   remains unconditionally available at all times.
  */
 class MobileCompanionClient : SwonalNetworkClient() {
+
+    private val errorSeq = AtomicLong(0L)
+    private val _lastRemoteError = MutableStateFlow<RemoteCommandError?>(null)
+    val lastRemoteError: StateFlow<RemoteCommandError?> = _lastRemoteError.asStateFlow()
+
+    fun clearRemoteError() {
+        _lastRemoteError.value = null
+    }
+
+    override fun onWsError(code: String?, command: String?, message: String) {
+        // Surface refusals of weight/accessory commands and command-less daemon errors (e.g., an
+        // older daemon refusing a combined profile such as chains+spotter); never silently switch modes.
+        if (command == null || command == "set_weight" || command == "set_accessory") {
+            _lastRemoteError.value = RemoteCommandError(
+                id = errorSeq.incrementAndGet(),
+                code = code,
+                command = command,
+                message = message
+            )
+        }
+    }
 
     fun setWeight(weightLb: Double, profile: String? = null, modifierPct: Int? = null): Boolean {
         if (liveState.value.weightEnabled) return false

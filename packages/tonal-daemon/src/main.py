@@ -502,17 +502,23 @@ async def websocket_endpoint(websocket: WebSocket):
             elif msg_type == "toggle_weight":
                 try:
                     await motor.toggle_resistance()
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS toggle_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "enable_weight":
                 try:
                     await motor.enable_resistance()
-                except RuntimeError as exc:
+                except (RuntimeError, OSError) as exc:
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS enable_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "disable_weight":
                 try:
                     await motor.disable_resistance()
-                except RuntimeError as exc:  # e.g. motor board link lost
+                except (RuntimeError, OSError) as exc:  # e.g. motor board link lost / serial I/O error
+                    if isinstance(exc, OSError) and motor._is_link_error(exc):
+                        await motor._on_link_lost("WS disable_weight: %s" % exc)
                     await websocket.send_text(_engage_error_reply(msg_type, exc))
             elif msg_type == "set_accessory":
                 try:
@@ -667,13 +673,30 @@ async def route_motor_disable():
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
     try:
         await motor.disable_resistance()
-    except RuntimeError as exc:  # e.g. motor board link lost (reconnect disengages first)
+    except (RuntimeError, OSError) as exc:  # e.g. motor board link lost / serial I/O error
+        if isinstance(exc, OSError) and motor._is_link_error(exc):
+            await motor._on_link_lost("HTTP /api/motor/disable: %s" % exc)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "status": "ok",
         "weight_enabled": motor.weight_enabled,
         "state": motor.state,
     }
+
+
+@app.post("/api/motor/clear-fault")
+async def route_motor_clear_fault():
+    """Attempt safe recovery from motor FAULT state (disengages & confirms off before clearing)."""
+    if motor is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        if switcher is not None:
+            return await switcher.clear_motor_fault()
+        return await motor.clear_fault()
+    except DisengageNotConfirmedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/mock/ble-event")

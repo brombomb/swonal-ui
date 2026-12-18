@@ -29,9 +29,11 @@ export const ONE_SIDE_PROGRAMMING =
 
 /** list_exercises description: what the sides field and the unilateral flag mean. */
 export const LIST_EXERCISES_DESCRIPTION =
-  'List Tonal exercises filtered by muscle group, accessory, unilateral flag or sides. ' +
+  'List Tonal exercises filtered by muscle group, accessory, unilateral flag, sides, place or tracking. ' +
   `Each exercise's sides says how its two sides are worked: ${sidesList}. ` +
-  'unilateral is true for alternating and one-side.';
+  'unilateral is true for alternating and one-side. ' +
+  'place is tonal (on the cables) or off-tonal (away from the machine); tracking is reps or time ' +
+  '(create_exercise explains both). catalogKey null marks the lifter\'s own exercises.';
 
 /** list_exercises `sides` filter. */
 export const SIDES_FILTER_DESCRIPTION = 'Only exercises with this sides value (see the tool description).';

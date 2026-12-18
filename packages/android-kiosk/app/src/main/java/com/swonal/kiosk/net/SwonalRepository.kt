@@ -1945,6 +1945,7 @@ class SwonalRepository(
                                 put("arm_positions", SwonalJson.encodeToJsonElement(ArmPositions.serializer(), frame.armPositions))
                                 // The daemon's motor board link is down: the weight state isn't live.
                                 put("link_lost", frame.linkLost)
+                                frame.motorState?.let { put("motor_state", it) }
                             }
                         )
                     )
@@ -12402,6 +12403,20 @@ class SwonalRepository(
             runCatching { api.switchToCustomMode() }
                 .onSuccess { _effectsFlow.tryEmit(KioskEffect.ShowMessage("Switched daemon to Custom mode")) }
                 .onFailure { err -> _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Mode switch failed")) }
+        }
+    }
+
+    fun clearMotorFault() {
+        if (_uiStateFlow.value.authRequired) return
+        val pendingEvent = _uiStateFlow.value.safetyEvent
+        scope.launch {
+            val (ok, message) = localDaemon.clearMotorFaultDirect()
+            if (ok) {
+                _uiStateFlow.update { state ->
+                    if (state.safetyEvent === pendingEvent) state.copy(safetyEvent = null) else state
+                }
+            }
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
         }
     }
 
