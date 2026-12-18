@@ -6831,6 +6831,44 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an AUTO step's hold never sends a refused held AUTO weight it took over once hand reps drop it`() {
+        val readsFail = AtomicBoolean(true)
+        val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        withRepo(beforeFirstRefresh = { it.beforeRememberedReadForTest = failingReads }) {
+            val bench = kioskAutoStepStartsAtTheLowestWeight().blocks.single().items.single().exerciseId
+            repo.heldWeightLandMsForTest = 300L
+            // As above: the saved weight goes out flagged on the daemon's socket, and the daemon refuses it: owed
+            withTimeout(5_000) { while (!repo.motorFramesStaleForTest()) delay(20) }
+            clearCommands()
+            refuseLoads.set("ENGAGED")
+            readsFail.set(false)
+            withTimeout(10_000) { while (!repo.rememberedReadForTest()) delay(20) }
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            awaitOwedWeight(30.0)
+            refuseLoads.set(null)
+            withEmbeddedServer { port ->
+                // A Companion's AUTO step at a rep goal with no remembered weight can't be worked out while the
+                // records shown are nobody's: its hold takes that owed weight over
+                val (ws, received) = companion(port)
+                withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != userId("Alex")) delay(20) }
+                setShownRecordsOwner(null)
+                ws.send(autoStepLoad("a1", 45.0, bench, 12, userId("Alex")))
+                assertEquals(StepLoadStatus.REASON_AUTO_UNKNOWN, received.awaitStepLoad("a1", "refused").str("reason"))
+                // The lifter lifts the set at the lowest weight and adds a rep by hand: the AUTO weight is dropped,
+                // and the AUTO step's hold, still held, never sends it
+                assertTrue(repo.adjustSetReps(1))
+                clearCommands()
+                streamFrames(weightOn = false, forMs = 3_000) { commands("set_weight").isNotEmpty() }
+                assertTrue(motorLog().none { it.startsWith("set_weight") }, "${motorLog()}")
+                assertNull(repo.owedWeightForTest())
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+                ws.close(1000, null)
+            }
+        }
+    }
+
+    @Test
     fun `a refused held AUTO weight never goes out for the lifter switched to`() {
         val readsFail = AtomicBoolean(true)
         val failingReads: suspend () -> Unit = { if (readsFail.get()) throw java.io.IOException("read failed") }
