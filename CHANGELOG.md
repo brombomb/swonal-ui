@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.1](https://github.com/brombomb/swonal-ui/compare/v2.41.0...v2.41.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **server-app:** keep SWONAL_API_TOKEN as the API token after login ([#365](https://github.com/brombomb/swonal-ui/issues/365)) ([830e411](https://github.com/brombomb/swonal-ui/commit/830e41146ecca91b37b8c378dac52bbddf6b78bc))
+
 ## [2.41.0](https://github.com/brombomb/swonal-ui/compare/v2.40.0...v2.41.0) (2026-12-17)
 
 
