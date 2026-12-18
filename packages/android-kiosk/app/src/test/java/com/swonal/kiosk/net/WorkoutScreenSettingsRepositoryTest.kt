@@ -402,6 +402,30 @@ class WorkoutScreenSettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun `a server frame held up past the freshness window doesn't let a pack's font or corners change`() = withServerOnlyRepo { r, server ->
+        // CodeRabbit on #367: the reconcile stamp of a frame held up before the admission lock is
+        // fresh, though the frame came in over TELEMETRY_FRESH_MS before and a newer frame, maybe
+        // reading the weight on, could be waiting behind it. themeStyleMayChange() goes by when it came in.
+        server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":77}""")
+        awaitTrue("a fresh frame lets the style change") { r.themeStyleMayChange() }
+        r.afterFrameArrivedForTest = { frame ->
+            if (frame.targetWeightLb == 78.0) Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        }
+        try {
+            server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":78}""")
+            awaitTrue("the late frame reconciled") { r.telemetryFlow.value.targetWeightLb == 78.0 && r.workoutScreenMayChange() }
+            assertFalse(r.themeStyleMayChange(), "a frame that came in over the freshness window ago let the style change")
+
+            // A frame that is fresh when it comes in still does.
+            r.afterFrameArrivedForTest = null
+            server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":79}""")
+            awaitTrue("a fresh frame lets it change again") { r.themeStyleMayChange() }
+        } finally {
+            r.afterFrameArrivedForTest = null
+        }
+    }
+
     /**
      * A repository on server telemetry only (no local link: its daemon port is closed), with the
      * server link up and its daemon reported connected, and no frame stamped since.

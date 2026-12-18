@@ -1809,6 +1809,13 @@ class SwonalRepository(
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
     /**
+     * When the server frame behind [lastServerTelemetryAtMs] came in (monotonic, read before the
+     * locks), or 0: that stamp is when the frame was reconciled, which can be long after a frame held
+     * up behind the locks arrived. Set and cleared with it. For [themeStyleMayChange].
+     */
+    @Volatile
+    private var lastServerTelemetryArrivedAtMs: Long = 0L
+    /**
      * Held while a telemetry frame is published, its attachment reconciled and its timestamp
      * stamped, and while an engage is admitted and sent, so an engage never sees a frame halfway
      * through. Taken before the gate's lock (and telemetryLock), never while holding either.
@@ -2716,6 +2723,7 @@ class SwonalRepository(
     private fun forgetServerTelemetry() {
         synchronized(frameAdmissionLock) {
             lastServerTelemetryAtMs = 0L
+            lastServerTelemetryArrivedAtMs = 0L
             lastServerLiveFrame = null
         }
     }
@@ -2768,6 +2776,7 @@ class SwonalRepository(
                 // nothing is admitted on server telemetry until a frame from after it is reconciled.
                 synchronized(frameAdmissionLock) {
                     lastServerTelemetryAtMs = 0L
+                    lastServerTelemetryArrivedAtMs = 0L
                     // Nor does a frame from before it say what the motor has now.
                     lastServerLiveFrame = null
                     _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
@@ -3202,6 +3211,7 @@ class SwonalRepository(
             beforeFlush?.invoke()
         } finally {
             if (source == TelemetrySource.SERVER) {
+                lastServerTelemetryArrivedAtMs = arrivedAtMs
                 lastServerTelemetryAtMs = monotonicNowMs()
                 reconcilingServerFrame = false
             }
@@ -4059,12 +4069,28 @@ class SwonalRepository(
      * - [workoutScreenMayChange]: with a daemon on this Tonal, the fresh frame is this Tonal's own and
      *   resolves any engage request (a relayed server frame may be another Tonal's; see there). A font
      *   change can relayout the dial, so this gate is at least as strict as the workout-screen layout's.
+     * - Without a daemon on this Tonal, [serverFrameArrivedFresh]: the server frame was fresh when it
+     *   came in, not only when it was reconciled.
      * The conditions the "No reps counted" prompt needs, plus a fresh frame after any engage request.
      * Lock-free and never suspends.
      */
     fun themeStyleMayChange(nowMs: Long = monotonicNowMs()): Boolean =
         !isWeightCurrentlyEngaged() && isWeightConfirmedOff() && !weightOffUnvouched() &&
-            weightOffConfirmed(nowMs) && !loadBlockedNow(nowMs) && workoutScreenMayChange(nowMs)
+            weightOffConfirmed(nowMs) && !loadBlockedNow(nowMs) && workoutScreenMayChange(nowMs) &&
+            (localDaemonExpected() || serverFrameArrivedFresh(nowMs))
+
+    /**
+     * For [themeStyleMayChange] when the kiosk reaches a motor only through the server:
+     * [weightOffConfirmed] again, by when the last reconciled server frame came in rather than when it
+     * was reconciled. [weightOffConfirmed] uses the reconcile stamp, so a frame held up behind the
+     * locks past [MotorAccessoryGate.TELEMETRY_FRESH_MS] reads fresh (and can resolve an engage request
+     * made while it waited) as it is published, while a newer frame, maybe reading the weight on, still
+     * waits behind it. The arrival stamp is read before the weight state, as [weightOffConfirmed] does.
+     */
+    private fun serverFrameArrivedFresh(nowMs: Long): Boolean {
+        val arrivedAtMs = if (_uiStateFlow.value.wsConnected) lastServerTelemetryArrivedAtMs else 0L
+        return MotorAccessoryGate.confirmsWeightOff(isWeightCurrentlyEngaged(), nowMs, arrivedAtMs, lastEngageRequestAtMs())
+    }
 
     /**
      * Whether the motor software isn't answering: [start] ran more than
