@@ -479,7 +479,8 @@ describe('theme tools over MCP', () => {
 
     // Between gradient stops (CodeRabbit on #367): a magenta and a green background end each read,
     // the blend between them doesn't, and the preview's lowest is the check's, named as the gradient.
-    const blend = pack({ light: { canvas: '#F300CD', canvasCenter: '#2D9A19' } });
+    // No grid here: a line of Classic's light grid over the blend would be lower still.
+    const blend = pack({ light: { canvas: '#F300CD', canvasCenter: '#2D9A19', gridLine: '#00000000' } });
     const blendChecked = parseThemePack(JSON.stringify(blend));
     const blendLine = /^light: textPrimary on canvas between center and edge is ([\d.]+):1/m.exec(
       blendChecked.ok ? '' : blendChecked.failures.join('\n')
@@ -510,6 +511,15 @@ describe('theme tools over MCP', () => {
       theme: pack({ dark: { ...MIDNIGHT_DARK, surfaceTop: '#00FFFFFF', surfaceBottom: '#091634' } }),
     });
     expect(seeThroughTop.text).not.toMatch(/lowest [\d.]+:1 \(on the surfaceTop to surfaceBottom gradient/);
+
+    // The grid (CodeRabbit on #366): text on a white grid line is the lowest, named as a grid line, and
+    // it is the check's ratio there.
+    const whiteGrid = pack({ dark: { ...MIDNIGHT_DARK, gridLine: '#FFFFFF' } });
+    const gridChecked = parseThemePack(JSON.stringify(whiteGrid));
+    const gridLine = /^dark: textMuted on grid line on canvas is ([\d.]+):1/m.exec(gridChecked.ok ? '' : gridChecked.failures.join('\n'));
+    expect(gridLine).not.toBeNull();
+    const gridPreview = await call('preview_theme', { theme: whiteGrid });
+    expect(gridPreview.text).toContain(`textMuted #A3B6DE: lowest ${gridLine![1]}:1 (on a gridLine line on`);
 
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
