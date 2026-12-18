@@ -5557,8 +5557,9 @@ class SwonalRepository(
     private var lastWeightSend: WeightSend? = null
 
     /**
-     * Whether a live frame ([settleTapBase]) or a change of the server's daemon link ([retireTapBaseFrom])
-     * settled [lastWeightSend]: a +/- tap steps from the load shown alone again ([tapBaseLocked]). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
+     * Whether a live frame ([settleTapBase]) or a change of the server's daemon link
+     * ([retireTapBaseFrom]) settled [lastWeightSend]: a +/- tap steps from the load shown alone again
+     * ([tapBaseLocked]). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
      */
     private var lastWeightSendSettled = false
 
@@ -5942,10 +5943,11 @@ class SwonalRepository(
      * before the send. So quick taps the same way down are exact, and a quick tap after a stale lighter
      * frame can land lighter than tapped, never heavier. Otherwise it steps from the load shown. The two are
      * compared by the peak the motor builds ([Units.motorPeakLb]). A send in an experimental mode turned off since
-     * is stepped from in Standard, as it would now go out. The load picked is what goes out, re-clamped only to the
-     * range as it is by then. Both steps are worked out from the dial and the last send as tapped, not as sent: a
-     * load the kiosk sends meanwhile under [telemetryLock] (a launch restore, or a lifter switch's load) goes out
-     * first, and the tap after it. Its mode and modifier come from the load it steps from.
+     * is compared by its own peak and goes out in Standard ([deliverableCommand]), never over a dial in such a mode.
+     * The load picked is what goes out, re-clamped (range and mode cap) only as they are by then. Both steps are
+     * worked out from the dial and the last send as tapped, not as sent: a load the kiosk sends meanwhile under
+     * [telemetryLock] (a launch restore, or a lifter switch's load) goes out first, and the tap after it. Its mode
+     * and modifier come from the load it steps from (Standard for an experimental one turned off since).
      *
      * No link took it while a motor is expected ([sentUnlessMotorExpected]): the dial goes back to the
      * load it showed before the tap, nothing is owed, and the lifter is told the motor can't be reached
@@ -5962,14 +5964,23 @@ class SwonalRepository(
         val sent = synchronized(weightSendLock) { tapBaseLocked() }
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
+        // The step from the last send: as it was sent, and as it would go out now ([deliverableCommand]: in Standard
+        // for an experimental mode turned off since, which would be refused).
         val fromSent = sent?.let { s ->
             val lb = Units.stepWeightLb(s.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
-            // A send in an experimental mode turned off since: in Standard, as it would now go out (not refused).
-            val offExperimental = Units.isExperimentalMode(s.mode) && !prefs.experimentalModesEnabled
-            lb to if (offExperimental) weightCommandFor(lb, STANDARD_PROFILE, 0) else weightCommandFor(lb, s.mode, s.modifierPct)
+            Triple(lb, weightCommandFor(lb, s.mode, s.modifierPct), deliverableCommand(WeightCommand(lb, s.mode, s.modifierPct)))
         }
+        // Taken only if neither is heavier than the step from the load shown (a lighter frame, mode and all, can be
+        // newer), and never over a dial in an experimental mode turned off since: that tap is refused, whatever the
+        // timing, as it always was (the motor's curve isn't changed mid-lift).
+        val shownOffExperimental = Units.isExperimentalMode(fromShown.mode) && !prefs.experimentalModesEnabled
         // The step before the mode's cap ([nextLb]) and what goes out ([command]).
-        val (nextLb, command) = fromSent?.takeIf { totalLoadLb(it.second) <= totalLoadLb(fromShown) } ?: (fromShownLb to fromShown)
+        val (nextLb, command) = fromSent
+            ?.takeIf { (_, asSent, goesOut) ->
+                !shownOffExperimental && maxOf(totalLoadLb(asSent), totalLoadLb(goesOut)) <= totalLoadLb(fromShown)
+            }
+            ?.let { (lb, _, goesOut) -> lb to goesOut }
+            ?: (fromShownLb to fromShown)
         afterTapReadForTest?.invoke()
         synchronized(telemetryLock) {
             // The dial as it is now, put back below, still under the lock, if no link took the tap.
@@ -6024,8 +6035,8 @@ class SwonalRepository(
      * Under [weightSendLock]: the load a +/- tap also steps from ([stepWeight]): the last `set_weight`
      * that went out ([lastWeightSend]) while it is still the newest weight asked for ([weightIntentSeq]:
      * no step change, owed weight, Finish or other intent since), went out on a link that can still
-     * carry motor commands (one that dropped since may never have carried it), and nothing has settled it
-     * since ([lastWeightSendSettled]: a live frame, or the server's daemon link changing). Null otherwise: the tap steps from the load shown alone.
+     * carry motor commands (one that dropped since may never have carried it), and nothing has settled
+     * it since ([lastWeightSendSettled]: a live frame, or the server's daemon link changing). Null otherwise: the tap steps from the load shown alone.
      * A refusal the kiosk matched to it ([takeUnflaggedWeightRefusal], [oweRefusedWeight]) clears
      * [lastWeightSend] too.
      */
