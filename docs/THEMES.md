@@ -288,10 +288,12 @@ Messages from the Themes page (and from `POST /api/themes/validate` or `PUT /api
 | `id "<id>" belongs to a built-in pack` | `classic`, `graphite`, `midnight` and `high-contrast` are taken. Pick another id. |
 | `name must be 1-40 characters` | Give it a name, at most 40 characters (an emoji counts as 2). |
 | `name must not contain control or text-direction characters` | Retype the name; it has an invisible character (often from copying text out of a web page). |
+| `name must contain a visible character` | The name is only spaces or joiners: type a real name. |
 | `version must be a whole number of at least 1` | Use `"version": 1` (or higher), as a plain whole number, not text. |
 | `author must be text` | Put the author in quotes, or remove it. |
 | `author must be at most 60 characters` | Shorten the author (an emoji counts as 2). |
 | `author must not contain control or text-direction characters` | Retype the author; it has an invisible character. |
+| `author must contain a visible character` | The author is only spaces or joiners: type a name or leave it out. |
 | `dark is required` | Add a `"dark": { ... }` object (it can be `{}` to keep Classic's dark colors). |
 | `<variant> must be an object of colors` | `dark` and `light` must be objects like `{"canvas": "#101010"}`, not a list or a single color. |
 | `<variant>.<key> must be a #RRGGBB or #AARRGGBB color` | Fix that color: `#` and 6 or 8 hex digits, alpha first. See [Colors](#colors). |

@@ -189,6 +189,7 @@ describe('the JSON Schema', () => {
   ];
   const VALIDATOR_ONLY = new Set([
     'too-deep.json', // valid JSON to a browser; the codec caps nesting at 32
+    'deep-32-too-deep.json', // 33 levels: the same cap, one past it
     'schema-version-float.json', // 1.0
     'version-float.json', // 2.0
     'version-exponent.json', // 1e0
