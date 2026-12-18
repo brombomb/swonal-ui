@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
@@ -226,5 +226,103 @@ describe('Hands-Free AirPods Voice Agent & Audio Coaching Commands', () => {
       prompt: 'complete set',
     });
     expect(completeSet.suggestedAction?.type).toBe('complete_set');
+  });
+
+  describe('Smart Bar moves (barTotal: spoken weights are bar totals, actions stay per arm)', () => {
+    const ask = (prompt: string, barTotal?: boolean, currentWeightLb = 20) =>
+      aiCoachService.ask({ userId: DEFAULT_USERS.USER_ONE_ID, prompt, currentWeightLb, barTotal });
+
+    it('halves a spoken step, labels and replies in totals', async () => {
+      const add = await ask('add 10 pounds', true);
+      expect(add.suggestedAction).toEqual({ type: 'set_weight_delta', deltaLb: 5, label: 'Add +10 lb total' });
+      expect(add.reply).toBe('Adding 10 LB total. Target is now 50 LB total.');
+      expect(add.barTotal).toBe(true);
+      const drop = await ask('drop 5', true);
+      expect(drop.suggestedAction).toEqual({ type: 'set_weight_delta', deltaLb: -2.5, label: 'Drop -5 lb total' });
+    });
+
+    it('rounds an odd or fractional total down, never up', async () => {
+      expect((await ask('add 3', true)).suggestedAction?.deltaLb).toBe(1.5);
+      expect((await ask('add 5.5', true)).suggestedAction?.deltaLb).toBe(2.5);
+      expect((await ask('set weight to 41', true)).suggestedAction?.targetLb).toBe(20.5);
+      expect((await ask('set weight to 41.9', true)).suggestedAction?.targetLb).toBe(20.5);
+      // 20 kg = 44.09 lb: 44 lb total, 22 per arm.
+      expect((await ask('set weight to 20 kg', true)).suggestedAction?.targetLb).toBe(22);
+    });
+
+    it('caps a spoken step at 20 lb total before halving (at most 10 lb per arm)', async () => {
+      const add = await ask('add 50 pounds', true);
+      expect(add.suggestedAction).toMatchObject({ deltaLb: 10, label: 'Add +20 lb total' });
+      expect((await ask('drop 30', true)).suggestedAction?.deltaLb).toBe(-10);
+      // 10 kg = 22 lb, capped to 20 lb total.
+      expect((await ask('add 10 kg', true)).suggestedAction?.deltaLb).toBe(10);
+    });
+
+    it('takes a target as a total, kept within 5-200 lb per arm', async () => {
+      const set = await ask('set weight to 80', true);
+      expect(set.suggestedAction).toEqual({ type: 'set_weight_target', targetLb: 40, label: 'Set Weight to 80 lb total' });
+      expect(set.reply).toBe('Setting target weight to 80 LB total.');
+      expect((await ask('set weight to 500', true)).suggestedAction?.targetLb).toBe(200);
+      expect((await ask('set weight to 6', true)).suggestedAction?.targetLb).toBe(5);
+    });
+
+    it('never sends more per arm than half the spoken total', async () => {
+      for (let total = 10; total <= 400; total += 0.5) {
+        const target = (await ask(`set weight to ${total}`, true)).suggestedAction?.targetLb as number;
+        expect(target * 2, `${total}`).toBeLessThanOrEqual(Math.max(total, 10));
+      }
+    });
+
+    it('is exactly the old behaviour without barTotal (or with false)', async () => {
+      for (const barTotal of [undefined, false]) {
+        const add = await ask('add 10 pounds', barTotal);
+        expect(add.suggestedAction).toEqual({ type: 'set_weight_delta', deltaLb: 10, label: 'Add +10 lb' });
+        expect(add.reply).toBe('Adding 10 LB. Target is now 30 LB.');
+        expect(add).not.toHaveProperty('barTotal');
+        const set = await ask('set weight to 80', barTotal);
+        expect(set.suggestedAction).toEqual({ type: 'set_weight_target', targetLb: 80, label: 'Set Weight to 80 lb' });
+      }
+    });
+
+    it('tells an AI provider the bar total and the per-arm weight', async () => {
+      const contexts: string[] = [];
+      const spy = vi
+        .spyOn(aiCoachService as unknown as { callExternalProvider: (...a: string[]) => Promise<unknown> }, 'callExternalProvider')
+        .mockImplementation(async (_system: string, context: string) => {
+          contexts.push(context);
+          return { reply: 'ok' };
+        });
+      try {
+        aiCoachService.setConfig({ provider: 'openai', apiKey: 'test-key' });
+        await ask('how heavy is this?', true, 20);
+        await ask('how heavy is this?', undefined, 20);
+      } finally {
+        spy.mockRestore();
+        aiCoachService.setConfig({ provider: 'local', clearApiKey: true });
+      }
+      expect(contexts[0]).toContain('Current target weight: 40 LB total on the bar (20 LB per arm).');
+      expect(contexts[1]).toContain('Current target weight: 20 LB.');
+      expect(contexts[1]).not.toContain('total');
+    });
+
+    it('accepts barTotal on POST /api/coach/ask and echoes it', async () => {
+      const post = (body: Record<string, unknown>) =>
+        fetch(`http://127.0.0.1:${srv.port}/api/coach/ask`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: DEFAULT_USERS.USER_ONE_ID, currentWeightLb: 20, ...body }),
+        });
+      const bar = await post({ prompt: 'add 10 pounds', barTotal: true });
+      expect(bar.status).toBe(200);
+      const barBody = (await bar.json()) as { suggestedAction: { deltaLb: number }; barTotal?: boolean };
+      expect(barBody.suggestedAction.deltaLb).toBe(5);
+      expect(barBody.barTotal).toBe(true);
+      const plain = await post({ prompt: 'add 10 pounds' });
+      const plainBody = (await plain.json()) as { suggestedAction: { deltaLb: number }; barTotal?: boolean };
+      expect(plainBody.suggestedAction.deltaLb).toBe(10);
+      expect(plainBody.barTotal).toBeUndefined();
+      // Not a boolean: refused, not read as true.
+      expect((await post({ prompt: 'add 10 pounds', barTotal: 'yes' })).status).toBeGreaterThanOrEqual(400);
+    });
   });
 });

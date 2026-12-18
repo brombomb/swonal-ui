@@ -197,7 +197,7 @@ export const MODE_PROGRAMMING_RULES: string[] = [
   'For eccentric, chains and smart_flex always set modifierPct (for example 20-25): the default 0 adds no weight. For standard, spotter and burnout send 0; it is ignored. ' +
     'A combined mode reads modifierPct like its weight mode (chains+burnout like chains); the assistive mode adds no weight.',
   'modifierPct is a percentage of targetWeightLb, not pounds. Effective range: eccentric and smart_flex 0-60 (higher is capped to 60), chains 0-100.',
-  'targetWeightLb is the base weight, the one number on the Tonal weight dial (not per arm, not doubled). For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
+  'targetWeightLb is the base weight per arm: the weight each cable (arm) pulls, as the Tonal motor takes it. On Smart Bar moves (accessory BAR, both sides together) the kiosk and web app show twice this number as the bar total ("40 lb total" = 20 here); always send the per-arm number. For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
   'Weights are limited by the Tonal: at least 5 lb, at most 200 lb, and the owner may set a lower maximum. The server only clamps to 5-200. When the set loads, the Tonal app lowers a weight above its maximum, and lowers targetWeightLb further if the mode\'s heaviest point would pass the maximum; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
   'If even the Tonal\'s minimum weight is too heavy for the mode (minimum x (1 + modifierPct/100) above the maximum, possible when the owner set a low maximum), the set is not lowered but refused: the Tonal keeps the minimum, mode and modifierPct, and the motor daemon rejects it. Lowering targetWeightLb does not help then; use a lower modifierPct or standard mode.',
   'Weights are read in the tool call\'s unit. When unit is left out, the lifter\'s own weight unit setting is used, so a KG lifter\'s targetWeightLb: 40 is stored as 40 kg (88 lb). Send unit "LB" whenever the weights are in pounds.',
@@ -224,7 +224,7 @@ export const MODIFIER_PCT_DESCRIPTION =
 
 /** Description of WorkoutItem.targetWeightLb. */
 export const TARGET_WEIGHT_DESCRIPTION =
-  'Base weight per set: the one number on the Tonal weight dial, not per arm and not doubled. ' +
+  'Base weight per set, per arm: the weight each cable (arm) pulls, as the Tonal motor takes it. On Smart Bar moves (accessory BAR, both sides together) the kiosk and web app show twice this number as the bar total ("40 lb total" = 20 here); always send the per-arm number. ' +
   'Despite the name, read in the tool call\'s unit: LB or KG, and when unit is left out the lifter\'s own weight unit setting (KG for a KG lifter). Send unit "LB" when giving pounds. Stored in pounds, clamped to 5-200 lb; the Tonal app also lowers it to the Tonal\'s own maximum when the set loads. ' +
   'eccentric, chains and smart_flex add modifierPct % on top of it.';
 
