@@ -10108,4 +10108,94 @@ class StepChangeWeightOffTest {
             ws.close(1000, null)
         }
     }
+
+    @Test
+    fun `an attachment-only step load after an AUTO step's hold confirmed its carried weight releases the button without resending`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                partnerWeightTakenOverByAnAutoHold(ws, received, port)
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) {
+                    // Stream long enough for Bea's 50 lb to be confirmed AND for lastWeightSend to retire (> 1 s).
+                    delay(1_200)
+                    assertEquals(true, heldStepWeightShown(), "the carried 50 lb never settled")
+                    awaitKioskSocketFlushed()
+                    assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+                    // An attachment-only step asks for no weight: the carried 50 lb is already confirmed on this socket,
+                    // so the hold ends right away and 50 lb is never resent.
+                    clearCommands()
+                    repo.heldWeightLandMsForTest = 300L
+                    ws.send("""{"type":"step_load","id":"s2","accessory":"BAR","userId":"${userId("Bea")}"}""")
+                    received.awaitStepLoad("s2", "sent")
+                    awaitButtonHolds(false)
+                    delay(600)
+                }
+                awaitKioskSocketFlushed()
+                assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+                assertEquals(listOf("set_accessory:BAR!"), motorLog())
+                ws.close(1000, null)
+            }
+        }
+
+    @Test
+    fun `an attachment-only step load after a reconnect following an AUTO step's confirmed carried weight holds until the new socket confirms it`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                partnerWeightTakenOverByAnAutoHold(ws, received, port)
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { delay(1_200) }
+                assertEquals(true, heldStepWeightShown(), "the carried 50 lb never settled")
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+                // Reconnect the direct daemon socket: the earlier socket's confirmation no longer speaks for this daemon.
+                clearCommands()
+                val socketA = repo.localDaemon.currentSocket()!!
+                repo.localDaemon.reconnectNow()
+                withTimeout(15_000) {
+                    while (repo.localDaemon.currentSocket().let { it == null || it === socketA }) delay(20)
+                }
+                awaitButtonHolds(true)
+                clearCommands()
+                repo.heldWeightLandMsForTest = 300L
+                // Resent on the new socket and held until that socket confirms 50 lb.
+                whileDaemonStreams(weightOn = false) {
+                    ws.send("""{"type":"step_load","id":"s2","accessory":"HANDLES","userId":"${userId("Bea")}"}""")
+                    received.awaitStepLoad("s2", "sent")
+                    withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                }
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "released before new socket confirmed carried weight: ${buttonHolds()}")
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(false) }
+                assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+                ws.close(1000, null)
+            }
+        }
+
+    @Test
+    fun `an attachment-only step load after an AUTO step's hold whose carried weight is unconfirmed still holds and resends`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                partnerWeightTakenOverByAnAutoHold(ws, received, port)
+                // Carried 50 lb has not been confirmed by any frame yet: the attachment-only step keeps holding and resends.
+                clearCommands()
+                repo.heldWeightLandMsForTest = 300L
+                whileDaemonStreams(weightOn = false) {
+                    ws.send("""{"type":"step_load","id":"s2","accessory":"HANDLES","userId":"${userId("Bea")}"}""")
+                    received.awaitStepLoad("s2", "sent")
+                    withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                }
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "released before unconfirmed carried weight showed: ${buttonHolds()}")
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(false) }
+                assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+                ws.close(1000, null)
+            }
+        }
 }

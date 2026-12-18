@@ -4996,9 +4996,13 @@ class SwonalRepository(
             val step = RemoteStepLoad(id, reply, activeUserId.orEmpty())
             // A held step load it replaces whose hold must carry on: it still owed (this one may go out at once, ahead of
             // a frame showing its weight), its weight is still on its way to the motor, or it is an AUTO step's whose
-            // weight isn't known, which holds whatever its carried weight did ([updateButtonEngageHoldLocked]).
+            // weight isn't known — except when this step asks for no weight of its own and the AUTO hold's carried
+            // weight was already confirmed on the current socket, so delivery tracking does not restart for it.
             val carried = supersedeRemoteStepLoadLocked()?.takeIf {
-                it.holdsButton && (it.owing || !it.weightShown || it.weightUnknown)
+                it.holdsButton && (
+                    it.owing || !it.weightShown ||
+                        (it.weightUnknown && (weightLb != null || (it.weight != null && !heldWeightConfirmedOnCurrentSocket(it))))
+                    )
             }
             remoteStepLoad = step
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
@@ -5534,10 +5538,20 @@ class SwonalRepository(
     private fun heldStepWeightShown(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
         val weight = step.weight ?: return true
         if (frame.linkLost || !weight.isShownBy(frame)) return false
+        return heldWeightConfirmedOnCurrentSocket(step)
+    }
+
+    /**
+     * Whether [step]'s weight acknowledgement (or already-on judgement) belongs to the direct daemon socket open now
+     * (or server link when both were judged without a direct socket): a socket that closed since says nothing about the
+     * daemon on its successor.
+     */
+    private fun heldWeightConfirmedOnCurrentSocket(step: RemoteStepLoad): Boolean {
+        val ws = localDaemon.currentSocket()
         // Judged with another direct socket open: the resend and its acknowledgement settle it instead.
-        if (step.weightAlreadyOn) return step.weightAlreadyOnVia === localDaemon.currentSocket()
+        if (step.weightAlreadyOn) return step.weightAlreadyOnVia === ws
         val ack = step.weightAck ?: return false
-        return step.weightAckSeq == step.seq && ack.confirmed && ack.ws === localDaemon.currentSocket()
+        return step.weightAckSeq == step.seq && ack.confirmed && ack.ws === ws
     }
 
     /**
