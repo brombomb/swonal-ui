@@ -335,9 +335,13 @@ describe('Smart Bar wiring in the web views', () => {
   it('the kiosk keypad reads a value as the move it was opened on, and sends nothing if that changed', () => {
     // Every open records the move's bar status.
     const opens = kiosk.split('weightDialogRef.current?.showModal()').length - 1;
+    // Found at all: a renamed open would make the count 0 and the check below pass on nothing.
+    expect(opens).toBeGreaterThan(0);
     expect(kiosk.split('setWeightKeypadBar(activeBar);\n').length - 1).toBeGreaterThanOrEqual(opens);
     // Set Weight and the presets check it first, then convert with the status the keypad opened with.
     const setWeight = kiosk.indexOf('const val = Number(weightInputDraft);');
+    // Found at all: -1 would make the window check below pass on nothing.
+    expect(setWeight).toBeGreaterThanOrEqual(0);
     expect(kiosk.lastIndexOf('if (!keypadMoveUnchanged()) return;', setWeight)).toBeGreaterThan(setWeight - 120);
     expect(kiosk).toContain('setWeight(perArmFromShown(val, activeUnit, weightKeypadBar));');
     expect(kiosk).toContain('setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));');
