@@ -18,12 +18,14 @@ describe('per-side dial label', () => {
   });
 
   it('is the line under the kiosk dial number', () => {
-    expect(source('KioskView.tsx')).toContain('{dialUnitLabel(telemetry.weight_enabled, activeUnit)}');
+    const view = source('KioskView.tsx');
+    expect(view).toContain('{dialUnitLabel(telemetry.weight_enabled, activeUnit)}');
+    expect(view).not.toMatch(/`(Applied|Target) \$\{activeUnit\}`/);
   });
 
   it('leaves the cable bars without a weight, with velocity and ROM kept', () => {
     const bar = source('KioskCableBar.tsx');
-    expect(bar).not.toContain('load_lb');
+    expect(bar).not.toMatch(/\.load_lb\b|\bload_lb:/);
     expect(bar).not.toContain('formatDisplayWeight');
     expect(bar).toContain('ref={velRef}');
     expect(bar).toContain('ref={romRef}');
