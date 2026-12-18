@@ -165,7 +165,9 @@ class ThemeContrastTest {
                 dark = mapOf(
                     ThemeColorKey.CANVAS_CENTER to 0xFF393939.toInt(),
                     ThemeColorKey.SURFACE_TOP to 0x32FFFFFF,
-                    ThemeColorKey.SURFACE_BOTTOM to 0x32FFFFFF
+                    ThemeColorKey.SURFACE_BOTTOM to 0x32FFFFFF,
+                    // No grid: a line of Classic's faint white grid under these cards fails them too.
+                    ThemeColorKey.GRID_LINE to 0x00000000
                 )
             )
         )
@@ -276,7 +278,9 @@ class ThemeContrastTest {
                 ThemeColorKey.CANVAS_CENTER to canvas,
                 ThemeColorKey.DIAL_IDLE_CENTER to disk,
                 ThemeColorKey.DIAL_IDLE_MID to disk,
-                ThemeColorKey.DIAL_IDLE_EDGE to disk
+                ThemeColorKey.DIAL_IDLE_EDGE to disk,
+                // No grid: a line of Classic's faint white grid under this see-through disk fails it too.
+                ThemeColorKey.GRID_LINE to 0x00000000
             )
         )
         assertEquals(emptyList<String>(), ThemePackValidator.failures(pack))
@@ -494,6 +498,24 @@ class ThemeContrastTest {
         val advice = ThemePackValidator.accentFailuresInEveryPack(true, custom)
         assertTrue(advice.any { it.startsWith("dark, $custom: WEIGHT ON pill label across its pulse on the engaged disk center is 2.27:1") }, advice.toString())
         assertTrue(advice.all { "across its pulse" in it }, advice.toString())
+    }
+
+    @Test
+    fun `the pack's grid is part of the backdrop text is measured on`() {
+        // CodeRabbit on #366: the backdrop draws the pack's grid over the canvas, and text can sit on a
+        // grid line. A copy of High Contrast with a white grid in the dark variant hides its white text.
+        val whiteGrid = ThemePacks.HIGH_CONTRAST.copy(
+            id = "t",
+            name = "T",
+            dark = ThemePacks.HIGH_CONTRAST.dark + (ThemeColorKey.GRID_LINE to 0xFFFFFFFF.toInt())
+        )
+        val failures = ThemePackValidator.failures(whiteGrid)
+        assertTrue(failures.any { it.startsWith("dark: textPrimary on grid line on canvas is 1.00:1") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark: textPrimary on grid line on canvas center is") }, failures.toString())
+        // A see-through layer over a grid line shows it through too: here the engaged disk's accent tint.
+        assertTrue(failures.any { it.startsWith("dark, Electric Cyan: dial weight on the engaged disk is 1.08:1") }, failures.toString())
+        assertTrue(failures.none { it.startsWith("light:") }, failures.toString())
+        assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.HIGH_CONTRAST))
     }
 
     @Test

@@ -99,14 +99,15 @@ object ThemeContrast {
  * stops can read worse than both: the backdrop (center glow to canvas), the card gradient, and the
  * idle and engaged disks ([ThemeContrast.GRADIENT_STEPS]).
  *
- * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), the card gradient, surface
- *   solid, elevated pills (on the canvas, on a solid card and across the card gradient), the
- *   secondary bar and dialogs. The translucent cards, pills, bar and dialogs are measured over all of
- *   the backdrop's radial gradient: the plain canvas, the center glow and the gradient between them.
+ * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), on a grid line there, the
+ *   card gradient, surface solid, elevated pills (on the canvas, on a solid card and across the card
+ *   gradient), the secondary bar and dialogs. The translucent cards, pills, bar and dialogs are
+ *   measured over all of the backdrop: its radial gradient (the plain canvas, the center glow and the
+ *   gradient between them), with and without a line of the grid drawn over it.
  * - The dial, at each idle disk color and between them: the weight number (textPrimary) and unit
  *   label, the WEIGHT OFF pill label on its pill, and the motor-status-unknown warning pill: 4.5:1.
- *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of its gradient)
- *   alone and with the idle accent spotlight of each accent swatch, the lowest ratio counting. The
+ *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of it) alone and
+ *   with the idle accent spotlight of each accent swatch, the lowest ratio counting. The
  *   idle tick ring against the canvas, the center glow and the gradient between them: at least 90%
  *   of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
@@ -219,7 +220,7 @@ object ThemePackValidator {
 
         idleDiskChecks(p, spotlights, bg).forEach { (what, ratio) -> need(what, ratio, ThemeContrast.MIN_TEXT) }
         // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
-        // the gradient between them.
+        // the gradient between them (a grid crosshair or line crossing a tick isn't counted).
         fun tickRing(q: SwonalPalette, backdrop: List<Int>) =
             backdrop.minOf { textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), it) }
         val classicBg = Backgrounds(classic)
@@ -243,9 +244,9 @@ object ThemePackValidator {
      * The idle dial's text and pills at each idle disk stop and between them (LoadDialView draws the
      * disk as one gradient, mixed unpremultiplied, so a point between two stops can read worse than
      * both), each by its lowest ratio over what LoadDialView draws beneath the disk: the backdrop
-     * (anywhere between the canvas and the center glow) alone and with the idle spotlight of each of
-     * [spotlights] (accentGlow colors). A translucent disk shows them through. All need
-     * [ThemeContrast.MIN_TEXT].
+     * (anywhere between the canvas and the center glow, a grid line or not) alone and with the idle
+     * spotlight of each of [spotlights] (accentGlow colors). A translucent disk shows them through.
+     * All need [ThemeContrast.MIN_TEXT].
      */
     private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>, bg: Backgrounds = Backgrounds(p)): List<Pair<String, Double>> {
         val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
@@ -450,8 +451,10 @@ object ThemePackValidator {
      * The palette's backgrounds as drawn, composited onto the (opaque) canvas. Two of them are
      * gradients, measured at their ends and between them as Android 6 draws them: the backdrop, a
      * radial gradient from the canvas center glow to the canvas (Skia, unpremultiplied), and a card, a
-     * gradient from surface top to surface bottom (HWUI, premultiplied). The translucent cards, pills,
-     * bar and dialogs are measured over all of the backdrop.
+     * gradient from surface top to surface bottom (HWUI, premultiplied). The backdrop also has the
+     * pack's grid drawn over all of it (crosshairs in the dark variant, lines in the light one), so text
+     * on the canvas is also measured on a grid line, and the translucent cards, pills, bar and dialogs
+     * over all of the backdrop, a grid line under them or not.
      */
     private class Backgrounds(private val p: SwonalPalette) {
         private val canvas = p.bgCanvas
@@ -460,11 +463,20 @@ object ThemePackValidator {
         private fun backdropAt(ts: List<Double>) =
             ts.map { ThemeContrast.composite(ThemeContrast.mixUnpremultiplied(p.bgCanvasCenter, canvas, it), canvas) }
 
+        /** [colors] with a grid line drawn over each (AtmosphericBackdropView, opaque underneath). */
+        private fun gridOver(colors: List<Int>) = colors.map { ThemeContrast.composite(p.gridLineColor, it) }
+
+        /** [b] and the same with a grid line over it, the lowest ratio counting. */
+        private fun withGrid(b: Bg) = Bg(b.name, b.colors + gridOver(b.colors), b.span + gridOver(b.span))
+
         /** The backdrop strictly between the center glow and the canvas. */
         private val canvasBetween = backdropAt(ThemeContrast.BETWEEN_STOPS)
 
-        /** The whole backdrop, from the center glow to the canvas. */
-        val backdrop: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
+        /** The backdrop's gradient, from the center glow to the canvas. */
+        private val gradient: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
+
+        /** The whole backdrop: its gradient, with and without a grid line over it. */
+        val backdrop: List<Int> = gradient + gridOver(gradient)
 
         /** The cards, pills, bar and dialogs drawn over [under] (part of the backdrop), named with [where]. */
         private class Over(private val p: SwonalPalette, under: Bg, where: String) {
@@ -509,20 +521,27 @@ object ThemePackValidator {
         private val parts = listOf(
             Bg("canvas", listOf(canvas)),
             Bg("canvas center", listOf(canvasCenter)),
-            Bg("canvas between center and edge", canvasBetween, backdrop)
+            Bg("canvas between center and edge", canvasBetween, gradient)
         )
-        private val overCanvas = Over(p, parts[0], "")
-        private val overCenter = Over(p, parts[1], " over the canvas center")
-        private val overBetween = Over(p, parts[2], " over the canvas between center and edge")
+        private val gridParts = listOf(
+            Bg("grid line on canvas", gridOver(listOf(canvas))),
+            Bg("grid line on canvas center", gridOver(listOf(canvasCenter))),
+            Bg("grid line on canvas between center and edge", gridOver(canvasBetween), gridOver(gradient))
+        )
+        private val overCanvas = Over(p, withGrid(parts[0]), "")
+        private val overCenter = Over(p, withGrid(parts[1]), " over the canvas center")
+        private val overBetween = Over(p, withGrid(parts[2]), " over the canvas between center and edge")
 
-        /** The backdrop by name: the canvas, the center glow, and the gradient between them. */
+        /** The backdrop's gradient by name, without the grid: the canvas, the center glow, and between them. */
         fun backdropParts(): List<Bg> = parts
 
         /** The card backgrounds (a selected chip sits on one), by name, over all of the backdrop. */
         fun cards(): List<Bg> = overCanvas.cardsSolidFirst + overCenter.cards + overBetween.cards
 
         /** Every background text can sit on, by name. */
-        fun all(): List<Bg> = listOf(parts[0], parts[1]) + overCanvas.all + overCenter.all + parts[2] + overBetween.all
+        fun all(): List<Bg> =
+            listOf(parts[0], gridParts[0], parts[1], gridParts[1]) + overCanvas.all + overCenter.all +
+                parts[2] + gridParts[2] + overBetween.all
     }
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)

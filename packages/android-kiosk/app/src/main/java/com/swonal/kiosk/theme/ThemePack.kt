@@ -184,7 +184,7 @@ object ThemePacks {
             ThemeColorKey.BORDER_SUBTLE to c(0x14CFE0FF),
             ThemeColorKey.BORDER_TOP_HIGHLIGHT to c(0x29CFE0FF),
             ThemeColorKey.BORDER_BOTTOM_FADE to c(0x0ACFE0FF),
-            ThemeColorKey.GRID_LINE to c(0x0FCFE0FF),
+            ThemeColorKey.GRID_LINE to c(0x0CCFE0FF),
             ThemeColorKey.NOTCH_TICK to c(0x47CFE0FF),
             ThemeColorKey.DIAL_IDLE_CENTER to c(0xF21B3266),
             ThemeColorKey.DIAL_IDLE_MID to c(0xFA0B193B),
