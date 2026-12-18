@@ -176,14 +176,32 @@ add("contrast-warning-on-surface-bottom", dump(base(dark={"surfaceBottom": "#7A5
     note="body text reads on this card bottom; the fixed warning, critical and success text don't")
 add("contrast-translucent-text-composited", dump(base(dark={"textPrimary": "#40F8FAFC"})), False,
     reason="contrast check failed: dark: textPrimary on canvas is", note="#F8FAFC passes; at 25% alpha it is composited first and fails")
+add("contrast-cards-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "surfaceTop": "#32FFFFFF", "surfaceBottom": "#32FFFFFF"})), False,
+    reason="contrast check failed: dark: textMuted on surface top over the canvas center is",
+    note="see-through cards pass over the plain canvas but not over a bright center glow")
+add("contrast-engaged-unit-label", dump(base(dark={"textPrimary": "#A6A6A6"})), False,
+    reason="dial unit label on the engaged disk center is",
+    note="the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow")
+add("contrast-pill-over-glow", dump(base(dark={"surfaceSolid": "#00000000"})), False,
+    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
+    note="a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)")
+add("contrast-dial-over-center-glow", dump(base(dark={"canvasCenter": "#303030", "textPrimary": "#F8F8F8"})), False,
+    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 2.88:1, needs 3.02:1",
+    note="passes over the canvas; the dial also sits over the brighter center glow")
+add("contrast-dialog-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "dialog": "#32FFFFFF"})), False,
+    reason="contrast check failed: dark: textMuted on dialog over the canvas center is")
+add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF"})), False,
+    reason="contrast check failed: dark: textMuted on elevated on a card top is",
+    note="see-through pills on the see-through top of a card")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
 add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")
 add("near-light-text-fail", dump(base(light={"textMuted": "#666688"})), False,
     reason="contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1", note="4.4993:1, printed as 4.50")
-add("near-alpha-pass", dump(base(dark={"textPrimary": "#7EF8FAFC"})), True, note="translucent text, composited before measuring")
-add("near-alpha-fail", dump(base(dark={"textPrimary": "#7DF8FAFC"})), False,
-    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1")
+add("near-alpha-pass", dump(base(dark={"textPrimary": "#E7F8FAFC"})), True, note="translucent text, composited before measuring")
+add("near-alpha-fail", dump(base(dark={"textPrimary": "#E6F8FAFC"})), False,
+    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 3.00:1, needs 3.02:1",
+    note="the weight over the cyan spotlight and disk glow, held to 90% of Classic's 3.36:1")
 add("near-dial-pass", dump(base(dark={"dialIdleCenter": "#454545"})), True)
 add("near-dial-fail", dump(base(dark={"dialIdleCenter": "#464646"})), False,
     reason="contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1")

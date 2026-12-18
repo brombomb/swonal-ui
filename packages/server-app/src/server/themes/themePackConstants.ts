@@ -124,6 +124,11 @@ export const DIAL = {
   unitLabelAlpha: 0.800000011920929,
   idleMajorTickAlpha: 0.3400000035762787,
   pillPulseMinAlpha: 0.6399999856948853,
+  /** The spotlight behind the dial is drawn at paint alpha idle + engagedFactor * gain (0.95 engaged). */
+  spotlightIdleAlpha: 0.25,
+  spotlightEngagedGain: 0.699999988079071,
+  /** The engaged disk's glow is drawn at paint alpha engagedFactor * this (of 255). */
+  diskGlowMaxAlpha: 220,
 } as const;
 
 type Fixed = {

@@ -283,6 +283,7 @@ export function accentColors(isDark: boolean, accentHex: string) {
   const accent = parseHexColor(accentHex) ?? 0xff00f0ff;
   return {
     accentPrimary: accent,
+    accentGlow: withAlpha(accent, 0.35),
     accentMuted: withAlpha(accent, 0.15),
     accentInk: isDark ? accent : mixAccentInkLight(accent),
     accentText: contrastTextColor(accent),
@@ -292,6 +293,7 @@ export function accentColors(isDark: boolean, accentHex: string) {
 interface Palette {
   isDark: boolean;
   accentPrimary: Color;
+  accentGlow: Color;
   accentMuted: Color;
   accentInk: Color;
   accentText: Color;
@@ -337,8 +339,11 @@ class Backgrounds {
   surfaceSolid: Color;
   elevated: Color;
   elevatedOnCard: Color;
+  private elevatedOnCardTop: Color;
+  private elevatedOnCardBottom: Color;
   secondaryBar: Color;
   dialog: Color;
+  private onCanvasCenter: Array<[string, Color]>;
   constructor(p: Palette) {
     const c = (k: ColorKey) => p.c.get(k)!;
     this.canvas = c('canvas');
@@ -348,8 +353,27 @@ class Backgrounds {
     this.surfaceSolid = composite(c('surfaceSolid'), this.canvas);
     this.elevated = composite(c('elevated'), this.canvas);
     this.elevatedOnCard = composite(c('elevated'), this.surfaceSolid);
+    this.elevatedOnCardTop = composite(c('elevated'), this.surfaceTop);
+    this.elevatedOnCardBottom = composite(c('elevated'), this.surfaceBottom);
     this.secondaryBar = composite(c('secondaryBar'), this.canvas);
     this.dialog = composite(c('dialog'), this.canvas);
+
+    // The backdrop is a radial gradient from the canvas center glow to the canvas, so the
+    // translucent cards, pills, bar and dialogs on it are also measured over the glow.
+    const topOnCenter = composite(c('surfaceTop'), this.canvasCenter);
+    const bottomOnCenter = composite(c('surfaceBottom'), this.canvasCenter);
+    const solidOnCenter = composite(c('surfaceSolid'), this.canvasCenter);
+    this.onCanvasCenter = [
+      ['surface top over the canvas center', topOnCenter],
+      ['surface bottom over the canvas center', bottomOnCenter],
+      ['surface solid over the canvas center', solidOnCenter],
+      ['elevated over the canvas center', composite(c('elevated'), this.canvasCenter)],
+      ['elevated on a card over the canvas center', composite(c('elevated'), solidOnCenter)],
+      ['elevated on a card top over the canvas center', composite(c('elevated'), topOnCenter)],
+      ['elevated on a card bottom over the canvas center', composite(c('elevated'), bottomOnCenter)],
+      ['secondary bar over the canvas center', composite(c('secondaryBar'), this.canvasCenter)],
+      ['dialog over the canvas center', composite(c('dialog'), this.canvasCenter)],
+    ];
   }
 
   /** Every background text can sit on, by name. */
@@ -362,8 +386,11 @@ class Backgrounds {
       ['surface solid', this.surfaceSolid],
       ['elevated', this.elevated],
       ['elevated on a card', this.elevatedOnCard],
+      ['elevated on a card top', this.elevatedOnCardTop],
+      ['elevated on a card bottom', this.elevatedOnCardBottom],
       ['secondary bar', this.secondaryBar],
       ['dialog', this.dialog],
+      ...this.onCanvasCenter,
     ];
   }
 }
@@ -441,27 +468,45 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
 
   const bg = new Backgrounds(p);
   const classicBg = new Backgrounds(classic);
+  // The weight number on the bare accent tint (before the glow comes up), over both ends of the
+  // backdrop's gradient: 4.5:1 whatever Classic does.
   need(
     'dial weight on the engaged disk',
-    textRatio(p.c.get('textPrimary')!, composite(p.accentMuted, bg.canvas)),
+    Math.min(
+      ...[bg.canvas, bg.canvasCenter].map((backdrop) => textRatio(p.c.get('textPrimary')!, composite(p.accentMuted, backdrop)))
+    ),
     CONTRAST.minText
   );
 
-  const weightOnPill = (q: Palette, stop: Color) => {
-    const disk = composite(stop, q.c.get('canvas')!);
-    const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
-    return textRatio(pillText(q, true, false), composite(fill, disk));
+  // What sits on the engaged disk, measured at the disk's center and edge stops over what
+  // LoadDialView draws beneath the disk: the backdrop alone (as engagement starts) and with the
+  // accent spotlight and disk glow at full engagement. The backdrop under the dial lies between
+  // the canvas and the center glow, so both ends count. The lowest ratio is the one checked.
+  const onEngagedDisk = (q: Palette, stop: Color, measure: (disk: Color) => number) => {
+    const qBg = new Backgrounds(q);
+    const unders = [qBg.canvas, qBg.canvasCenter].flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
+    return Math.min(...unders.map((under) => measure(composite(stop, under))));
   };
+  const weightOnDisk = (q: Palette, stop: Color) => onEngagedDisk(q, stop, (disk) => textRatio(q.c.get('textPrimary')!, disk));
+  const weightOnPill = (q: Palette, stop: Color) =>
+    onEngagedDisk(q, stop, (disk) => {
+      const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
+      return textRatio(pillText(q, true, false), composite(fill, disk));
+    });
+  const engagedUnitLabel = (q: Palette, stop: Color) =>
+    onEngagedDisk(q, stop, (disk) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), disk));
   const stops = [p.accentMuted, p.c.get('surfaceSolid')!];
   const classicStops = [classic.accentMuted, classic.c.get('surfaceSolid')!];
-  ['center', 'edge'].forEach((name, i) => {
-    needVsClassic(
-      `WEIGHT ON pill label on the engaged disk ${name}`,
-      weightOnPill(p, stops[i]),
-      weightOnPill(classic, classicStops[i]),
-      CONTRAST.minText
-    );
-  });
+  const onDisk: Array<[string, (q: Palette, stop: Color) => number]> = [
+    ['dial weight on the engaged disk', weightOnDisk],
+    ['WEIGHT ON pill label on the engaged disk', weightOnPill],
+    ['dial unit label on the engaged disk', engagedUnitLabel],
+  ];
+  for (const [what, measure] of onDisk) {
+    ['center', 'edge'].forEach((name, i) => {
+      needVsClassic(`${what} ${name}`, measure(p, stops[i]), measure(classic, classicStops[i]), CONTRAST.minText);
+    });
+  }
 
   const inks: Array<[string, Color, Color]> = [
     ['canvas', bg.canvas, classicBg.canvas],
@@ -483,6 +528,30 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
     CONTRAST.minText
   );
   return out;
+}
+
+/** The spotlight's and the disk glow's paint alphas (0 to 255) at full engagement, as Kotlin computes them. */
+const SPOTLIGHT_ENGAGED_PAINT_ALPHA = Math.trunc(
+  Math.fround(
+    Math.min(1, Math.max(0, Math.fround(Math.fround(DIAL.spotlightIdleAlpha) + Math.fround(DIAL.spotlightEngagedGain)))) * 255
+  )
+);
+const DISK_GLOW_PAINT_ALPHA = Math.trunc(Math.fround(DIAL.diskGlowMaxAlpha));
+
+/**
+ * What shows under the engaged disk's center at full engagement, as LoadDialView draws it: the
+ * [backdrop] (opaque), then the spotlight and the disk glow (both accentGlow, solid there) at their
+ * paint alphas.
+ */
+function engagedUnderDisk(q: Palette, backdrop: Color): Color {
+  const spotlight = composite(withPaintAlpha(q.accentGlow, SPOTLIGHT_ENGAGED_PAINT_ALPHA), backdrop);
+  return composite(withPaintAlpha(q.accentGlow, DISK_GLOW_PAINT_ALPHA), spotlight);
+}
+
+/** [color] drawn by a paint at [paintAlpha] (0 to 255): the two alphas multiply. */
+function withPaintAlpha(color: Color, paintAlpha: number): Color {
+  const a = Math.min(255, Math.max(0, Math.round((alphaOf(color) * paintAlpha) / 255.0)));
+  return ((a << 24) | (color & 0xffffff)) >>> 0;
 }
 
 function variantFailures(pack: ThemePack, isDark: boolean): string[] {

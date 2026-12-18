@@ -118,7 +118,10 @@
     "dial": {
         "unitLabelAlpha": 0.800000011920929,
         "idleMajorTickAlpha": 0.3400000035762787,
-        "pillPulseMinAlpha": 0.6399999856948853
+        "pillPulseMinAlpha": 0.6399999856948853,
+        "spotlightIdleAlpha": 0.25,
+        "spotlightEngagedGain": 0.699999988079071,
+        "diskGlowMaxAlpha": 220.0
     },
     "fixed": {
         "dark": {
@@ -150,12 +153,14 @@
             "hex": "#00F0FF",
             "dark": {
                 "accentPrimary": "#00F0FF",
+                "accentGlow": "#5900F0FF",
                 "accentMuted": "#2600F0FF",
                 "accentInk": "#00F0FF",
                 "accentText": "#07090E"
             },
             "light": {
                 "accentPrimary": "#00F0FF",
+                "accentGlow": "#5900F0FF",
                 "accentMuted": "#2600F0FF",
                 "accentInk": "#078899",
                 "accentText": "#07090E"
@@ -166,12 +171,14 @@
             "hex": "#FF007A",
             "dark": {
                 "accentPrimary": "#FF007A",
+                "accentGlow": "#59FF007A",
                 "accentMuted": "#26FF007A",
                 "accentInk": "#FF007A",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#FF007A",
+                "accentGlow": "#59FF007A",
                 "accentMuted": "#26FF007A",
                 "accentInk": "#8C0B54",
                 "accentText": "#FFFFFF"
@@ -182,12 +189,14 @@
             "hex": "#CCFF00",
             "dark": {
                 "accentPrimary": "#CCFF00",
+                "accentGlow": "#59CCFF00",
                 "accentMuted": "#26CCFF00",
                 "accentInk": "#CCFF00",
                 "accentText": "#07090E"
             },
             "light": {
                 "accentPrimary": "#CCFF00",
+                "accentGlow": "#59CCFF00",
                 "accentMuted": "#26CCFF00",
                 "accentInk": "#719014",
                 "accentText": "#07090E"
@@ -198,12 +207,14 @@
             "hex": "#FF5500",
             "dark": {
                 "accentPrimary": "#FF5500",
+                "accentGlow": "#59FF5500",
                 "accentMuted": "#26FF5500",
                 "accentInk": "#FF5500",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#FF5500",
+                "accentGlow": "#59FF5500",
                 "accentMuted": "#26FF5500",
                 "accentInk": "#8C3714",
                 "accentText": "#FFFFFF"
@@ -214,12 +225,14 @@
             "hex": "#8B5CF6",
             "dark": {
                 "accentPrimary": "#8B5CF6",
+                "accentGlow": "#598B5CF6",
                 "accentMuted": "#268B5CF6",
                 "accentInk": "#8B5CF6",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#8B5CF6",
+                "accentGlow": "#598B5CF6",
                 "accentMuted": "#268B5CF6",
                 "accentInk": "#4F3B94",
                 "accentText": "#FFFFFF"
@@ -230,12 +243,14 @@
             "hex": "#10B981",
             "dark": {
                 "accentPrimary": "#10B981",
+                "accentGlow": "#5910B981",
                 "accentMuted": "#2610B981",
                 "accentInk": "#10B981",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#10B981",
+                "accentGlow": "#5910B981",
                 "accentMuted": "#2610B981",
                 "accentInk": "#106B57",
                 "accentText": "#FFFFFF"
@@ -246,12 +261,14 @@
             "hex": "#EF4444",
             "dark": {
                 "accentPrimary": "#EF4444",
+                "accentGlow": "#59EF4444",
                 "accentMuted": "#26EF4444",
                 "accentInk": "#EF4444",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#EF4444",
+                "accentGlow": "#59EF4444",
                 "accentMuted": "#26EF4444",
                 "accentInk": "#832E38",
                 "accentText": "#FFFFFF"
@@ -262,12 +279,14 @@
             "hex": "#1D4ED8",
             "dark": {
                 "accentPrimary": "#1D4ED8",
+                "accentGlow": "#591D4ED8",
                 "accentMuted": "#261D4ED8",
                 "accentInk": "#1D4ED8",
                 "accentText": "#FFFFFF"
             },
             "light": {
                 "accentPrimary": "#1D4ED8",
+                "accentGlow": "#591D4ED8",
                 "accentMuted": "#261D4ED8",
                 "accentInk": "#163484",
                 "accentText": "#FFFFFF"

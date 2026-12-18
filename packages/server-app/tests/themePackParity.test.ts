@@ -72,6 +72,7 @@ describe('theme pack constants match the kiosk', () => {
         const a = accentColors(mode === 'dark', s.hex);
         expect({
           accentPrimary: formatHexColor(a.accentPrimary),
+          accentGlow: formatHexColor(a.accentGlow),
           accentMuted: formatHexColor(a.accentMuted),
           accentInk: formatHexColor(a.accentInk),
           accentText: formatHexColor(a.accentText),

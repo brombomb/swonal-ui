@@ -657,6 +657,41 @@
       "note": "#F8FAFC passes; at 25% alpha it is composited first and fails"
     },
     {
+      "file": "contrast-cards-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on surface top over the canvas center is",
+      "note": "see-through cards pass over the plain canvas but not over a bright center glow"
+    },
+    {
+      "file": "contrast-engaged-unit-label.json",
+      "ok": false,
+      "reason": "dial unit label on the engaged disk center is",
+      "note": "the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow"
+    },
+    {
+      "file": "contrast-pill-over-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
+      "note": "a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)"
+    },
+    {
+      "file": "contrast-dial-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 2.88:1, needs 3.02:1",
+      "note": "passes over the canvas; the dial also sits over the brighter center glow"
+    },
+    {
+      "file": "contrast-dialog-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on dialog over the canvas center is"
+    },
+    {
+      "file": "contrast-pills-on-card-top.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on elevated on a card top is",
+      "note": "see-through pills on the see-through top of a card"
+    },
+    {
       "file": "near-light-text-pass.json",
       "ok": true,
       "warnings": [],
@@ -677,7 +712,8 @@
     {
       "file": "near-alpha-fail.json",
       "ok": false,
-      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk is 4.49:1, needs 4.50:1"
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 3.00:1, needs 3.02:1",
+      "note": "the weight over the cyan spotlight and disk glow, held to 90% of Classic's 3.36:1"
     },
     {
       "file": "near-dial-pass.json",

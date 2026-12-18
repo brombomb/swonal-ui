@@ -70,6 +70,9 @@ class ThemePackSharedFilesTest {
                 put("unitLabelAlpha", DialLook.UNIT_LABEL_ALPHA.toDouble())
                 put("idleMajorTickAlpha", DialLook.IDLE_MAJOR_TICK_ALPHA.toDouble())
                 put("pillPulseMinAlpha", DialLook.PILL_PULSE_MIN_ALPHA.toDouble())
+                put("spotlightIdleAlpha", DialLook.SPOTLIGHT_IDLE_ALPHA.toDouble())
+                put("spotlightEngagedGain", DialLook.SPOTLIGHT_ENGAGED_GAIN.toDouble())
+                put("diskGlowMaxAlpha", DialLook.DISK_GLOW_MAX_ALPHA.toDouble())
             })
             // The mode's fixed colors, the same in every pack (from Classic's palette with the first swatch).
             put("fixed", buildJsonObject {
@@ -98,6 +101,7 @@ class ThemePackSharedFilesTest {
                             val p = SwonalThemeTokens.resolveVariant(isDark, s.hex, ThemePacks.CLASSIC)
                             put(if (isDark) "dark" else "light", buildJsonObject {
                                 put("accentPrimary", hex(p.accentPrimary))
+                                put("accentGlow", hex(p.accentGlow))
                                 put("accentMuted", hex(p.accentMuted))
                                 put("accentInk", hex(p.accentInk))
                                 put("accentText", hex(p.accentTextColor))
