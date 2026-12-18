@@ -477,6 +477,17 @@ describe('theme tools over MCP', () => {
     expect(unitLine).not.toBeNull();
     expect(idle.text).toContain(`unit label ${unitLine![1]}:1`);
 
+    // Between gradient stops (CodeRabbit on #367): a magenta and a green background end each read,
+    // the blend between them doesn't, and the preview's lowest is the check's, named as the gradient.
+    const blend = pack({ light: { canvas: '#F300CD', canvasCenter: '#2D9A19' } });
+    const blendChecked = parseThemePack(JSON.stringify(blend));
+    const blendLine = /^light: textPrimary on canvas between center and edge is ([\d.]+):1/m.exec(
+      blendChecked.ok ? '' : blendChecked.failures.join('\n')
+    );
+    expect(blendLine).not.toBeNull();
+    const blendPreview = await call('preview_theme', { theme: blend });
+    expect(blendPreview.text).toContain(`textPrimary #0F172A: lowest ${blendLine![1]}:1 (on the canvasCenter to canvas gradient)`);
+
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
     expect(bad.text).toMatch(/- id must be/);

@@ -29,12 +29,15 @@ import { asThemePack, previewPackFromText } from '../../client/src/utils/themePr
 import { canonicalOf, decidePut, LIBRARY_FULL, notFoundMessage, ThemeLibrary, ThemeRecord } from '../themes/themeLibrary';
 import {
   accentColors,
+  BETWEEN_STOPS,
   Color,
   colorsFor,
   composite,
   formatHexColor,
   javaFixed2,
   javaUtf8Length,
+  mixPremultiplied,
+  mixUnpremultiplied,
   parseThemePack,
   relativeLuminance,
   textRatio,
@@ -309,24 +312,41 @@ function variantPreview(text: string, isDark: boolean): string[] {
   ];
   lines.push(`  Surfaces as drawn: ${surfaces.slice(1).map(([n, col]) => `${n} ${hexOf(col)}`).join(', ')}.`);
   // The check also measures raised buttons on the card gradient, and the translucent cards, buttons,
-  // bar and dialogs over the background's center glow.
+  // bar and dialogs over the background's center glow and where it fades out. The background and the
+  // card are gradients, measured between their ends too (as the check does, blended as the Tonal
+  // draws them); each point between is its own entry under the same name, so the lowest names it.
   const center = drawn('canvasCenter');
-  const topOnCenter = composite(get('surfaceTop'), center);
-  const bottomOnCenter = composite(get('surfaceBottom'), center);
-  const solidOnCenter = composite(get('surfaceSolid'), center);
-  const alsoChecked: Array<[string, Color]> = [
-    ['elevated over surfaceTop', composite(get('elevated'), drawn('surfaceTop'))],
-    ['elevated over surfaceBottom', composite(get('elevated'), drawn('surfaceBottom'))],
-    ['surfaceTop over canvasCenter', topOnCenter],
-    ['surfaceBottom over canvasCenter', bottomOnCenter],
-    ['surfaceSolid over canvasCenter', solidOnCenter],
-    ['elevated over canvasCenter', composite(get('elevated'), center)],
-    ['elevated over surfaceSolid over canvasCenter', composite(get('elevated'), solidOnCenter)],
-    ['elevated over surfaceTop over canvasCenter', composite(get('elevated'), topOnCenter)],
-    ['elevated over surfaceBottom over canvasCenter', composite(get('elevated'), bottomOnCenter)],
-    ['secondaryBar over canvasCenter', composite(get('secondaryBar'), center)],
-    ['dialog over canvasCenter', composite(get('dialog'), center)],
+  const fade = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(get('canvasCenter'), opaqueCanvas, t), opaqueCanvas));
+  const alsoChecked: Array<[string, Color]> = fade.map((col): [string, Color] => ['the canvasCenter to canvas gradient', col]);
+  const backdrops: Array<[string, Color[]]> = [
+    ['', [opaqueCanvas]],
+    [' over canvasCenter', [center]],
+    [' over the canvasCenter to canvas gradient', fade],
   ];
+  for (const [where, unders] of backdrops) {
+    for (const under of unders) {
+      const top = composite(get('surfaceTop'), under);
+      const bottom = composite(get('surfaceBottom'), under);
+      const solid = composite(get('surfaceSolid'), under);
+      const onUnder: Array<[string, Color]> = [
+        ['surfaceTop', top],
+        ['surfaceBottom', bottom],
+        ['surfaceSolid', solid],
+        ['elevated', composite(get('elevated'), under)],
+        ['elevated over surfaceSolid', composite(get('elevated'), solid)],
+        ['elevated over surfaceTop', composite(get('elevated'), top)],
+        ['elevated over surfaceBottom', composite(get('elevated'), bottom)],
+        ['secondaryBar', composite(get('secondaryBar'), under)],
+        ['dialog', composite(get('dialog'), under)],
+      ];
+      for (const t of BETWEEN_STOPS) {
+        const card = composite(mixPremultiplied(get('surfaceTop'), get('surfaceBottom'), t), under);
+        onUnder.push(['the surfaceTop to surfaceBottom gradient', card]);
+        onUnder.push(['elevated over the surfaceTop to surfaceBottom gradient', composite(get('elevated'), card)]);
+      }
+      for (const [n, col] of onUnder) alsoChecked.push([`${n}${where}`, col]);
+    }
+  }
   for (const key of ['textPrimary', 'textMuted'] as const) {
     let low = Infinity;
     let where = '';
@@ -341,10 +361,11 @@ function variantPreview(text: string, isDark: boolean): string[] {
   }
   const diskKeys = ['dialIdleCenter', 'dialIdleMid', 'dialIdleEdge'] as const;
   const disk = diskKeys.map((k) => drawn(k));
-  // As the check measures it: each stop over the canvas and the center glow, alone and with each
-  // swatch's idle spotlight (accentGlow at the dial's idle paint alpha) under the disk.
+  // As the check measures it: each stop and the points between them (the disk is one gradient,
+  // blended unpremultiplied) over the background (the canvas, the center glow and between them),
+  // alone and with each swatch's idle spotlight (accentGlow at the dial's idle paint alpha) under it.
   const spotlightAlpha = Math.trunc(Math.fround(Math.fround(DIAL.spotlightIdleAlpha) * 255));
-  const underDisk = [opaqueCanvas, center].flatMap((backdrop) => [
+  const underDisk = [center, ...fade, opaqueCanvas].flatMap((backdrop) => [
     backdrop,
     ...ACCENT_SWATCHES.map(({ hex }) => {
       const glow = accentColors(isDark, hex).accentGlow;
@@ -352,11 +373,19 @@ function variantPreview(text: string, isDark: boolean): string[] {
       return composite(((a << 24) | (glow & 0xffffff)) >>> 0, backdrop);
     }),
   ]);
-  const onDisk = diskKeys.flatMap((k) => underDisk.map((under) => composite(get(k), under)));
+  const [diskCenter, diskMid, diskEdge] = diskKeys.map((k) => get(k));
+  const diskColors = [
+    diskCenter,
+    ...BETWEEN_STOPS.map((t) => mixUnpremultiplied(diskCenter, diskMid, t)),
+    diskMid,
+    ...BETWEEN_STOPS.map((t) => mixUnpremultiplied(diskMid, diskEdge, t)),
+    diskEdge,
+  ];
+  const onDisk = diskColors.flatMap((color) => underDisk.map((under) => composite(color, under)));
   const diskLow = Math.min(...onDisk.map((d) => textRatio(get('textPrimary'), d)));
   const unitLow = Math.min(...onDisk.map((d) => textRatio(withAlpha(get('textPrimary'), DIAL.unitLabelAlpha), d)));
   lines.push(
-    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, over canvas or canvasCenter with or without an accent's idle glow (both need ${CONTRAST.minText.toFixed(1)}:1).`
+    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, at and between the stops, over canvas, canvasCenter or between them, with or without an accent's idle glow (both need ${CONTRAST.minText.toFixed(1)}:1).`
   );
   const unset = COLOR_KEYS.filter((k) => !own?.has(k));
   lines.push(unset.length === 0 ? '  Every color key is set.' : `  Left at Classic: ${unset.join(', ')}.`);
