@@ -14,6 +14,8 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     private var activeUnit: String = "LB"
     private var isKg: Boolean = false
     private var limits: WeightLimits = WeightLimits.DEFAULT
+    /** The lifter shown as the keypad opened: its unit is theirs, and its weight is set for them only. */
+    private var openedFor: String? = null
 
     override val headerTitle: String
         get() = "Set Target Weight (${activeUnit.uppercase()})"
@@ -32,6 +34,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         activeUnit = ui.activeUnit
         isKg = Units.isKg(activeUnit)
         limits = ui.weightLimits
+        openedFor = ui.activeUser?.id
     }
 
     override fun initialDraft(): String =
@@ -40,9 +43,18 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     /** Presets above the daemon's cap stay in the grid but can't be picked. */
     override fun isPresetEnabled(preset: Preset): Boolean = preset.value <= limits.maxDisplay(activeUnit) + 1e-9
 
+    /**
+     * Set for the lifter the keypad opened for only (`repo.enterWeight`'s forLifterId): with another lifter shown now
+     * nothing is sent, and it closes. Stays open while a switched-to lifter's weight still loads (`repo.enterWeight`
+     * answers false), but only for a number typed, to set again in a moment. A preset, or the draft it opened on (the
+     * dial then, which can be the previous lifter's load), closes it as before: left open, the next tap would send it.
+     */
     override fun onValueChosen(value: Double): Boolean {
         if (value <= 0.0) return false
-        repo.setWeight(Units.parseDisplayWeightToLb(value, activeUnit, repo.uiStateFlow.value.weightLimits))
-        return true
+        val set = repo.enterWeight(
+            Units.parseDisplayWeightToLb(value, activeUnit, repo.uiStateFlow.value.weightLimits),
+            forLifterId = openedFor
+        )
+        return closesOn(value, set, sameLifter = repo.uiStateFlow.value.activeUser?.id == openedFor)
     }
 }

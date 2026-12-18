@@ -157,6 +157,9 @@ class CoachSuggestionTest {
             awaitCoachReply()
             val alexs = repo.uiStateFlow.value.coachAction!!
             clear()
+            // No wait for Blake's weight to load: his +40 isn't held back for it (it may still be dropped if it read the
+            // dial just before Blake was shown; the coach's lifter check comes first either way).
+            repo.switchLoadWaitMs = 0L
             // Between the tap's read and the lock, Blake becomes active and the dial moves (Blake's own +40).
             repo.beforeCoachLoadLockForTest = {
                 repo.beforeCoachLoadLockForTest = null

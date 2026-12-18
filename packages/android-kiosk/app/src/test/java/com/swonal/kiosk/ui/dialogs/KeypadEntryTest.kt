@@ -1,6 +1,8 @@
 package com.swonal.kiosk.ui.dialogs
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class KeypadEntryTest {
@@ -22,6 +24,53 @@ class KeypadEntryTest {
             assertEquals(shown, entry.text)
             shown
         }
+    }
+
+    @Test
+    fun `only a number the lifter typed counts as typed, never the value it opened on`() {
+        val entry = KeypadEntry("150", allowDecimal = false, maxDigits = 5)
+        // Opened on the dial's 150: submitting it, or a preset, typed nothing.
+        assertFalse(entry.isTyped(150.0))
+        assertFalse(entry.isTyped(95.0))
+        entry.press("7")
+        entry.press("0")
+        assertTrue(entry.isTyped(70.0))
+        // A preset tapped after typing isn't the number typed.
+        assertFalse(entry.isTyped(95.0))
+        // Typed back to the value it opened on: that is what the lifter typed.
+        val retyped = KeypadEntry("150", allowDecimal = false, maxDigits = 5)
+        listOf("1", "5", "0").forEach { retyped.press(it) }
+        assertTrue(retyped.isTyped(150.0))
+    }
+
+    @Test
+    fun `a held weight keeps the keypad open only on a number typed for the lifter still shown`() {
+        val untouched = KeypadEntry("150", allowDecimal = false, maxDigits = 5)
+        // Set (or answered as before): closes, typed or not.
+        assertTrue(untouched.closesOn(150.0, set = true, sameLifter = true))
+        // Held: the opening draft (a previous lifter's load) and a preset close; never left for the next tap.
+        assertTrue(untouched.closesOn(150.0, set = false, sameLifter = true))
+        assertTrue(untouched.closesOn(95.0, set = false, sameLifter = true))
+        val typed = KeypadEntry("150", allowDecimal = false, maxDigits = 5)
+        typed.press("7")
+        typed.press("0")
+        assertTrue(typed.closesOn(70.0, set = true, sameLifter = true))
+        assertFalse(typed.closesOn(70.0, set = false, sameLifter = true))
+        // A preset for another number isn't the number typed (one for the same number is the same call as a submit).
+        assertTrue(typed.closesOn(95.0, set = false, sameLifter = true))
+        // Typed before another lifter was shown: in that lifter's unit, so it closes.
+        assertTrue(typed.closesOn(70.0, set = false, sameLifter = false))
+        // KG, one decimal: the number shown is the number compared.
+        val kg = KeypadEntry("68.5", allowDecimal = true, maxDigits = 5)
+        listOf("3", "2", ".", "5").forEach { kg.press(it) }
+        assertEquals("32.5", kg.text)
+        assertFalse(kg.closesOn(32.5, set = false, sameLifter = true))
+        // Cleared, then a preset: not the number typed. Cleared and typed again: it is.
+        val cleared = KeypadEntry("150", allowDecimal = false, maxDigits = 5)
+        cleared.press(clear)
+        assertTrue(cleared.closesOn(150.0, set = false, sameLifter = true))
+        listOf("1", "5", "0").forEach { cleared.press(it) }
+        assertFalse(cleared.closesOn(150.0, set = false, sameLifter = true))
     }
 
     @Test

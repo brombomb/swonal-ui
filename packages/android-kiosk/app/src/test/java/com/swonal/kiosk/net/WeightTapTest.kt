@@ -168,7 +168,7 @@ class WeightTapTest {
         repo.stepWeight(5.0)
         awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0)
         assertEquals(listOf(capped, capped), messages())
-        // Another weight sent since (the keypad's 160 lb), then + at the cap: told again.
+        // Another weight sent since (160 lb from elsewhere, as a phone's), then + at the cap: told again.
         repo.setWeight(160.0)
         repo.stepWeight(5.0)
         awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0, 160.0, 160.0)
