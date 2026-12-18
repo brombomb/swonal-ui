@@ -90,6 +90,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
+        // UI text follows the theme pack font the screens show: the active lifter's, once the weight
+        // is confirmed off (ThemeStyleGate). The safety spine uses fixed Inter.
+        com.swonal.kiosk.theme.SwonalFonts.activeFamily = { com.swonal.kiosk.theme.ThemeStyleGate.shown.fontFamily }
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
             onSample = { bpm, elapsedMs, sensorName, ownerUserId ->

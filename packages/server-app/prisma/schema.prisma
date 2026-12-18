@@ -199,3 +199,19 @@ model AppSetting {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+// The household theme library: theme pack files (packages/theme-packs, the kiosk's ThemePackCodec)
+// every kiosk syncs one way from here. A deleted theme stays as a tombstone (json null) that keeps its
+// id and version, so an older copy can't bring it back. revision is the library revision of the
+// entry's last change; the library's revision is the highest one.
+model HouseholdTheme {
+  id        String   @id
+  version   Int
+  name      String
+  author    String   @default("")
+  json      String?
+  deleted   Boolean  @default(false)
+  revision  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
