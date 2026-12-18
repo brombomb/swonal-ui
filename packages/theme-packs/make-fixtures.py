@@ -140,6 +140,14 @@ add("author-rtl-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","nam
 for label, esc in HIDDEN:
     add("author-" + label + "-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Al' + B + esc + 'ex","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
 add("author-zwj-only", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"' + B + 'u200d","version":1,"dark":{}}\n', False, reason="author must contain a visible character")
+# A variation selector only picks how the character before it is drawn (CodeRabbit on #366).
+add("name-variation-selector-only", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"' + B + 'ufe0f","version":1,"dark":{}}\n', False, reason="name must contain a visible character")
+add("name-variation-selectors-and-nbsp", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"' + B + 'ufe00' + B + 'u00a0' + B + 'ufe0f","version":1,"dark":{}}\n', False, reason="name must contain a visible character",
+    note="a no-break space between them is whitespace too, as Kotlin's isWhitespace() says")
+add("author-supplementary-variation-selector-only", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"' + B + 'udb40' + B + 'udd00","version":1,"dark":{}}\n', False, reason="author must contain a visible character",
+    note="U+E0100, a variation selector outside the BMP, sent as a surrogate pair")
+add("name-emoji-with-variation-selector", '{"format":"swonal-theme","schemaVersion":1,"id":"heart-night","name":"' + B + 'u2764' + B + 'ufe0f Night","author":"' + B + 'u845b' + B + 'udb40' + B + 'udd00","version":1,"dark":{}}\n', True,
+    note="after a visible character a variation selector is fine")
 add("dark-missing", dump({k: v for k, v in base().items() if k != "dark"}), False, reason="dark is required")
 add("dark-null", dump(base(dark=None)), False, reason="dark is required")
 add("dark-array", dump(base(dark=[])), False, reason="dark must be an object of colors")
@@ -176,9 +184,9 @@ add("contrast-warning-on-surface-bottom", dump(base(dark={"surfaceBottom": "#7A5
     note="body text reads on this card bottom; the fixed warning, critical and success text don't")
 add("contrast-translucent-text-composited", dump(base(dark={"textPrimary": "#40F8FAFC"})), False,
     reason="contrast check failed: dark: textPrimary on canvas is", note="#F8FAFC passes; at 25% alpha it is composited first and fails")
-add("contrast-cards-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "surfaceTop": "#32FFFFFF", "surfaceBottom": "#32FFFFFF"})), False,
+add("contrast-cards-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "surfaceTop": "#32FFFFFF", "surfaceBottom": "#32FFFFFF", "gridLine": "#00000000"})), False,
     reason="contrast check failed: dark: textMuted on surface top over the canvas center is",
-    note="see-through cards pass over the plain canvas but not over a bright center glow")
+    note="see-through cards pass over the plain canvas but not over a bright center glow (no grid: Classic's faint grid line under these cards fails them too)")
 add("contrast-engaged-unit-label", dump(base(dark={"textPrimary": "#A6A6A6"})), False,
     reason="dial weight on the engaged disk center is",
     note="the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow (the unit label in results.json)")
@@ -186,21 +194,21 @@ add("contrast-pill-over-glow", dump(base(dark={"surfaceSolid": "#00000000"})), F
     reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
     note="a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)")
 add("contrast-dial-over-center-glow", dump(base(dark={"canvasCenter": "#303030", "textPrimary": "#F8F8F8"})), False,
-    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 2.88:1, needs 3.02:1",
-    note="passes over the canvas; the dial also sits over the brighter center glow")
-add("contrast-dialog-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "dialog": "#32FFFFFF"})), False,
+    reason="dark, Electric Cyan: dial weight on the engaged disk center is 2.72:1, needs 2.88:1",
+    note="passes over the canvas; the dial also sits over the brighter center glow (with a grid line under it, on both sides)")
+add("contrast-dialog-over-center-glow", dump(base(dark={"canvasCenter": "#393939", "dialog": "#32FFFFFF", "gridLine": "#00000000"})), False,
     reason="contrast check failed: dark: textMuted on dialog over the canvas center is")
-add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF"})), False,
+add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF", "gridLine": "#00000000"})), False,
     reason="contrast check failed: dark: textMuted on elevated on a card top is",
     note="see-through pills on the see-through top of a card")
 add("contrast-idle-disk-over-spotlight",
     dump(base(dark={"canvasCenter": "#06090E", "dialIdleCenter": "#3FFFFFFF", "dialIdleMid": "#3FFFFFFF", "dialIdleEdge": "#3FFFFFFF"})), False,
-    reason="contrast check failed: dark: motor status pill on the idle disk center is",
-    note="a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1")
+    reason="dark: motor status pill on the idle disk center is",
+    note="a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1 (the engaged glow fading out as weight goes off fails the weight and unit label there too)")
 add("contrast-idle-dial-over-center-glow",
     dump(base(dark={"canvasCenter": "#1E2A40", "dialIdleCenter": "#80FFFFFF", "dialIdleMid": "#80FFFFFF", "dialIdleEdge": "#80FFFFFF"})), False,
-    reason="contrast check failed: dark: dial weight on the idle disk center is 2.62:1, needs 4.50:1",
-    note="a half-see-through white idle disk, lowest over the lit center glow (over the canvas alone it is higher, though still short)")
+    reason="contrast check failed: dark: dial weight on the idle disk center is 1.58:1, needs 4.50:1",
+    note="a half-see-through white idle disk, lowest over the lit center glow with the engaged glow fading out beneath it")
 add("contrast-tick-ring-over-center-glow", dump(base(dark={"canvasCenter": "#4A5260"})), False,
     reason="contrast check failed: dark: textMuted on canvas center is",
     note="the idle tick ring is lost on a mid-grey center glow too (in results.json)")
@@ -214,11 +222,11 @@ add("contrast-idle-disk-between-stops",
     note="two opaque stops that each pass blend to a darker color between them; it is the only failure")
 add("contrast-idle-disk-unpremultiplied",
     dump(base(dark={"dialIdleCenter": "#00FFFFFF", "dialIdleMid": "#000000", "dialIdleEdge": "#000000"})), False,
-    reason="contrast check failed: dark: motor status pill on the idle disk between center and mid is",
-    note="a transparent white stop shows as the backdrop, but Android 6 blends the disk unpremultiplied: grey between the stops")
+    reason="contrast check failed: dark: dial weight on the idle disk center is",
+    note="a transparent white stop shows the backdrop (and the engaged glow as weight goes off, so the center fails); Android 6 blends the disk unpremultiplied, so between the stops it is grey and reads worst (results.json)")
 add("contrast-backdrop-between-ends", dump(base(light={"canvas": "#F300CD", "canvasCenter": "#2D9A19"})), False,
-    reason="light: textPrimary on canvas between center and edge is",
-    note="magenta and green each give textPrimary about 4.8:1; blended between them, about 3:1")
+    reason="contrast check failed: light: textMuted on canvas is",
+    note="magenta and green each give textPrimary about 4.8:1; blended between them, about 3:1 (textPrimary on canvas between center and edge, in results.json)")
 add("contrast-card-between-ends", dump(base(light={"surfaceTop": "#F300CD", "surfaceBottom": "#2D9A19"})), False,
     reason="light: textPrimary on surface between top and bottom is",
     note="the same two colors as the card gradient's top and bottom")
@@ -235,19 +243,28 @@ add("card-premultiplied-passes", dump(base(dark={"surfaceTop": "#00FFFFFF", "sur
 add("contrast-award-gold-over-glow", dump(base(dark={"canvasCenter": "#606060", "dialog": "#32FFFFFF"})), False,
     reason="contrast check failed",
     note="a see-through dialog over a mid-grey center glow: award gold fails there, not over the plain canvas (in results.json)")
+# CodeRabbit on #366: the pack's grid, and the idle disk as weight goes off.
+add("contrast-grid-line-white",
+    dump(base(id="bright-grid", dark=dict(json.load(open(os.path.join(os.path.dirname(D), "builtins", "high-contrast.json")))["dark"], gridLine="#FFFFFF"))), False,
+    reason="contrast check failed: dark: textPrimary on grid line on canvas is 1.00:1, needs 4.50:1",
+    note="High Contrast's dark colors with a white grid: its white text is invisible on a grid line")
+add("contrast-idle-disk-as-weight-goes-off",
+    dump(base(dark={"canvasCenter": "#06090E", "dialIdleCenter": "#2FFFFFFF", "dialIdleMid": "#2FFFFFFF", "dialIdleEdge": "#2FFFFFFF"})), False,
+    reason="contrast check failed: dark: dial weight on the idle disk center is 2.64:1, needs 4.50:1",
+    note="passes over each swatch's idle spotlight; the engaged spotlight and glow at the start of their fade show through it")
 add("contrast-engaged-weight-across-disk",
     dump(base(light={"canvas": "#F300CD", "canvasCenter": "#F300CD", "surfaceSolid": "#2D9A19"})), False,
     reason="contrast check failed",
     note="before the glow comes up, Volt Lime's tint and the green edge each keep the weight above 4.5:1; the disk between them doesn't (in results.json)")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
-add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")
-add("near-light-text-fail", dump(base(light={"textMuted": "#666688"})), False,
+add("near-light-text-pass", dump(base(light={"textMuted": "#666687", "gridLine": "#00000000"})), True, note="textMuted on elevated is 4.506:1 (no grid line under it)")
+add("near-light-text-fail", dump(base(light={"textMuted": "#666688", "gridLine": "#00000000"})), False,
     reason="contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1", note="4.4993:1, printed as 4.50")
-add("near-alpha-pass", dump(base(dark={"textPrimary": "#E7F8FAFC"})), True, note="translucent text, composited before measuring")
-add("near-alpha-fail", dump(base(dark={"textPrimary": "#E6F8FAFC"})), False,
-    reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 3.00:1, needs 3.02:1",
-    note="the weight over the cyan spotlight and disk glow, held to 90% of Classic's 3.36:1")
+add("near-alpha-pass", dump(base(dark={"textPrimary": "#E9F8FAFC"})), True, note="translucent text, composited before measuring")
+add("near-alpha-fail", dump(base(dark={"textPrimary": "#E8F8FAFC"})), False,
+    reason="contrast check failed: dark, Emerald Green: dial weight on the engaged disk center is 4.47:1, needs 4.50:1",
+    note="the weight on Emerald's tint, with a line of Classic's grid under the see-through disk (alpha 0xE8; 0xE9 passes)")
 add("near-dial-pass", dump(base(dark={"dialIdleCenter": "#454545"})), True)
 add("near-dial-fail", dump(base(dark={"dialIdleCenter": "#464646"})), False,
     reason="contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1")

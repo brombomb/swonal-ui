@@ -8,6 +8,7 @@
   "dark": {
     "canvasCenter": "#393939",
     "surfaceTop": "#32FFFFFF",
-    "surfaceBottom": "#32FFFFFF"
+    "surfaceBottom": "#32FFFFFF",
+    "gridLine": "#00000000"
   }
 }

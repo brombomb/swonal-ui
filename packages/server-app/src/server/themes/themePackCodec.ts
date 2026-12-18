@@ -172,11 +172,17 @@ function hasHiddenCharacters(text: string): boolean {
   return false;
 }
 
-/** At least one character that draws something: not whitespace (as Kotlin's) and not a joiner on its own. */
+/**
+ * At least one character that draws something: not whitespace (as Kotlin's), not a joiner and not a
+ * variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF), which only picks how the character
+ * before it looks. Walks code points, as the kiosk does.
+ */
 function hasVisibleCharacter(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (!KOTLIN_WS.test(text[i]) && c !== 0x200c && c !== 0x200d) return true;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    const invisible =
+      KOTLIN_WS.test(ch) || c === 0x200c || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe0100 && c <= 0xe01ef);
+    if (!invisible) return true;
   }
   return false;
 }
@@ -369,6 +375,10 @@ function resolveVariant(isDark: boolean, accentHex: string, pack: ThemePack | nu
 // --- The contrast check (ThemePackValidator) -------------------------------------------------
 
 const PILL_PULSE_MIN_ALPHA = Math.fround(DIAL.pillPulseMinAlpha);
+/** The WEIGHT ON pill's fill alphas the check measures: k/8 of the way from its low point to opaque (Kotlin Floats). */
+const PULSE_ALPHAS: number[] = WHOLE_SEGMENT.map((t) =>
+  Math.fround(PILL_PULSE_MIN_ALPHA + Math.fround(Math.fround(1 - PILL_PULSE_MIN_ALPHA) * Math.fround(t)))
+);
 
 /**
  * One background (or disk position) by [name]: the [colors] its check measures, the lowest ratio
@@ -427,14 +437,18 @@ class Over {
 /**
  * The palette's backgrounds as drawn, composited onto the (opaque) canvas: the backdrop (a radial
  * gradient from the center glow to the canvas, unpremultiplied) and the card gradient (surface top to
- * surface bottom, premultiplied) measured at their ends and between them. ThemePackValidator.Backgrounds.
+ * surface bottom, premultiplied) measured at their ends and between them. The backdrop also has the
+ * pack's grid drawn over all of it, so text on the canvas is also measured on a grid line, and
+ * everything see-through over the backdrop with and without a grid line under it.
+ * ThemePackValidator.Backgrounds.
  */
 class Backgrounds {
   canvas: Color;
   canvasCenter: Color;
-  /** The whole backdrop, from the center glow to the canvas. */
+  /** The whole backdrop: its gradient, with and without a grid line over it. */
   backdrop: Color[];
   private parts: Bg[];
+  private gridParts: Bg[];
   private overCanvas: Over;
   private overCenter: Over;
   private overBetween: Over;
@@ -442,19 +456,27 @@ class Backgrounds {
     const c = (k: ColorKey) => p.c.get(k)!;
     this.canvas = c('canvas');
     this.canvasCenter = composite(c('canvasCenter'), this.canvas);
+    const gridOver = (colors: Color[]) => colors.map((col) => composite(c('gridLine'), col));
+    const withGrid = (b: Bg) => bgOf(b.name, [...b.colors, ...gridOver(b.colors)], [...b.span, ...gridOver(b.span)]);
     const canvasBetween = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(c('canvasCenter'), this.canvas, t), this.canvas));
-    this.backdrop = [this.canvasCenter, ...canvasBetween, this.canvas];
+    const gradient = [this.canvasCenter, ...canvasBetween, this.canvas];
+    this.backdrop = [...gradient, ...gridOver(gradient)];
     this.parts = [
       bgOf('canvas', [this.canvas]),
       bgOf('canvas center', [this.canvasCenter]),
-      bgOf('canvas between center and edge', canvasBetween, this.backdrop),
+      bgOf('canvas between center and edge', canvasBetween, gradient),
     ];
-    this.overCanvas = new Over(p, this.parts[0], '');
-    this.overCenter = new Over(p, this.parts[1], ' over the canvas center');
-    this.overBetween = new Over(p, this.parts[2], ' over the canvas between center and edge');
+    this.gridParts = [
+      bgOf('grid line on canvas', gridOver([this.canvas])),
+      bgOf('grid line on canvas center', gridOver([this.canvasCenter])),
+      bgOf('grid line on canvas between center and edge', gridOver(canvasBetween), gridOver(gradient)),
+    ];
+    this.overCanvas = new Over(p, withGrid(this.parts[0]), '');
+    this.overCenter = new Over(p, withGrid(this.parts[1]), ' over the canvas center');
+    this.overBetween = new Over(p, withGrid(this.parts[2]), ' over the canvas between center and edge');
   }
 
-  /** The backdrop by name: the canvas, the center glow, and the gradient between them. */
+  /** The backdrop's gradient by name, without the grid: the canvas, the center glow, and between them. */
   backdropParts(): Bg[] {
     return this.parts;
   }
@@ -466,7 +488,17 @@ class Backgrounds {
 
   /** Every background text can sit on, by name. */
   all(): Bg[] {
-    return [this.parts[0], this.parts[1], ...this.overCanvas.all, ...this.overCenter.all, this.parts[2], ...this.overBetween.all];
+    return [
+      this.parts[0],
+      this.gridParts[0],
+      this.parts[1],
+      this.gridParts[1],
+      ...this.overCanvas.all,
+      ...this.overCenter.all,
+      this.parts[2],
+      this.gridParts[2],
+      ...this.overBetween.all,
+    ];
   }
 }
 
@@ -485,8 +517,10 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
 /**
  * The idle dial's text and pills at each idle disk stop and between them (the disk is one gradient,
  * mixed unpremultiplied), each by its lowest ratio over what LoadDialView draws beneath the disk: the
- * backdrop (anywhere between the canvas and the center glow) alone and with the idle spotlight of each
- * of [spotlights] (accentGlow colors). A translucent disk shows them through. All need CONTRAST.minText.
+ * backdrop (anywhere between the canvas and the center glow, a grid line or not) alone and with each of
+ * [spotlights] (accentGlow colors) as the idle spotlight, and as the engaged spotlight and disk glow at
+ * full strength, where their fade starts when weight goes off. A translucent disk shows them through.
+ * All need CONTRAST.minText.
  */
 function idleDiskChecks(p: Palette, spotlights: Color[], bg: Backgrounds = new Backgrounds(p)): Array<[string, number]> {
   const textPrimary = p.c.get('textPrimary')!;
@@ -506,9 +540,11 @@ function idleDiskChecks(p: Palette, spotlights: Color[], bg: Backgrounds = new B
     ['between mid and edge', between(mid, edge)],
     ['edge', [edge]],
   ];
+  // Settled, the idle spotlight; as weight goes off, the idle disk is drawn at once while the engaged
+  // spotlight and disk glow fade out from full strength beneath it.
   const underIdleDisk = bg.backdrop.flatMap((backdrop) => [
     backdrop,
-    ...spotlights.map((glow) => composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop)),
+    ...spotlights.flatMap((glow) => [composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop), engagedUnderDisk(glow, backdrop)]),
   ]);
   return disk.flatMap(([name, colors]): Array<[string, number]> => {
     const lowest = (measure: (disk: Color) => number) =>
@@ -542,7 +578,7 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette, spotligh
 
   for (const [what, ratio] of idleDiskChecks(p, spotlights, bg)) need(what, ratio, CONTRAST.minText);
   // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
-  // the gradient between them.
+  // the gradient between them (a grid crosshair or line crossing a tick isn't counted).
   const tickRing = (q: Palette, backdrop: Color[]) =>
     lowest(backdrop, (col) => textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), col));
   const classicParts = new Backgrounds(classic).backdropParts();
@@ -603,23 +639,28 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
   // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow, so
   // its whole gradient counts. The lowest ratio is the one checked.
   const engagedUnders = (q: Palette, qBg: Backgrounds) =>
-    qBg.backdrop.flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
+    qBg.backdrop.flatMap((backdrop) => [backdrop, engagedUnderDisk(q.accentGlow, backdrop)]);
   const unders = engagedUnders(p, bg);
   const classicUnders = engagedUnders(classic, classicBg);
   const onEngagedDisk = (diskColors: Color[], under: Color[], measure: (d: Color) => number) =>
     Math.min(...diskColors.flatMap((color) => under.map((u) => measure(composite(color, u)))));
   const weightOnDisk = (q: Palette, diskColors: Color[], under: Color[]) =>
     onEngagedDisk(diskColors, under, (d) => textRatio(q.c.get('textPrimary')!, d));
-  const weightOnPill = (q: Palette, diskColors: Color[], under: Color[]) =>
+  const weightOnPillAt = (pulseAlpha: number, q: Palette, diskColors: Color[], under: Color[]) =>
     onEngagedDisk(diskColors, under, (d) => {
-      const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
+      const fill = pillFill(q, true, false, pulseAlpha);
       return textRatio(pillText(q, true, false), composite(fill, d));
     });
+  const weightOnPill = (q: Palette, diskColors: Color[], under: Color[]) => weightOnPillAt(PILL_PULSE_MIN_ALPHA, q, diskColors, under);
+  // The whole pulse, its low point to opaque: the lowest frame counts, on both sides.
+  const weightOnPillPulse = (q: Palette, diskColors: Color[], under: Color[]) =>
+    Math.min(...PULSE_ALPHAS.map((a) => weightOnPillAt(a, q, diskColors, under)));
   const engagedUnitLabel = (q: Palette, diskColors: Color[], under: Color[]) =>
     onEngagedDisk(diskColors, under, (d) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), d));
   const onDisk: Array<[string, (q: Palette, diskColors: Color[], under: Color[]) => number]> = [
     ['dial weight on the engaged disk', weightOnDisk],
     ['WEIGHT ON pill label on the engaged disk', weightOnPill],
+    ['WEIGHT ON pill label across its pulse on the engaged disk', weightOnPillPulse],
     ['dial unit label on the engaged disk', engagedUnitLabel],
   ];
   for (const [what, measure] of onDisk) {
@@ -667,13 +708,12 @@ const DISK_GLOW_PAINT_ALPHA = Math.trunc(Math.fround(DIAL.diskGlowMaxAlpha));
 const SPOTLIGHT_IDLE_PAINT_ALPHA = Math.trunc(Math.fround(Math.fround(DIAL.spotlightIdleAlpha) * 255));
 
 /**
- * What shows under the engaged disk's center at full engagement, as LoadDialView draws it: the
- * [backdrop] (opaque), then the spotlight and the disk glow (both accentGlow, solid there) at their
- * paint alphas.
+ * What shows under the dial's disk at full engagement, as LoadDialView draws it: the [backdrop]
+ * (opaque), then the spotlight and the disk glow (both [accentGlow], solid there) at their paint alphas.
  */
-function engagedUnderDisk(q: Palette, backdrop: Color): Color {
-  const spotlight = composite(withPaintAlpha(q.accentGlow, SPOTLIGHT_ENGAGED_PAINT_ALPHA), backdrop);
-  return composite(withPaintAlpha(q.accentGlow, DISK_GLOW_PAINT_ALPHA), spotlight);
+function engagedUnderDisk(accentGlow: Color, backdrop: Color): Color {
+  const spotlight = composite(withPaintAlpha(accentGlow, SPOTLIGHT_ENGAGED_PAINT_ALPHA), backdrop);
+  return composite(withPaintAlpha(accentGlow, DISK_GLOW_PAINT_ALPHA), spotlight);
 }
 
 /** [color] drawn by a paint at [paintAlpha] (0 to 255): the two alphas multiply. */
@@ -726,8 +766,8 @@ export function validatorFailures(pack: ThemePack): string[] {
 export function accentAdvice(pack: ThemePack, isDark: boolean, accentHex: string): string[] {
   const label = isDark ? `dark, ${accentHex}` : `light, ${accentHex}`;
   const p = resolveVariant(isDark, accentHex, pack);
-  // Besides the accent checks, the idle dial over this accent's idle spotlight (the pack passed it
-  // with each swatch's).
+  // Besides the accent checks, the idle dial over this accent's spotlight and glow, idle and as
+  // weight goes off (the pack passed it with each swatch's).
   const idle = idleDiskChecks(p, [p.accentGlow])
     .filter(([, ratio]) => ratio < CONTRAST.minText)
     .map(([what, ratio]) => `${label}: ${what} is ${javaFixed2(ratio)}:1, needs ${javaFixed2(CONTRAST.minText)}:1`);

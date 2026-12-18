@@ -7,6 +7,7 @@
   "author": "Alex",
   "dark": {
     "canvasCenter": "#393939",
-    "dialog": "#32FFFFFF"
+    "dialog": "#32FFFFFF",
+    "gridLine": "#00000000"
   }
 }
