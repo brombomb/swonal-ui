@@ -417,9 +417,9 @@ object ThemePackValidator {
 
     /**
      * The WEIGHT ON pill's fill alphas the check measures: its pulse from [DialLook.PILL_PULSE_MIN_ALPHA]
-     * to opaque, at k / [ThemeContrast.GRADIENT_STEPS] of the way.
+     * to opaque, at k / [ThemeContrast.GRADIENT_STEPS] of the way. Internal for the test that pins them.
      */
-    private val PULSE_ALPHAS: List<Float> = ThemeContrast.WHOLE_SEGMENT.map {
+    internal val PULSE_ALPHAS: List<Float> = ThemeContrast.WHOLE_SEGMENT.map {
         (DialLook.PILL_PULSE_MIN_ALPHA + (1f - DialLook.PILL_PULSE_MIN_ALPHA) * it.toFloat())
     }
 

@@ -503,6 +503,13 @@ class ThemeContrastTest {
         val advice = ThemePackValidator.accentFailuresInEveryPack(true, custom)
         assertTrue(advice.any { it.startsWith("dark, $custom: WEIGHT ON pill label across its pulse on the engaged disk center is 2.27:1") }, advice.toString())
         assertTrue(advice.all { "across its pulse" in it }, advice.toString())
+        // The frames between the ends are measured too (Neon review): no swatch or pack found reads
+        // worse between them near the targets, so the frames themselves are pinned here.
+        val frames = ThemePackValidator.PULSE_ALPHAS
+        assertEquals(ThemeContrast.GRADIENT_STEPS + 1, frames.size)
+        assertEquals(DialLook.PILL_PULSE_MIN_ALPHA, frames.first(), 0f)
+        assertEquals(1f, frames.last(), 1e-6f)
+        frames.zipWithNext().forEach { (a, b) -> assertEquals(0.045f, b - a, 1e-5f) }
     }
 
     @Test

@@ -48,7 +48,7 @@ class ThemeRedrawSourceTest {
         val history = source("ui/history/HistoryScreen.kt")
         val observer = history.indexOf(".map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }")
         assertTrue(observer >= 0, "History doesn't watch the theme")
-        assertTrue("redrawForTheme(theme)" in history.substring(observer, observer + 300))
+        assertTrue("redrawForTheme(theme)" in history.substring(observer, minOf(observer + 300, history.length)))
         val redraw = function(history, "redrawForTheme")
         for (part in listOf("root.setBackgroundColor(p.bgCanvas)", "undoBar.applyPalette(p)", "renderHeader()", "renderPage()")) {
             assertTrue(part in redraw, "$part missing: $redraw")
@@ -65,7 +65,9 @@ class ThemeRedrawSourceTest {
         assertTrue("renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))" in picker)
         val chrome = function(picker, "renderChrome")
         assertTrue("root.background = palette.dialogCardDrawable(" in chrome, chrome)
-        assertTrue("createDialogHeader(\"Speakers & Playlists\")" in chrome, chrome)
+        // The old header goes and the new one takes its place at the top (Neon review).
+        assertTrue("root.removeViewAt(0)" in chrome, chrome)
+        assertTrue("root.addView(createDialogHeader(\"Speakers & Playlists\"), 0)" in chrome, chrome)
         // The track cache stays scoped to the lifter and provider alone.
         assertTrue("val scopeKey = \"\${slice.activeUserId}:\${slice.preferredProvider}\"" in picker)
     }
