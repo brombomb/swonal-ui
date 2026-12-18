@@ -200,8 +200,8 @@ internal fun exerciseBreakdown(
             }
         }
         val bar = isBarMove(group.first().exerciseId)
-        val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit) } ?: NO_BEST_SET
-        val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit) } ?: "no counted set"
+        val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: NO_BEST_SET
+        val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: "no counted set"
         val pr = name in prNames
         val setCount = plural(group.size, "set", "sets")
         ExerciseLine(name, setCount, bestText, pr, "$name, $setCount, best $bestSpoken" + if (pr) ", personal record" else "")
@@ -220,7 +220,7 @@ internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String, isBarMove:
     val bodyweight = sets.any { it.exercise?.name == hit.exerciseName && ExerciseHistoryRules.isBodyweight(it.exercise?.accessory) }
     val bar = sets.any { it.exercise?.name == hit.exerciseName && isBarMove(it.exerciseId) }
     val weight = BarWeight.shownLb(hit.weightLb, bar)
-    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(weight, hit.reps, bodyweight, unit)}"
+    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(weight, hit.reps, bodyweight, unit, bar)}"
     if (bodyweight) {
         return PrCardText(hit.exerciseName, number(hit.reps), if (hit.reps == 1) "rep" else "reps", null, spoken)
     }
@@ -257,13 +257,15 @@ internal fun sparklineLevels(values: List<Int>): FloatArray {
     return FloatArray(values.size) { i -> if (span == 0) 0.5f else (values[i] - low).toFloat() / span }
 }
 
-/** "155 × 6" in [unit], or "15 reps" for a bodyweight exercise. */
-private fun setText(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit)} × ${number(reps)}"
+/** "155 × 6" in [unit] ("80 total × 6" for a bar total, [barTotal]), or "15 reps" for a bodyweight exercise. */
+private fun setText(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, barTotal: Boolean = false): String =
+    if (bodyweight) plural(reps, "rep", "reps")
+    else "${Units.formatCompactWeight(weightLb, unit)}${if (barTotal) " ${BarWeight.TOTAL_WORD}" else ""} × ${number(reps)}"
 
-/** [setText] as TalkBack reads it: "155 lb for 6 reps" (no multiplication sign). */
-private fun setSpoken(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit)} ${unitWord(unit)} for ${plural(reps, "rep", "reps")}"
+/** [setText] as TalkBack reads it: "155 lb for 6 reps" (no multiplication sign); "lb total" on a bar move. */
+private fun setSpoken(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, barTotal: Boolean = false): String =
+    if (bodyweight) plural(reps, "rep", "reps")
+    else "${Units.formatCompactWeight(weightLb, unit)} ${BarWeight.unitWord(unit, barTotal)} for ${plural(reps, "rep", "reps")}"
 
 /** "lb" or "kg". */
 internal fun unitWord(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"

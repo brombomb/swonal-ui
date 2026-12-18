@@ -105,8 +105,11 @@ class BarTotalHistoryTest {
         val sets = listOf(set("dl", "Deadlift", 50.0, 6), set("bp", "Bench Press", 40.0, 8))
         val isBar = { id: String -> id == "dl" }
         val lines = exerciseBreakdown(sets, emptyList(), "LB", isBar)
-        assertEquals("100 × 6", lines[0].best)
+        // The best set says "total" on a bar move (safety review F5); spoken, "lb total".
+        assertEquals("100 total × 6", lines[0].best)
+        assertTrue(lines[0].spoken.contains("best 100 lb total for 6 reps"), lines[0].spoken)
         assertEquals("40 × 8", lines[1].best)
+        assertTrue(lines[1].spoken.contains("best 40 lb for 8 reps"), lines[1].spoken)
         val card = prCardText(PrHit("Deadlift", oneRepMaxEst = 60.0, weightLb = 50.0, reps = 6), sets, "LB", isBar)
         assertEquals("100 × 6", card.headline)
         assertEquals("lb total", card.unitLabel)

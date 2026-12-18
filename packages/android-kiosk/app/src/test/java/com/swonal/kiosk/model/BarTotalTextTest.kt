@@ -5,6 +5,7 @@ import com.swonal.kiosk.db.history.LastTimeSet
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.ui.LastTimeFormat
+import com.swonal.kiosk.ui.ModeWording
 import com.swonal.kiosk.ui.history.PrCelebration
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -45,9 +46,27 @@ class BarTotalTextTest {
             newPr = true, firstTime = false, previousBestWeightLb = 45.0, previousBestReps = 6
         )
         val bar = PrCelebration.eventFor(set.copy(barTotal = true)) as PrCelebration.Celebrate
-        assertEquals("Deadlift · 100 lb × 6 · +10 lb", bar.detail)
+        // Every doubled number says "total" (Decision 6; safety review F5).
+        assertEquals("Deadlift · 100 lb total × 6 · +10 lb total", bar.detail)
+        assertEquals("lb total", bar.card!!.unitLabel)
+        assertEquals("+10 lb total", bar.card!!.gain)
+        assertEquals(1000, bar.card!!.weightTenths)
         val handles = PrCelebration.eventFor(set) as PrCelebration.Celebrate
         assertEquals("Deadlift · 50 lb × 6 · +5 lb", handles.detail)
+        assertEquals("lb", handles.card!!.unitLabel)
+        // Same weight, more reps: the card's "best was" line names the old total.
+        val reps = PrCelebration.eventFor(set.copy(previousBestWeightLb = 50.0, previousBestReps = 5, barTotal = true))
+            as PrCelebration.Celebrate
+        assertEquals("Best was 100 lb total × 5", reps.card!!.best)
+    }
+
+    @Test
+    fun `the mode row's added load on a bar move is the total, labelled`() {
+        // MainActivity: modifierValue(norm, effPct, BarWeight.compact(modifierLb, unit, barTotal), BarWeight.unitLabel(unit, barTotal)).
+        assertEquals("+25% (+20 LB TOTAL)", ModeWording.modifierValue("chains", 25, BarWeight.compact(10.0, "LB", true), BarWeight.unitLabel("LB", true)))
+        assertEquals("+25% (+10 LB)", ModeWording.modifierValue("chains", 25, BarWeight.compact(10.0, "LB", false), BarWeight.unitLabel("LB", false)))
+        val main = java.io.File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        assertTrue(main.contains("ModeWording.modifierValue(norm, effPct, modifierDisp, BarWeight.unitLabel(unit, barTotal))"))
     }
 
     @Test

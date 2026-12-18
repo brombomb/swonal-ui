@@ -2809,10 +2809,10 @@ class MainActivity : AppCompatActivity() {
         if (showModifierRow) {
             // The load the modifier % adds (or, for Eccentric Reduction, takes off the lowering phase).
             val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
-            // On a bar move the added load is shown on the bar too: twice the per-arm amount.
+            // On a bar move the added load is shown on the bar too: twice the per-arm amount, "LB TOTAL".
             val modifierDisp = BarWeight.compact(modifierLb, unit, barTotal)
             binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
-            binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, unit)
+            binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, BarWeight.unitLabel(unit, barTotal))
         }
         binding.tvModeDescription.text = ModeWording.description(norm, effPct)
     }
