@@ -1955,13 +1955,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).show()
             return
         }
+        // A forced deploy can delete tonal-daemon.bak: refused while an update runs, or while the
+        // previous tonal-daemon may need recovering from it (see AppUpdateManager.beginDaemonSync).
+        com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->
+            Toast.makeText(requireContext(), refusal, Toast.LENGTH_LONG).show()
+            return
+        }
         val originalText = button.text
         button.isEnabled = false
         button.text = "Syncing daemon…"
         val appContext = requireContext().applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
-            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemon(appContext, force = true)
+        // Undispatched: its try is entered now, so the finally below always releases the claim.
+        viewLifecycleOwner.lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val outcome = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemon(appContext, force = true)
+                }
+            } finally {
+                // After the deploy has ended (withContext waits for it, also when cancelled).
+                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync()
             }
             if (!isAdded) return@launch
             button.isEnabled = true

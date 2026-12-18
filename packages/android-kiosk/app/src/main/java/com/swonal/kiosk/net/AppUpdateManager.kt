@@ -342,7 +342,7 @@ object AppUpdateManager {
 
     /**
      * Set only by a tree check ([checkDaemonTree]) that found `tonal-daemon` in place; forgotten when an
-     * update is admitted (its swap may change that).
+     * update starts its daemon deploy (its swap may change that).
      */
     private val daemonTreeConfirmed = AtomicBoolean(false)
 
@@ -386,8 +386,24 @@ object AppUpdateManager {
         return UNCHECKED_TREE_LOCKED_MESSAGE
     }
 
-    /** Starts a tree check ([checkDaemonTree]) on [treeCheckScope] unless one runs. Never blocks. */
+    /** How long after a check with no clear answer before another starts ([startDaemonTreeCheck]). */
+    internal const val TREE_CHECK_RETRY_MS = 30_000L
+
+    /** The tree check's clock (ms); tests replace it. */
+    @Volatile
+    internal var treeCheckClockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    /** When the last check ended with no clear answer ([PendingInstall.TreeProbe.UNKNOWN]); null if none did. */
+    @Volatile
+    private var lastUnclearTreeCheckMs: Long? = null
+
+    /**
+     * Starts a tree check ([checkDaemonTree]) on [treeCheckScope] unless one runs, or one ended with no
+     * clear answer less than [TREE_CHECK_RETRY_MS] ago. Never blocks.
+     */
     internal fun startDaemonTreeCheck() {
+        val unclearAt = lastUnclearTreeCheckMs
+        if (unclearAt != null && treeCheckClockMs() - unclearAt < TREE_CHECK_RETRY_MS) return
         if (!treeCheckRunning.compareAndSet(false, true)) return
         treeCheckJob = treeCheckScope.launch {
             try {
@@ -417,16 +433,88 @@ object AppUpdateManager {
         when (PendingInstall.treeProbeAnswer(answer)) {
             PendingInstall.TreeProbe.PRESENT -> daemonTreeConfirmed.set(true)
             PendingInstall.TreeProbe.MISSING -> manualDaemonRestorePending.set(true)
-            PendingInstall.TreeProbe.UNKNOWN -> Unit
+            PendingInstall.TreeProbe.UNKNOWN -> lastUnclearTreeCheckMs = treeCheckClockMs()
         }
     }
 
-    /** For tests: forgets the tree check's state and restores its probe. */
+    /**
+     * The startup toast when the pending-power record can't be read
+     * ([com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE]). That lock may be an update's,
+     * so unless [lockedUntilRebootMessage] says "Tap Restart", it says what that says instead.
+     */
+    fun recordUnreadableMessage(): String {
+        val power = com.swonal.kiosk.util.DevicePower
+        val locked = lockedUntilRebootMessage()
+        return if (locked == power.LOCKED_UNTIL_REBOOT_MESSAGE) power.RECORD_UNREADABLE_MESSAGE
+        else "Swonal couldn't read its power-action record from storage. $locked"
+    }
+
+    /** Serializes [beginDaemonSync] with an update's admission. */
+    private val daemonSyncLock = Any()
+
+    /** Settings' Sync Local Daemon runs ([beginDaemonSync] .. [endDaemonSync]). Under [daemonSyncLock]. */
+    private var daemonSyncRunning = false
+
+    /**
+     * Claims Settings' Sync Local Daemon (a forced boot deploy, which can delete `tonal-daemon.bak`),
+     * or returns why it is refused now:
+     * - an update, its daemon handoff or the startup settling of an earlier install runs (also so two
+     *   deploys never race);
+     * - a manual daemon restore is pending ([manualDaemonRestorePending]);
+     * - the lock until reboot may be an update's ([PendingInstall.installRebootLock] or
+     *   [com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup]) and no tree check has found
+     *   `tonal-daemon` in place (a check starts);
+     * - another sync runs.
+     * A Restart / Shut Down lock of this process, or a confirmed tree, doesn't refuse it. Null: claimed;
+     * the caller must call [endDaemonSync] once the deploy has ended.
+     */
+    fun beginDaemonSync(): String? = synchronized(daemonSyncLock) {
+        val refusal = when {
+            isUpdateInProgress.get() || daemonHandoffInProgress.get() || pendingInstallRecoveryRunning() ->
+                DAEMON_SYNC_UPDATE_RUNNING_MESSAGE
+            manualDaemonRestorePending.get() -> DAEMON_SYNC_RECOVER_FIRST_MESSAGE
+            (PendingInstall.installRebootLock.get() || com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup.get()) &&
+                !daemonTreeConfirmed.get() -> {
+                startDaemonTreeCheck()
+                DAEMON_SYNC_UNCHECKED_MESSAGE
+            }
+            daemonSyncRunning -> "The motor daemon is already syncing."
+            else -> null
+        }
+        if (refusal == null) daemonSyncRunning = true
+        refusal
+    }
+
+    /** Ends a sync claimed by [beginDaemonSync]. */
+    fun endDaemonSync() {
+        synchronized(daemonSyncLock) { daemonSyncRunning = false }
+    }
+
+    internal const val DAEMON_SYNC_UPDATE_RUNNING_MESSAGE =
+        "An update is running; sync the motor daemon after it has finished."
+
+    internal const val DAEMON_SYNC_RECOVER_FIRST_MESSAGE =
+        "Daemon sync is off: it can delete tonal-daemon.bak. First copy tonal-daemon.bak (if it exists) and every " +
+            "config.yaml aside, then check or recover the previous tonal-daemon (see \"Recovering tonal-daemon after a " +
+            "failed update\" in the README)."
+
+    internal const val DAEMON_SYNC_UNCHECKED_MESSAGE =
+        "Daemon sync is off until the kiosk has checked that /data/swonal/packages/tonal-daemon is there (a sync can " +
+            "delete tonal-daemon.bak); try again shortly. If only tonal-daemon.bak is there, copy it and every " +
+            "config.yaml aside and recover first (see \"Recovering tonal-daemon after a failed update\" in the README)."
+
+    /** What an update says while Settings' Sync Local Daemon runs ([beginDaemonSync]). */
+    const val DAEMON_SYNC_RUNNING_UPDATE_MESSAGE = "The motor daemon is syncing. Please retry in a moment."
+
+    /** For tests: forgets the tree check's and the sync's state and restores the probe and clock. */
     internal fun resetDaemonTreeCheckForTest() {
         treeCheckJob = null
         treeCheckRunning.set(false)
         daemonTreeConfirmed.set(false)
+        lastUnclearTreeCheckMs = null
         daemonTreeProbe = defaultDaemonTreeProbe
+        treeCheckClockMs = { System.nanoTime() / 1_000_000L }
+        endDaemonSync()
     }
 
     /**
@@ -1133,7 +1221,8 @@ object AppUpdateManager {
     /**
      * Whether [res] is `pm`'s own report of a failed install: [PM_FAILED_EXIT] and its `Failure [...]`
      * line. Android 6 may report a `su` killed by a signal as that signal's number (SIGHUP is 1), so
-     * the exit status alone doesn't prove it.
+     * the exit status alone doesn't prove it. `pm`'s other exit-1 errors (`Error: ...`, before any
+     * install starts) aren't either: they wait out the settle checks before a rollback, which is slower but safe.
      */
     internal fun pmReportedFailure(res: RootShell.CommandResult): Boolean =
         res.exitCode == PM_FAILED_EXIT && (res.stdout.contains("Failure") || res.stderr.contains("Failure"))
@@ -1406,17 +1495,23 @@ object AppUpdateManager {
         awaitPendingInstallRecovery()
         // Admitted under the gate the startup recovery decides under ([rebootLockClaim]): never while
         // the motor is locked until reboot by an install.
+        // Never while Settings' Sync Local Daemon runs: two deploys must not race ([beginDaemonSync]).
+        var syncRunning = false
         when (
             rebootLockClaim.admitUpdate(recoveryRunning = { pendingInstallRecovery.current?.isActive == true }) {
-                isUpdateInProgress.compareAndSet(false, true)
+                synchronized(daemonSyncLock) {
+                    syncRunning = daemonSyncRunning
+                    !syncRunning && isUpdateInProgress.compareAndSet(false, true)
+                }
             }
         ) {
-            // Its swap may change the daemon trees: a later lock checks them again.
-            PendingInstall.UpdateAdmission.ADMITTED -> daemonTreeConfirmed.set(false)
+            PendingInstall.UpdateAdmission.ADMITTED -> Unit
             PendingInstall.UpdateAdmission.RECOVERY_RUNNING ->
                 return@withContext UpdateInstallResult.Failed(RECOVERY_RUNNING_UPDATE_MESSAGE)
             PendingInstall.UpdateAdmission.ALREADY_RUNNING ->
-                return@withContext UpdateInstallResult.Failed("An update is already in progress")
+                return@withContext UpdateInstallResult.Failed(
+                    if (syncRunning) DAEMON_SYNC_RUNNING_UPDATE_MESSAGE else "An update is already in progress"
+                )
             PendingInstall.UpdateAdmission.LOCKED_UNTIL_REBOOT -> return@withContext UpdateInstallResult.Failed(
                 lockedUntilRebootMessage(), retryable = false
             )
@@ -1685,6 +1780,8 @@ object AppUpdateManager {
                                 "Downloaded tonal-daemon bundle failed SHA-256 verification"
                             )
                         }
+                        // The swap may change the daemon trees: a later lock checks them again.
+                        daemonTreeConfirmed.set(false)
                         when (val deployRes = DaemonBundleInstaller.deployBundle(daemonTarFile, daemonStageDir)) {
                             is DaemonBundleInstaller.DeployResult.StagedNeedsRestart -> {
                                 shouldRestartDaemon = true

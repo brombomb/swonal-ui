@@ -88,8 +88,8 @@ internal object PendingInstall {
 
         /**
          * Nothing left to settle: a record from an earlier boot (no `pm install` survives a reboot, and
-         * the boot started the daemon on disk), or the new APK runs and the record was already handed
-         * over to the reboot lock, or this boot's reboot marker is on disk (it keeps the motor locked).
+         * the boot started the daemon on disk), or the new APK runs and either the record was already
+         * handed over to the reboot lock or this boot's reboot marker is on disk (it keeps the motor locked).
          */
         CLEAR,
 

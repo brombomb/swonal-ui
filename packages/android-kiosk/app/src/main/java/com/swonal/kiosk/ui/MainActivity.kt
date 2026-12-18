@@ -354,7 +354,8 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
             if (com.swonal.kiosk.util.DevicePower.restoreFailed.getAndSet(false)) {
                 android.util.Log.e("SwonalPower", "Couldn't read the pending-power record; holding the motor lock")
-                Toast.makeText(applicationContext, com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE, Toast.LENGTH_LONG).show()
+                // That lock may be an update's: then it says to check the daemon tree before restarting.
+                Toast.makeText(applicationContext, com.swonal.kiosk.net.AppUpdateManager.recordUnreadableMessage(), Toast.LENGTH_LONG).show()
             }
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
