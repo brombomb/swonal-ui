@@ -1020,7 +1020,9 @@ class _ProfileEchoTracker:
     An echo equal to one of the PROFILE_ECHO_HISTORY earlier different profiles written on the
     link, within PROFILE_ECHO_LATE_SEC of the latest write starting, is taken for a late echo of
     that earlier write: it is ignored (not the "newest echo" above). After that it is a mismatch:
-    the board still holds the earlier profile.
+    the board still holds the earlier profile. So a board that kept an earlier profile and
+    echoed it at once, as its answer to the latest write, leaves the state ``unknown`` (not
+    ``mismatch``) until another echo comes.
 
     Report only: nothing is refused for any state, because the echo format has never been
     checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
@@ -1030,10 +1032,11 @@ class _ProfileEchoTracker:
     write, so a late echo of it after the next write would be a mismatch (such writes only come
     from a controller other than swolectl's, or carry a profile swolectl's write refuses too).
 
-    note_sent() runs on the event loop, note_echo() on swolectl's reader thread: both under
-    one lock. Reset for each new controller (a new link), which becomes its ``owner``: an echo
-    from any other controller (a retired one's reader) is dropped, checked under the same lock
-    as the reset. A re-init on the same live link keeps its earlier writes.
+    note_sent(), note_unknown_write() and reset() run on the event loop, note_echo() on
+    swolectl's reader thread: all under one lock. Reset for each new controller (a new link),
+    which becomes its ``owner``: an echo from any other controller (a retired one's reader) is
+    dropped, checked under the same lock as the reset. A re-init on the same live link keeps
+    its earlier writes.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, owner: Any = None) -> None:

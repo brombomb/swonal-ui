@@ -2820,7 +2820,8 @@ def test_profile_echo_history_keeps_each_earlier_profile_once():
 
 def test_going_back_to_an_earlier_profile_keeps_the_full_history():
     """With the history full, going back to one of its profiles must not push out the oldest:
-    a late echo of that oldest write, within the window, is still ignored."""
+    a late echo of that oldest write, within the window, is still ignored. A new profile does
+    push it out: the history keeps PROFILE_ECHO_HISTORY profiles."""
     tracker = motor_bridge_mod._ProfileEchoTracker(clock=lambda: 0.0)
     weights = [10.0 * (i + 1) for i in range(motor_bridge_mod.PROFILE_ECHO_HISTORY + 1)]
     for lb in weights:  # the history is now full: every weight but the last
@@ -2830,6 +2831,10 @@ def test_going_back_to_an_earlier_profile_keeps_the_full_history():
     assert tracker.state == "unknown"
     tracker.note_echo(_basic(weights[-2]))
     assert tracker.state == "confirmed"
+    newest = _basic(weights[-1] + 10.0)
+    tracker.note_sent(newest)  # a new profile: the oldest leaves the full history
+    assert tracker.note_echo(_basic(weights[0])) == (True, newest)
+    assert tracker.state == "mismatch"
 
 
 def test_profile_fields_include_the_modifiers_in_the_peak():
