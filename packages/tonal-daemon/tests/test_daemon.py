@@ -15347,9 +15347,10 @@ async def test_a_fail_safe_fault_begun_during_the_switch_disengage_write_is_not_
         bridge, "_disable_resistance_unlocked", disable_during_which_the_fail_safe_faults
     )
     try:
-        assert bridge.state == "IDLE_WEIGHT_OFF"
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON" and bridge.weight_enabled is True
         assert await bridge.disengage_and_confirm() is True  # the board did confirm it off
-        assert bridge.weight_enabled is False
+        assert bridge.weight_enabled is False  # cleared by the confirmation
         assert bridge.state == "FAULT"  # the fail-safe's FAULT stays
     finally:
         await _stop_loop_if_running(bridge)
