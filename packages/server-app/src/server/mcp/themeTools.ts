@@ -306,10 +306,29 @@ function variantPreview(text: string, isDark: boolean): string[] {
     ['dialog', drawn('dialog')],
   ];
   lines.push(`  Surfaces as drawn: ${surfaces.slice(1).map(([n, col]) => `${n} ${hexOf(col)}`).join(', ')}.`);
+  // The check also measures raised buttons on the card gradient, and the translucent cards, buttons,
+  // bar and dialogs over the background's center glow.
+  const center = drawn('canvasCenter');
+  const topOnCenter = composite(get('surfaceTop'), center);
+  const bottomOnCenter = composite(get('surfaceBottom'), center);
+  const solidOnCenter = composite(get('surfaceSolid'), center);
+  const alsoChecked: Array<[string, Color]> = [
+    ['elevated over surfaceTop', composite(get('elevated'), drawn('surfaceTop'))],
+    ['elevated over surfaceBottom', composite(get('elevated'), drawn('surfaceBottom'))],
+    ['surfaceTop over canvasCenter', topOnCenter],
+    ['surfaceBottom over canvasCenter', bottomOnCenter],
+    ['surfaceSolid over canvasCenter', solidOnCenter],
+    ['elevated over canvasCenter', composite(get('elevated'), center)],
+    ['elevated over surfaceSolid over canvasCenter', composite(get('elevated'), solidOnCenter)],
+    ['elevated over surfaceTop over canvasCenter', composite(get('elevated'), topOnCenter)],
+    ['elevated over surfaceBottom over canvasCenter', composite(get('elevated'), bottomOnCenter)],
+    ['secondaryBar over canvasCenter', composite(get('secondaryBar'), center)],
+    ['dialog over canvasCenter', composite(get('dialog'), center)],
+  ];
   for (const key of ['textPrimary', 'textMuted'] as const) {
     let low = Infinity;
     let where = '';
-    for (const [n, col] of surfaces) {
+    for (const [n, col] of [...surfaces, ...alsoChecked]) {
       const r = textRatio(get(key), col);
       if (r < low) {
         low = r;

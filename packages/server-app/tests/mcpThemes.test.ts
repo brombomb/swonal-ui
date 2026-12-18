@@ -449,12 +449,19 @@ describe('theme tools over MCP', () => {
     expect(good.isError).toBe(false);
     expect(good.text).toMatch(/^"Forest" \(id mcp-forest, version 1, by Test agent\)\. Font Inter/);
     expect(good.text).toMatch(/Dark mode: canvas #050C22/);
-    expect(good.text).toMatch(/textPrimary #F2F6FF: lowest [\d.]+:1 \(on /);
+    expect(good.text).toMatch(/textPrimary #F5F8FF: lowest [\d.]+:1 \(on /);
     expect(good.text).toMatch(/Every color key is set/);
     expect(good.text).toMatch(/WEIGHT OFF pill #F8FAFC/);
     expect(good.text).toMatch(/Light mode: the pack has no "light" variant/);
     expect(good.text).toMatch(/Checks: all pass/);
     expect(await prisma.householdTheme.count()).toBe(0);
+
+    // See-through cards over a bright center glow: the lowest is where the check fails, over the glow.
+    const glow = await call('preview_theme', {
+      theme: pack({ dark: { ...MIDNIGHT_DARK, canvasCenter: '#393939', surfaceTop: '#32FFFFFF', surfaceBottom: '#32FFFFFF' } }),
+    });
+    expect(glow.text).toMatch(/textMuted #[0-9A-F]{6}: lowest [\d.]+:1 \(on surface(Top|Bottom) over canvasCenter\)/);
+    expect(glow.text).toMatch(/secondary text \(textMuted\) on the top of cards over the background glow \(surfaceTop over canvasCenter\)/);
 
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
