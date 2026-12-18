@@ -5509,11 +5509,11 @@ class SwonalRepository(
         // weight whose pairing has stopped or been replaced since is no longer theirs to wait for, nor to send
         // again ([resendHeldStepWeightLocked]), as an owed one would no longer go out
         // ([dropOwedWeightForAnotherLifterLocked]). The kiosk's own plain hold for either ends, as a superseded
-        // one; one that carried it on as the weight it waits for, with none of its own (a Companion's, a waiter,
-        // a switch's hold), waits for it no more. Not an AUTO step's whose weight isn't known for a dropped AUTO
-        // weight, which stays owed while it is current.
+        // one; any other that carried it on as the weight it waits for, with none of its own, waits for it no
+        // more: a Companion's or a waiter then releases, while a switch's not decided yet and an AUTO step's whose
+        // weight isn't known stay owed, and held, with nothing to send.
         val autoDropped = followed && synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq }
-        if (autoDropped && !step.hasWeight && !step.weightUnknown) step.weight = null
+        if (autoDropped && !step.hasWeight) step.weight = null
         val pairingEnded = followed && step.weight != null && !step.hasWeight && partnerPairingEndedLocked(step.seq)
         val plainKioskHold = step.kioskWeight && step.switchSeq == null
         if (pairingEnded && !plainKioskHold) step.weight = null
@@ -5651,6 +5651,8 @@ class SwonalRepository(
             // Nor a Work-In partner's weight once its pairing has stopped or been replaced (the next settle ends it).
             val revision = lifterWeightPairRevision
             if (step.seq == lifterWeightSeq && revision != null && revision != localEngine.workInRevision()) return
+            // Nor a held AUTO weight dropped over reps ([heldAutoDroppedSeq]), whatever holds it.
+            if (heldAutoDroppedSeq == step.seq) return
             if (!sendWeightOn(ws, viaLocal = true, c, requireDisengaged = true)) return
             // Its own new intent, which the step load follows, still for its lifter only ([lifterWeightSeq]).
             val seq = noteWeightSent(ws, now, c, requireDisengaged = true)
