@@ -49,7 +49,9 @@ import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
+import com.swonal.kiosk.model.BarTotalNotice
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.db.history.BarHistoryQueries
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
@@ -121,6 +123,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
+
+    /** The one-time Smart Bar note over the exercise heading ([BarTotalNotice]); made in [observeStateFlows]. */
+    private var barTotalNoticeCard: BarTotalNoticeCard? = null
     private var prCelebration: PrCelebrationOverlay? = null
     /** Hides [prCelebration] and stops its sound when the lifter starts lifting. */
     private val celebrationGuard = CelebrationGuard()
@@ -1521,6 +1526,38 @@ class MainActivity : AppCompatActivity() {
                 // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
                 launch {
                     app.deviceVolume.state.collect { renderDeviceVolume(it) }
+                }
+
+                // 0b. One-time Smart Bar note: once per lifter with bar sets from before, on a bar move. Read on IO;
+                // a newer lifter, move or lock state cancels an older read. Never modal (BarTotalNoticeCard).
+                launch {
+                    val notice = BarTotalNotice(
+                        isSeen = { app.prefs.isBarTotalNoticeSeen(it) },
+                        markSeen = { app.prefs.setBarTotalNoticeSeen(it) },
+                        loggedExerciseIds = { BarHistoryQueries.loggedExerciseIds(repo.localDb, it) }
+                    )
+                    val card = barTotalNoticeCard ?: BarTotalNoticeCard(
+                        binding.rootContainer, binding.exerciseHeaderCard, binding.mediaStageOverlay
+                    ).also { barTotalNoticeCard = it }
+                    repo.uiStateFlow
+                        .map { ui -> BarNoticeKey(ui.activeUser?.id, ui.activeExercise?.id, ui.activeBarMove, ui.authRequired, ui.activeUnit) }
+                        .distinctUntilChanged()
+                        .collectLatest { key ->
+                            // Another lifter, a move that isn't a bar move, or the lock: the note goes (not "seen").
+                            if ((card.lifter != null && card.lifter != key.userId) || !key.bar || key.locked) card.hide()
+                            if (!key.bar || key.locked || key.userId == null || card.lifter == key.userId) return@collectLatest
+                            val ui = repo.uiStateFlow.value
+                            val who = try {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    notice.lifterToNotify(key.userId, ui.activeExercise, ui.exercises, key.locked)
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null // A failed read shows nothing; it never gets in the way of lifting.
+                            } ?: return@collectLatest
+                            card.show(who, BarTotalNotice.text(key.unit), currentPalette) { notice.dismiss(who) }
+                        }
                 }
 
                 // 0b. Native ExoPlayer Media Stage state
@@ -3721,3 +3758,12 @@ class MainActivity : AppCompatActivity() {
         const val AUTO_COMPLETE_REFRESH_MS = 100L
     }
 }
+
+/** What the one-time Smart Bar note depends on (MainActivity's 0b collector). */
+private data class BarNoticeKey(
+    val userId: String?,
+    val exerciseId: String?,
+    val bar: Boolean,
+    val locked: Boolean,
+    val unit: String
+)
