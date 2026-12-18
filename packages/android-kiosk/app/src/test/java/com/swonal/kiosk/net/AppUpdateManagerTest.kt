@@ -576,7 +576,7 @@ class AppUpdateManagerTest {
         assertTrue(unchecked.contains("if only tonal-daemon.bak is, copy it and every config.yaml aside"), unchecked)
         // An update's lock of this process, and one restored at startup (origin unknown), alike.
         for ((update, restored) in listOf(true to false, false to true)) {
-            for ((answer, after) in listOf<Pair<(suspend () -> RootShell.CommandResult?), String>>(
+            for ((answer, after) in listOf<Pair<() -> RootShell.CommandResult?, String>>(
                 { RootShell.CommandResult(0, "present", "") } to tapRestart,
                 { RootShell.CommandResult(0, "missing", "") } to AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE,
                 { RootShell.CommandResult(0, "none", "") } to unchecked,
