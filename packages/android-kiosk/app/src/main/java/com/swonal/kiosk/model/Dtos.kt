@@ -111,8 +111,23 @@ data class TelemetryFrame(
      * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
      * "STOCK_MODE"). Older daemons omit this field.
      */
-    @SerialName("motor_state") val motorState: String? = null
-)
+    @SerialName("motor_state") val motorState: String? = null,
+    /**
+     * Set by the daemon while [motorState] reads FAULT only because a refused handle / bar press is confirming
+     * its disengage (the board latched the press on by itself): the press's own `safety_event` follows within
+     * ~3 s either way, its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a
+     * cutout). Older daemons never send it.
+     */
+    @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false
+) {
+    /**
+     * Whether this frame's FAULT is one to show (the banner and Recover Motor): a FAULT, but not the provisional
+     * one of a refused press the daemon is still confirming ([heldPressConfirming]), which ends in that press's
+     * `safety_event`. Everything that decides whether the weight may be on still reads [motorState].
+     */
+    val faultShown: Boolean
+        get() = motorState == "FAULT" && !heldPressConfirming
+}
 
 @Serializable
 data class User(

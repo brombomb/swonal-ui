@@ -8,6 +8,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -104,10 +105,16 @@ class OffTonalStepTest {
         @Volatile var accessory = "HANDLES"
         @Volatile var enabled = false
         @Volatile var repCount = 0
+        /** The daemon's bridge state, sent only when set (older frames carry none). */
+        @Volatile var motorState: String? = null
+        /** The daemon marks its FAULT as a refused press's own confirmation (`held_press_confirming`). */
+        @Volatile var heldPressConfirming = false
 
         fun frame(): String =
             """{"type":"telemetry","weight_enabled":$enabled,"target_weight_lb":$weightLb,"profile_mode":"$profile",""" +
-                """"modifier_pct":$modifierPct,"accessory":"$accessory","rep_count":$repCount}"""
+                """"modifier_pct":$modifierPct,"accessory":"$accessory","rep_count":$repCount""" +
+                (motorState?.let { ""","motor_state":"$it"""" } ?: "") +
+                ""","held_press_confirming":$heldPressConfirming}"""
     }
 
     private class Harness(
@@ -321,13 +328,19 @@ class OffTonalStepTest {
                 harness.body()
             }
         } finally {
-            streamer.interrupt()
-            streamer.join(2_000)
-            repo.localDaemon.stop()
-            runBlocking { withTimeout(5_000) { while (openSockets.get() > 0) delay(20) } }
-            scope.cancel()
-            daemon.shutdown()
-            tempDir.deleteRecursively()
+            // Every step runs whatever an earlier one threw, and a test's own failure is never replaced by a teardown one:
+            // the wait for the sockets to close is bounded and never fails the test.
+            try {
+                streamer.interrupt()
+                streamer.join(2_000)
+                // Stops the daemon client and the server link, and closes the in-memory database.
+                repo.stop()
+                runBlocking { withTimeoutOrNull(5_000) { while (openSockets.get() > 0) delay(20) } }
+            } finally {
+                scope.cancel()
+                runCatching { daemon.shutdown() }
+                tempDir.deleteRecursively()
+            }
         }
     }
 
@@ -577,9 +590,9 @@ class OffTonalStepTest {
         )
         repo.logCompletedSet()
         awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
-        // No records and nothing entered yet: the lowest weight, never the 45 lb placeholder.
+        // No records and nothing entered yet: nothing prefilled (never the 45 lb placeholder, nor the motor's lowest weight).
         assertEquals(
-            KioskEffect.OffTonalEntry(repo.uiStateFlow.value.weightLimits.minLb, "LB", askWeight = true),
+            KioskEffect.OffTonalEntry(null, "LB", askWeight = true),
             effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal
         )
     }
@@ -718,9 +731,16 @@ class OffTonalStepTest {
         clearCommands()
         repo.stepRoutine(1)
         awaitTrue("the curl loads the lowest weight") { weightsSent() == listOf(5.0) }
+        // Each tap is checked by the command it adds itself (the step's own load above is not one of them).
+        suspend fun tapSends(delta: Double, says: List<String>) {
+            val before = weightsSent().size
+            assertEquals(says, messagesFrom { repo.stepWeight(delta) })
+            awaitTrue("the $delta tap went out: ${weightsSent()}") { weightsSent().size > before }
+            assertEquals(5.0, weightsSent()[before], "the $delta tap sends the lowest weight: ${weightsSent()}")
+        }
         // Quick + taps: each steps from the last weight sent (the lowest) or the dial, and goes out as the lowest.
-        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
-        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
+        tapSends(5.0, listOf(OffTonal.MOTOR_STAYS_AT_LOWEST))
+        tapSends(5.0, listOf(OffTonal.MOTOR_STAYS_AT_LOWEST))
         // From here every frame settles the last send, so a tap steps from the dial alone. A frame that reads 50 lb in
         // Chains (another app's load, say): a tap from it (55 lb Chains) still goes out as the lowest weight, in standard.
         repo.tapBaseSettleMs = 0L
@@ -735,13 +755,16 @@ class OffTonalStepTest {
         awaitTrue("the kiosk took the 50 lb frame") {
             repo.latestTelemetryFrame().targetWeightLb == 50.0 || weightsSent().size > sentBefore
         }
-        assertEquals(listOf(OffTonal.MOTOR_STAYS_AT_LOWEST), messagesFrom { repo.stepWeight(5.0) })
-        // A - tap at the lowest in standard asks for nothing it doesn't get: nothing to say.
+        // That frame's own correction (the backstop's, at most one: no other frame comes while streaming is off) has gone
+        // out by now if it was due, so it can't stand in for the tap's command below.
+        delay(300)
+        tapSends(5.0, listOf(OffTonal.MOTOR_STAYS_AT_LOWEST))
+        // A - tap at the lowest in standard asks for nothing it doesn't get: nothing to say, but it still goes out.
         streaming.set(true)
         awaitTrue("the motor's own frames are back at 5 lb") { repo.latestTelemetryFrame().targetWeightLb == 5.0 }
+        val beforeMinus = weightsSent().size
         assertFalse(messagesFrom { repo.stepWeight(-5.0) }.contains(OffTonal.MOTOR_STAYS_AT_LOWEST))
-        delay(300)
-        assertTrue(weightsSent().size >= 4, "every tap went out: ${weightsSent()}")
+        awaitTrue("the - tap went out: ${weightsSent()}") { weightsSent().size > beforeMinus }
         assertTrue(weightsSent().all { it == 5.0 }, "never anything but the lowest weight: ${weightsSent()}")
         assertTrue(
             commands("set_weight").all {
@@ -815,6 +838,143 @@ class OffTonalStepTest {
         }
         assertFalse(shown.contains(OffTonal.BUTTON_HELD_MESSAGE), "never the 'nothing engaged' notice: $shown")
         awaitTrue("the cutout banner shows") { repo.uiStateFlow.value.safetyEvent?.reason == "HELD_PRESS_NOT_CONFIRMED_OFF" }
+    }
+
+    @Test
+    fun `a refused press's own latch the daemon is still confirming off plays no engage or weight-off cue`() = withRepo {
+        // tonal-dsx.180: the board latches a refused handle press on by itself; while the daemon confirms it off its
+        // frames read FAULT marked held_press_confirming. Only the press's notice follows: no cue, no cutout.
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("the motor is at the lowest weight") { motor.weightLb == 5.0 }
+        fun weightCues() = effects.filterIsInstance<KioskEffect.PlayCue>().map { it.cue }.filter {
+            it == com.swonal.kiosk.audio.SwonalSoundEngine.Cue.WEIGHT_ENGAGE ||
+                it == com.swonal.kiosk.audio.SwonalSoundEngine.Cue.WEIGHT_DISENGAGE ||
+                it == com.swonal.kiosk.audio.SwonalSoundEngine.Cue.SAFETY_CUTOUT
+        }
+        effects.clear()
+        motor.motorState = "FAULT"
+        motor.heldPressConfirming = true
+        motor.enabled = true
+        awaitTrue("the latch frame landed") { repo.latestTelemetryFrame().weightEnabled }
+        assertFalse(repo.latestTelemetryFrame().faultShown, "no fault banner for the press's own FAULT")
+        motor.enabled = false
+        awaitTrue("the off frame landed") { !repo.latestTelemetryFrame().weightEnabled }
+        motor.motorState = "IDLE_WEIGHT_OFF"
+        motor.heldPressConfirming = false
+        val shown = messagesFrom {
+            daemonSends("""{"type":"safety_event","reason":"OFF_TONAL_STEP","source":"button","message":"Refused","timestamp":1}""")
+        }
+        assertEquals(listOf(OffTonal.BUTTON_HELD_MESSAGE), shown)
+        assertEquals(emptyList<com.swonal.kiosk.audio.SwonalSoundEngine.Cue>(), weightCues())
+        assertNull(repo.uiStateFlow.value.safetyEvent, "no cutout banner")
+
+        // The same latch with no such mark (an engage the daemon didn't refuse, or an older daemon): both cues, as before.
+        effects.clear()
+        motor.enabled = true
+        awaitTrue("engaged") { repo.latestTelemetryFrame().weightEnabled }
+        motor.enabled = false
+        awaitTrue("off") { !repo.latestTelemetryFrame().weightEnabled }
+        awaitTrue("both cues: ${weightCues()}") {
+            weightCues() == listOf(
+                com.swonal.kiosk.audio.SwonalSoundEngine.Cue.WEIGHT_ENGAGE,
+                com.swonal.kiosk.audio.SwonalSoundEngine.Cue.WEIGHT_DISENGAGE
+            )
+        }
+    }
+
+    @Test
+    fun `a FAULT the daemon doesn't mark as a refused press's stays a fault, cue and banner included`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0)
+        motor.motorState = "FAULT"
+        awaitTrue("a FAULT frame landed") { repo.latestTelemetryFrame().motorState == "FAULT" }
+        assertTrue(repo.latestTelemetryFrame().faultShown)
+        // The press's confirmation gave up: a cutout, with its alarm.
+        effects.clear()
+        daemonSends(
+            """{"type":"safety_event","reason":"HELD_PRESS_NOT_CONFIRMED_OFF","source":"button",""" +
+                """"held_reason":"OFF_TONAL_STEP","message":"may still be on","timestamp":1}"""
+        )
+        awaitTrue("the cutout cue plays") {
+            effects.any { it is KioskEffect.PlayCue && it.cue == com.swonal.kiosk.audio.SwonalSoundEngine.Cue.SAFETY_CUTOUT }
+        }
+    }
+
+    @Test
+    fun `with nothing entered, logged, stepped or best for a move, the card prefills no weight, never the motor's lowest`() = withRepo {
+        // tonal-dui.21: a Free Lift of the curl with no set of it on record (Kevin's 12-15 set was deleted in a cleanup).
+        awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+        assertEquals("Dumbbell Curl", repo.uiStateFlow.value.activeExercise?.name)
+        awaitTrue("the motor is at the lowest weight") { motor.weightLb == 5.0 }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("the Done off the Tonal prompt opens") { effects.any { it is KioskEffect.ConfirmReps } }
+        val prompt = effects.filterIsInstance<KioskEffect.ConfirmReps>().single()
+        assertEquals(KioskEffect.OffTonalEntry(null, "LB", askWeight = true), prompt.offTonal)
+        // Its Log Set needs a weight; a confirmation without one logs nothing.
+        assertEquals(listOf(OFF_TONAL_WEIGHT_NEEDED), messagesFrom { repo.confirmRepCount(10, prompt.promptId) })
+        assertEquals(emptyList<com.swonal.kiosk.model.SetLog>(), setsLogged())
+    }
+
+    @Test
+    fun `after a restart the card prefills the newest set logged of the move, not the best`() = withRepo {
+        awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+        assertEquals("Dumbbell Curl", repo.uiStateFlow.value.activeExercise?.name)
+        suspend fun logViaCard(weightLb: Double) {
+            effects.clear()
+            val logged = setsLogged().size
+            repo.logCompletedSet()
+            awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+            repo.confirmRepCount(10, effects.filterIsInstance<KioskEffect.ConfirmReps>().last().promptId, weightLb = weightLb)
+            awaitTrue("logged at $weightLb") { runBlocking { setsLogged().size } == logged + 1 }
+        }
+        logViaCard(30.0)
+        logViaCard(25.0)
+        awaitTrue("their best on it is 30 lb") {
+            repo.uiStateFlow.value.prs.firstOrNull { it.exerciseId == exerciseId("Dumbbell Curl") }?.maxWeightLb == 30.0
+        }
+        repo.forgetOffTonalEntriesForTest() // a kiosk restart: this run's entries are gone, the logged sets stay
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(25.0, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal?.suggestedWeightLb)
+    }
+
+    @Test
+    fun `another client's pick of an off-Tonal move sets the hold as it shows, with no frame after it`() = withRepo {
+        // CodeRabbit (#339 round 3): the hold went out on the next frame's check only, so a press in between wasn't held.
+        awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" })
+        awaitTrue("the bench shows, unheld") {
+            repo.uiStateFlow.value.activeExercise?.name == "Bench Press" && offTonalHolds().lastOrNull() == false
+        }
+        streaming.set(false)
+        delay(100)
+        fun serverPicks(name: String) = repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeExerciseId = exerciseId(name)))
+        )
+        fun frame(on: Boolean) = repo.handleLocalTelemetryFrame(
+            com.swonal.kiosk.model.TelemetryFrame(weightEnabled = on, targetWeightLb = motor.weightLb)
+        )
+        // Shown at once (the weight reads off on a fresh frame).
+        frame(on = false)
+        clearCommands()
+        serverPicks("Dumbbell Curl")
+        assertEquals("Dumbbell Curl", repo.uiStateFlow.value.activeExercise?.name)
+        awaitTrue("held with no frame since: ${holdCommandsInOrder()}") { offTonalHolds() == listOf(true) }
+
+        // Back to the bench (the kiosk's own pick), then another off-Tonal move picked while the weight reads on (a
+        // repeat of the server's last pick is no change): shown on the frame that reads it off, held with that frame.
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" })
+        awaitTrue("the bench shows, unheld") {
+            repo.uiStateFlow.value.activeExercise?.name == "Bench Press" && offTonalHolds().lastOrNull() == false
+        }
+        frame(on = true)
+        clearCommands()
+        serverPicks("Push-Up")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "held while the weight reads on")
+        frame(on = false)
+        assertEquals("Push-Up", repo.uiStateFlow.value.activeExercise?.name)
+        awaitTrue("held with that frame: ${holdCommandsInOrder()}") { offTonalHolds() == listOf(true) }
     }
 
     @Test

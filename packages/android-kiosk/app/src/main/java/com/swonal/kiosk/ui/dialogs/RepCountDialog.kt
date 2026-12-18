@@ -71,7 +71,10 @@ class RepCountDialog : BaseSwonalDialog() {
         val askWeight = offTonal && arguments?.getBoolean(ARG_ASK_WEIGHT, false) == true
         weightText = savedInstanceState?.getString(STATE_WEIGHT_DRAFT) ?: suggestedWeightText()
         replaceWeightOnNextDigit = savedInstanceState?.getBoolean(STATE_WEIGHT_REPLACE, true) ?: true
-        editingWeight = askWeight && savedInstanceState?.getBoolean(STATE_EDITING_WEIGHT, false) == true
+        // Nothing to prefill (nothing entered or logged for the move, no step weight, no best): the keypad starts on
+        // the weight box, which is blank, and Log Set waits for a weight.
+        editingWeight = askWeight &&
+            (savedInstanceState?.getBoolean(STATE_EDITING_WEIGHT, false) ?: startsOnWeight(arguments?.containsKey(ARG_SUGGESTED_WEIGHT_LB) == true))
 
         val p = palette
         val d = resources.displayMetrics.density
@@ -274,10 +277,14 @@ class RepCountDialog : BaseSwonalDialog() {
 
     private fun unitLabel(): String = if (Units.isKg(arguments?.getString(ARG_UNIT).orEmpty())) "KG" else "LB"
 
-    /** The prefilled weight, as a whole number in the lifter's unit, within the range a set can be logged at. */
+    /**
+     * The prefilled weight, as a whole number in the lifter's unit, within the range a set can be logged at; blank when
+     * there is nothing to prefill ([KioskEffect.OffTonalEntry.suggestedWeightLb] null: never the motor's weight).
+     */
     private fun suggestedWeightText(): String {
-        val lb = arguments?.getDouble(ARG_SUGGESTED_WEIGHT_LB, Units.MIN_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB
-        return prefillWeight(lb, arguments?.getString(ARG_UNIT).orEmpty()).toString()
+        val args = arguments ?: return ""
+        if (!args.containsKey(ARG_SUGGESTED_WEIGHT_LB)) return ""
+        return prefillWeight(args.getDouble(ARG_SUGGESTED_WEIGHT_LB), args.getString(ARG_UNIT).orEmpty()).toString()
     }
 
     /** The weight entered, in lb (on the dial's 0.5 lb grid), or null if none is or it is outside 5-200 lb. */
@@ -360,11 +367,14 @@ class RepCountDialog : BaseSwonalDialog() {
                     if (offTonal != null) {
                         putBoolean(ARG_OFF_TONAL, true)
                         putBoolean(ARG_ASK_WEIGHT, offTonal.askWeight)
-                        putDouble(ARG_SUGGESTED_WEIGHT_LB, offTonal.suggestedWeightLb)
+                        offTonal.suggestedWeightLb?.let { putDouble(ARG_SUGGESTED_WEIGHT_LB, it) }
                         putString(ARG_UNIT, offTonal.unit)
                     }
                 }
             }
+
+        /** Whether the keypad starts on the weight box: only when there is no weight to prefill ([hasPrefill] false). */
+        internal fun startsOnWeight(hasPrefill: Boolean): Boolean = !hasPrefill
 
         /** A weight as entered (whole numbers in the lifter's unit), or null for blank or 0. */
         internal fun parseEnteredWeight(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it >= 1 }

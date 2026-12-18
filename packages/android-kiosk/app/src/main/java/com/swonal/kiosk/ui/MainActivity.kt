@@ -1007,7 +1007,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartQueued.setOnClickListener { repo.startQueuedWorkout() }
         binding.btnAckSafety.setOnClickListener {
             val frame = repo.telemetryFlow.value
-            val inFault = frame.motorState == "FAULT" || frame.linkLost
+            // Not a refused handle press's FAULT the daemon is still confirming (TelemetryFrame.faultShown).
+            val inFault = frame.faultShown || frame.linkLost
             if (inFault) {
                 repo.clearMotorFault()
             } else {
@@ -1808,7 +1809,8 @@ class MainActivity : AppCompatActivity() {
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
     private fun renderSafetyAndFaultBanner(ui: KioskUiState, frame: TelemetryFrame) {
         val safety = ui.safetyEvent
-        val inFault = frame.motorState == "FAULT"
+        // A refused handle press's provisional FAULT isn't shown: its own safety_event follows (TelemetryFrame.faultShown).
+        val inFault = frame.faultShown
         val linkLost = frame.linkLost
         when {
             linkLost -> {
@@ -1942,7 +1944,7 @@ class MainActivity : AppCompatActivity() {
         renderRepAdjust(frame.weightEnabled)
         val faultBannerMode = when {
             frame.linkLost -> 2
-            frame.motorState == "FAULT" -> 1
+            frame.faultShown -> 1
             else -> 0
         }
         if (faultBannerMode != lastMotorFaultBannerMode) {

@@ -34,9 +34,14 @@ class OffTonalDialSourceTest {
         // The labels and the badge read the look, not the bare target.
         val labels = body(dial, "private fun refreshLabels()", "private fun animateEngagedLook()")
         assertTrue(labels.contains("offTonalTarget?.takeIf { offTonalLook }"), labels)
-        // WEIGHT ON and the unknown status come before the off-Tonal labels.
-        assertTrue(labels.indexOf("statusUnknown -> UNKNOWN_STATUS_PILL") < labels.indexOf("offTonal != null -> OffTonal.DIAL_BADGE"), labels)
-        assertTrue(labels.indexOf("enabled -> \"WEIGHT ON\"") < labels.indexOf("offTonal != null -> OffTonal.DIAL_BADGE"), labels)
+        // WEIGHT ON and the unknown status come before the off-Tonal labels: each branch is there (indexOf's -1 would
+        // pass a plain order check), then in that order.
+        val badge = labels.indexOf("offTonal != null -> OffTonal.DIAL_BADGE")
+        for (branch in listOf("statusUnknown -> UNKNOWN_STATUS_PILL", "enabled -> \"WEIGHT ON\"")) {
+            val at = labels.indexOf(branch)
+            assertTrue(at >= 0, "'$branch' must be in refreshLabels:\n$labels")
+            assertTrue(badge >= 0 && at < badge, "'$branch' must come before the off-Tonal badge:\n$labels")
+        }
         val draw = body(dial, "override fun onDraw(canvas: Canvas)", "override fun onTouchEvent(")
         assertTrue(draw.contains("if (offTonalLook) {\n            drawOffTonalBadge("), draw)
     }
