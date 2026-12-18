@@ -210,8 +210,13 @@ class ThemeFontsTest {
         val families = fontDir.listFiles().orEmpty().map { it.name.substringBeforeLast('_') }.toSet()
         assertEquals(licenses.keys, families, "a font family in res/font without a license here, or the reverse")
         val source = File("../licenses/fonts")
-        // Written by syncFontLicenseAssets (app/build.gradle.kts), which runs before every build.
+        // Written by syncFontLicenseAssets (app/build.gradle.kts), which runs before every build, into a
+        // directory the build adds to the main assets; and the unit tests rerun when a text changes.
         val packaged = File("build/generated/fontLicenseAssets/licenses/fonts")
+        val gradle = File("build.gradle.kts").readText()
+        assertTrue(gradle.contains("val fontLicenseAssetsDir = layout.buildDirectory.dir(\"generated/fontLicenseAssets\")"), "the license texts moved")
+        assertTrue(gradle.contains("android.sourceSets.getByName(\"main\").assets.srcDir(fontLicenseAssetsDir)"), "the license texts aren't in the APK's assets")
+        assertTrue(gradle.contains("it.inputs.dir(file(\"../licenses/fonts\"))"), "the unit tests don't rerun when a license text changes")
         for (name in licenses.values + "SOURCES.txt") {
             val text = File(source, name).readText()
             if (name != "SOURCES.txt") {

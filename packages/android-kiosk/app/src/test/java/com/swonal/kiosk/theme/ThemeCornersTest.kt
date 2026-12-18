@@ -101,12 +101,7 @@ class ThemeCornersTest {
     @Test
     fun `the Complete Set countdown overlay and the heart-rate pill follow the corner style`() {
         val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText().replace("\r\n", "\n")
-        fun body(fn: String): String {
-            val start = activity.indexOf("private fun $fn(")
-            assertTrue(start >= 0, "no $fn")
-            val end = activity.indexOf("\n    private fun ", start + 1).let { if (it < 0) activity.length else it }
-            return activity.substring(start, end)
-        }
+        fun body(fn: String): String = functionBody(activity, fn)
         // The overlay drains over an accent pill (pack corners): same radius, or it pokes out of it.
         val countdown = body("createCountdownButtonDrawable")
         assertTrue(countdown.contains("p.accentPillDrawable(d, radiusDp, "), countdown)
@@ -118,5 +113,43 @@ class ThemeCornersTest {
         assertTrue(hr.contains("p.elevatedPillDrawable("), hr)
         val key = Regex("""val tagKey = "(.*)"""").find(hr)?.groupValues?.get(1).orEmpty()
         assertTrue(key.contains("\${p.corners}"), "the heart-rate pill's cache key leaves out the corners: $key")
+    }
+
+    /** The helper above takes exactly one function, whatever kind of member follows it (Neon on #367). */
+    @Test
+    fun `functionBody stops at the function's own closing brace`() {
+        val source = """
+            |class A {
+            |    private fun first(x: Int): Int {
+            |        val s = "${'$'}{x}"
+            |        if (x > 0) { return 1 }
+            |        return 0
+            |    }
+            |    override fun toString(): String = "radiusDp * d"
+            |    internal fun third() {}
+            |}
+        """.trimMargin()
+        val body = functionBody(source, "first")
+        assertTrue(body.startsWith("private fun first(") && body.endsWith("return 0\n    }"), body)
+        assertTrue(!body.contains("toString") && !body.contains("third"), body)
+    }
+
+    /**
+     * The source of the function [fn] in [source], from `private fun fn(` to its balanced closing brace
+     * (braces in its strings and templates come in pairs here), not just up to the next `private fun`.
+     */
+    private fun functionBody(source: String, fn: String): String {
+        val start = source.indexOf("private fun $fn(")
+        assertTrue(start >= 0, "no $fn")
+        val open = source.indexOf('{', start)
+        assertTrue(open >= 0, "$fn has no body")
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) return source.substring(start, i + 1)
+            }
+        }
+        throw AssertionError("$fn's braces don't balance")
     }
 }

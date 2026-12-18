@@ -144,6 +144,8 @@ android {
     testOptions {
         unitTests.all {
             it.useJUnitPlatform()
+            // ThemeFontsTest reads the font license texts: rerun it when one changes.
+            it.inputs.dir(file("../licenses/fonts")).withPropertyName("fontLicenseTexts")
             // The tests that run the daemon listener probe under a real /bin/sh only run on Linux:
             // print their outcome, so a CI log shows they ran rather than skipped.
             it.afterTest(
