@@ -171,25 +171,82 @@ class ThemeContrastTest {
         )
         assertTrue(failures.any { it.startsWith("dark: textMuted on surface top over the canvas center") }, failures.toString())
         assertTrue(failures.any { it.startsWith("dark: textMuted on surface bottom over the canvas center") }, failures.toString())
-        // Only the cards over the glow fail: each background alone passes.
-        assertTrue(failures.all { it.contains("over the canvas center") }, failures.toString())
+        // The fixed safety text is measured there too.
+        assertTrue(failures.any { it.startsWith("dark: warning text on surface top over the canvas center") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark: critical text on surface bottom over the canvas center") }, failures.toString())
+        // Only the cards over the glow fail (each background alone passes), and the dial, which sits
+        // over the glow too and is measured there.
+        assertTrue(failures.all { it.contains("over the canvas center") || it.contains("on the engaged disk center") }, failures.toString())
         // Classic (and every built-in, ThemePacksTest) still passes with these backgrounds.
         assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).isEmpty())
     }
 
     @Test
-    fun `the engaged unit label is checked over the spotlight and disk glow, with every accent`() {
+    fun `the engaged weight and unit label are checked over the spotlight and disk glow, with every accent`() {
         assertEquals(0.95f, DialLook.SPOTLIGHT_IDLE_ALPHA + DialLook.SPOTLIGHT_ENGAGED_GAIN, 1e-6f)
         assertEquals(220f, DialLook.DISK_GLOW_MAX_ALPHA)
-        // CodeRabbit on #367: grey text passes the engaged weight check (about 5.9:1 with Volt Lime, on
-        // the accent tint alone), but the unit label at 80% over the lime spotlight and glow is unreadable.
+        // CodeRabbit on #367: grey text passes the engaged weight check on the accent tint alone (about
+        // 5.9:1 with Volt Lime), but over the lime spotlight and glow the weight and its unit label at
+        // 80% are unreadable (Neon review of the fix: the weight sits on the same glow).
         val failures = ThemePackValidator.failures(
             ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.TEXT_PRIMARY to 0xFFA6A6A6.toInt()))
         )
-        assertTrue(failures.none { it.contains("dial weight on the engaged disk") }, failures.toString())
+        assertTrue(failures.none { it.contains("dial weight on the engaged disk is") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark, Volt Lime: dial weight on the engaged disk center") }, failures.toString())
         assertTrue(failures.any { it.startsWith("dark, Volt Lime: dial unit label on the engaged disk center") }, failures.toString())
         // Classic is the reference (vs Classic), so it passes with every swatch in both modes.
-        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).none { it.contains("unit label on the engaged") })
+        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).none { it.contains("on the engaged disk") })
+    }
+
+    @Test
+    fun `the WEIGHT ON pill is measured over the spotlight and disk glow too`() {
+        // Neon review of #366's glow fix: with a see-through surface solid (the engaged disk's edge), the
+        // emerald glow shows through the pill's translucent fill and its white label drops to about
+        // 3.5:1; over the plain canvas it reads at about 5.3:1 (Classic's lowest is about 5.0:1).
+        val failures = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SURFACE_SOLID to 0x00000000))
+        )
+        assertTrue(failures.any { it.startsWith("dark, Emerald Green: WEIGHT ON pill label on the engaged disk edge") }, failures.toString())
+    }
+
+    @Test
+    fun `the engaged disk is measured over the center glow of the backdrop too`() {
+        // Neon review of #366's glow fix: the dial sits between the canvas and the center glow. Near-white
+        // text passes the engaged unit label check with Volt Lime over the dark canvas (about 2.4:1, vs
+        // Classic's 2.45:1), but over a grey center glow it drops to about 2.1:1.
+        val failures = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0xFF303030.toInt(), ThemeColorKey.TEXT_PRIMARY to 0xFFF8F8F8.toInt())
+            )
+        )
+        assertTrue(failures.any { it.startsWith("dark, Volt Lime: dial unit label on the engaged disk center") }, failures.toString())
+    }
+
+    @Test
+    fun `dialogs and pills on the card gradient are checked too, over the canvas and its glow`() {
+        // Neon review of #366's glow fix. A see-through dialog over a bright center glow: textMuted about
+        // 2.5:1 there, 4.5:1 over the plain canvas.
+        val dialog = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0xFF393939.toInt(), ThemeColorKey.DIALOG to 0x32FFFFFF)
+            )
+        )
+        assertTrue(dialog.any { it.startsWith("dark: textMuted on dialog over the canvas center") }, dialog.toString())
+        // See-through pills on the see-through top of a card (the profile pills on the top bar): fine on
+        // the canvas and on a solid card, too light on the card's top.
+        val pills = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(ThemeColorKey.SURFACE_TOP to 0x32FFFFFF, ThemeColorKey.ELEVATED to 0x20FFFFFF)
+            )
+        )
+        assertTrue(pills.any { it.startsWith("dark: textMuted on elevated on a card top is") }, pills.toString())
+        assertTrue(pills.none { it.startsWith("dark: textMuted on elevated is") || it.startsWith("dark: textMuted on elevated on a card is") }, pills.toString())
     }
 
     @Test
