@@ -329,7 +329,7 @@ object AppUpdateManager {
     /** What an update refused by [blockUpdatesUntilRestart] for [reason] says. */
     internal fun updateBlockedMessage(reason: String): String =
         // After a sync timed out the trees are unknown: check them before restarting.
-        if (reason == DAEMON_SYNC_TIMED_OUT_MESSAGE) reason else "Restart the Tonal before updating again: $reason."
+        if (reason == DAEMON_DEPLOY_TIMED_OUT_MESSAGE) reason else "Restart the Tonal before updating again: $reason."
 
     /** The reason updates are refused ([blockUpdatesUntilRestart]), or null. */
     internal fun updatesBlockedUntilRestart(): String? = updatesBlockedReason.get()
@@ -468,13 +468,13 @@ object AppUpdateManager {
     /**
      * Claims Settings' Sync Local Daemon (a forced boot deploy, which can delete `tonal-daemon.bak`),
      * or returns why it is refused now:
-     * - an update runs (an update and a sync never run together; the automatic boot deploy isn't
-     *   serialized with either);
+     * - an update runs, or the automatic boot deploy ([runBootDeploy]); no two of them run together;
      * - its daemon handoff or the startup settling of an earlier install runs;
      * - a manual daemon restore is pending ([manualDaemonRestorePending]);
-     * - updates are refused until the kiosk restarts ([updatesBlockedUntilRestart]): an install that
-     *   couldn't be settled keeps the original tree in `tonal-daemon.bak`, and a sync that timed out
-     *   ([endDaemonSync]) may still be running;
+     * - updates are refused until the kiosk restarts ([updatesBlockedUntilRestart]): a new APK that
+     *   didn't relaunch, a failed rollback or a deploy that needs a restore may still need the previous
+     *   tree in `tonal-daemon.bak`, and a sync or boot deploy that timed out ([endDaemonSync],
+     *   [runBootDeploy]) may still be running;
      * - the lock until reboot may be an update's ([PendingInstall.installRebootLock] or
      *   [com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup]) and no tree check has found
      *   `tonal-daemon` in place (a check starts, unless one ran without a clear answer in the last
@@ -487,10 +487,11 @@ object AppUpdateManager {
         val blocked = updatesBlockedUntilRestart()
         val refusal = when {
             isUpdateInProgress.get() -> DAEMON_SYNC_UPDATE_RUNNING_MESSAGE
+            bootDeployRunning -> DAEMON_SYNC_BOOT_DEPLOY_MESSAGE
             daemonHandoffInProgress.get() || pendingInstallRecoveryRunning() -> DAEMON_SYNC_STARTUP_CHECK_MESSAGE
             manualDaemonRestorePending.get() -> DAEMON_SYNC_RECOVER_FIRST_MESSAGE
             blocked != null ->
-                if (blocked == DAEMON_SYNC_TIMED_OUT_MESSAGE) blocked
+                if (blocked == DAEMON_DEPLOY_TIMED_OUT_MESSAGE) blocked
                 else "Daemon sync is off until the Tonal restarts: $blocked."
             (PendingInstall.installRebootLock.get() || com.swonal.kiosk.util.DevicePower.lockRestoredAtStartup.get()) &&
                 !daemonTreeConfirmed.get() -> {
@@ -508,33 +509,68 @@ object AppUpdateManager {
      * Ends a sync claimed by [beginDaemonSync]. [timedOut]: its root command was given up on, and
      * Magisk may still run it later, part-way through its `rm` and swap of the daemon trees. Then the
      * tree is no longer known ([daemonTreeConfirmed] is forgotten), and updates and syncs are refused
-     * with [DAEMON_SYNC_TIMED_OUT_MESSAGE] until the kiosk restarts.
+     * with [DAEMON_DEPLOY_TIMED_OUT_MESSAGE] until the kiosk restarts.
      */
     fun endDaemonSync(timedOut: Boolean = false) {
         synchronized(daemonSyncLock) {
-            if (timedOut) {
-                daemonTreeConfirmed.set(false)
-                blockUpdatesUntilRestart(DAEMON_SYNC_TIMED_OUT_MESSAGE)
-            }
+            if (timedOut) blockAfterDeployTimedOut()
             daemonSyncRunning = false
         }
     }
 
+    /** The automatic boot deploy runs ([runBootDeploy]). Under [daemonSyncLock]. */
+    private var bootDeployRunning = false
+
     /**
-     * Claims the update ([isUpdateInProgress]) unless a Settings sync runs; called under the
-     * reboot-lock gate ([PendingInstall.RebootLockClaim.admitUpdate]). Null: claimed; otherwise why not.
+     * Runs the automatic boot deploy ([com.swonal.kiosk.receiver.BootReceiver]); [deploy] returns
+     * whether its root command timed out. Meanwhile Settings syncs and updates are refused
+     * ([beginDaemonSync], [claimUpdateUnlessSyncing]). Timed out, or [deploy] threw (whether its
+     * command runs is then unknown): Magisk may still run it later, so as after a sync that timed
+     * out, the tree is no longer known and syncs and updates are refused until the kiosk restarts.
+     * The flag is cleared in a finally.
+     */
+    fun runBootDeploy(deploy: () -> Boolean) {
+        synchronized(daemonSyncLock) { bootDeployRunning = true }
+        var timedOut = true
+        try {
+            timedOut = deploy()
+        } finally {
+            synchronized(daemonSyncLock) {
+                if (timedOut) blockAfterDeployTimedOut()
+                bootDeployRunning = false
+            }
+        }
+    }
+
+    /** After a deploy's root command was given up on. Under [daemonSyncLock]. */
+    private fun blockAfterDeployTimedOut() {
+        daemonTreeConfirmed.set(false)
+        blockUpdatesUntilRestart(DAEMON_DEPLOY_TIMED_OUT_MESSAGE)
+    }
+
+    internal const val DAEMON_SYNC_BOOT_DEPLOY_MESSAGE =
+        "The kiosk is still deploying its motor daemon after boot. Please retry the daemon sync in a minute."
+
+    internal const val BOOT_DEPLOY_RUNNING_UPDATE_MESSAGE =
+        "The kiosk is still deploying its motor daemon after boot. Please retry in a minute."
+
+    /**
+     * Claims the update ([isUpdateInProgress]) unless a Settings sync or the boot deploy runs; called
+     * under the reboot-lock gate ([PendingInstall.RebootLockClaim.admitUpdate]). Null: claimed;
+     * otherwise why not.
      */
     internal fun claimUpdateUnlessSyncing(): String? = synchronized(daemonSyncLock) {
         when {
             daemonSyncRunning -> DAEMON_SYNC_RUNNING_UPDATE_MESSAGE
+            bootDeployRunning -> BOOT_DEPLOY_RUNNING_UPDATE_MESSAGE
             !isUpdateInProgress.compareAndSet(false, true) -> "An update is already in progress"
             else -> null
         }
     }
 
-    /** Why updates and syncs are refused after a sync timed out ([endDaemonSync]). */
-    const val DAEMON_SYNC_TIMED_OUT_MESSAGE =
-        "A motor daemon sync didn't finish and may still be running. Wait a minute, then before restarting check " +
+    /** Why updates and syncs are refused after a sync or boot deploy timed out ([endDaemonSync], [runBootDeploy]). */
+    const val DAEMON_DEPLOY_TIMED_OUT_MESSAGE =
+        "A motor daemon deploy didn't finish and may still be running. Wait a minute, then before restarting check " +
             "that /data/swonal/packages/tonal-daemon is there: if only tonal-daemon.bak is, copy it and every " +
             "config.yaml aside and recover first (see \"Recovering tonal-daemon after a failed update\" in the " +
             "README). Then restart the Tonal before updating."

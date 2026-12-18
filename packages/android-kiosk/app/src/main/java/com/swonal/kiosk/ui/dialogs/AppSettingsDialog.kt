@@ -1996,7 +1996,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Termux Python 3 not found — run install-device.sh first"
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.MISSING_DEPENDENCIES ->
                     "Termux Python dependencies missing — run install-device.sh --sync"
-                else -> if (timedOut) com.swonal.kiosk.net.AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                else -> if (timedOut) com.swonal.kiosk.net.AppUpdateManager.DAEMON_DEPLOY_TIMED_OUT_MESSAGE
                 else "Daemon sync failed (check Root / Magisk permissions)"
             }
             Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
