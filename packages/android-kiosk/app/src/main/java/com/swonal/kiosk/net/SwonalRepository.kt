@@ -5970,11 +5970,7 @@ class SwonalRepository(
     fun stepWeight(deltaDisplay: Double) {
         if (_uiStateFlow.value.authRequired) return
         val ui = _uiStateFlow.value
-        // The last send and the dial as one snapshot: a frame (which settles the send as it moves the dial) or a load
-        // (recorded as sent before it moves the dial) lands wholly before or after it, under the same lock.
-        val (sent, tappedOn) = synchronized(telemetryLock) {
-            synchronized(weightSendLock) { tapBaseLocked() } to _telemetryFlow.value
-        }
+        val (sent, tappedOn) = tapBaseAndDial()
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
         // Read once, for both below.
@@ -6043,13 +6039,31 @@ class SwonalRepository(
     private fun totalLoadLb(c: WeightCommand): Double = Units.motorPeakLb(c.weightLb, c.mode, c.modifierPct)
 
     /**
+     * [tapBaseLocked] and the dial for a tap, read without waiting on [telemetryLock]: the tap is worked out as the
+     * lifter tapped, so a load sent under that lock (a launch restore) still goes out first. The send is read again
+     * after the dial, and both are read again if it changed, so a frame that settled the send after moving the dial
+     * gives the new dial with no send. One still settling it when the send is read again, or a load recorded as
+     * sent only after it moved the dial ([setWeight] outside the lock), pairs the new dial with the older send:
+     * the tap takes the lighter of the two, never heavier than either.
+     */
+    private fun tapBaseAndDial(): Pair<WeightCommand?, TelemetryFrame> {
+        var sent = synchronized(weightSendLock) { tapBaseLocked() }
+        repeat(TAP_SNAPSHOT_TRIES) {
+            val dial = _telemetryFlow.value
+            val again = synchronized(weightSendLock) { tapBaseLocked() }
+            if (again == sent) return sent to dial
+            sent = again
+        }
+        return sent to _telemetryFlow.value
+    }
+
+    /**
      * Under [weightSendLock]: the load a +/- tap also steps from ([stepWeight]): the last `set_weight`
      * that went out ([lastWeightSend]) while it is still the newest weight asked for ([weightIntentSeq]:
      * no step change, owed weight, Finish or other intent since), went out on a link that can still
      * carry motor commands (one that dropped since may never have carried it), and nothing has settled
-     * it since ([lastWeightSendSettled]: a live frame late enough, or the first on the server socket since its
-     * daemon link changed). Null
-     * otherwise: the tap steps from the load shown alone. A refusal the kiosk matched to it
+     * it since ([lastWeightSendSettled]: a live frame late enough, or a server one since that daemon link
+     * changed, [settleTapBase]). Null otherwise: the tap steps from the load shown alone. A refusal the kiosk matched to it
      * ([takeUnflaggedWeightRefusal], [oweRefusedWeight]) clears [lastWeightSend] too.
      */
     private fun tapBaseLocked(): WeightCommand? {
@@ -6069,8 +6083,9 @@ class SwonalRepository(
 
     /**
      * The server socket [via]'s daemon link changed ([WsInboundMessage.DaemonStatus]): a weight sent on it before
-     * is settled for [tapBaseLocked] by the next live frame on that socket, relayed after the change
-     * ([settleTapBaseOnNextFrame], [settleTapBase]), not by its age. Still matched to a refusal. Takes [weightSendLock].
+     * is settled for [tapBaseLocked] by the next live server frame while that socket is current, relayed after
+     * the change ([settleTapBaseOnNextFrame], [settleTapBase]), not by its age. Still matched to a refusal. Takes
+     * [weightSendLock].
      */
     private fun retireTapBaseFrom(via: WebSocket?) {
         if (via == null) return
@@ -12654,6 +12669,9 @@ class SwonalRepository(
          * (settleTapBase). A frame interval (30 Hz) and the link's latency, with room for a slow link.
          */
         private const val WEIGHT_SHOWN_AFTER_SEND_MS = 1_000L
+
+        /** [tapBaseAndDial]'s reads of the send around the dial before it takes the last ones as they are. */
+        private const val TAP_SNAPSHOT_TRIES = 3
 
         /** How often a direct socket whose `/health` couldn't be read is asked again ([probeHoldSupport]). */
         private const val HOLD_SUPPORT_PROBE_MS = 5_000L
