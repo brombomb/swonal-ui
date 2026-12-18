@@ -4890,13 +4890,17 @@ class SwonalRepository(
      * Under [telemetryLock], not [weightSendLock], once the daemon refused a load the kiosk sent by itself and the
      * kiosk owes it ([oweRefusedWeight]): the motor kept the load it had, so button engages are held until the owed
      * weight is back on the motor, with the same release as every hold ([updateButtonEngageHoldLocked]). A step load
-     * already at that weight's intent (a Companion's, or the kiosk's own silent one) holds for it from here, whether
+     * at that weight's intent once it follows the weight's last delivery ([followRemoteStepLoad]: a Weight On may have
+     * carried it, [carryOwedWeight]) (a Companion's, or the kiosk's own silent one) holds for it from here, whether
      * or not reps are counted, and one with no weight of its own waits for it; otherwise the kiosk holds for it itself
      * ([holdButtonForKioskWeightLocked]).
      */
     private fun holdButtonForRefusedWeightLocked() {
-        val owed = synchronized(weightSendLock) { owedWeight } ?: return
         val step = remoteStepLoad
+        // Its intent as it is now: a Weight On that carried its owed weight ([carryOwedWeight]) moved it on, and the
+        // refusal of that send can come before any frame settles it.
+        step?.let { followRemoteStepLoad(it) }
+        val owed = synchronized(weightSendLock) { owedWeight } ?: return
         if (step != null && step.seq == owed.seq) {
             step.holdsButton = true
             // One with no weight of its own (an attachment alone) waits for this one too, as for one it carried on.
@@ -4912,7 +4916,8 @@ class SwonalRepository(
      * sent only after the switch's commit and save ([applyWorkInWeight]), and until then the motor has the previous
      * lifter's load. Button engages are held from here by a silent step load that waits for that decision
      * ([RemoteStepLoad.switchSeq]: owed while it is the newest weight intent), unless a step load for the lifter shown
-     * already holds or follows its own. [applyWorkInWeight]'s own hold replaces it; [releaseSwitchWeightHold] lets it
+     * is already in place (it holds, or not, on its own terms). [applyWorkInWeight]'s own hold replaces it,
+     * and so does a Companion's step load for the lifter that comes in first; [releaseSwitchWeightHold] lets it
      * go once that has run, whatever it did, and as the switch's coroutine ends. A newer weight intent or a lifter
      * switch ends it too, as for every hold.
      */
@@ -4928,11 +4933,20 @@ class SwonalRepository(
         updateButtonEngageHoldLocked()
     }
 
-    /** Lets go of switch [switchSeq]'s own hold ([holdButtonUntilSwitchWeightLocked]), if it is still in place. */
+    /**
+     * Lets go of switch [switchSeq]'s own hold ([holdButtonUntilSwitchWeightLocked]), if it is still in place. One that
+     * took over a refused weight meanwhile ([holdButtonForRefusedWeightLocked]) keeps holding for that weight, as a
+     * plain hold ([holdButtonForKioskWeightLocked]), until the motor has it.
+     */
     private fun releaseSwitchWeightHold(switchSeq: Long) = synchronized(telemetryLock) {
-        if (remoteStepLoad?.switchSeq != switchSeq) return@synchronized
-        remoteStepLoad = null
-        updateButtonEngageHoldLocked()
+        val hold = remoteStepLoad
+        if (hold?.switchSeq != switchSeq) return@synchronized
+        if (hold.weight != null) {
+            holdButtonForKioskWeightLocked(hold.userId, hold.seq)
+        } else {
+            remoteStepLoad = null
+            updateButtonEngageHoldLocked()
+        }
     }
 
     /**
@@ -5763,6 +5777,8 @@ class SwonalRepository(
 
     /** Under [telemetryLock]: [step]'s Companion is told [state] ([reason]), unless that was its last answer. */
     private fun answerRemoteStep(step: RemoteStepLoad, state: String, reason: String? = null) {
+        // The kiosk's own silent ones have no Companion to tell: nothing built on every frame they are settled on.
+        if (step.kioskWeight || step.weightUnknown) return
         val key = "$state:${reason.orEmpty()}"
         if (step.lastAnswer == key) return
         step.lastAnswer = key
@@ -9538,7 +9554,8 @@ class SwonalRepository(
             // it takes telemetryLock, briefly, and nothing else.
             endSwitchLoadWait(seq)
             // However it ended (overtaken, or failed before its weight was decided), its own hold goes. Run as the
-            // coroutine ends, on its own thread, outside every lock (nothing cancels [scope] from under one).
+            // coroutine ends, outside every lock, or here if it already has (nothing cancels [scope] from under a lock,
+            // and no caller holds weightSendLock).
             releaseSwitchWeightHold(seq)
         }
         return true

@@ -10316,11 +10316,11 @@ class StepChangeWeightOffTest {
                 assertEquals(201, code, "$body")
             }
             withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
-            // Nothing to send (the motor has her 50 lb): whatever the switch held is let go.
-            withTimeout(5_000) { while (buttonHolds().lastOrNull() == true) delay(20) }
+            // Nothing to send (the motor has her 50 lb): held as she was shown, let go once that was decided.
+            withTimeoutOrNull(5_000) { while (buttonHolds() != listOf<Boolean?>(true, false)) delay(20) }
             delay(300)
             awaitKioskSocketFlushed()
-            assertTrue(buttonHolds().lastOrNull() != true, "${buttonHolds()}")
+            assertEquals(listOf<Boolean?>(true, false), buttonHolds())
             assertEquals(emptyList<String>(), motorLog().filter { it.startsWith("set_weight") })
         }
     }
@@ -10352,5 +10352,34 @@ class StepChangeWeightOffTest {
         // Held as she was shown, let go once her weight was decided: none.
         assertEquals(listOf<Boolean?>(true, false), buttonHolds())
         assertEquals(emptyList<String>(), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a Companion step weight the daemon refuses again as Weight On carries it stays owed and held`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                // The daemon refuses the step's weight (a press engaged just before it ran): owed, and held from then
+                // on, with no reps counted.
+                refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                ws.send("""{"type":"step_load","id":"s0","weight_lb":30.0}""")
+                received.awaitStepLoad("s0", "owed")
+                awaitButtonHolds(true)
+            }
+            // No frame from here: Weight On carries the owed weight ahead of its enable, and the daemon refuses it
+            // again before any frame settles the step load on that send.
+            clearCommands()
+            repo.toggleWeight()
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            delay(300)
+            awaitKioskSocketFlushed()
+            assertEquals(30.0, repo.owedWeightForTest(), "the step's weight was dropped")
+            assertTrue("superseded" !in received.stepLoadStates("s0"), "${received.stepLoadStates("s0")}")
+            assertEquals(emptyList<Boolean?>(), buttonHolds(), "released with the step's weight still owed")
+            refuseLoads.set(null)
+            ws.close(1000, null)
+        }
     }
 }
