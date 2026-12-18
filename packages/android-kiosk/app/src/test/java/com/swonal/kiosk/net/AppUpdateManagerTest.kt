@@ -543,6 +543,7 @@ class AppUpdateManagerTest {
         fun flagAfter(probe: suspend () -> RootShell.CommandResult?): Boolean {
             AppUpdateManager.manualDaemonRestorePending.set(false)
             return try {
+                AppUpdateManager.beginManualRestoreProbe()
                 runBlocking { AppUpdateManager.flagManualRestoreIfLikely(probe) }
                 AppUpdateManager.manualDaemonRestorePending.get()
             } finally {
@@ -556,8 +557,43 @@ class AppUpdateManagerTest {
         // It never clears a flag set earlier in this process.
         AppUpdateManager.manualDaemonRestorePending.set(true)
         try {
+            AppUpdateManager.beginManualRestoreProbe()
             runBlocking { AppUpdateManager.flagManualRestoreIfLikely { probe(0, "present") } }
             assertTrue(AppUpdateManager.manualDaemonRestorePending.get())
+        } finally {
+            AppUpdateManager.manualDaemonRestorePending.set(false)
+        }
+        assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+    }
+
+    @Test
+    fun `the refusals say to recover first while the startup probe hasn't answered`() {
+        val locked = com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+        val recoverFirst = AppUpdateManager.MANUAL_RESTORE_LOCKED_MESSAGE
+        AppUpdateManager.manualDaemonRestorePending.set(false)
+        try {
+            for ((answer, after) in listOf(
+                RootShell.CommandResult(0, "present", "") to locked,
+                RootShell.CommandResult(0, "missing", "") to recoverFirst,
+                null to recoverFirst
+            )) {
+                AppUpdateManager.manualDaemonRestorePending.set(false)
+                assertEquals(locked, AppUpdateManager.lockedUntilRebootMessage())
+                val reply = kotlinx.coroutines.CompletableDeferred<RootShell.CommandResult?>()
+                val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+                AppUpdateManager.beginManualRestoreProbe()
+                assertEquals(recoverFirst, AppUpdateManager.lockedUntilRebootMessage(), "pending before the probe runs")
+                runBlocking {
+                    val probing = launch(kotlinx.coroutines.Dispatchers.Default) {
+                        AppUpdateManager.flagManualRestoreIfLikely { asked.complete(Unit); reply.await() }
+                    }
+                    asked.await()
+                    assertEquals(recoverFirst, AppUpdateManager.lockedUntilRebootMessage(), "pending while the probe runs")
+                    reply.complete(answer)
+                    probing.join()
+                }
+                assertEquals(after, AppUpdateManager.lockedUntilRebootMessage(), "after $answer")
+            }
         } finally {
             AppUpdateManager.manualDaemonRestorePending.set(false)
         }
@@ -572,6 +608,9 @@ class AppUpdateManagerTest {
         val probe = branch.indexOf("backgroundScope.launch { flagManualRestoreIfLikely() }")
         assertTrue(probe >= 0, branch)
         assertEquals(1, Regex(Regex.escape("flagManualRestoreIfLikely(")).findAll(branch).count(), branch)
+        // Recover-first from the branch's start, before any lock step, until the probe answers.
+        val begin = branch.indexOf("beginManualRestoreProbe()")
+        assertTrue(begin >= 0 && begin < branch.indexOf("power.lockedUntilReboot.set(true)"), branch)
         for (lockStep in listOf(
             "power.actionInProgress.set(true)",
             "repository?.holdEngageBlockForPowerAction()",
