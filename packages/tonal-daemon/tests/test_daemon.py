@@ -14722,39 +14722,82 @@ async def test_presses_sharing_a_disengage_that_fails_do_not_each_retry(monkeypa
         await _stop_loop(bridge)
 
 
+async def test_presses_queued_behind_the_lock_share_a_disengage_that_fails(monkeypatch, tmp_path):
+    """Second-model review, run 2 (12-18): presses refused while a disengage they wait for is
+    still queued for the lock are answered by its write, which starts after them, also when it
+    fails: one failing write for the burst, not a second one for the first press that waited."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
+
+    def failing_disable():
+        log.append(("ctrl", "disable_resistance"))
+        raise RuntimeError("serial write timed out")
+
+    ctrl.disable_resistance = failing_disable
+    await bridge._cmd_lock.acquire()
+    presses: list = []
+    try:
+        mark = len(log)
+        presses = [
+            asyncio.ensure_future(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE)))
+            for _ in range(5)
+        ]
+        await asyncio.sleep(0.1)
+        assert _motor_writes(log, "ctrl", mark) == []
+        bridge._cmd_lock.release()
+        await asyncio.wait_for(asyncio.gather(*presses), 3.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert len([b for b in broadcasts if b.get("type") == "safety_event"]) == 5
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True  # possibly on
+    finally:
+        if bridge._cmd_lock.locked() and not presses:
+            bridge._cmd_lock.release()
+        bridge.end_engage_block("mode switch to Custom")
+        await _settle_tasks(*presses)
+        await _stop_loop(bridge)
+
+
 async def test_a_press_waiting_behind_one_parked_before_a_bring_up_still_goes_past_its_lock(
     monkeypatch, tmp_path
 ):
-    """Second-model review (12-18, checked: not a bug): a refused press whose disengage was
-    parked on the lock before a switch's bring-up took it, and a second press during that
-    bring-up which waits for the first one's disengage. The parked disengage goes past the
-    bring-up's lock once its port is open (the WEIGHT OFF bypass), so both presses are answered
-    while the bring-up still holds the lock, not after it."""
+    """Second-model review (12-18, checked: not a bug): a refused press whose disengage is parked
+    on the lock behind a switch's bring-up, and a second press during that bring-up which waits
+    for it. The parked disengage goes past the bring-up's lock once its WEIGHT OFF bypass opens,
+    and answers both (its write starts after both presses) while the bring-up still holds the
+    lock, not after it. The bypass is held shut until the second press is waiting, so the test
+    always takes that path."""
     bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "mode_switch", tmp_path)
     entered, release = _held_handshake(ctrl)
+    bypass = {"open": False}
+    real_can_preempt = bridge._can_preempt_bring_up
+    monkeypatch.setattr(
+        bridge, "_can_preempt_bring_up", lambda: bypass["open"] and real_can_preempt()
+    )
     await bridge._cmd_lock.acquire()  # e.g. a weight change an app sent during the switch
     init = asyncio.ensure_future(bridge.initialize(disable_first=True))
     presses: list = []
     try:
         await asyncio.sleep(0.05)  # the bring-up is queued for the lock first
-        # No latch reading yet for either press (a sample reading it on in FAULT would make a
-        # press a WEIGHT OFF, which goes past the lock by itself): both take the refused path.
+        # No latch reading for either press (a sample reading it on in FAULT would make a press
+        # a WEIGHT OFF, which goes past the lock by itself): both take the refused path.
         mark = len(log)
         presses.append(asyncio.ensure_future(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))))
         await asyncio.sleep(0.05)
-        assert _motor_writes(log, "ctrl", mark) == []  # parked behind the bring-up
         bridge._cmd_lock.release()
         assert await _wait_for(entered.is_set)  # the bring-up holds the lock, in its handshake
-        # The second press, refused too, waits for the first one's disengage.
         presses.append(asyncio.ensure_future(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))))
+        await asyncio.sleep(0.1)
+        assert _motor_writes(log, "ctrl", mark) == []  # the first one's disengage is parked
+        assert not any(p.done() for p in presses)  # and the second press waits for it
+        bypass["open"] = True  # the bring-up's port is writable (rechecked by parked WEIGHT OFFs)
         await asyncio.wait_for(asyncio.gather(*presses), 3.0)
         assert not init.done()  # answered while the bring-up still held the lock
-        assert _motor_writes(log, "ctrl", mark).count("disable_resistance") >= 1
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]  # one write for both
         assert len([b for b in broadcasts if b.get("type") == "safety_event"]) == 2
         release.set()
         await asyncio.wait_for(init, 5.0)
         assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
     finally:
+        bypass["open"] = True
         release.set()
         if bridge._cmd_lock.locked() and not init.done() and not entered.is_set():
             bridge._cmd_lock.release()

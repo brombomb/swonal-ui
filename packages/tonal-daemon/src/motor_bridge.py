@@ -3772,7 +3772,7 @@ class MotorBridge:
         if not self._motor_commands_allowed():
             logger.info("Mode switch: read-only motor link, no minimum-weight profile written")
             return
-        if self._link_lost or self._controller is not ctrl:
+        if ctrl is None or self._link_lost or self._controller is not ctrl:
             return
         if not callable(getattr(ctrl, "configure_resistance", None)) and not callable(
             getattr(ctrl, "set_profile", None)
@@ -5268,17 +5268,18 @@ class MotorBridge:
         over) must not queue a burst of writes ahead of a switch's own commands, and each new
         disengage write moves the point a switch's commit needs a newer off sample after. A
         press's latch is turned off by any disengage write that starts after the press came. So a
-        press that comes while an earlier refused press's disengage is not yet done waits for it;
-        if a disengage write (that one, or any other) started after this press and has returned
-        without failing, with none still in flight, the press is answered by it. Otherwise it
-        sends its own, which the presses arriving meanwhile share in turn. A press that waited for
-        an attempt begun after it came takes that attempt's outcome, failed or skipped included,
-        as its one try (as each press used to have one), so presses never retry one after
-        another. So at most one refused press's write is in flight and one waits behind it, and
-        each press is answered by an attempt made after it. (A press arriving while a write past
-        a bring-up's lock is in flight waits for that write to return before sending its own; it
-        used to go out at once. An attempt parked on the lock still goes past a bring-up's lock
-        once the bypass opens, see _cmd_lock_or_weight_off_bypass().)
+        press that comes while an earlier refused press's disengage is not yet done waits for it.
+        If a disengage write (that one, or any other) started after this press and none is still
+        in flight, that write answered the press, and its outcome is the press's one try (as each
+        press used to have one: a failed write set FAULT and was logged, and is not retried here,
+        so presses never retry one after another on a failing link). The same for an attempt
+        begun after the press that sent nothing (the link was lost, say). Otherwise the press
+        sends its own, which the presses arriving meanwhile share in turn. So at most one refused
+        press's write is in flight and one waits behind it, and each press is answered by an
+        attempt made after it. (A press arriving while a write past a bring-up's lock is in flight
+        waits for that write to return before sending its own; it used to go out at once. An
+        attempt parked on the lock still goes past a bring-up's lock once the bypass opens, see
+        _cmd_lock_or_weight_off_bypass().)
 
         Returns True if a disengage was sent (or one sent after the press answered it).
         """
@@ -5292,12 +5293,11 @@ class MotorBridge:
                 break
             # Waits without cancelling it if this press's handler is cancelled.
             await asyncio.wait({earlier})
-            if (
-                self._off_write_gen != press_gen
-                and not self._off_writes_in_flight
-                and not self._off_write_failed
-            ):
-                return True
+            if self._off_write_gen != press_gen and not self._off_writes_in_flight:
+                # A disengage write started after this press, and none is still going out: it
+                # answered this press, and its outcome is this press's one try (a failed one is
+                # not retried here: it set FAULT and was logged).
+                return not self._off_write_failed
             if earlier_seq > press_seq and not earlier.cancelled():
                 # Begun after this press came, so its write (if any) went out after it: this
                 # press's one try, whatever its outcome (it logged why it failed or sent nothing).
