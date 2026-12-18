@@ -199,6 +199,10 @@ export interface WorkoutSession {
 export interface CableTelemetry {
   position: number;
   velocity: number;
+  /**
+   * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
+   * fix this equals the frame's applied_resistance_lb on both sides (weight off: 0); older daemons sent half of it.
+   */
   load_lb: number;
 }
 

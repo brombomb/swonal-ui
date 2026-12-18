@@ -1,26 +1,27 @@
 import React, { useEffect, useRef } from 'react';
 import { TelemetryFrame } from '../types';
-import { formatDisplayWeight } from '../utils/units';
 
 interface KioskCableBarProps {
   side: 'left' | 'right';
   label: string;
   activeUnit: 'LB' | 'KG';
-  initialCable: { position: number; velocity: number; load_lb: number };
+  initialCable: { position: number; velocity: number };
   subscribeLiveTelemetry: (listener: (frame: TelemetryFrame) => void) => () => void;
 }
 
 const INNER_TRACK_TRAVEL_PX = 436; // 494px inner track - 58px puck
 
+// Position, velocity and ROM only: no weight. The board measures each cable's position and speed but reports one
+// applied weight for its motor, which each cable pulls in full; the dial shows it ("… per side").
+
 export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
   ({ side, label, activeUnit, initialCable, subscribeLiveTelemetry }) => {
     const puckRef = useRef<HTMLDivElement>(null);
     const trailRef = useRef<HTMLDivElement>(null);
-    const loadRef = useRef<HTMLParagraphElement>(null);
     const velRef = useRef<HTMLParagraphElement>(null);
     const romRef = useRef<HTMLParagraphElement>(null);
 
-    const applyCable = (cable: { position: number; velocity: number; load_lb: number }) => {
+    const applyCable = (cable: { position: number; velocity: number }) => {
       const travelPct = Math.max(0, Math.min((cable.position / 200) * 100, 100));
       const offsetPx = (travelPct / 100) * INNER_TRACK_TRAVEL_PX;
       if (puckRef.current) {
@@ -30,9 +31,6 @@ export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
         const trailFillPx = travelPct > 0 ? offsetPx + 29 : 0;
         trailRef.current.style.transform = `scaleY(${(trailFillPx / 496).toFixed(4)})`;
         trailRef.current.style.opacity = travelPct > 0 ? '0.3' : '0';
-      }
-      if (loadRef.current) {
-        loadRef.current.textContent = `${formatDisplayWeight(cable.load_lb, activeUnit, true)} ${activeUnit}`;
       }
       if (velRef.current) {
         velRef.current.textContent =
@@ -86,9 +84,6 @@ export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
           </div>
         </div>
         <div className="w-full text-center font-mono tabular-nums space-y-0.5">
-          <p ref={loadRef} className="text-xl font-black whitespace-nowrap">
-            {formatDisplayWeight(initialCable.load_lb, activeUnit, true)} {activeUnit}
-          </p>
           <p ref={velRef} className="text-base font-bold opacity-90 whitespace-nowrap">
             {activeUnit === 'LB'
               ? `${(initialCable.velocity / 2.54).toFixed(1)} in/s`
