@@ -10361,6 +10361,8 @@ class StepChangeWeightOffTest {
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
             whileDaemonStreams(weightOn = false) {
+                awaitKioskSocketFlushed()
+                clearCommands()
                 // The daemon refuses the step's weight (a press engaged just before it ran): owed, and held from then
                 // on, with no reps counted.
                 refuseLoads.set(LOAD_REFUSED_ENGAGED)
