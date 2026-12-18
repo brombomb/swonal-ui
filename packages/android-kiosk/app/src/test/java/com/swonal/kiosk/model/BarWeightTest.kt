@@ -232,6 +232,32 @@ class BarWeightTest {
     }
 
     @Test
+    fun `the dial's bar range label fits its slot on two lines`() {
+        // The slot between -1 and +1 (tvWeightCenterInfo) is a fixed width: on one line "10–120 LB TOTAL" read
+        // "10–120 LB TO…" on a V1 with a 60 lb per cable config. Each line is no wider than the widest per-arm
+        // label the slot already shows in full ("2.5–90.5 KG", the monospace font makes width = characters).
+        assertEquals("10–200 LB\nTOTAL", WeightLimits.DEFAULT.barTotalDialLabel("LB"))
+        assertEquals("4.5–90.5 KG\nTOTAL", WeightLimits.DEFAULT.barTotalDialLabel("KG"))
+        assertEquals("10–120 LB\nTOTAL", WeightLimits(5.0, 60.0).barTotalDialLabel("LB"))
+        val slot = WeightLimits.DEFAULT.rangeLabel("KG").length
+        for (min in halfSteps(5.0, 10.0)) for (max in halfSteps(20.0, 200.0)) for (unit in listOf("LB", "KG")) {
+            val limits = WeightLimits(min, max)
+            val lines = limits.barTotalDialLabel(unit).split("\n")
+            assertEquals(listOf(limits.barTotal.rangeLabel(unit), "TOTAL"), lines, "$min–$max $unit")
+            assertTrue(lines.all { it.length <= slot }, "$min–$max $unit: $lines")
+        }
+        // The layout lets the label take its second line (it ellipsized at one before).
+        val layout = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(java.io.File("src/main/res/layout/activity_kiosk.xml"))
+        val views = layout.getElementsByTagName("TextView")
+        val label = (0 until views.length).map { views.item(it) as org.w3c.dom.Element }
+            .single { it.getAttribute("android:id") == "@+id/tvWeightCenterInfo" }
+        assertEquals("2", label.getAttribute("android:maxLines"))
+        val main = java.io.File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        assertTrue("ui.weightLimits.barTotalDialLabel(unit)" in main, "the dial no longer uses the two-line label")
+    }
+
+    @Test
     fun `SAFETY the bar range is twice the per-cable range, never over 200 lb total`() {
         // main's 5–200 lb per cable: 100 per arm on the bar (the V1 cap), and handle moves keep 200.
         assertEquals(WeightLimits(5.0, 100.0), WeightLimits.DEFAULT.barPerArm)
