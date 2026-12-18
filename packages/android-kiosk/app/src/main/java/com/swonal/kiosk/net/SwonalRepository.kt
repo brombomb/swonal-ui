@@ -124,6 +124,11 @@ data class KioskUiState(
     val developerMode: Boolean = false,
     /** Active lifter's "Auto-Adjust Weights" preference: rep-goal driven ±5/10% between routine sets. */
     val autoAdjustWeights: Boolean = false,
+    /**
+     * Each lifter's Auto-Adjust setting as the step loads see it (a toggle still being saved, else the last read or
+     * save), keyed by user id; absent = not read yet. See [activeAutoAdjustSetting].
+     */
+    val autoAdjustSettingByUser: Map<String, Boolean> = emptyMap(),
     val experimentalModesEnabled: Boolean = false,
     val daemonExperimentalModesUnsupported: Boolean = false,
     /**
@@ -173,6 +178,14 @@ data class KioskUiState(
     /** The active lifter's workout-screen layout (today's layout unless they changed it). */
     val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
         get() = activeUser?.id?.let { workoutLayoutByUser[it] } ?: com.swonal.kiosk.model.WorkoutLayout.DEFAULT
+
+    /**
+     * The active lifter's own Auto-Adjust setting, null while it hasn't been read yet (or no lifter): unlike
+     * [autoAdjustWeights], which keeps the previous lifter's value until the new one's read is published after a
+     * switch. The off-Tonal dial reads it.
+     */
+    val activeAutoAdjustSetting: Boolean?
+        get() = activeUser?.id?.let { autoAdjustSettingByUser[it] }
 
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
@@ -452,6 +465,10 @@ const val STEP_LOAD_PENDING_MESSAGE =
  * the engage is blocked, not that the board is off).
  */
 const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. Weight On is blocked until it finishes."
+
+/** A "Done off the Tonal" confirmation with no weight entered and none prefilled: nothing is logged. */
+const val OFF_TONAL_WEIGHT_NEEDED = "Enter the weight you used to log this set. Nothing was logged."
+
 /**
  * As [STEP_LOAD_PENDING_MESSAGE], once the set is logged: the next step's load is still held back (a lock, a
  * refusal's backoff, a part the motor refused and the kiosk sends again), or sent with no frame showing its
@@ -508,8 +525,19 @@ sealed interface KioskEffect {
         }
     }
     data class ShowMessage(val message: String) : KioskEffect
-    /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
-    data class ConfirmReps(val suggestedReps: Int, val promptId: String) : KioskEffect
+    /**
+     * "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). On an exercise done off the
+     * Tonal ([offTonal] set) it is always asked, as "Done off the Tonal", with the weight used too.
+     */
+    data class ConfirmReps(val suggestedReps: Int, val promptId: String, val offTonal: OffTonalEntry? = null) : KioskEffect
+
+    /**
+     * The "Done off the Tonal" form of [ConfirmReps]: the weight used, prefilled with [suggestedWeightLb] and shown
+     * in [unit]; asked only if [askWeight] (not for a Bodyweight move, which is logged at [suggestedWeightLb]). Null:
+     * nothing to prefill (nothing entered or logged for the move, no step weight, no best): the weight box starts
+     * blank and Log Set waits for a weight. Never the motor's weight. A Bodyweight move always has one.
+     */
+    data class OffTonalEntry(val suggestedWeightLb: Double?, val unit: String, val askWeight: Boolean)
     /**
      * Close the "No reps counted" prompt: the set it asks about ended (a phone logged it, the
      * workout ended), or the weight may be coming on while it is open (a frame reads it on, an
@@ -1225,6 +1253,14 @@ class SwonalRepository(
      */
     @Volatile
     private var weightOffCueAtMs = -1L
+
+    /**
+     * The weight came on in a frame of a refused handle press the daemon is confirming off
+     * ([TelemetryFrame.heldPressConfirming]: the board's own latch on the press): neither that engage nor its weight off
+     * plays a cue (the press's own notice says what happened; one the daemon can't confirm off comes as a cutout, with
+     * its alarm). Under [telemetryLock].
+     */
+    private var heldPressLatchQuiet = false
     /** The last end-of-set cue ([playEndOfSetCue]): an award cue follows it ([scheduleAwardCue]). */
     @Volatile
     private var lastEndOfSetCue: EndOfSetCue? = null
@@ -1561,6 +1597,7 @@ class SwonalRepository(
             if (autoAdjustSavedVersion[userId] == savedAtRead) autoAdjustKnown[userId] = stored
             autoAdjustKnownFor(userId)
         }
+        publishAutoAdjustSetting(userId)
         // Outside autoAdjustKnown's lock: an AUTO step held for this setting loads now
         loadAutoWeightHeldFor(userId)
         return known
@@ -1883,6 +1920,8 @@ class SwonalRepository(
             // Across a reconnect the change isn't another client's (e.g. a restart to HANDLES).
             motorAccessoryGate.noteReported(frame.accessory, if (firstOfConnection) null else previous)
         }
+        // Read before the off-Tonal hold's first replay on each socket: never a cleared hold first while one shows.
+        localDaemon.offTonalShownCheck = { offTonalShown() }
         localDaemon.start()
 
         synchronized(managedJobs) {
@@ -3008,7 +3047,11 @@ class SwonalRepository(
                 switched = switchTo != null && st.routineSteps.isEmpty()
                 st.copy(sessionState = state, activeExerciseId = if (switched) switchTo else st.activeExerciseId)
             }
-            if (switched) appliedExerciseChangeSeq = request
+            if (switched) {
+                appliedExerciseChangeSeq = request
+                // The daemon holds button engages as soon as an off-Tonal move shows, not on the next frame's check.
+                syncOffTonalHoldLocked()
+            }
         }
     }
 
@@ -3032,7 +3075,11 @@ class SwonalRepository(
             switched = st.routineSteps.isEmpty()
             if (switched) st.copy(activeExerciseId = held.exerciseId) else st
         }
-        if (switched) appliedExerciseChangeSeq = held.changeSeq
+        if (switched) {
+            appliedExerciseChangeSeq = held.changeSeq
+            // As it shows, with this frame (the frame's own check ran before it): see applyServerSessionState.
+            syncOffTonalHoldLocked()
+        }
     }
 
     /**
@@ -3156,6 +3203,8 @@ class SwonalRepository(
             // Any frame reading the weight on, live or not: closing the prompt only uncovers WEIGHT OFF.
             if (frame.weightEnabled) dismissRepPromptLocked()
             noteFrameForLaunchRestoreLocked(frame, live)
+            // The daemon holds button engages while an off-Tonal exercise is shown (sent only on a change).
+            syncOffTonalHoldLocked()
             // Not on a frame the server replays from its cache: it may predate a daemon restart.
             if (live) {
                 settleTapBase(arrivedAtMs, source)
@@ -3167,6 +3216,7 @@ class SwonalRepository(
                 settleRemoteStepLoad(frame, live = true)
                 resendHeldStepWeightLocked(frame, sourceSwitched, arrivedAtMs)
                 applyHeldServerExercise()
+                keepOffTonalAtLowestLocked(frame)
             }
             _vbtFlow.value = vbtTracker.update(frame)
 
@@ -3177,10 +3227,19 @@ class SwonalRepository(
             // so a stale cached frame on reconnect can never jump resistance mid-lift.
             if (!sourceSwitched && live) {
                 if (!wasEnabled && frame.weightEnabled) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
+                    // The board's own latch on a handle press the daemon refused and is turning off: no engage cue.
+                    heldPressLatchQuiet = frame.heldPressConfirming
+                    if (!heldPressLatchQuiet) _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
                 } else if (wasEnabled && !frame.weightEnabled) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_DISENGAGE))
-                    weightOffCueAtMs = monotonicNowMs()
+                    // That latch going off again (the daemon's disengage for the refused press): no weight-off cue either.
+                    // Only after a quiet engage, so an engage that did play its cue (a latch frame sent before the daemon
+                    // took up the press) still gets its weight-off cue.
+                    val quiet = heldPressLatchQuiet
+                    heldPressLatchQuiet = false
+                    if (!quiet) {
+                        _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_DISENGAGE))
+                        weightOffCueAtMs = monotonicNowMs()
+                    }
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
@@ -3214,6 +3273,10 @@ class SwonalRepository(
             if (live) {
                 prevWeightEnabled = frame.weightEnabled
                 prevRepCount = frame.repCount
+                // Quiet only from a quiet engage to its own weight off within the daemon's confirmation: never past a frame
+                // reading off, a source switch, or a frame the daemon no longer marks (a confirmation that ended with the
+                // latch on is a cutout, and the weight off that later ends it is no longer the press's).
+                if (!frame.weightEnabled || !frame.heldPressConfirming || sourceSwitched) heldPressLatchQuiet = false
             }
         }
         if (!live) return
@@ -3955,10 +4018,11 @@ class SwonalRepository(
         }
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
-            // hasn't reached it yet, a weight for what is shown isn't on the motor yet, or a mode switch is
-            // under way): the engage was held, not cut (the daemon answers the press with a weight off, best
-            // effort). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps running);
-            // just say so.
+            // hasn't reached it yet, a weight for what is shown isn't on the motor yet, the exercise shown is done
+            // off the Tonal, or a mode switch is under way): the engage was held, not cut (the daemon answers the
+            // press with a weight off). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps
+            // running); just say so. A held press whose weight off the daemon couldn't confirm comes as
+            // HELD_PRESS_NOT_CONFIRMED_OFF, which is no held press: a cutout.
             val now = System.currentTimeMillis()
             if (now - heldPressShownAtMs > 1_000L || heldMessage != heldPressShownMessage) {
                 heldPressShownAtMs = now
@@ -4122,6 +4186,12 @@ class SwonalRepository(
     /** Whether any motor software should be answering: a local daemon, or a server frame came this run. */
     private fun motorSoftwareExpected(): Boolean = localDaemonExpected() || lastLiveFrameAtMs > 0L
 
+    /**
+     * No motor at all: no motor software expected ([motorSoftwareExpected]) and no motor link up or within its grace
+     * ([motorLinkExpected]). A kiosk with no Tonal, or none it has heard from this run. Lock-free.
+     */
+    private fun noMotorExpected(): Boolean = !motorSoftwareExpected() && !motorLinkExpected()
+
     /** How long after [start] [isMotorSoftwareUnreachable] waits for a first frame; unit tests shorten it. */
     @Volatile
     internal var motorUnansweredStartupGraceMs = MOTOR_SOFTWARE_STARTUP_GRACE_MS
@@ -4228,6 +4298,12 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Acknowledge safety cutout banner before re-engaging"))
             return
         }
+        // An exercise done off the Tonal: nothing to lift on the cables, so nothing is engaged. Checked again at
+        // admission, where a step change to such an exercise could have landed since.
+        if (offTonalShown(ui)) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.WEIGHT_ON_REFUSED))
+            return
+        }
 
         // A Companion's step attachment still owed, or a Companion attachment the daemon refused and the gate holds
         // again, is never handed to this engage, which would send it without require_disengaged; nor does the set
@@ -4253,12 +4329,14 @@ class SwonalRepository(
         // showing weight on may have arrived since the check above.
         var weightNowUnknown = false
         var owedRemote: String? = null
+        var offTonalAtAdmission = false
         afterEngageAdmissionCheckForTest?.invoke()
         // telemetryLock (after frameAdmissionLock, before the gate's lock, as a frame takes them) keeps a Companion's
         // step load or a refusal from owing an attachment between this check and the sends.
         val engaged = synchronized(frameAdmissionLock) { synchronized(telemetryLock) {
             owedRemote = remoteAttachmentHoldsEngageLocked()
-            owedRemote == null && motorAccessoryGate.engageAfterFlush { held, route ->
+            offTonalAtAdmission = offTonalShown()
+            owedRemote == null && !offTonalAtAdmission && motorAccessoryGate.engageAfterFlush { held, route ->
                 // The socket is picked first and the checks apply to it: a local connection that opened
                 // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
                 // first frame, so the daemon's HANDLES restore is in [held] ahead of the enable.
@@ -4276,6 +4354,12 @@ class SwonalRepository(
                 }
             }
         } }
+        if (offTonalAtAdmission) {
+            // No engage went out: this tap no longer counts as one.
+            lastEnableTapMs.compareAndSet(now, prevTap)
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.WEIGHT_ON_REFUSED))
+            return
+        }
         owedRemote?.let {
             // No engage went out: this tap no longer counts as one.
             lastEnableTapMs.compareAndSet(now, prevTap)
@@ -6048,10 +6132,136 @@ class SwonalRepository(
         modifierPct: Int?,
         limits: WeightLimits = _uiStateFlow.value.weightLimits
     ): WeightCommand {
+        // An off-Tonal exercise: only the motor's lowest weight, in standard, whatever was asked for. Every load
+        // (a step's, a lifter's, a +/- tap's, a phone's, a partner's, an owed one) is worked out here, so none gets
+        // past it.
+        if (offTonalLoad()) return WeightCommand(limits.minLb, STANDARD_PROFILE, 0)
         val current = _telemetryFlow.value
         val mode = profileMode ?: current.profileMode
         val effMod = Units.effectiveModifierPct(mode, modifierPct ?: current.modifierPct)
         return WeightCommand(Units.clampWeightForDynamicMode(weightLb, mode, effMod, limits), mode, effMod)
+    }
+
+    /**
+     * The exercise a motor load being worked out on this thread is for, when that isn't the exercise shown: a change's
+     * target while it sends its load ([sendAttachmentAndWeight]), the next step a set-logged advance compares or
+     * sends, a phone's next step for a Work-In partner. Null (unset): the exercise shown. Set only around blocks that
+     * don't suspend ([loadingFor]), so it never leaks to another coroutine on the thread.
+     */
+    private val loadTarget = ThreadLocal<LoadTarget?>()
+
+    /** [exerciseId]: the exercise a load is for (null: none known, so not off-Tonal). */
+    private class LoadTarget(val exerciseId: String?)
+
+    /** Runs [block] with loads worked out for [exerciseId] ([loadTarget]); not inline, so [block] can't suspend. */
+    private fun <T> loadingFor(exerciseId: String?, block: () -> T): T {
+        val before = loadTarget.get()
+        loadTarget.set(LoadTarget(exerciseId))
+        try {
+            return block()
+        } finally {
+            loadTarget.set(before)
+        }
+    }
+
+    /**
+     * Whether the load being worked out now is for an off-Tonal exercise ([OffTonal]): the one [loadTarget] names, else
+     * the exercise shown. Such a load is only ever the motor's lowest weight ([weightCommandFor]).
+     */
+    private fun offTonalLoad(): Boolean {
+        val ui = _uiStateFlow.value
+        val target = loadTarget.get()
+        val exercise = if (target != null) target.exerciseId?.let { id -> ui.exercises.firstOrNull { it.id == id } } else ui.activeExercise
+        return OffTonal.isOffTonal(exercise)
+    }
+
+    /** Whether the exercise [ui] shows is done off the Tonal ([OffTonal]): no Weight On, no button engage, lowest weight. */
+    fun offTonalShown(ui: KioskUiState = _uiStateFlow.value): Boolean = OffTonal.isOffTonal(ui.activeExercise)
+
+    /**
+     * Under [telemetryLock]: tells the daemon whether the exercise shown is done off the Tonal, so it holds handle / bar
+     * button engages while it is ([LocalDaemonFailSafeClient.setOffTonalStep]; sent only on a change). On every frame
+     * and as a step, exercise or workout change is shown; [early] as a change to an off-Tonal exercise sends its load,
+     * so the hold is in place before that exercise shows (a change that isn't shown clears it on the next frame).
+     */
+    private fun syncOffTonalHoldLocked(early: Boolean = false) {
+        localDaemon.setOffTonalStep(early || offTonalShown())
+    }
+
+    /** When the lowest weight last went out for an off-Tonal exercise (monotonic ms); see [keepOffTonalAtLowestLocked]. */
+    @Volatile
+    private var offTonalCorrectedAtMs = Long.MIN_VALUE / 2
+
+    /**
+     * How long the motor's lowest weight, in standard, may read engaged on an off-Tonal exercise before the kiosk
+     * turns it off ([keepOffTonalAtLowestLocked]): past the daemon's whole confirmation of a refused handle press's
+     * disengage (3 s, its HELD_PRESS_CONFIRM_CAP_SEC), so that press is left to the daemon. Unit tests shorten it.
+     */
+    @Volatile
+    internal var offTonalLowestEngagedGraceMs = OFF_TONAL_LOWEST_ENGAGED_GRACE_MS
+
+    /** Since when live frames have read the lowest weight engaged on an off-Tonal exercise (monotonic ms), or null. */
+    @Volatile
+    private var offTonalLowestEngagedSinceMs: Long? = null
+
+    /** When an off-Tonal exercise's WEIGHT OFF last went out (monotonic ms); see [keepOffTonalAtLowestLocked]. */
+    @Volatile
+    private var offTonalWeightOffAtMs = Long.MIN_VALUE / 2
+
+    /**
+     * Under [telemetryLock], for a live [frame]: while an off-Tonal exercise is shown, the motor is kept at its lowest
+     * weight. If the frame reads another load with the weight off (a load that went out but whose change wasn't shown,
+     * a lifter's tap that raced a step change, an older phone's step load, the exercise's place edited while shown),
+     * the lowest weight goes out again, at most once a second. Not while the board link is down.
+     *
+     * If the frame reads the weight on with another load (another client engaged it: a web Companion on a home server
+     * showing a Tonal exercise, an older phone), the kiosk turns the weight off, at most once a second, and says it is
+     * doing so (a request, not a confirmed off: the dial shows the weight on until a frame reads it off, and the kiosk
+     * says so if no route took the WEIGHT OFF, as for the lifter's own): nothing should pull on the cables on a move
+     * done off the Tonal, and a WEIGHT OFF is always safe. The lowest weight in standard at 0% gets the same once it
+     * has read engaged for [offTonalLowestEngagedGraceMs]: until then it is taken for the board's own engage on a
+     * handle press the daemon refuses (the daemon sends and confirms its own disengage, and a WEIGHT OFF on top would
+     * only make it confirm again); one still on after that is an app's own engage at that weight (no disengage
+     * follows it), or a refused press the daemon couldn't turn off.
+     */
+    private fun keepOffTonalAtLowestLocked(frame: TelemetryFrame) {
+        if (!offTonalShown()) {
+            offTonalLowestEngagedSinceMs = null
+            return
+        }
+        val minLb = _uiStateFlow.value.weightLimits.minLb
+        val now = monotonicNowMs()
+        if (frame.targetWeightLb == minLb && frame.profileMode.equals(STANDARD_PROFILE, ignoreCase = true) && frame.modifierPct == 0) {
+            if (!frame.weightEnabled || frame.linkLost) {
+                offTonalLowestEngagedSinceMs = null
+                return
+            }
+            val since = offTonalLowestEngagedSinceMs ?: now.also { offTonalLowestEngagedSinceMs = it }
+            if (now - since < offTonalLowestEngagedGraceMs) return
+            turnOffTonalWeightOffLocked(now)
+            return
+        }
+        offTonalLowestEngagedSinceMs = null
+        if (frame.weightEnabled && !frame.linkLost) {
+            turnOffTonalWeightOffLocked(now)
+            return
+        }
+        if (frame.weightEnabled || frame.linkLost || isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
+        if (now - offTonalCorrectedAtMs < OFF_TONAL_CORRECTION_INTERVAL_MS) return
+        offTonalCorrectedAtMs = now
+        setWeight(minLb, STANDARD_PROFILE, 0, allowWhileEngaged = false, owedIfLinkLost = false, byLifter = false)
+    }
+
+    /**
+     * Under [telemetryLock]: the WEIGHT OFF [keepOffTonalAtLowestLocked] sends, at most once a second, and the notice
+     * that the kiosk is turning the weight off. Sent as the lifter's own is, telling them if no route took it
+     * ([disableWeight]'s reportIfUnanswered), since they were told it is on its way.
+     */
+    private fun turnOffTonalWeightOffLocked(now: Long) {
+        if (now - offTonalWeightOffAtMs < OFF_TONAL_CORRECTION_INTERVAL_MS) return
+        offTonalWeightOffAtMs = now
+        disableWeight(reportIfUnanswered = true)
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.WEIGHT_TURNING_OFF))
     }
 
     /**
@@ -6135,6 +6345,11 @@ class SwonalRepository(
         // below already showed the refused weight.
         val limits = _uiStateFlow.value.weightLimits
         val command = weightCommandFor(weightLb, profileMode, modifierPct, limits)
+        // An off-Tonal exercise: the lifter's own change (a mode, a phone) loads the lowest weight only. A +/- tap
+        // says so itself ([stepWeight]: it passes the load already worked out, with byLifter false).
+        if (byLifter && offTonalLoad() && (weightLb != command.weightLb || (profileMode ?: command.mode) != command.mode)) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.MOTOR_STAYS_AT_LOWEST))
+        }
         if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
                 KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
@@ -6196,6 +6411,9 @@ class SwonalRepository(
                 dialLoadSeq.incrementAndGet()
             }
         }
+        // An off-Tonal load just went out: frames from before it still read the old load, so the lowest-weight
+        // correction waits its interval before it looks again ([keepOffTonalAtLowestLocked]).
+        if (seq != null && offTonalLoad()) offTonalCorrectedAtMs = monotonicNowMs()
         return WeightSendResult(carried(seq != null), seq, command = command, limits = limits)
     }
 
@@ -6213,6 +6431,8 @@ class SwonalRepository(
     fun overloadPillOffered(ui: KioskUiState = _uiStateFlow.value, frame: TelemetryFrame = _telemetryFlow.value): Boolean {
         val suggestion = ui.overloadSuggestion ?: return false
         if (!suggestion.ready || suggestion.recommendedWeightLb < Units.MIN_WEIGHT_LB) return false
+        // Off the Tonal the motor stays at its lowest weight: nothing to raise.
+        if (offTonalShown(ui)) return false
         if (ui.autoAdjustWeights && ui.currentStep?.autoWeight == true) return false
         return Units.clampWeightForDynamicMode(
             suggestion.recommendedWeightLb, frame.profileMode, frame.modifierPct, ui.weightLimits
@@ -6274,12 +6494,16 @@ class SwonalRepository(
      * took effect, and a mode that adds load and lowered the load picked below what the range alone makes of
      * [weightLb] ([Units.clampWeightForDynamicMode], in the range [limits] the pick was made in) is told once
      * ([handCapNoticedLb]). Sent, and put back, under the lock,
-     * so no frame lands in between.
+     * so no frame lands in between. On an off-Tonal exercise [command] is the motor's lowest weight in standard
+     * ([weightCommandFor], and [setWeightTracked] works it out again): a change that asked for another weight
+     * ([weightLb]) or mode ([askedMode], null: the mode wasn't the change) is told so ([OffTonal.MOTOR_STAYS_AT_LOWEST]),
+     * as the lifter's other weight changes there are.
      */
     private fun sendHandChangeLocked(
         weightLb: Double,
         command: WeightCommand,
-        limits: WeightLimits = _uiStateFlow.value.weightLimits
+        limits: WeightLimits = _uiStateFlow.value.weightLimits,
+        askedMode: String? = null
     ): HandChange {
         val ui = _uiStateFlow.value
         // The dial as it is now, put back below, still under the lock, if no link took the change.
@@ -6307,6 +6531,14 @@ class SwonalRepository(
                 noteLifterWeightChange()
                 val sentCommand = tracked.command ?: command
                 val sentLimits = tracked.limits ?: limits
+                // Off the Tonal (setWeightTracked's own notice is for byLifter sends only): only the lowest weight went
+                // out (or, with no motor expected, is shown). Not said for a change put back for no link (that says the
+                // motor can't be reached) or refused.
+                if (offTonalLoad() &&
+                    (weightLb != sentCommand.weightLb || (askedMode != null && !askedMode.equals(sentCommand.mode, ignoreCase = true)))
+                ) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(OffTonal.MOTOR_STAYS_AT_LOWEST))
+                }
                 val cappedLb = sentCommand.weightLb
                 // What the range used for the send alone makes of it (its half pounds, its ends): only less
                 // than that, and actually capped at those limits, is the mode's cap.
@@ -6495,7 +6727,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(TAP_WEIGHT_CHANGED))
                 return
             }
-            sendHandChangeLocked(nextLb, command, ui.weightLimits)
+            sendHandChangeLocked(nextLb, command, ui.weightLimits, askedMode = tappedOn.profileMode)
         }
     }
 
@@ -6807,7 +7039,7 @@ class SwonalRepository(
             val picked = lighterOfShownAndSent(current, sent) { base ->
                 base.weightLb to weightCommandFor(base.weightLb, next, targetPct)
             } ?: return@synchronized
-            when (sendHandChangeLocked(picked.first, picked.second)) {
+            when (sendHandChangeLocked(picked.first, picked.second, askedMode = next)) {
                 HandChange.SHOWN_UNSENT -> modeShownUnsent = next
                 HandChange.SENT -> modeShownUnsent = null
                 // Put back: the mode shown is the one before the pick, as is the marker.
@@ -6855,7 +7087,7 @@ class SwonalRepository(
             val pct = newPct(mode, base.modifierPct) ?: return@lighterOfShownAndSent null
             base.weightLb to weightCommandFor(base.weightLb, mode, pct)
         } ?: return
-        sendHandChangeLocked(picked.first, picked.second)
+        sendHandChangeLocked(picked.first, picked.second, askedMode = _telemetryFlow.value.profileMode)
     }
 
     /**
@@ -7010,9 +7242,13 @@ class SwonalRepository(
      */
     private fun sendAttachmentAndWeight(
         accessory: String?,
+        loadFor: String?,
         disengageIfRefused: Boolean = true,
         sendWeight: () -> MotorSend
     ): MotorSend {
+        // An off-Tonal exercise ([loadFor]): button engages held from now on, before its lowest weight goes out.
+        val offTonalTarget = OffTonal.isOffTonal(_uiStateFlow.value.exercises.firstOrNull { it.id == loadFor })
+        if (offTonalTarget) syncOffTonalHoldLocked(early = true)
         changeAttachmentSend = null
         declarationBeforeChange = null
         stepDeclarationBeforeChange = null
@@ -7037,7 +7273,20 @@ class SwonalRepository(
         }
         val before = _telemetryFlow.value
         val waitBefore = switchLoadWaitBeforeLoadLocked()
-        val weight = sentUnlessMotorExpected(sendWeight())
+        // Worked out for the exercise the change shows ([loadFor]). Off the Tonal it is always the motor's lowest weight,
+        // also where the change itself would load nothing (a Free Lift pick with nothing remembered keeps the dial).
+        val weight = sentUnlessMotorExpected(
+            loadingFor(loadFor) {
+                if (offTonalTarget) {
+                    setWeight(
+                        _uiStateFlow.value.weightLimits.minLb, STANDARD_PROFILE, 0,
+                        allowWhileEngaged = false, owedIfLinkLost = false, byLifter = false
+                    )
+                } else {
+                    sendWeight()
+                }
+            }
+        )
         if (weight == MotorSend.NO_LINK) {
             _telemetryFlow.update {
                 it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
@@ -7952,6 +8201,45 @@ class SwonalRepository(
     }
 
     /**
+     * The weight each lifter last entered on a "Done off the Tonal" prompt, per exercise ([offTonalKey]), to prefill
+     * the next one. In memory: after a restart the newest set they logged of it stands for it
+     * ([LocalWorkoutEngine.lastSetWeightLb]). Guarded by [telemetryLock].
+     */
+    private val offTonalLastWeightLb = HashMap<String, Double>()
+
+    private fun offTonalKey(lifterId: String, exerciseId: String) = "$lifterId|$exerciseId"
+
+    /** For tests: forgets this run's "Done off the Tonal" entries, as a kiosk restart does. */
+    internal fun forgetOffTonalEntriesForTest() = synchronized(telemetryLock) { offTonalLastWeightLb.clear() }
+
+    /**
+     * Under [telemetryLock]: the "Done off the Tonal" prompt for [lifterId]'s set of [exercise] ([step] in a routine):
+     * prefilled with the weight they last entered for it (this run's entry, else [lastLoggedLb], the weight of the
+     * newest set they logged of it, read before the lock), else the routine step's own weight (not an AUTO step's
+     * placeholder while Auto-Adjust is on, [OffTonal.stepWeightToPickUp]), else their best on it. Nothing from the
+     * motor counts (its lowest weight is no weight anybody picked up): with none of these the weight is asked for
+     * with nothing prefilled (null), except on a Bodyweight move, which doesn't ask and logs the lowest weight a set
+     * can be logged at.
+     */
+    private fun offTonalEntryLocked(
+        lifterId: String,
+        exercise: Exercise,
+        step: RoutineStep?,
+        lastLoggedLb: Double?
+    ): KioskEffect.OffTonalEntry {
+        val ui = _uiStateFlow.value
+        val stepWeight = step?.takeIf { it.exerciseId == exercise.id }?.let { OffTonal.stepWeightToPickUp(it, autoAdjustKnownOrNull(lifterId)) }
+        val best = ui.prs.takeIf { ui.prsUserId == lifterId }?.firstOrNull { it.exerciseId == exercise.id }?.maxWeightLb
+        val known = offTonalLastWeightLb[offTonalKey(lifterId, exercise.id)]
+            ?: lastLoggedLb?.takeIf { it > 0.0 }
+            ?: stepWeight
+            ?: best?.takeIf { it > 0.0 }
+        val bodyweight = attachmentOwedFor(exercise, ui).equals(Accessories.BODYWEIGHT, ignoreCase = true)
+        val weightLb = known?.coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB.takeIf { bodyweight }
+        return KioskEffect.OffTonalEntry(weightLb, ui.activeUnit, askWeight = !bodyweight)
+    }
+
+    /**
      * The lift a "No reps counted" prompt asks about, recorded as it opens: with the weight still
      * engaged at the tap (the prompt releases it), what was in hand then, with the attachment the kiosk
      * had on the motor. Asked again after a Cancel for that same lift (the weight off by now, nothing
@@ -8038,6 +8326,23 @@ class SwonalRepository(
 
     /** [userId]'s Auto-Adjust setting as known in memory: a toggle still being saved, else the last read or save. */
     private fun autoAdjustKnownFor(userId: String): Boolean = autoAdjustKnownOrNull(userId) ?: false
+
+    /**
+     * Copies [userId]'s Auto-Adjust setting as the loads see it ([autoAdjustKnownOrNull]) into
+     * [KioskUiState.autoAdjustSettingByUser], after each change to it: so a read that lands after a lifter switch
+     * always publishes a new UI state, even when it matches the previous lifter's [KioskUiState.autoAdjustWeights].
+     * Read inside the update, so the last change's copy wins.
+     */
+    private fun publishAutoAdjustSetting(userId: String) {
+        _uiStateFlow.update {
+            val setting = autoAdjustKnownOrNull(userId)
+            when {
+                it.autoAdjustSettingByUser[userId] == setting -> it
+                setting == null -> it.copy(autoAdjustSettingByUser = it.autoAdjustSettingByUser - userId)
+                else -> it.copy(autoAdjustSettingByUser = it.autoAdjustSettingByUser + (userId to setting))
+            }
+        }
+    }
 
     /** As [autoAdjustKnownFor], but null while [userId]'s setting hasn't been read or toggled in memory yet. */
     private fun autoAdjustKnownOrNull(userId: String): Boolean? =
@@ -8859,7 +9164,7 @@ class SwonalRepository(
             changeSeqAtRotation + 1,
             stillCurrent,
             send = {
-                sendAttachmentAndWeight(null) {
+                sendAttachmentAndWeight(null, loadFor = _uiStateFlow.value.activeExercise?.id) {
                     // For the rotated lifter only: a refusal's owed copy never goes out for another lifter
                     sendLifterWeight(userId) {
                         setWeightTracked(weightLb, null, null, allowWhileEngaged = false, owedIfLinkLost = false)
@@ -9037,7 +9342,7 @@ class SwonalRepository(
                     return@send false
                 }
                 restoredId = exercise.id
-                sendAttachmentAndWeight(now.accessoryFor(exercise, null, uid)) { sendFreeLiftLoad(settings) }
+                sendAttachmentAndWeight(now.accessoryFor(exercise, null, uid), loadFor = exercise.id) { sendFreeLiftLoad(settings) }
                     .also { sent = it } == MotorSend.SENT
             },
             change = {
@@ -9607,6 +9912,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         autoAdjustDesired[uid] = PendingAutoAdjust(autoAdjustToggleVersion.incrementAndGet(), enabled)
+        publishAutoAdjustSetting(uid)
         // Known now: an AUTO step held until it was loads by it
         loadAutoWeightHeldFor(uid)
         // Only on the screen of the lifter who tapped: a Work-In rotation meanwhile must not show their toggle as
@@ -9637,6 +9943,7 @@ class SwonalRepository(
                 // if it is still this exact tap (not merely the same ON/OFF value): a newer tap stays pending
                 // for its own save. publishAutoAdjustFor also drops a read that a newer toggle or lifter overtook.
                 if (autoAdjustDesired.remove(uid, latest)) {
+                    publishAutoAdjustSetting(uid)
                     publishAutoAdjustFor(uid)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't save Auto-Adjust Weights"))
                 }
@@ -10070,7 +10377,7 @@ class SwonalRepository(
                         val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
                         // A remote start never turns the weight off, also not for a weight refused after
                         // its attachment went out: that weight stays owed.
-                        sendResult = sendAttachmentAndWeight(accessory, disengageIfRefused = disengage) {
+                        sendResult = sendAttachmentAndWeight(accessory, loadFor = step0.exerciseId, disengageIfRefused = disengage) {
                             setWeight(
                                 routineStepWeightLocked(uid, step0, prs0), step0.mode, step0.modifierPct,
                                 allowWhileEngaged = false, owedIfLinkLost = false
@@ -10217,7 +10524,7 @@ class SwonalRepository(
                 // remembered Free Lift settings on it, else the suggestion ([freeLiftSettingsLocked]).
                 val now = _uiStateFlow.value
                 val settings = freeLiftSettingsLocked(now.activeUser?.id, exercise, suggested)
-                sendAttachmentAndWeight(now.accessoryFor(exercise)) { sendFreeLiftLoad(settings) }
+                sendAttachmentAndWeight(now.accessoryFor(exercise), loadFor = exercise.id) { sendFreeLiftLoad(settings) }
             },
             afterChange = {
                 resetReps()
@@ -10248,7 +10555,7 @@ class SwonalRepository(
                     // The attachment the step uses (item pick, then default, then the exercise's own)
                     // for the lifter the UI shows as it is sent (a lifter switch writes its lifter
                     // there before it commits, under the same lock).
-                    sendAttachmentAndWeight(ex?.let { _uiStateFlow.value.accessoryFor(it, step) }) {
+                    sendAttachmentAndWeight(ex?.let { _uiStateFlow.value.accessoryFor(it, step) }, loadFor = step.exerciseId) {
                         // A fixed step its typed weight; an AUTO step the lifter's Auto-Adjust weight (in memory)
                         setWeight(
                             routineStepWeightLocked(_uiStateFlow.value.activeUser?.id, step), step.mode, step.modifierPct,
@@ -10346,6 +10653,8 @@ class SwonalRepository(
         if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
         if (!send()) {
             restoreChangeDeclaration()
+            // Not shown: the hold follows the exercise still shown, not the one the send was for.
+            syncOffTonalHoldLocked()
             return@synchronized false
         }
         beforeApply()
@@ -10355,6 +10664,8 @@ class SwonalRepository(
             applied = stillCurrent(it)
             if (applied) change(it) else it
         }
+        // Button engages held while the exercise now shown is off-Tonal, released once it isn't.
+        syncOffTonalHoldLocked()
         if (applied) {
             appliedExerciseChangeSeq = request
             lastAutoLoggedStepKey = null
@@ -10450,7 +10761,11 @@ class SwonalRepository(
         val setKey: String,
         val claim: SetClaim,
         val lift: RememberedLift? = null,
-        val promptId: String = java.util.UUID.randomUUID().toString()
+        val promptId: String = java.util.UUID.randomUUID().toString(),
+        /** A "Done off the Tonal" prompt's prefilled weight (logged if none is entered); null for any other prompt, or one with nothing prefilled. */
+        val offTonalWeightLb: Double? = null,
+        /** A "Done off the Tonal" prompt: its set is logged only at a weight (the one entered, else [offTonalWeightLb]). */
+        val offTonal: Boolean = false
     )
 
     /** The set that the open "No reps counted" prompt asks about; cleared when that set ends. */
@@ -10575,7 +10890,7 @@ class SwonalRepository(
      * for the dialog's own prompt [promptId] ([KioskEffect.ConfirmReps]): a dialog a newer prompt
      * replaced logs nothing (and leaves that prompt open); null (unit tests) takes the current one.
      */
-    fun confirmRepCount(reps: Int, promptId: String? = null) {
+    fun confirmRepCount(reps: Int, promptId: String? = null, weightLb: Double? = null) {
         if (_uiStateFlow.value.authRequired) return
         // Used up by this confirmation: a second tap, or the reset after this log, has nothing to close.
         val target = synchronized(telemetryLock) {
@@ -10584,6 +10899,13 @@ class SwonalRepository(
         }
         if (target == null) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
+            return
+        }
+        // A "Done off the Tonal" prompt: the weight entered, else the one it was prefilled with. With neither (its weight
+        // box was blank) nothing is logged: the card's Log Set needs a weight, so only another caller gets here.
+        val offTonalWeight = if (target.offTonal) weightLb ?: target.offTonalWeightLb else null
+        if (target.offTonal && offTonalWeight == null) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(OFF_TONAL_WEIGHT_NEEDED))
             return
         }
         // As for the button: a set logged since this tap (e.g. by the Auto-Complete timer) is not
@@ -10610,7 +10932,8 @@ class SwonalRepository(
                     waitIfBusy = true,
                     tellIfAwaitingAdvance = true,
                     claim = target.claim,
-                    prompted = target.lift
+                    prompted = target.lift,
+                    offTonalWeightLb = offTonalWeight
                 )
             } finally {
                 // However the log ended, this confirmation's prompt is gone (the dialog closed on it).
@@ -10648,6 +10971,9 @@ class SwonalRepository(
      * @param repsCount the count [repsOverride] was taken from, and the lift released with it, when
      *   that was read before this call (the release auto-log: at the release, so a lift released
      *   since doesn't lend it its load); null: the count read here with the held reps.
+     * @param offTonalWeightLb a confirmed "Done off the Tonal" prompt's weight: the set is logged at it, in standard
+     *   at 0%, and nothing from the motor (its lowest weight, a cable pull) counts for it. On an off-Tonal exercise
+     *   without it, the lifter is always asked ([askIfNoneCounted]), or (an automatic log) nothing is logged.
      */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
@@ -10662,7 +10988,8 @@ class SwonalRepository(
         setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
         prompted: RememberedLift? = null,
-        repsCount: CountedLift? = null
+        repsCount: CountedLift? = null,
+        offTonalWeightLb: Double? = null
     ) {
         // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
         fun tellSetChanged() {
@@ -10786,7 +11113,40 @@ class SwonalRepository(
                 tellSetChanged()
                 return
             }
-            val reps = when (val decision = SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)) {
+            // Done off the Tonal: the motor's count (and its lowest weight) say nothing about the set, so the lifter is
+            // asked for both reps and weight; an automatic log (the Auto-Complete timer, a release: [repsCount]) logs
+            // nothing.
+            val offTonal = OffTonal.isOffTonal(exercise)
+            if (offTonal && offTonalWeightLb == null && (!askIfNoneCounted || repsCount != null)) return
+            // No motor at all ([noMotorExpected]: none seen this run, none within its grace): the "Done off the Tonal"
+            // card can't open, as it waits for live telemetry reading the weight off. A count the lifter entered with
+            // the rep buttons (or one passed in, [repsOverride]) then logs as it did before the card, at the weight the
+            // card would prefill, in standard.
+            val hasCount = repsOverride in 1..SetRepsPolicy.MAX_REPS || current.reps > 0
+            // The weight of the newest set the lifter logged of this move (read here, outside the lock): what they last
+            // entered for it, if this run has no entry of theirs ([offTonalEntryLocked]).
+            val lastLoggedLb = if (offTonal && offTonalWeightLb == null) {
+                runCatchingCancellable { localEngine.lastSetWeightLb(user.id, exercise.id) }.getOrNull()
+            } else {
+                null
+            }
+            // With nothing known to prefill, the lowest weight a set can be logged at (never the motor's lowest weight).
+            val noMotorWeightLb = if (offTonal && offTonalWeightLb == null && hasCount && noMotorExpected()) {
+                synchronized(telemetryLock) { offTonalEntryLocked(user.id, exercise, step, lastLoggedLb).suggestedWeightLb } ?: Units.MIN_WEIGHT_LB
+            } else {
+                null
+            }
+            // The weight an off-Tonal set is logged at: the one entered, or with no motor the prefill; null otherwise.
+            val offTonalLogWeightLb = offTonalWeightLb ?: noMotorWeightLb
+            val offTonalAsk = offTonal && offTonalLogWeightLb == null
+            val decision = if (offTonalAsk) {
+                SetRepsPolicy.Decision.Confirm(
+                    repsOverride?.takeIf { it in 1..SetRepsPolicy.MAX_REPS } ?: SetRepsPolicy.suggestedReps(step?.targetReps)
+                )
+            } else {
+                SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)
+            }
+            val reps = when (decision) {
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // An automatic log (the Auto-Complete timer) with nothing held logs nothing, quietly.
@@ -10832,13 +11192,17 @@ class SwonalRepository(
                                 // Claimed before the release: if the set ends meanwhile, the
                                 // entered count is not logged. With it, the lift this prompt asks
                                 // about, recorded as it opens (from the log's snapshot).
+                                val offTonalEntry = if (offTonalAsk) offTonalEntryLocked(user.id, exercise, step, lastLoggedLb) else null
                                 val target = RepConfirmTarget(
                                     setKeyOf(ui), current.claim,
-                                    lift = promptLift(user.id, exercise, step, telemetry, liftAtLog, setKeyOf(ui), current.claim)
+                                    // Off the Tonal no lift on the cables is the set's: none is recorded.
+                                    lift = if (offTonalAsk) null else promptLift(user.id, exercise, step, telemetry, liftAtLog, setKeyOf(ui), current.claim),
+                                    offTonalWeightLb = offTonalEntry?.suggestedWeightLb,
+                                    offTonal = offTonalAsk
                                 )
                                 repConfirmTarget = target
                                 shownRepPrompt = target
-                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps, target.promptId))
+                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps, target.promptId, offTonalEntry))
                                 null
                             }
                         }
@@ -10951,15 +11315,17 @@ class SwonalRepository(
             // it was released before the count was read, else the load shown then (in hand). A Work-In
             // partner's load for this set goes out in the same mode and %.
             val countSinceSnapshot = repsCount == null && current.countId != liftAtLog.countId
-            val lifted = prompted
+            // Off the Tonal: no lift on the cables is this set's (the motor only ever had its lowest weight).
+            val lifted = if (offTonalLogWeightLb != null) null else prompted
                 ?: synchronized(telemetryLock) {
                     val counted = repsCount ?: if (countSinceSnapshot) countedAtRead else liftAtLog.countedLift(current.countId)
                     releasedLiftForLogLocked(counted, user.id, exercise.id)
                 }
             val loadShown = if (countSinceSnapshot) frameAtRead else telemetry
-            val loggedWeightLb = lifted?.weightLb ?: loadShown.targetWeightLb
-            val loggedMode = lifted?.mode ?: loadShown.profileMode
-            val loggedModifierPct = lifted?.modifierPct ?: loadShown.modifierPct
+            // Done off the Tonal: the weight the lifter entered, in standard at 0%.
+            val loggedWeightLb = offTonalLogWeightLb ?: lifted?.weightLb ?: loadShown.targetWeightLb
+            val loggedMode = if (offTonalLogWeightLb != null) STANDARD_PROFILE else lifted?.mode ?: loadShown.profileMode
+            val loggedModifierPct = if (offTonalLogWeightLb != null) 0 else lifted?.modifierPct ?: loadShown.modifierPct
             // A routine's next step, for a Work-In partner's weight: the exercise, mode and % they lift
             // next, and its weight for them (a fixed step's typed weight, an AUTO step's for that lifter).
             // Whose AUTO weight for it that lookup held at the lowest, not read yet: held again once the step shows.
@@ -11009,9 +11375,16 @@ class SwonalRepository(
                 // set's) is not remembered with this set's reps
                 // A count started after the snapshot: that lift, as read with the count
                 val liftLogged = if (countSinceSnapshot) liftAtRead else liftAtLog
-                notedLift = rememberLoggedLocked(
-                    user.id, exercise, step, loadShown, liftAtLog.accessory, reps, liftLogged.withoutReleased(), lifted, genAtLog
-                )
+                notedLift = if (offTonalLogWeightLb != null) {
+                    // Nothing from the motor is remembered for a set done off the Tonal; the weight entered prefills
+                    // the next one (a prefill logged with no motor is not an entry).
+                    if (offTonalWeightLb != null) offTonalLastWeightLb[offTonalKey(user.id, exercise.id)] = offTonalWeightLb
+                    null
+                } else {
+                    rememberLoggedLocked(
+                        user.id, exercise, step, loadShown, liftAtLog.accessory, reps, liftLogged.withoutReleased(), lifted, genAtLog
+                    )
+                }
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
                 if (resp.partnerRotation != null) markLaunchRestoreTakenOver()
                 noteFirstSetLoggedLocked(user.id, exercise.id, step)
@@ -11090,7 +11463,7 @@ class SwonalRepository(
             // refused is owed no longer once it goes out (a refusal from then on owes this one), and if
             // the advance shows the step without it, settleChangeWeight drops it too.
             val partnerNextStepLoad = rotation?.nextStepTargetLb?.let { lb ->
-                loggedSteps.getOrNull(loggedIdx + 1)?.let { weightCommandFor(lb, it.mode, it.modifierPct) }
+                loggedSteps.getOrNull(loggedIdx + 1)?.let { loadingFor(it.exerciseId) { weightCommandFor(lb, it.mode, it.modifierPct) } }
             }
             // Owed unless the motor itself has it ([motorHasLoad]): not the copy shown alone, which shows
             // the engine's send even if the daemon then refused it, and may match this load (same weight,
@@ -11235,7 +11608,7 @@ class SwonalRepository(
                         synchronized(telemetryLock) { routineStepWeightLocked(user.id, nextStep) }
                     }
                     fun stepChangesLoad(weightLb: Double): Boolean {
-                        val next = weightCommandFor(weightLb, nextStep.mode, nextStep.modifierPct)
+                        val next = loadingFor(nextStep.exerciseId) { weightCommandFor(weightLb, nextStep.mode, nextStep.modifierPct) }
                         val current = _telemetryFlow.value
                         return next.weightLb != current.targetWeightLb ||
                             next.mode != current.profileMode ||
@@ -11277,6 +11650,8 @@ class SwonalRepository(
                     val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean, forPartner: Boolean ->
                         sendAttachmentAndWeight(
                             nextAccessory?.takeIf { !forPartner || changesAttachment },
+                            // The step shown after the advance: the logged one when the partner's next step is unknown.
+                            loadFor = if (forPartner && rotation?.nextStepLookupFailed == true) exercise.id else nextStep.exerciseId,
                             disengageIfRefused = needsOff
                         ) {
                             when {
@@ -11694,7 +12069,7 @@ class SwonalRepository(
         // loads the set's instead, while the response still states the weight the rotation chose (as server-app's does).
         val nextStepAllowed = { c: WeightCommand -> !Units.isExperimentalMode(c.mode) || prefs.experimentalModesEnabled }
         val nextStepLoad = rotation?.nextStepTargetLb?.takeIf { stepsAtLog.isEmpty() }?.let { lb ->
-            partnerNextStep?.let { weightCommandFor(lb, it.mode, it.modifierPct) }
+            partnerNextStep?.let { loadingFor(it.exerciseId) { weightCommandFor(lb, it.mode, it.modifierPct) } }
         }?.takeIf(nextStepAllowed)
         if (rotation != null) beforeRemoteRotationForTest?.invoke()
         val rotated = rotation != null && switchUser(
@@ -11730,8 +12105,16 @@ class SwonalRepository(
                     frame.modifierPct == frameAtLog.modifierPct
             }
         }
-        // Answered with the weight loaded for the partner, as server-app answers it.
-        val applied = rotation?.takeIf { rotated }?.let { r -> nextStepLoad?.let { r.copy(targetWeightLb = it.weightLb) } ?: r }
+        // Answered with the weight loaded for the partner, as server-app answers it. The load goes out only while the
+        // logged exercise is still shown (above), so on an off-Tonal one it is the motor's lowest weight (setWeight
+        // works it out for the exercise shown), whatever the rotation or the next step asked for.
+        val applied = rotation?.takeIf { rotated }?.let { r ->
+            when {
+                loadingFor(exerciseId) { offTonalLoad() } -> r.copy(targetWeightLb = _uiStateFlow.value.weightLimits.minLb)
+                nextStepLoad != null -> r.copy(targetWeightLb = nextStepLoad.weightLb)
+                else -> r
+            }
+        }
         // Work-In is on, but this log moved no one (the lifter it logged for isn't the active one,
         // say a second client's log of a set the first already rotated, or its rotation didn't
         // apply): the logging web client must not load its next step over the partner's turn.
@@ -13221,6 +13604,8 @@ class SwonalRepository(
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         /** safety_event reason for a button engage the daemon held (hold_button_engage, see updateButtonEngageHoldLocked). */
         const val STEP_LOAD_PENDING = "STEP_LOAD_PENDING"
+        /** safety_event reason for a button engage the daemon held while an off-Tonal exercise is shown (off_tonal_step, see syncOffTonalHoldLocked). */
+        const val OFF_TONAL_STEP = "OFF_TONAL_STEP"
         /** safety_event reason for a button engage the daemon held while a mode switch (Custom / Stock) runs. */
         const val MODE_SWITCH_IN_PROGRESS = "MODE_SWITCH_IN_PROGRESS"
         /** A cutout reported this soon after a release can be that released lift's ([CutoutAttribution]). */
@@ -13300,6 +13685,10 @@ class SwonalRepository(
 
         /** The daemon's default resistance profile, never experimental. */
         private const val STANDARD_PROFILE = "standard"
+        /** At most this often (ms) [keepOffTonalAtLowestLocked] sends the lowest weight again. */
+        private const val OFF_TONAL_CORRECTION_INTERVAL_MS = 1_000L
+        /** Default [offTonalLowestEngagedGraceMs]: past the daemon's 3 s cap on confirming a refused press's disengage. */
+        private const val OFF_TONAL_LOWEST_ENGAGED_GRACE_MS = 4_000L
 
         /**
          * After the daemon refused a load (require_disengaged), how long loads the kiosk sends by

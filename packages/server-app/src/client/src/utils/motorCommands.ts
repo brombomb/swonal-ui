@@ -1,4 +1,4 @@
-import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
+import type { AccessoryType, DynamicMode, Exercise, RoutineStep, StepLoadStatus } from '../types';
 import { setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
@@ -25,6 +25,48 @@ export interface WeightLoad {
    */
   forUserId?: string;
   forSessionId?: string | null;
+}
+
+/** The motor's lowest weight (the daemon's default minimum), the only load a move done off the Tonal ever asks for. */
+export const OFF_TONAL_WEIGHT_LB = 5;
+
+/** Whether [exercise] is done off the Tonal (place `off-tonal`: dumbbells, bodyweight). Unknown counts as on it. */
+export function isOffTonal(exercise: Pick<Exercise, 'place'> | null | undefined): boolean {
+  return exercise?.place === 'off-tonal';
+}
+
+/**
+ * The load to ask for on [exercise]: [load] as given, but on a move done off the Tonal always the motor's lowest weight
+ * in standard at 0% (never the step's own weight, which is the dumbbell's, nor an AUTO weight), also where [load] is
+ * null, so the weight on the dial before it never stays on.
+ */
+export function loadForExercise(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  load: WeightLoad | null
+): WeightLoad | null {
+  if (!isOffTonal(exercise)) return load;
+  return { weightLb: OFF_TONAL_WEIGHT_LB, mode: 'standard', modifierPct: 0 };
+}
+
+/** Weight On on a move done off the Tonal: refused, nothing sent (WEIGHT OFF is never refused). */
+export const OFF_TONAL_WEIGHT_ON_REFUSED =
+  'This move is done off the Tonal, so Weight On is off. Log your reps and the weight you used.';
+
+/** The lifter's own weight, mode or coach load on a move done off the Tonal: the motor gets its lowest weight only. */
+export const OFF_TONAL_MOTOR_LOWEST = 'This move is done off the Tonal, so the motor stays at its lowest weight.';
+
+/**
+ * The weight a set of [exercise] is logged at from this client: on a move done off the Tonal the step's own weight (the
+ * one to pick up; the motor only ever had its lowest), else [motorTargetLb] as before. In a Free Lift off the Tonal there
+ * is no step weight, so it is the motor's.
+ */
+export function loggedWeightLb(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  step: Pick<RoutineStep, 'targetWeightLb'> | null | undefined,
+  motorTargetLb: number
+): number {
+  if (!isOffTonal(exercise) || !step || !(step.targetWeightLb >= OFF_TONAL_WEIGHT_LB)) return motorTargetLb;
+  return step.targetWeightLb;
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
