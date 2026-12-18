@@ -639,8 +639,17 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 isFocusable = true
                 contentDescription = "${pack.name} theme pack" + if (isSelected) ", selected" else ""
                 setOnClickListener {
-                    if (pack.id == repo.uiStateFlow.value.activeThemePackId) return@setOnClickListener
-                    repo.setThemePack(pack.id)
+                    // Saved for the profile this card shows; refused while locked or once another lifter is active
+                    if (cardUserId != null && pack.id == repo.uiStateFlow.value.themePackIdFor(cardUserId)) return@setOnClickListener
+                    if (!repo.setThemePack(cardUserId, pack.id)) {
+                        val now = repo.uiStateFlow.value
+                        val reason = when {
+                            now.authRequired -> "Unlock Swonal before changing the theme pack"
+                            now.activeUser == null -> "Not saved: no lifter is selected"
+                            else -> "Not saved: another lifter is active now"
+                        }
+                        Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+                    }
                     bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
                 }
                 addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary))

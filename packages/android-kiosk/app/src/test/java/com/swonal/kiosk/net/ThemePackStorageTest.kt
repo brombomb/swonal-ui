@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
@@ -147,7 +148,7 @@ class ThemePackStorageTest {
         val alex = repo.uiStateFlow.value.activeUser!!.id
         assertEquals(ThemePacks.CLASSIC_ID, repo.uiStateFlow.value.activeThemePackId)
 
-        repo.setThemePack("midnight")
+        assertTrue(repo.setThemePack(alex, "midnight"))
         val st = repo.uiStateFlow.value
         assertEquals("midnight", st.activeThemePackId)
         assertEquals("midnight", memory.data["theme_pack_$alex"])
@@ -156,11 +157,38 @@ class ThemePackStorageTest {
         assertEquals(ThemePacks.CLASSIC_ID, st.themePackIdFor(other))
 
         // Unknown ids are ignored; Classic clears the key.
-        repo.setThemePack("no-such-pack")
+        assertFalse(repo.setThemePack(alex, "no-such-pack"))
         assertEquals("midnight", repo.uiStateFlow.value.activeThemePackId)
-        repo.setThemePack(ThemePacks.CLASSIC_ID)
+        assertTrue(repo.setThemePack(alex, ThemePacks.CLASSIC_ID))
         assertEquals(ThemePacks.CLASSIC_ID, repo.uiStateFlow.value.activeThemePackId)
         assertFalse(memory.data.containsKey("theme_pack_$alex"))
         assertEquals(SwonalThemeTokens.resolve(st.activeThemeMode, st.activeAccentHex, true), repo.uiStateFlow.value.palette(true))
+    }
+
+    @Test
+    fun `a pick from a card drawn for another lifter is refused and saves nothing`() = withRepo { repo, memory ->
+        // CodeRabbit on #367: the Settings card's tiles keep the lifter they were drawn for. If a
+        // Work-In rotation or a switch makes another lifter active before the card redraws, a tap on
+        // the old card must not give the new lifter the first one's pick.
+        val alex = repo.uiStateFlow.value.activeUser!!.id
+        val sam = repo.uiStateFlow.value.users.first { it.id != alex }.id
+        repo.switchUser(sam)
+        val deadline = System.currentTimeMillis() + 5_000
+        while (repo.uiStateFlow.value.activeUser?.id != sam && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(sam, repo.uiStateFlow.value.activeUser?.id)
+
+        assertFalse(repo.setThemePack(alex, "graphite"))
+        assertFalse(repo.setThemePack(null, "graphite"))
+        val st = repo.uiStateFlow.value
+        assertEquals(ThemePacks.CLASSIC_ID, st.themePackIdFor(sam))
+        assertEquals(ThemePacks.CLASSIC_ID, st.themePackIdFor(alex))
+        assertFalse(memory.data.keys.any { it.startsWith("theme_pack_") }, memory.data.keys.toString())
+
+        // The card redrawn for Sam saves for Sam, and Classic still clears the key.
+        assertTrue(repo.setThemePack(sam, "graphite"))
+        assertEquals("graphite", memory.data["theme_pack_$sam"])
+        assertEquals("graphite", repo.uiStateFlow.value.activeThemePackId)
+        assertTrue(repo.setThemePack(sam, ThemePacks.CLASSIC_ID))
+        assertFalse(memory.data.containsKey("theme_pack_$sam"))
     }
 }

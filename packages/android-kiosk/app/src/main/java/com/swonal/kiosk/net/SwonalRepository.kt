@@ -8686,19 +8686,23 @@ class SwonalRepository(
     }
 
     /**
-     * Saves [packId] as the active lifter's theme pack (kiosk only, not synced). Applies at once,
-     * like an accent change: the main screen and every dialog re-resolve the palette. Unknown ids
-     * are ignored.
+     * Saves [packId] as the theme pack of [forUserId], the lifter the settings card shows (kiosk only,
+     * not synced). Applies at once, like an accent change: the main screen and every dialog re-resolve
+     * the palette. Refused (false) while the kiosk is locked, with no lifter active, once another lifter
+     * is active (a Work-In rotation or a switch since the card was drawn), or for an unknown id.
      */
-    fun setThemePack(packId: String) {
-        if (_uiStateFlow.value.authRequired) return
-        val user = _uiStateFlow.value.activeUser ?: return
-        val pack = ThemePacks.byIdOrNull(packId) ?: return
-        prefs.setThemePackId(user.id, pack.id)
+    fun setThemePack(forUserId: String?, packId: String): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        val pack = ThemePacks.byIdOrNull(packId) ?: return false
+        prefs.setThemePackId(uid, pack.id)
         _uiStateFlow.update {
-            val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - user.id else it.themePackByUser + (user.id to pack.id)
+            val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - uid else it.themePackByUser + (uid to pack.id)
             it.copy(themePackByUser = next)
         }
+        return true
     }
 
     fun createHouseholdUser(name: String, accentHex: String) {
