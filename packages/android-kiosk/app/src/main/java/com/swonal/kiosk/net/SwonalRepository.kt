@@ -4984,8 +4984,11 @@ class SwonalRepository(
             if (weightLb != null) noteLifterWeightChange()
             val step = RemoteStepLoad(id, reply, activeUserId.orEmpty())
             // A held step load it replaces whose hold must carry on: it still owed (this one may go out at once, ahead of
-            // a frame showing its weight), or its weight is still on its way to the motor.
-            val carried = supersedeRemoteStepLoadLocked()?.takeIf { it.holdsButton && (it.owing || !it.weightShown) }
+            // a frame showing its weight), its weight is still on its way to the motor, or it is an AUTO step's whose
+            // weight isn't known, which holds whatever its carried weight did ([updateButtonEngageHoldLocked]).
+            val carried = supersedeRemoteStepLoadLocked()?.takeIf {
+                it.holdsButton && (it.owing || !it.weightShown || it.weightUnknown)
+            }
             remoteStepLoad = step
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
             // while reps are counted on what is shown (that set was lifted at the motor's load: a send would move
@@ -5189,11 +5192,14 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock]: whether the newest weight intent is still a Work-In partner's rotation weight for
-     * [userId] ([registerLifterWeightIntent]), which an advance that sends no weight of its own adopts.
+     * Under [telemetryLock]: whether the newest weight intent is still a Work-In partner's weight for [userId], sent
+     * for the pairing as it is now ([registerLifterWeightIntent] with its revision: no Companion's, coach's or
+     * remembered weight for them registers one), which an advance that sends no weight of its own adopts.
      */
     private fun partnerRotationWeightNewestLocked(userId: String): Boolean = synchronized(weightSendLock) {
-        weightIntentSeq.get() == lifterWeightSeq && lifterWeightUserId == userId
+        val revision = lifterWeightPairRevision
+        weightIntentSeq.get() == lifterWeightSeq && lifterWeightUserId == userId &&
+            revision != null && revision == localEngine.workInRevision()
     }
 
     /**
@@ -5437,10 +5443,15 @@ class SwonalRepository(
      */
     private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame, live: Boolean) {
         val step = remoteStepLoad ?: return
+        val followed = followRemoteStepLoad(step)
         // A Work-In partner's weight whose pairing has stopped or been replaced since is no longer theirs to wait for,
         // nor to send again ([resendHeldStepWeightLocked]), as an owed one would no longer go out
-        // ([dropOwedWeightForAnotherLifterLocked]): it ends as a superseded one.
-        val current = followRemoteStepLoad(step) && !(step.partnerWeight && partnerPairingEndedLocked(step.seq))
+        // ([dropOwedWeightForAnotherLifterLocked]): the kiosk's own hold for it ends as a superseded one, and one that
+        // carried it on with no weight of its own (an AUTO step's whose weight isn't known, a Companion's, a waiter)
+        // waits for it no more.
+        val pairingEnded = followed && step.weight != null && !step.hasWeight && partnerPairingEndedLocked(step.seq)
+        if (pairingEnded && !step.partnerWeight) step.weight = null
+        val current = followed && !(pairingEnded && step.partnerWeight)
         // A weight an AUTO step whose weight isn't known carried on is owed, and goes out, as the one it replaced.
         val carries = step.hasWeight || step.partnerWeight || (step.weightUnknown && step.weight != null)
         val weightOwed = current && carries &&
@@ -5571,6 +5582,9 @@ class SwonalRepository(
         synchronized(weightSendLock) {
             // Still the newest weight intent, or it isn't this step load's to send (the next settle ends it).
             if (weightIntentSeq.get() != step.seq || owedWeight?.seq == step.seq) return
+            // Nor a Work-In partner's weight once its pairing has stopped or been replaced (the next settle ends it).
+            val revision = lifterWeightPairRevision
+            if (step.seq == lifterWeightSeq && revision != null && revision != localEngine.workInRevision()) return
             if (!sendWeightOn(ws, viaLocal = true, c, requireDisengaged = true)) return
             // Its own new intent, which the step load follows, still for its lifter only ([lifterWeightSeq]).
             val seq = noteWeightSent(ws, now, c, requireDisengaged = true)
