@@ -168,20 +168,48 @@ export function effectiveModifierPct(mode: string, modifierPct: number): number 
 }
 
 /**
- * The base weight to send for `mode`: rounded to 0.5 lb within 5 lb and the motor's per-cable top (`maxLb`, default
- * motorMaxPerCableLb()), and lowered when the mode's added load (base x (1 + effective %)) would take the peak over
- * it, which the daemon refuses. Same as the web client's safeBaseWeightLb and the kiosk's
- * Units.clampWeightForDynamicMode.
+ * The base weight to send: rounded to 0.5 lb within 5 lb and the motor's per-cable top (`maxLb`, default
+ * motorMaxPerCableLb()). A mode's extra doesn't lower it: its % is trimmed instead ([cappedModifierPct]), as the
+ * stock app does. `mode` and `modifierPct` are kept for callers that pass them. Same as the web client's
+ * safeBaseWeightLb and the kiosk's Units.clampWeightForDynamicMode (base only; its % trim is Units.capModifierPct).
  */
 export function safeBaseWeightLb(
   weightLb: number,
+  _mode?: string,
+  _modifierPct?: number,
+  maxLb: number = motorMaxPerCableLb()
+): number {
+  return Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+}
+
+/**
+ * The peak per cable, in lb, the daemon checks for `baseLb` in `mode` at `pct` (its _profile_peak_lb): in tenths of
+ * a pound, base = round(base x 10), extra = floor(base x pct / 100 + 0.5), only for a mode that adds load.
+ */
+function profilePeakLb(baseLb: number, mode: string, pct: number): number {
+  const baseTenths = Math.round(baseLb * 10);
+  const addsLoad = LOAD_ADDING_MODES.includes(weightPart(mode));
+  const modTenths = pct > 0 && addsLoad ? Math.floor((baseTenths * pct) / 100 + 0.5) : 0;
+  return (baseTenths + modTenths) / 10;
+}
+
+/**
+ * The modifier % to send with the base `baseLb` (as safeBaseWeightLb sends it) in `mode` at `modifierPct`: the
+ * mode's effective % (effectiveModifierPct), trimmed to the largest whole % that keeps both base x (1 + % / 100) and
+ * the daemon's peak (profilePeakLb) within `maxLb`, 0 at the least. A mode that adds no load keeps its effective %
+ * (0). A routine step's stored % is not changed; only what is sent. Same as the web client's cappedModifierPct and
+ * the kiosk's Units.capModifierPct.
+ */
+export function cappedModifierPct(
+  baseLb: number,
   mode: string,
   modifierPct: number,
   maxLb: number = motorMaxPerCableLb()
 ): number {
-  const clamped = Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
-  const multiplier = 1 + effectiveModifierPct(mode, modifierPct) / 100;
-  return clamped * multiplier > maxLb
-    ? Math.max(MIN_WEIGHT_LB, Math.floor((maxLb / multiplier) * 2) / 2)
-    : clamped;
+  const eff = effectiveModifierPct(mode, modifierPct);
+  if (!LOAD_ADDING_MODES.includes(weightPart(mode))) return eff;
+  for (let p = eff; p > 0; p--) {
+    if (baseLb * (1.0 + p / 100.0) <= maxLb && profilePeakLb(baseLb, mode, p) <= maxLb) return p;
+  }
+  return 0;
 }

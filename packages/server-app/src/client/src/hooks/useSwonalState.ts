@@ -44,11 +44,14 @@ import {
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
 import {
+  askedPctForShown,
   hexToRgba,
   machineMaxLb as currentMachineMaxLb,
   MIN_WEIGHT_LB,
   nextWeightClampNotice,
+  sentWeightLoad,
   setMachineMaxFromHealth,
+  type SentWeightLoad,
   WeightUnit,
 } from '../utils/units';
 import {
@@ -420,9 +423,12 @@ export function useSwonalState() {
     const h = health && typeof health === 'object' ? (health as { composite_modes?: unknown }) : null;
     setDaemonCompositeModes(h?.composite_modes === true);
   }, []);
-  // The asked/sent pair the lifter was last told was cut down (nextWeightClampNotice), so the same cut isn't told on
+  // The asked/sent load the lifter was last told was cut down (nextWeightClampNotice), so the same cut isn't told on
   // every tap.
   const weightClampNoticeKeyRef = useRef<string | null>(null);
+  // The last weight load this client set the dial to, with the % asked before the trim (sentWeightLoad), so a
+  // weight change of the lifter's own on that load starts from the asked % (askedPctForShown), as stock does.
+  const lastSentLoadRef = useRef<SentWeightLoad | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -1078,12 +1084,14 @@ export function useSwonalState() {
   );
 
   /**
-   * Tells the lifter, once per asked/sent pair (nextWeightClampNotice), when the weight about to go out for
-   * [weightLb] in [profile] at [modifierPct] is lower than asked: over the per-cable limit, or lowered so the
-   * mode's extra keeps the peak within it (setWeightCommand). A load that goes out as asked forgets the last pair.
+   * Tells the lifter, once per asked/sent load (nextWeightClampNotice), when the load about to go out for
+   * [weightLb] in [profile] at [modifierPct] is less than asked: a weight over the per-cable limit, or the mode's
+   * extra % trimmed so the peak stays within it (setWeightCommand). A load that goes out as asked forgets the last.
+   * Also notes it as the last load sent, with its asked % (lastSentLoadRef).
    */
   const noteWeightClamp = useCallback(
     (weightLb: number, profile: string, modifierPct: number) => {
+      lastSentLoadRef.current = sentWeightLoad(weightLb, profile, modifierPct);
       const { key, notice } = nextWeightClampNotice(
         weightClampNoticeKeyRef.current,
         weightLb,
@@ -1114,6 +1122,8 @@ export function useSwonalState() {
       }
       // The attachment, then the weight, each flagged: never an enable (flaggedStepLoadMessages).
       for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));
+      // An owed load's delivery too: the last load sent, with its asked % (askedPctForShown).
+      if (load) lastSentLoadRef.current = sentWeightLoad(load.weightLb, load.mode, load.modifierPct);
     },
     [accessoryDeclaration]
   );
@@ -1869,13 +1879,24 @@ export function useSwonalState() {
     };
   }, []);
 
+  /**
+   * The % a weight change in [profile] starts from when its caller names none: in the shown mode, the % asked for the
+   * shown load if this client set it (askedPctForShown: a trimmed extra comes back as the base goes down); else the
+   * % shown. Callers that name a % (the modifier buttons, a mode change) start from what they show.
+   */
+  const weightChangePct = useCallback(
+    (profile: DynamicMode, modifierPct: number | undefined): number =>
+      modifierPct ??
+      (profile === telemetry.profile_mode
+        ? askedPctForShown(lastSentLoadRef.current, telemetry)
+        : telemetry.modifier_pct),
+    [telemetry]
+  );
+
   // Motor Actions: the lifter's own changes. The server refuses them while the weight is on (the lifter is told).
   const setWeight = useCallback(
-    (
-      weightLb: number,
-      profile: DynamicMode = telemetry.profile_mode,
-      modifierPct = telemetry.modifier_pct
-    ): boolean => {
+    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, pct?: number): boolean => {
+      const modifierPct = weightChangePct(profile, pct);
       lastLoadWasAppRef.current.set_weight = false;
       // The lifter's own weight cancels a step weight owed since the weight was on.
       owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
@@ -1883,23 +1904,20 @@ export function useSwonalState() {
       if (sent) noteWeightClamp(weightLb, profile, modifierPct);
       return sent;
     },
-    [sendWs, owedStepLoad, owedLoadEmptied, noteWeightClamp, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, owedStepLoad, owedLoadEmptied, noteWeightClamp, weightChangePct, telemetry.profile_mode]
   );
 
   // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
   // telemetry still reads the weight off.
   const setCoachWeight = useCallback(
-    (
-      weightLb: number,
-      profile: DynamicMode = telemetry.profile_mode,
-      modifierPct = telemetry.modifier_pct
-    ): boolean => {
+    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, pct?: number): boolean => {
+      const modifierPct = weightChangePct(profile, pct);
       lastLoadWasAppRef.current.set_weight = false;
       const sent = sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
       if (sent) noteWeightClamp(weightLb, profile, modifierPct);
       return sent;
     },
-    [sendWs, noteWeightClamp, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, noteWeightClamp, weightChangePct, telemetry.profile_mode]
   );
 
   // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
@@ -2021,7 +2039,16 @@ export function useSwonalState() {
               MIN_WEIGHT_LB,
               Math.min(currentMachineMaxLb(), Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5)
             );
-            load = { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct };
+            // In the mode shown, from the % asked for the shown load (askedPctForShown), as a weight change is.
+            load = {
+              weightLb: suggested,
+              mode: telemetry.profile_mode,
+              modifierPct: askedPctForShown(lastSentLoadRef.current, {
+                target_weight_lb: telemetry.target_weight_lb,
+                profile_mode: telemetry.profile_mode,
+                modifier_pct: telemetry.modifier_pct,
+              }),
+            };
           }
         }
         if (
@@ -2061,6 +2088,7 @@ export function useSwonalState() {
       showMotorNotice,
       telemetry.profile_mode,
       telemetry.modifier_pct,
+      telemetry.target_weight_lb,
       lifterChosen,
     ]
   );

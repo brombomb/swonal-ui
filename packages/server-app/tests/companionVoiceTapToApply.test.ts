@@ -110,60 +110,61 @@ describe('Companion Voice: tap to apply', () => {
 
   it('offers a weight as the dial sends it in the current mode', () => {
     const target = matchClientVoiceCommand('set weight to 90', 'LB') as CoachSuggestedAction;
-    // Eccentric at +25%: 80 lb is the most the dial sends (100 lb per cable with the added load).
-    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45)).toMatchObject({ targetLb: 80, label: 'Set Weight to 80 lb' });
+    // Eccentric at +25%: the dial keeps 90 lb and trims the mode's % (setWeightCommand), so the button says 90.
+    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 90 lb' });
     expect(offeredVoiceAction(target, 'LB', 'standard', 0, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 90 lb' });
-    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25, 45)).toMatchObject({ targetLb: 80, label: 'Set Weight to 36.5 kg' });
+    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 41 kg' });
+    // Past the machine's top in any mode: the top.
+    const over = { type: 'set_weight_target', targetLb: 150, label: '' } as CoachSuggestedAction;
+    expect(offeredVoiceAction(over, 'LB', 'eccentric', 60, 45)).toMatchObject({ targetLb: 100, label: 'Set Weight to 100 lb' });
   });
 
   it('sends nothing for a load the dial no longer sends as shown', () => {
     const heard = (prompt: string, unit: 'LB' | 'KG' = 'LB') => matchClientVoiceCommand(prompt, unit) as CoachSuggestedAction;
-    // Offered in Standard, tapped after a switch to Eccentric at +25%.
-    expect(voiceActionFitsDial(heard('set weight to 90'), 45, 'eccentric', 25)).toBe(false);
+    // Offered in Standard, tapped after a switch to Eccentric at +25%: the base is kept (the % is trimmed), so it fits.
+    expect(voiceActionFitsDial(heard('set weight to 90'), 45, 'eccentric', 25)).toBe(true);
     expect(voiceActionFitsDial(heard('set weight to 80'), 45, 'eccentric', 25)).toBe(true);
-    // A step past the top or bottom of the range.
+    // A step past the top or bottom of the range, in any mode.
     expect(voiceActionFitsDial(heard('add 20 pounds'), 90, 'standard', 0)).toBe(false);
+    expect(voiceActionFitsDial(heard('add 20 pounds'), 90, 'eccentric', 25)).toBe(false);
     expect(voiceActionFitsDial(heard('drop 5 pounds'), 5, 'standard', 0)).toBe(false);
     expect(voiceActionFitsDial(heard('add 5 pounds'), 90, 'standard', 0)).toBe(true);
     // A kg step lands on the dial's half pounds as it is.
     expect(voiceActionFitsDial(heard('add 1 kg', 'KG'), 50, 'standard', 0)).toBe(true);
     expect(voiceActionFitsDial(heard('skip rest'), 90, 'eccentric', 25)).toBe(true);
-    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–80 lb now. Ask the Coach again.');
+    // The dial's range is the machine's in every mode: a mode's extra trims its %, not the weight.
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–100 lb now. Ask the Coach again.');
     expect(voiceDialRangeReply('KG', 'standard', 0)).toBe('The dial allows 2.5–45.5 kg now. Ask the Coach again.');
     expect(matchClientVoiceCommand(voiceDialRangeReply('LB', 'standard', 0), 'LB')).toBeNull();
   });
 
-  it('names the weight a mode change sends when the new mode lowers it, and sends nothing once that changed', () => {
+  it('names the weight a mode change sends only when it moves it into the range, and sends nothing once that changed', () => {
     const eccentric = matchClientVoiceCommand('eccentric mode', 'LB') as CoachSuggestedAction;
-    // At 90 lb, Eccentric at its default +25% sends 80 lb (100 lb per cable at the peak): the button says so.
-    const lowered = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90);
-    expect(lowered).toMatchObject({ type: 'set_mode', offeredLb: 80, label: 'Switch to Eccentric Mode, 80 lb' });
-    expect(offeredVoiceAction(eccentric, 'KG', 'standard', 0, 90).label).toBe('Switch to Eccentric Mode, 36.5 kg');
-    // A weight under the dial's 5 lb floor is sent as 5 lb, and the button says so.
-    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 2)).toMatchObject({
-      offeredLb: 5,
-      label: 'Switch to Eccentric Mode, 5 lb',
-    });
-    // A mode that keeps the weight names none.
-    const kept = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 50);
+    // At 90 lb, Eccentric at its default +25% keeps 90 lb (its % is trimmed to fit): the button names no weight.
+    const kept = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90);
     expect(kept.label).toBe('Switch to Eccentric Mode');
     expect(kept.offeredLb).toBeUndefined();
+    expect(offeredVoiceAction(eccentric, 'KG', 'standard', 0, 90).label).toBe('Switch to Eccentric Mode');
+    // A weight under the dial's 5 lb floor is sent as 5 lb, and the button says so.
+    const lowered = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 2);
+    expect(lowered).toMatchObject({ type: 'set_mode', offeredLb: 5, label: 'Switch to Eccentric Mode, 5 lb' });
     const spotter = offeredVoiceAction(matchClientVoiceCommand('spotter mode', 'LB') as CoachSuggestedAction, 'LB', 'standard', 0, 90);
     expect(spotter.label).toBe('Switch to Spotter Mode');
     expect(spotter.offeredLb).toBeUndefined();
     // A tap sends it only while the new mode still sends the weight its button named.
-    expect(voiceActionFitsDial(lowered, 90, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(lowered, 85, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 2, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 4, 'standard', 0)).toBe(true);
     expect(voiceActionFitsDial(lowered, 75, 'standard', 0)).toBe(false);
+    // A button that named no weight sends the current one, which the new mode keeps, unless it is off the dial.
+    expect(voiceActionFitsDial(kept, 90, 'standard', 0)).toBe(true);
     expect(voiceActionFitsDial(kept, 60, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(kept, 90, 'standard', 0)).toBe(false);
-    // A weight the button named still sent from a higher weight the new mode lowers to it.
-    expect(voiceActionFitsDial(lowered, 95, 'standard', 0)).toBe(true);
-    // The reply gives the new mode's range when it would lower the weight; when it keeps the weight and only the
-    // weight its button named changed, it says so; a weight's reply stays the current mode's range.
-    const reply = voiceActionRangeReply(kept, 'LB', 'standard', 0, 90);
-    expect(reply).toBe('In Eccentric the dial allows 5–80 lb now. Ask the Coach again.');
+    expect(voiceActionFitsDial(kept, 2, 'standard', 0)).toBe(false);
+    // The reply: when the new mode keeps the weight and only the weight its button named changed, it says so; when
+    // it would move the weight into the range, it gives the new mode's range; a weight's reply stays the current
+    // mode's range.
     expect(voiceActionRangeReply(lowered, 'LB', 'standard', 0, 75)).toBe(VOICE_WEIGHT_CHANGED_REPLY);
+    const reply = voiceActionRangeReply(kept, 'LB', 'standard', 0, 2);
+    expect(reply).toBe('In Eccentric the dial allows 5–100 lb now. Ask the Coach again.');
     expect(
       voiceActionRangeReply(matchClientVoiceCommand('add 5 pounds', 'LB') as CoachSuggestedAction, 'LB', 'eccentric', 25, 95)
     ).toBe(voiceDialRangeReply('LB', 'eccentric', 25));

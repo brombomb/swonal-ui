@@ -23,12 +23,12 @@ import {
 describe('setWeightMessage', () => {
 
   // At the web client's default top, a Tonal 1's 100 lb per cable.
-  it('lowers a Smart Flex base so base plus its added weight stays within 100 lb per cable', () => {
-    // 95 lb + 25 % would be 118.75 lb: the base goes down to 80 lb (80 x 1.25 = 100).
-    expect(setWeightMessage(95, 'smart_flex', 25)).toMatchObject({ weight_lb: 80, modifier_pct: 25 });
-    // The modifier is capped at 60 % first: 75 x 1.6 = 120, so 62.5 lb.
-    expect(setWeightMessage(75, 'smart_flex', 80)).toMatchObject({ weight_lb: 62.5, modifier_pct: 60 });
-    expect(setWeightMessage(95, 'eccentric', 25)).toMatchObject({ weight_lb: 80 });
+  it("keeps a Smart Flex base and trims its % so base plus its added weight stays within 100 lb per cable", () => {
+    // 95 lb + 25 % would be 118.75 lb: the base stays 95 and the % goes down to 5 (95 x 1.05 = 99.75).
+    expect(setWeightMessage(95, 'smart_flex', 25)).toMatchObject({ weight_lb: 95, modifier_pct: 5 });
+    // The modifier is capped at 60 % first, then trimmed: 75 x 1.33 = 99.75.
+    expect(setWeightMessage(75, 'smart_flex', 80)).toMatchObject({ weight_lb: 75, modifier_pct: 33 });
+    expect(setWeightMessage(95, 'eccentric', 25)).toMatchObject({ weight_lb: 95, modifier_pct: 5 });
     expect(setWeightMessage(95, 'standard', 25)).toMatchObject({ weight_lb: 95, modifier_pct: 0 });
   });
 
@@ -47,15 +47,15 @@ describe('setWeightMessage', () => {
 });
 
 describe('stepLoadMessage', () => {
-  it('asks for the attachment and the clamped weight in one message', () => {
+  it('asks for the attachment and the clamped weight (the % trimmed to the top) in one message', () => {
     expect(stepLoadMessage('a-1', 'user-1', 'BAR', { weightLb: 95, mode: 'chains', modifierPct: 25 })).toEqual({
       type: 'step_load',
       id: 'a-1',
       userId: 'user-1',
       accessory: 'BAR',
-      weight_lb: 80,
+      weight_lb: 95,
       profile: 'chains',
-      modifier_pct: 25,
+      modifier_pct: 5,
     });
   });
 

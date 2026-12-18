@@ -2,10 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  askedPctForShown,
+  cappedModifierPct,
+  liveModifierPctStep,
   machineMaxFromHealth,
   machineMaxLb,
   nextWeightClampNotice,
   safeBaseWeightLb,
+  sentWeightLoad,
   setMachineMaxFromHealth,
   setWeightCommand,
   stepDisplayWeight,
@@ -35,8 +39,14 @@ describe('machine max per cable (web client)', () => {
     expect(machineMaxLb()).toBe(100);
     expect(safeBaseWeightLb(150, 'standard', 0)).toBe(100);
     expect(setWeightCommand(150, 'standard', 0)).toEqual({ weight_lb: 100, modifier_pct: 0 });
-    // Eccentric 60%: 100 x 1.6 = 160 per cable, so the base is 62.5 (62.5 x 1.6 = 100).
-    expect(setWeightCommand(100, 'eccentric', 60)).toEqual({ weight_lb: 62.5, modifier_pct: 60 });
+    // Eccentric 60%: the base is kept and the extra trimmed so the peak stays within 100 (stock's q() rule).
+    expect(setWeightCommand(100, 'eccentric', 60)).toEqual({ weight_lb: 100, modifier_pct: 0 });
+    expect(setWeightCommand(80, 'eccentric', 60)).toEqual({ weight_lb: 80, modifier_pct: 25 });
+    expect(setWeightCommand(70, 'eccentric', 60)).toEqual({ weight_lb: 70, modifier_pct: 42 });
+    // 150 lb Standard: the base alone is capped.
+    expect(setWeightCommand(150, 'standard', 0)).toEqual({ weight_lb: 100, modifier_pct: 0 });
+    // Chains goes to 100%: 60 x 1.66 = 99.6.
+    expect(setWeightCommand(60, 'chains', 100)).toEqual({ weight_lb: 60, modifier_pct: 66 });
     expect(stepDisplayWeight(99, 5, 'LB')).toBe(100);
   });
 
@@ -44,7 +54,7 @@ describe('machine max per cable (web client)', () => {
     expect(setMachineMaxFromHealth(TONAL2_HEALTH)).toBe(125);
     expect(machineMaxLb()).toBe(125);
     expect(setWeightCommand(150, 'standard', 0)).toEqual({ weight_lb: 125, modifier_pct: 0 });
-    expect(setWeightCommand(100, 'eccentric', 60)).toEqual({ weight_lb: 78, modifier_pct: 60 });
+    expect(setWeightCommand(100, 'eccentric', 60)).toEqual({ weight_lb: 100, modifier_pct: 25 });
     expect(stepDisplayWeight(124, 5, 'LB')).toBe(125);
     expect(setMachineMaxFromHealth(TONAL1_HEALTH)).toBe(100);
   });
@@ -103,7 +113,8 @@ describe('machine max per cable (web client)', () => {
     executeCoachSuggestedAction({ type: 'set_weight_target', targetLb: 185, label: '' }, h);
     executeCoachSuggestedAction({ type: 'set_weight_delta', deltaLb: 20, label: '' }, h);
     expect(sent).toEqual([100, 100]);
-    expect(voiceDialRangeReply('LB', 'eccentric', 60)).toBe('The dial allows 5–62.5 lb now. Ask the Coach again.');
+    // A mode's extra trims its %, not the dial: the range is the machine's in every mode.
+    expect(voiceDialRangeReply('LB', 'eccentric', 60)).toBe('The dial allows 5–100 lb now. Ask the Coach again.');
   });
 });
 
@@ -117,19 +128,35 @@ describe('weightClampNotice (the web client says when a weight is lowered)', () 
     );
   });
 
-  it("says a mode's extra lowered the base to keep the peak within the top", () => {
-    expect(weightClampNotice(100, 'eccentric', 60, 'LB')).toBe(
-      'Eccentric adds 60%, so the weight is 62.5 LB to keep the peak within 100 LB per cable.'
+  it("says a mode's extra was trimmed to keep the peak within the top", () => {
+    expect(weightClampNotice(80, 'eccentric', 60, 'LB')).toBe(
+      'Eccentric trimmed to 25% to keep the peak within 100 LB per cable.'
     );
-    // Asked above the top in a mode that adds load: the base is lowered further than the top, so the mode is named.
+    expect(weightClampNotice(100, 'eccentric', 60, 'LB')).toBe(
+      'Eccentric trimmed to 0% to keep the peak within 100 LB per cable.'
+    );
+    expect(weightClampNotice(80, 'eccentric', 60, 'KG')).toBe(
+      'Eccentric trimmed to 25% to keep the peak within 45.5 KG per cable.'
+    );
+    // An experimental mode by its own name.
+    expect(weightClampNotice(80, 'bell_eccentric', 60, 'LB')).toMatch(/^Bell \+ Ecc trimmed to 25% /);
+  });
+
+  it('says both when the base was capped and the extra trimmed', () => {
     expect(weightClampNotice(185, 'chains+spotter', 100, 'LB')).toBe(
-      'Chains adds 100%, so the weight is 50 LB to keep the peak within 100 LB per cable.'
+      '185 LB is over the 100 LB per cable limit. Set to 100 LB. Chains trimmed to 0% to keep the peak within 100 LB per cable.'
+    );
+    // kg: the base sentence only when the dial shows a change; the trim is said either way.
+    expect(weightClampNotice(100.5, 'eccentric', 60, 'KG')).toBe(
+      'Eccentric trimmed to 0% to keep the peak within 45.5 KG per cable.'
     );
   });
 
   it('says nothing when the weight goes out as asked', () => {
     expect(weightClampNotice(100, 'standard', 0, 'LB')).toBeNull();
     expect(weightClampNotice(62.5, 'eccentric', 60, 'LB')).toBeNull();
+    // More than the mode uses is not a trim: Eccentric uses at most 60%.
+    expect(weightClampNotice(50, 'eccentric', 80, 'LB')).toBeNull();
     expect(weightClampNotice(2, 'standard', 0, 'LB')).toBeNull();
     setMachineMaxFromHealth(TONAL2_HEALTH);
     expect(weightClampNotice(120, 'standard', 0, 'LB')).toBeNull();
@@ -146,6 +173,117 @@ describe('weightClampNotice (the web client says when a weight is lowered)', () 
     expect(asAsked).toEqual({ key: null, notice: null });
     expect(nextWeightClampNotice(asAsked.key, 150, 'standard', 0, 'LB').notice).not.toBeNull();
   });
+
+  it('tells a new trim of the same base again (the key holds the % sent)', () => {
+    const first = nextWeightClampNotice(null, 80, 'eccentric', 60, 'LB');
+    expect(first.notice).toBe('Eccentric trimmed to 25% to keep the peak within 100 LB per cable.');
+    expect(nextWeightClampNotice(first.key, 80, 'eccentric', 60, 'LB')).toEqual({ key: first.key, notice: null });
+    const lower = nextWeightClampNotice(first.key, 80, 'eccentric', 50, 'LB');
+    expect(lower.key).not.toBe(first.key);
+    expect(lower.notice).toBe('Eccentric trimmed to 25% to keep the peak within 100 LB per cable.');
+    expect(nextWeightClampNotice(lower.key, 70, 'eccentric', 60, 'LB').notice).toBe(
+      'Eccentric trimmed to 42% to keep the peak within 100 LB per cable.'
+    );
+  });
+});
+
+describe('cappedModifierPct (the mode extra trimmed to the top, as the daemon checks it)', () => {
+  /** The daemon's _profile_peak_lb for a load-adding mode, in tenths of a pound. */
+  const peakLb = (base: number, pct: number) => {
+    const t = Math.round(base * 10);
+    return (t + Math.floor((t * pct) / 100 + 0.5)) / 10;
+  };
+
+  it('is the largest whole % whose total and peak stay within the top', () => {
+    expect(cappedModifierPct(100, 'eccentric', 60, 100)).toBe(0);
+    expect(cappedModifierPct(80, 'eccentric', 60, 100)).toBe(25);
+    expect(cappedModifierPct(70, 'eccentric', 60, 100)).toBe(42);
+    expect(peakLb(70, 42)).toBeLessThanOrEqual(100);
+    expect(peakLb(70, 43)).toBeGreaterThan(100);
+    expect(cappedModifierPct(100, 'eccentric', 60, 125)).toBe(25);
+    expect(cappedModifierPct(60, 'chains', 100, 100)).toBe(66);
+    expect(cappedModifierPct(60, 'chains+burnout', 100, 100)).toBe(66);
+    expect(cappedModifierPct(50, 'smart_flex', 60, 100)).toBe(60);
+  });
+
+  it('keeps the effective % for a mode that adds no load, and trims every load-adding mode within the top', () => {
+    expect(cappedModifierPct(100, 'standard', 60, 100)).toBe(0);
+    expect(cappedModifierPct(100, 'spotter', 60, 100)).toBe(0);
+    for (const mode of ['eccentric', 'chains', 'smart_flex', 'bell_eccentric', 'eccentric+spotter']) {
+      for (let tenths = 50; tenths <= 1250; tenths += 5) {
+        const base = tenths / 10;
+        for (const top of [40, 100, 125]) {
+          if (base > top) continue;
+          const p = cappedModifierPct(base, mode, 100, top);
+          expect(base * (1 + p / 100), `${mode} ${base} ${top}`).toBeLessThanOrEqual(top);
+          expect(peakLb(base, p), `${mode} ${base} ${top}`).toBeLessThanOrEqual(top);
+        }
+      }
+    }
+  });
+});
+
+describe('askedPctForShown (a weight change starts from the % asked, as stock reuses the asked extras)', () => {
+  const frame = (target_weight_lb: number, profile_mode: string, modifier_pct: number) => ({
+    target_weight_lb,
+    profile_mode,
+    modifier_pct,
+  });
+
+  it('gives a trimmed extra back when the lifter dials the base down', () => {
+    // 100 lb at Eccentric 60% on a Tonal 1 goes out as 100 lb at 0%; the daemon then reports 0%.
+    const last = sentWeightLoad(100, 'eccentric', 60);
+    expect(last).toEqual({ weightLb: 100, profile: 'eccentric', sentPct: 0, askedPct: 60 });
+    const shown = frame(100, 'eccentric', 0);
+    // A -5 dial step from the shown load starts from the asked 60%: 95 lb goes out at 5% (95 x 1.05 = 99.75).
+    const pct = askedPctForShown(last, shown);
+    expect(pct).toBe(60);
+    expect(setWeightCommand(stepDisplayWeight(shown.target_weight_lb, -5, 'LB'), 'eccentric', pct)).toEqual({
+      weight_lb: 95,
+      modifier_pct: 5,
+    });
+    // Down to 70 lb: 42% (70 x 1.42 = 99.4).
+    expect(setWeightCommand(70, 'eccentric', pct)).toEqual({ weight_lb: 70, modifier_pct: 42 });
+    // The +5% modifier button starts from the % shown (0), not the asked 60: it asks 5, not 65.
+    expect(liveModifierPctStep(shown.profile_mode, shown.modifier_pct, 5)).toBe(5);
+  });
+
+  it('is the % shown once the shown load is not the one this client set', () => {
+    const last = sentWeightLoad(80, 'eccentric', 60);
+    expect(last).toEqual({ weightLb: 80, profile: 'eccentric', sentPct: 25, askedPct: 60 });
+    expect(askedPctForShown(last, frame(80, 'eccentric', 25))).toBe(60);
+    expect(askedPctForShown(last, frame(80, 'ECCENTRIC', 25))).toBe(60);
+    // Another weight, mode or % (someone set it by hand: the kiosk, another client, the ±5% buttons).
+    expect(askedPctForShown(last, frame(85, 'eccentric', 25))).toBe(25);
+    expect(askedPctForShown(last, frame(80, 'chains', 25))).toBe(25);
+    expect(askedPctForShown(last, frame(80, 'eccentric', 30))).toBe(30);
+    expect(askedPctForShown(null, frame(80, 'eccentric', 25))).toBe(25);
+    // A load that went out untrimmed asks what it sent.
+    expect(askedPctForShown(sentWeightLoad(50, 'chains', 40), frame(50, 'chains', 40))).toBe(40);
+  });
+
+  it('is what the web client uses for a weight change only, never for the modifier buttons, a mode change or a log', () => {
+    const read = (file: string) => fs.readFileSync(path.resolve(__dirname, file), 'utf8').replace(/\r\n/g, '\n');
+    const hook = read('../src/client/src/hooks/useSwonalState.ts');
+    // Every load sent is noted with its asked %: the lifter's own, a step load, an owed load's delivery.
+    expect(hook).toContain('lastSentLoadRef.current = sentWeightLoad(weightLb, profile, modifierPct);');
+    expect(hook).toContain('if (load) lastSentLoadRef.current = sentWeightLoad(load.weightLb, load.mode, load.modifierPct);');
+    // setWeight and setCoachWeight start from it when the caller names no % in the shown mode.
+    expect(hook).toContain('? askedPctForShown(lastSentLoadRef.current, telemetry)');
+    expect(hook.match(/const modifierPct = weightChangePct\(profile, pct\);/g)?.length).toBe(2);
+    // A mode change starts from the % shown; a logged set records what was lifted.
+    expect(hook).toContain('const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);');
+    expect(hook).toContain('modifierPct: telemetry.modifier_pct,\n          weightLb: telemetry.target_weight_lb,');
+    // The modifier buttons step the % shown and name it.
+    const companion = read('../src/client/src/components/CompanionView.tsx');
+    expect(companion).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);');
+    expect(companion).toContain('setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);');
+    // The dial taps name no %, so they start from the asked one.
+    expect(companion).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    const kiosk = read('../src/client/src/components/KioskView.tsx');
+    expect(kiosk).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    expect(kiosk).toContain('onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}');
+  });
 });
 
 describe('server: the motor top for its own loads (Work-In rotation)', () => {
@@ -153,13 +291,18 @@ describe('server: the motor top for its own loads (Work-In rotation)', () => {
     const server = await import('../src/server/utils/units');
     try {
       expect(server.motorMaxPerCableLb()).toBe(100);
-      // 150 lb Standard and 100 lb at Eccentric +60 % on a Tonal 1
+      // 150 lb Standard and 100 lb at Eccentric +60 % on a Tonal 1: the base is kept, the extra trimmed
       expect(server.safeBaseWeightLb(150, 'standard', 0)).toBe(100);
-      expect(server.safeBaseWeightLb(100, 'eccentric', 60)).toBe(62.5);
+      expect(server.safeBaseWeightLb(100, 'eccentric', 60)).toBe(100);
+      expect(server.cappedModifierPct(100, 'eccentric', 60)).toBe(0);
+      expect(server.cappedModifierPct(80, 'eccentric', 60)).toBe(25);
+      expect(server.cappedModifierPct(70, 'eccentric', 60)).toBe(42);
+      expect(server.cappedModifierPct(60, 'chains', 100)).toBe(66);
       expect(
         server.noteDaemonHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125, machine_model: 'tonal2' })
       ).toBe(125);
       expect(server.safeBaseWeightLb(150, 'standard', 0)).toBe(125);
+      expect(server.cappedModifierPct(100, 'eccentric', 60)).toBe(25);
       // An older daemon (200, no model): a Tonal 1's 100
       expect(server.noteDaemonHealth({ maximum_resistance_lb: 200 })).toBe(100);
       // Bogus values are held at 125

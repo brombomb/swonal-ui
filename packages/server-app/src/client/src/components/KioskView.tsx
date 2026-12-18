@@ -2076,13 +2076,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             {overloadSuggestion?.ready && (
               <button
                 type="button"
-                onClick={() =>
-                  setWeight(
-                    overloadSuggestion.recommendedWeightLb,
-                    telemetry.profile_mode,
-                    telemetry.modifier_pct
-                  )
-                }
+                // A weight change in the shown mode: from the % asked for the shown load (setWeight's default).
+                onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}
                 title={overloadSuggestion.reason}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-extrabold text-sm hover:opacity-90"
                 style={{

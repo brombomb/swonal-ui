@@ -155,11 +155,11 @@ function voiceModeChange(action: CoachSuggestedAction): { mode: DynamicMode; mod
 }
 
 /**
- * [action] as the Companion offers it, so a tap sends what its button shows: a weight lowered to what the dial
- * sends in [profile] at [modifierPct] ([safeBaseWeightLb]: 5 lb to the machine's per-cable top, less in a mode that
- * adds load), labeled with
- * it ([voiceActionLabel]); a mode change that changes the current weight ([currentLb]) to fit the new mode (lowers
- * it, or raises it to 5 lb), labeled with the weight it sends ([CoachSuggestedAction.offeredLb]).
+ * [action] as the Companion offers it, so a tap sends what its button shows: a weight as the dial sends it
+ * ([safeBaseWeightLb]: 5 lb to the machine's per-cable top; a mode that adds load keeps it and trims its % instead,
+ * setWeightCommand), labeled with it ([voiceActionLabel]); a mode change that changes the current weight
+ * ([currentLb]) to fit the dial (to 5 lb at least, the machine's top at most), labeled with the weight it sends
+ * ([CoachSuggestedAction.offeredLb]).
  */
 export function offeredVoiceAction(
   action: CoachSuggestedAction,
@@ -184,9 +184,9 @@ export function offeredVoiceAction(
 
 /**
  * Whether the dial still sends [action]'s load as its button showed it, from [currentLb] in [profile] at
- * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
- * down by the range or the mode ([safeBaseWeightLb]); for a mode change, the weight its button named
- * ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, not lowered by the new mode.
+ * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and within its
+ * range ([safeBaseWeightLb]; a mode's extra trims its %, not the weight); for a mode change, the weight its button
+ * named ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, kept by the new mode.
  * Anything else always is.
  */
 export function voiceActionFitsDial(
@@ -213,11 +213,17 @@ export function voiceActionFitsDial(
 }
 
 /**
- * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the range in
- * [profile] at [modifierPct]; nothing is sent. With [modeName], the reply names that mode (pass its profile).
+ * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the dial's range,
+ * 5 lb to the machine's per-cable top in every mode (a mode's extra trims its %, not the weight); nothing is sent.
+ * [profile] and [modifierPct] are kept for callers that pass them. With [modeName], the reply names that mode.
  */
-export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number, modeName?: string): string {
-  const top = safeBaseWeightLb(machineMaxLb(), profile, modifierPct);
+export function voiceDialRangeReply(
+  unit: WeightUnit,
+  _profile: string,
+  _modifierPct: number,
+  modeName?: string
+): string {
+  const top = machineMaxLb();
   const range = `${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'}`;
   return `${modeName ? `In ${modeName} the dial` : 'The dial'} allows ${range} now. Ask the Coach again.`;
 }
@@ -226,9 +232,9 @@ export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierP
 export const VOICE_WEIGHT_CHANGED_REPLY = 'The weight changed since. Ask the Coach again.';
 
 /**
- * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the range in
- * [profile] at [modifierPct]; for a mode change, the new mode's range, or, when the new mode keeps the current
- * weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
+ * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the dial's range
+ * ([voiceDialRangeReply]); for a mode change, that range named for the new mode, or, when the new mode keeps the
+ * current weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
  */
 export function voiceActionRangeReply(
   action: CoachSuggestedAction,
