@@ -33,7 +33,7 @@ class WeightTapTest {
     private fun CoachRepoHarness.lastSentMode(): Pair<String, Int> = commands()
         .map { SwonalJson.parseToJsonElement(it).jsonObject }
         .last { it["type"]?.jsonPrimitive?.content == "set_weight" }
-        .let { it["profile"]!!.jsonPrimitive.content to (it["modifier_pct"]?.jsonPrimitive?.int ?: 0) }
+        .let { it["profile"]!!.jsonPrimitive.content to it["modifier_pct"]!!.jsonPrimitive.int }
 
     /** Waits until the daemon received [expected] `set_weight`s, then checks they are exactly those. */
     private suspend fun CoachRepoHarness.awaitSentWeights(vararg expected: Double) {
@@ -263,8 +263,8 @@ class WeightTapTest {
     fun `a tap on a dial in an experimental mode turned off since is refused, however recent the last send`() =
         withCoachRepo {
             repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
-            // The setting alone, both ways, with no sync to the daemon: as under load, where the daemon keeps the
-            // mode and nothing is resent.
+            // The setting alone, both ways, with no sync to the daemon: the dial still shows Bell Eccentric once it is
+            // off (as while the daemon keeps the mode under load, or before the opt-out's resend lands).
             repo.prefs.experimentalModesEnabled = true
             startAt(15.0, mode = "bell_eccentric", pct = 25)
             repo.stepWeight(5.0)
