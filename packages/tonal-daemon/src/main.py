@@ -117,7 +117,7 @@ def load_config(path: Optional[str] = None) -> dict:
         cfg = {
             "daemon": {"host": "0.0.0.0", "port": 8765, "mock_mode": False, "watchdog_timeout_sec": 5.0},
             "serial": {"port": "/dev/ttyACM0", "baudrate": 115200, "expected_board": "501-0100_rev004", "expected_firmware": "5.2.18.0"},
-            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 100.0, "machine_model": "auto", "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
+            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 125.0, "machine_model": "auto", "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
             "bluetooth": {},
         }
 

@@ -88,8 +88,10 @@ def resolve_machine_limits(
     The model comes from ``safety.machine_model`` (``tonal1`` / ``tonal2``) when the owner set one,
     else from the tablet serial, else Tonal 1 limits. Logs which, and why, once.
     """
+    raw_max = safety_cfg.get("maximum_resistance_lb")
     try:
-        configured_max = float(safety_cfg.get("maximum_resistance_lb", 200.0))
+        # Left out (or null): no cap of the owner's own, the model's limit applies.
+        configured_max = ABSOLUTE_MAX_PER_CABLE_LB if raw_max is None else float(raw_max)
     except (TypeError, ValueError):
         configured_max = float("nan")
     if not math.isfinite(configured_max):

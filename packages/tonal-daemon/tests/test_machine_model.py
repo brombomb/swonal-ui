@@ -155,11 +155,9 @@ async def test_a_modes_extra_load_counts_toward_the_per_cable_limit():
 
 
 def test_health_reports_the_model_and_its_per_cable_limit(monkeypatch):
+    # config.example.yaml as it ships (see conftest): a Tonal 2 gets its 125 lb, not a config default's lower one.
     monkeypatch.setenv("MOCK_TONAL", "true")
-    daemon_main._cli_mock_override = True
-    cfg = make_test_config(mock_mode=True)
-    cfg["safety"]["maximum_resistance_lb"] = 200.0
-    monkeypatch.setattr(daemon_main, "load_config", lambda path=None: cfg)
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
     import src.motor_bridge as bridge_module
 
     monkeypatch.setattr(bridge_module, "read_android_serial", lambda: "0806XYZ")
@@ -174,7 +172,7 @@ def test_health_reports_the_model_and_its_per_cable_limit(monkeypatch):
 
 def test_health_defaults_to_tonal_1_limits_without_a_serial(monkeypatch):
     monkeypatch.setenv("MOCK_TONAL", "true")
-    daemon_main._cli_mock_override = True
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
     with TestClient(daemon_main.app) as client:
         body = client.get("/health").json()
     # config.example.yaml (see conftest) and no serial: a Tonal 1's 100 lb per cable.
@@ -188,5 +186,25 @@ def test_example_config_says_100_per_cable_and_auto():
 
     with open(daemon_main.BASE_DIR / "config.example.yaml", encoding="utf-8") as handle:
         example = yaml.safe_load(handle)
-    assert example["safety"]["maximum_resistance_lb"] == 100.0
+    # 125: the model's own limit decides (100 on a Tonal 1), so a Tonal 2 isn't held at a Tonal 1's.
+    assert example["safety"]["maximum_resistance_lb"] == 125.0
     assert example["safety"]["machine_model"] == "auto"
+    for serial, expected in (("0806XYZ", 125.0), ("0800XYZ", 100.0), (None, 100.0)):
+        assert resolve_machine_limits(example["safety"], lambda s=serial: s).max_lb == expected
+
+
+def test_no_config_at_all_gives_a_tonal_2_its_125(monkeypatch, tmp_path):
+    # The built-in defaults (no config file found) must not hold a Tonal 2 at 100 either.
+    monkeypatch.setattr(daemon_main, "BASE_DIR", tmp_path)
+    cfg = daemon_main.load_config(str(tmp_path / "missing.yaml"))
+    assert cfg["safety"]["machine_model"] == "auto"
+    for serial, expected in (("0806XYZ", 125.0), ("0800XYZ", 100.0), (None, 100.0)):
+        assert resolve_machine_limits(cfg["safety"], lambda s=serial: s).max_lb == expected
+
+
+def test_a_left_out_or_null_maximum_means_the_models_limit(caplog):
+    with caplog.at_level(logging.WARNING, logger="tonal-daemon"):
+        assert resolve_machine_limits({}, lambda: "0806XYZ").max_lb == 125.0
+        assert resolve_machine_limits({"maximum_resistance_lb": None}, lambda: "0806XYZ").max_lb == 125.0
+        assert resolve_machine_limits({"maximum_resistance_lb": None}, lambda: None).max_lb == 100.0
+    assert "not a number" not in caplog.text
