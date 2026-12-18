@@ -5477,9 +5477,14 @@ class SwonalRepository(
      */
     private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame, live: Boolean) {
         val step = remoteStepLoad ?: return
-        // The kiosk's own hold for a held AUTO weight dropped over reps waits for nothing: it ends as a superseded one.
-        val current = followRemoteStepLoad(step) &&
-            !(step.kioskWeight && synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq })
+        val followed = followRemoteStepLoad(step)
+        // A held AUTO weight dropped over reps ([heldAutoDroppedSeq]) never goes out: one that took it on as the weight
+        // it waits for, with none of its own, waits for it no more (and never sends it again,
+        // [resendHeldStepWeightLocked]); the kiosk's own hold for it alone ends, as a superseded one. Not an AUTO
+        // step's whose weight isn't known, which stays owed while it is current.
+        val autoDropped = followed && synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq }
+        if (autoDropped && !step.hasWeight && !step.weightUnknown) step.weight = null
+        val current = followed && !(autoDropped && step.kioskWeight && step.switchSeq == null)
         val weightOwed = current && (step.hasWeight || step.kioskWeight) &&
             synchronized(weightSendLock) { owedWeight?.seq == step.seq }
         // One whose weight isn't known, or not decided yet (a switch's), stays owed while it is current: nothing it
@@ -5827,8 +5832,8 @@ class SwonalRepository(
 
     /**
      * The [weightIntentSeq] of the last held AUTO weight dropped over reps ([heldAutoOwedOverHandRepsLocked]): it
-     * stays the newest intent, but never goes out, so the kiosk's own hold for it ([RemoteStepLoad.kioskWeight]) ends
-     * on the next settle ([settleRemoteStepLoadAnswer]) instead of sending it again. Guarded by [weightSendLock].
+     * stays the newest intent, but never goes out, so a hold that waits for it stops waiting on the next settle
+     * ([settleRemoteStepLoadAnswer]) instead of sending it again. Guarded by [weightSendLock].
      */
     private var heldAutoDroppedSeq = -1L
 
