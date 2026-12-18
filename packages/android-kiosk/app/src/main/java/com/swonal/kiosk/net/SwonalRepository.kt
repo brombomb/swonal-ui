@@ -4866,6 +4866,8 @@ class SwonalRepository(
     private fun releaseSwitchWeightHold(switchSeq: Long) = synchronized(telemetryLock) {
         val hold = remoteStepLoad
         if (hold?.switchSeq != switchSeq) return@synchronized
+        // At its weight's intent as it is now (a Weight On may have carried that weight since the last frame).
+        followRemoteStepLoad(hold)
         if (hold.weight != null) {
             holdButtonForKioskWeightLocked(hold.userId, hold.seq)
         } else {
@@ -5475,7 +5477,9 @@ class SwonalRepository(
      */
     private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame, live: Boolean) {
         val step = remoteStepLoad ?: return
-        val current = followRemoteStepLoad(step)
+        // The kiosk's own hold for a held AUTO weight dropped over reps waits for nothing: it ends as a superseded one.
+        val current = followRemoteStepLoad(step) &&
+            !(step.kioskWeight && synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq })
         val weightOwed = current && (step.hasWeight || step.kioskWeight) &&
             synchronized(weightSendLock) { owedWeight?.seq == step.seq }
         // One whose weight isn't known, or not decided yet (a switch's), stays owed while it is current: nothing it
@@ -5822,6 +5826,13 @@ class SwonalRepository(
     private var heldAutoWeightSeq = -1L
 
     /**
+     * The [weightIntentSeq] of the last held AUTO weight dropped over reps ([heldAutoOwedOverHandRepsLocked]): it
+     * stays the newest intent, but never goes out, so the kiosk's own hold for it ([RemoteStepLoad.kioskWeight]) ends
+     * on the next settle ([settleRemoteStepLoadAnswer]) instead of sending it again. Guarded by [weightSendLock].
+     */
+    private var heldAutoDroppedSeq = -1L
+
+    /**
      * Under [weightSendLock]: whether [owed] is a held AUTO step's weight and reps are on the set shown, counted by
      * the board or added by hand. Then it is dropped, and the lifter told, as its first load would have been: that
      * set was lifted at the lowest weight, and is logged at the weight shown, so it must not change under it. Only
@@ -5830,6 +5841,7 @@ class SwonalRepository(
     private fun heldAutoOwedOverHandRepsLocked(owed: OwedWeight): Boolean {
         if (!owed.heldAuto || setRepTracker.setReps <= 0) return false
         owedWeight = null
+        heldAutoDroppedSeq = owed.seq
         if (!_uiStateFlow.value.authRequired) _effectsFlow.tryEmit(KioskEffect.ShowMessage(AUTO_WEIGHT_READ_NOT_LOADED))
         return true
     }
