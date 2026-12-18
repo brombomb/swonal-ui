@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -31,16 +32,33 @@ class BarTotalRepositoryTest {
         }
     """.trimIndent()
 
-    private suspend fun CoachRepoHarness.select(id: String) {
+    /** Picks the move in Free Lift and waits for it, keeping what was recorded so far. */
+    private suspend fun CoachRepoHarness.pick(id: String) {
         val ex = repo.uiStateFlow.value.exercises.first { it.id == id }
         repo.selectFreeExercise(ex)
         withTimeout(CoachRepoHarness.AWAIT_MS) { while (repo.uiStateFlow.value.activeExercise?.id != id) delay(20) }
         settle()
+    }
+
+    /** [pick], then forgets what was recorded, so the test sees only what follows. */
+    private suspend fun CoachRepoHarness.select(id: String) {
+        pick(id)
         clear()
     }
 
     private fun CoachRepoHarness.sentWeights(): List<Double> = commands().filter { "\"set_weight\"" in it }
         .map { SwonalJson.parseToJsonElement(it).jsonObject["weight_lb"]!!.jsonPrimitive.double }
+
+    /** Waits for the [count]th `set_weight` since the last [clear]. */
+    private suspend fun CoachRepoHarness.awaitSetWeights(count: Int) {
+        withTimeout(CoachRepoHarness.AWAIT_MS) { while (sentWeights().size < count) delay(10) }
+    }
+
+    /** The per-arm target the dial holds and the number it shows ([BarWeight.shownLb]: the total on a bar move). */
+    private fun CoachRepoHarness.dial(): Pair<Double, Double> {
+        val perArm = repo.telemetryFlow.value.targetWeightLb
+        return perArm to BarWeight.shownLb(perArm, repo.uiStateFlow.value.activeBarMove)
+    }
 
     @Test
     fun `SAFETY the stepper on a bar move moves the total, half a pound per arm per lb`() = withCoachRepo(seed = seed) {
@@ -68,14 +86,52 @@ class BarTotalRepositoryTest {
 
     @Test
     fun `SAFETY switching between a bar move and a handle move never doubles the weight sent`() = withCoachRepo(seed = seed) {
+        // Nothing is cleared after the start: every set_weight the daemon gets across the switches is checked.
         select("ex-bench")
-        val handles = repo.telemetryFlow.value.targetWeightLb
-        select("ex-deadlift")
-        select("ex-bench")
-        // The dial holds per-arm weights: back on the handle move, nothing was multiplied on the way.
-        val back = repo.telemetryFlow.value.targetWeightLb
-        assertTrue(back <= handles, "handle move came back at $back, was $handles")
-        assertTrue(sentWeights().all { it <= handles }, "sent ${sentWeights()} after $handles")
+        val start = repo.telemetryFlow.value.targetWeightLb
+        val expected = mutableListOf<Double>()
+
+        /** A weight change on the move now picked: the motor gets exactly [perArm], and the dial shows it. */
+        suspend fun sends(perArm: Double, shown: Double, act: suspend () -> Unit) {
+            act()
+            expected += perArm
+            awaitSetWeights(expected.size)
+            settle()
+            assertEquals(expected, sentWeights(), "every set_weight so far")
+            assertEquals(perArm to shown, dial())
+        }
+
+        // Handle move: per arm, as before.
+        sends(start + 1.0, start + 1.0) { repo.stepWeight(1.0) }
+        val handles = start + 1.0
+
+        // To the bar move: the switch itself sends no weight, the dial shows the same per-arm weight doubled.
+        pick("ex-deadlift")
+        assertTrue(repo.uiStateFlow.value.activeBarMove)
+        assertEquals(expected, sentWeights(), "the switch to the bar move sent a weight")
+        assertEquals(handles to handles * 2, dial())
+        // A step moves the total by 1 lb (0.5 per arm), a typed or spoken total sends half.
+        sends(handles + 0.5, handles * 2 + 1.0) { repo.stepWeight(1.0) }
+        repo.askCoach("set weight to 61 pounds")
+        awaitCoachReply()
+        val target = repo.uiStateFlow.value.coachAction!!
+        sends(30.5, 61.0) { repo.executeCoachAction(target) }
+
+        // Back to the handle move: nothing sent on the switch, and the per-arm weight is not the 61 shown before.
+        pick("ex-bench")
+        assertFalse(repo.uiStateFlow.value.activeBarMove)
+        assertEquals(expected, sentWeights(), "the switch to the handle move sent a weight")
+        assertEquals(30.5 to 30.5, dial())
+        sends(31.5, 31.5) { repo.stepWeight(1.0) }
+
+        // And to the bar move once more: a step down moves the total down by 5 (2.5 per arm).
+        pick("ex-deadlift")
+        assertEquals(expected, sentWeights(), "the second switch to the bar move sent a weight")
+        sends(29.0, 58.0) { repo.stepWeight(-5.0) }
+
+        // On every bar-move send the motor got half the total the dial showed; nothing ever reached the 61 shown.
+        assertEquals(listOf(start + 1.0, start + 1.5, 30.5, 31.5, 29.0), sentWeights())
+        assertTrue(sentWeights().all { it <= 31.5 }, "sent ${sentWeights()}")
     }
 
     @Test
