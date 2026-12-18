@@ -10,6 +10,7 @@ import android.util.Log
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorBootOutcome
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.FallbackSecretCipher
 import com.swonal.kiosk.util.LocalAesGcmCipher
 import com.swonal.kiosk.util.ScreenSleepPolicy
@@ -532,6 +533,27 @@ class SwonalPreferences(context: Context) {
             .apply()
     }
 
+    // --- Theme pack (per profile, kiosk only) ---
+
+    /** [userId]'s theme pack id as stored (null = Classic). Unknown ids fall back to Classic where it's used. */
+    fun getThemePackId(userId: String): String? =
+        runCatching { prefs.getString("$KEY_THEME_PACK_PREFIX$userId", null) }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** Saves [userId]'s theme pack; null or Classic removes the key (Classic is the default). */
+    fun setThemePackId(userId: String, packId: String?) {
+        val key = "$KEY_THEME_PACK_PREFIX$userId"
+        if (packId.isNullOrBlank() || packId == ThemePacks.CLASSIC_ID) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, packId).apply()
+    }
+
+    /** Every stored theme pack id by user id (values that aren't text are skipped). */
+    fun themePackIdsByUser(): Map<String, String> =
+        runCatching { prefs.all }.getOrNull().orEmpty().mapNotNull { (key, value) ->
+            val userId = key.removePrefix(KEY_THEME_PACK_PREFIX)
+            val id = value as? String
+            if (key.startsWith(KEY_THEME_PACK_PREFIX) && userId.isNotEmpty() && !id.isNullOrBlank()) userId to id else null
+        }.toMap()
+
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:3000"
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
@@ -578,6 +600,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
+        private const val KEY_THEME_PACK_PREFIX = "theme_pack_"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
         private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"
