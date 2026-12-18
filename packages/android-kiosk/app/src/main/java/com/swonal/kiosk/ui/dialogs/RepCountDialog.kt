@@ -314,7 +314,8 @@ class RepCountDialog : BaseSwonalDialog() {
         weightDisplay?.text = if (weightText.isEmpty()) "0" else weightText
         // A number outside the range a set can be logged at is refused, with the range shown, never changed to fit it.
         val weightOk = weightDisplay == null || enteredWeightLb() != null
-        weightHint?.visibility = if (weightDisplay != null && parseEnteredWeight(weightText) != null && !weightOk) View.VISIBLE else View.GONE
+        val showHint = weightDisplay != null && showsWeightHint(weightText, arguments?.getString(ARG_UNIT).orEmpty())
+        weightHint?.visibility = if (showHint) View.VISIBLE else View.GONE
         val valid = SetRepsPolicy.parseEnteredReps(draftText) != null && weightOk
         logButton.isEnabled = valid
         logButton.alpha = if (valid) 1f else 0.4f
@@ -379,13 +380,19 @@ class RepCountDialog : BaseSwonalDialog() {
             return lb.takeIf { it >= Units.MIN_WEIGHT_LB && it <= Units.MAX_WEIGHT_LB }
         }
 
+        /**
+         * Whether the range hint shows under a weight box holding [text]: whenever Log Set can't log it, so blank and 0
+         * (both shown as "0") say why too, not only a number outside the range.
+         */
+        internal fun showsWeightHint(text: String, unit: String): Boolean = enteredWeightLb(text, unit) == null
+
         /** The lowest and highest whole numbers in [unit] that [enteredWeightLb] takes. */
         private fun wholeWeightRange(unit: String): IntRange {
             val ok = (1..999).filter { enteredWeightLb(it.toString(), unit) != null }
             return ok.first()..ok.last()
         }
 
-        /** Shown under the boxes when the weight entered is outside [wholeWeightRange], e.g. "Enter 5 to 200 LB.". */
+        /** Shown under the boxes when the weight entered can't be logged ([showsWeightHint]), e.g. "Enter 5 to 200 LB.". */
         internal fun weightRangeHint(unit: String): String {
             val range = wholeWeightRange(unit)
             return "Enter ${range.first} to ${range.last} ${if (Units.isKg(unit)) "KG" else "LB"}."

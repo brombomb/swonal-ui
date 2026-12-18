@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui.dialogs
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -48,6 +49,16 @@ class OffTonalEntryTest {
     }
 
     @Test
+    fun `the range hint shows whenever the weight entered can't be logged, blank and 0 included`() {
+        for (text in listOf("", "0", "1", "250")) {
+            assertTrue(RepCountDialog.showsWeightHint(text, "LB"), "hint for \"$text\" lb")
+        }
+        assertFalse(RepCountDialog.showsWeightHint("25", "LB"))
+        assertTrue(RepCountDialog.showsWeightHint("0", "KG"))
+        assertFalse(RepCountDialog.showsWeightHint("3", "KG"))
+    }
+
+    @Test
     fun `the prefill is a whole number the card will log`() {
         assertEquals(40, RepCountDialog.prefillWeight(40.0, "LB"))
         assertEquals(5, RepCountDialog.prefillWeight(5.0, "LB"))
@@ -73,5 +84,6 @@ class OffTonalEntryTest {
         // Log Set is off for a weight outside the range, and the range is shown.
         assertTrue(body.contains("val weightOk = weightDisplay == null || enteredWeightLb() != null"), body)
         assertTrue(body.contains("weightHint?.visibility"), body)
+        assertTrue(body.contains("showsWeightHint(weightText, "), body)
     }
 }

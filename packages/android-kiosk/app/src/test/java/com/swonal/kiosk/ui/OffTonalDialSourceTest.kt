@@ -59,12 +59,12 @@ class OffTonalDialSourceTest {
             flat.contains(
                 "binding.loadDialView.setOffTonalTarget( " +
                     "OffTonal.dialTarget(ui.activeExercise, ui.currentStep, ui.activeAccessory, ui.activeUnit, " +
-                    "app.repository.autoAdjustSettingFor(ui.activeUser?.id)) )"
+                    "ui.activeAutoAdjustSetting) )"
             ),
             "renderDiscreteUiState must set the dial's off-Tonal target"
         )
-        // The shown lifter's own setting (null until read), never the UI state's, which keeps the previous lifter's
-        // value until the new one's is read after a switch.
+        // The shown lifter's own setting (null until read), from the UI state so its read redraws the dial; never
+        // autoAdjustWeights, which keeps the previous lifter's value until the new one's is read after a switch.
         assertFalse(flat.contains("ui.activeUnit, ui.autoAdjustWeights)"), "the dial must not read a previous lifter's Auto-Adjust")
         assertFalse(activity.contains("OFF THE TONAL · TARGET"), "the range-label slot must not squeeze in the off-Tonal line")
         assertTrue(activity.contains("OffTonal.isOffTonal(ui.activeExercise) -> ui.weightLimits.rangeLabel(unit)"))

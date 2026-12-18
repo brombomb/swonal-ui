@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -537,6 +538,34 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `a lifter switched to whose Auto-Adjust setting is read late redraws the dial once it is read`() = withRepo {
+        // Alex and Bea both have Auto-Adjust off. Bea's setting is read only once beaRead completes: until then the
+        // dial shows the AUTO step's rep goal (not known counts as on), then the step's weight.
+        val bea = repo.localEngine.createUser("Bea").id
+        repo.refreshAppState()
+        awaitTrue("Alex's setting is read") { repo.uiStateFlow.value.activeAutoAdjustSetting == false }
+        startRoutine("Dumbbell Curl" to AutoAdjust.FIXED_DEFAULT_WEIGHT_LB, "Bench Press" to 45.0, targetReps = 12, autoWeight = true)
+        fun dial() = repo.uiStateFlow.value.let {
+            OffTonal.dialTarget(it.activeExercise, it.currentStep, it.activeAccessory, it.activeUnit, it.activeAutoAdjustSetting)
+        }
+        assertEquals(OffTonal.DialTarget("45", "TARGET LB"), dial())
+
+        val beaRead = CompletableDeferred<Unit>()
+        repo.beforeAutoAdjustReadForTest = { beaRead.await() }
+        repo.switchUser(bea)
+        awaitTrue("Bea active") { repo.uiStateFlow.value.activeUser?.id == bea }
+        assertNull(repo.uiStateFlow.value.activeAutoAdjustSetting)
+        assertFalse(repo.uiStateFlow.value.autoAdjustWeights, "still Alex's value, the same as Bea's")
+        assertEquals(OffTonal.DialTarget("12", "TARGET REPS"), dial())
+
+        // Her read lands with the value autoAdjustWeights already holds: a new UI state still arrives with it.
+        beaRead.complete(Unit)
+        awaitTrue("a UI state with Bea's setting") { repo.uiStateFlow.value.activeAutoAdjustSetting == false }
+        assertEquals(bea, repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(OffTonal.DialTarget("45", "TARGET LB"), dial())
+    }
+
+    @Test
     fun `a Bodyweight off-Tonal move asks for reps only and logs its own weight`() = withRepo {
         startRoutine("Push-Up" to 20.0, "Bench Press" to 45.0)
         repo.logCompletedSet()
@@ -667,8 +696,8 @@ class OffTonalStepTest {
         assertEquals(true, offTonalHolds().first(), "${offTonalHolds()}")
     }
 
-    @Test
-    fun `with no motor at all, reps entered with the rep buttons still log an off-Tonal set`() = withRepo(daemonUp = false) {
+    /** With no motor ([withRepo] daemonUp = false): starts a routine of a 40 lb curl, then a 45 lb bench. */
+    private suspend fun Harness.startCurlThenBenchWithNoMotor() {
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "", userId = "u-alex", name = "No Tonal",
@@ -682,6 +711,11 @@ class OffTonalStepTest {
             repo.uiStateFlow.value.routineSteps.size == 2 && repo.uiStateFlow.value.sessionState.activeSessionId != null &&
                 repo.uiStateFlow.value.activeExercise?.name == "Dumbbell Curl"
         }
+    }
+
+    @Test
+    fun `with no motor at all, reps entered with the rep buttons still log an off-Tonal set`() = withRepo(daemonUp = false) {
+        startCurlThenBenchWithNoMotor()
         repeat(8) { assertTrue(repo.adjustSetReps(1)) }
         repo.logCompletedSet()
         awaitTrue("logged: ${messages.toList()}") { runBlocking { setsLogged().size } == 1 }
@@ -689,6 +723,18 @@ class OffTonalStepTest {
         assertEquals(8, set.repsCompleted)
         assertEquals(40.0, set.weightLb, "the weight the card would prefill (the step's), never a motor's")
         assertEquals("standard", set.mode)
+    }
+
+    @Test
+    fun `with no motor at all, a rep count passed in logs an off-Tonal set at the prefill weight`() = withRepo(daemonUp = false) {
+        startCurlThenBenchWithNoMotor()
+        repo.logCompletedSet(10)
+        awaitTrue("logged: ${messages.toList()}") { runBlocking { setsLogged().size } == 1 }
+        val set = setsLogged().single()
+        assertEquals(10, set.repsCompleted)
+        assertEquals(40.0, set.weightLb)
+        assertEquals("standard", set.mode)
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "no card: it can't open with no motor")
     }
 
     companion object {

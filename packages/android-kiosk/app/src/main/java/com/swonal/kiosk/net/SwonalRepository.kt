@@ -123,6 +123,11 @@ data class KioskUiState(
     val developerMode: Boolean = false,
     /** Active lifter's "Auto-Adjust Weights" preference: rep-goal driven ±5/10% between routine sets. */
     val autoAdjustWeights: Boolean = false,
+    /**
+     * Each lifter's Auto-Adjust setting as the step loads see it (a toggle still being saved, else the last read or
+     * save), keyed by user id; absent = not read yet. See [activeAutoAdjustSetting].
+     */
+    val autoAdjustSettingByUser: Map<String, Boolean> = emptyMap(),
     val experimentalModesEnabled: Boolean = false,
     val daemonExperimentalModesUnsupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
@@ -165,6 +170,14 @@ data class KioskUiState(
     /** The active lifter's workout-screen layout (today's layout unless they changed it). */
     val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
         get() = activeUser?.id?.let { workoutLayoutByUser[it] } ?: com.swonal.kiosk.model.WorkoutLayout.DEFAULT
+
+    /**
+     * The active lifter's own Auto-Adjust setting, null while it hasn't been read yet (or no lifter): unlike
+     * [autoAdjustWeights], which keeps the previous lifter's value until the new one's read is published after a
+     * switch. The off-Tonal dial reads it.
+     */
+    val activeAutoAdjustSetting: Boolean?
+        get() = activeUser?.id?.let { autoAdjustSettingByUser[it] }
 
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
@@ -1504,6 +1517,7 @@ class SwonalRepository(
             if (autoAdjustSavedVersion[userId] == savedAtRead) autoAdjustKnown[userId] = stored
             autoAdjustKnownFor(userId)
         }
+        publishAutoAdjustSetting(userId)
         // Outside autoAdjustKnown's lock: an AUTO step held for this setting loads now
         loadAutoWeightHeldFor(userId)
         return known
@@ -7309,11 +7323,21 @@ class SwonalRepository(
     private fun autoAdjustKnownFor(userId: String): Boolean = autoAdjustKnownOrNull(userId) ?: false
 
     /**
-     * [userId]'s own Auto-Adjust setting, null while it hasn't been read yet (or no lifter): unlike
-     * [KioskUiState.autoAdjustWeights], which keeps the previous lifter's value until the new one's read is
-     * published after a switch. Lock-free (concurrent maps), so the UI can read it as it renders.
+     * Copies [userId]'s Auto-Adjust setting as the loads see it ([autoAdjustKnownOrNull]) into
+     * [KioskUiState.autoAdjustSettingByUser], after each change to it: so a read that lands after a lifter switch
+     * always publishes a new UI state, even when it matches the previous lifter's [KioskUiState.autoAdjustWeights].
+     * Read inside the update, so the last change's copy wins.
      */
-    fun autoAdjustSettingFor(userId: String?): Boolean? = userId?.let { autoAdjustKnownOrNull(it) }
+    private fun publishAutoAdjustSetting(userId: String) {
+        _uiStateFlow.update {
+            val setting = autoAdjustKnownOrNull(userId)
+            when {
+                it.autoAdjustSettingByUser[userId] == setting -> it
+                setting == null -> it.copy(autoAdjustSettingByUser = it.autoAdjustSettingByUser - userId)
+                else -> it.copy(autoAdjustSettingByUser = it.autoAdjustSettingByUser + (userId to setting))
+            }
+        }
+    }
 
     /** As [autoAdjustKnownFor], but null while [userId]'s setting hasn't been read or toggled in memory yet. */
     private fun autoAdjustKnownOrNull(userId: String): Boolean? =
@@ -8762,6 +8786,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         autoAdjustDesired[uid] = PendingAutoAdjust(autoAdjustToggleVersion.incrementAndGet(), enabled)
+        publishAutoAdjustSetting(uid)
         // Known now: an AUTO step held until it was loads by it
         loadAutoWeightHeldFor(uid)
         // Only on the screen of the lifter who tapped: a Work-In rotation meanwhile must not show their toggle as
@@ -8792,6 +8817,7 @@ class SwonalRepository(
                 // if it is still this exact tap (not merely the same ON/OFF value): a newer tap stays pending
                 // for its own save. publishAutoAdjustFor also drops a read that a newer toggle or lifter overtook.
                 if (autoAdjustDesired.remove(uid, latest)) {
+                    publishAutoAdjustSetting(uid)
                     publishAutoAdjustFor(uid)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't save Auto-Adjust Weights"))
                 }
@@ -9952,8 +9978,10 @@ class SwonalRepository(
             if (offTonal && offTonalWeightLb == null && (!askIfNoneCounted || repsCount != null)) return
             // No motor at all ([noMotorExpected]: none seen this run, none within its grace): the "Done off the Tonal"
             // card can't open, as it waits for live telemetry reading the weight off. A count the lifter entered with
-            // the rep buttons then logs as it did before the card, at the weight the card would prefill, in standard.
-            val noMotorWeightLb = if (offTonal && offTonalWeightLb == null && current.reps > 0 && noMotorExpected()) {
+            // the rep buttons (or one passed in, [repsOverride]) then logs as it did before the card, at the weight the
+            // card would prefill, in standard.
+            val hasCount = repsOverride in 1..SetRepsPolicy.MAX_REPS || current.reps > 0
+            val noMotorWeightLb = if (offTonal && offTonalWeightLb == null && hasCount && noMotorExpected()) {
                 synchronized(telemetryLock) { offTonalEntryLocked(user.id, exercise, step).suggestedWeightLb }
             } else {
                 null
