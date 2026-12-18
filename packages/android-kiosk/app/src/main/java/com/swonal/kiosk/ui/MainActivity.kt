@@ -79,9 +79,14 @@ import com.swonal.kiosk.net.MISSING_EXERCISE_HINT
 import com.swonal.kiosk.net.MISSING_EXERCISE_TITLE
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
+import com.swonal.kiosk.theme.FontRole
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeFontFamily
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
+import com.swonal.kiosk.theme.withStyle
 import com.swonal.kiosk.ui.dialogs.AppDrawerDialog
 import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
@@ -135,6 +140,8 @@ class MainActivity : AppCompatActivity() {
      */
     private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
+    /** The font family [applyUiFonts] last set on the main screen's views. */
+    private var appliedFontFamily: ThemeFontFamily? = null
     private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -824,34 +831,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTypographyAndClipping() {
-        val interBold = SwonalFonts.interBold(this)
-        val interExtraBold = SwonalFonts.interExtraBold(this)
-        val interBlack = SwonalFonts.interBlack(this)
+        applyUiFonts(ThemeStyleGate.shown.fontFamily)
         val monoBold = SwonalFonts.monoBold(this)
         val monoExtraBold = SwonalFonts.monoExtraBold(this)
-
-        // Display & label Inter weights
-        binding.tvExerciseTitle.typeface = interBlack
-        binding.tvRoutinePill.typeface = interExtraBold
-        binding.tvMuscleGroup.typeface = interBold
-        binding.tvSidesTag.typeface = interExtraBold
-        binding.tvExerciseSubtitle.typeface = interBold
-        binding.tvLastTime.typeface = interBold
-        binding.btnCompleteSet.typeface = interBlack
-        binding.btnFinishWorkout.typeface = interBold
-        binding.tvUpNextTitle.typeface = interExtraBold
-        binding.tvTrackTitle.typeface = interExtraBold
-        binding.tvActiveSpeaker.typeface = interBold
-        binding.tvSymmetryHeader.typeface = interBlack
-        binding.tvVelocityHeader.typeface = interBlack
-        listOf(
-            binding.btnModeStandard,
-            binding.btnModeEccentric,
-            binding.btnModeChains,
-            binding.btnModeSpotter,
-            binding.btnModeBurnout,
-            binding.btnModeSmartFlex
-        ).forEach { it.typeface = interExtraBold }
 
         // JetBrains Mono + tabular-nums (`tnum`) across all live numeric readouts & steppers
         listOf(
@@ -903,6 +885,88 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         applyRoundedClip(binding.albumArtFrame, 10f * d)
         applyRoundedClip(binding.formDemoMediaFrame, 10f * d)
+    }
+
+    /**
+     * The palette for [ui]: mode, accent and theme pack colors at once; the pack's font and corners
+     * only as [ThemeStyleGate] allows (while `themeStyleMayChange()` holds: weight confirmed off, no
+     * engage request unresolved), since they can
+     * relayout the screen around the dial. Everything is re-applied in place (no recreate). Called
+     * on every UI state and, while a style is held back, on telemetry frames that may confirm off.
+     */
+    private fun renderThemePalette(ui: KioskUiState) {
+        val style = ThemeStyleGate.update(ThemeStyle.of(ui.activeThemePack), app.repository.themeStyleMayChange())
+        val sysNight = SwonalThemeTokens.isSystemNight(this)
+        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackId}|$style"
+        if (paletteKey == lastPaletteKey) return
+        lastPaletteKey = paletteKey
+        currentPalette = ui.palette(sysNight).withStyle(style)
+        resetHotPathCaches()
+        applyPaletteToAllViews(currentPalette)
+        // Profile pills rebuild on the next discrete render (applyPaletteToAllViews cleared their key)
+        // with currentPalette's font.
+        if (currentPalette.fontFamily != appliedFontFamily) applyUiFonts(currentPalette.fontFamily)
+    }
+
+    /**
+     * On a telemetry frame: applies a held-back pack font / corner style once the weight may change
+     * it, through a full discrete render so every keyed drawable (profile pills, the Work-In toggle,
+     * ...) picks up the new corners with this frame, not the next UI state.
+     */
+    private fun applyHeldThemeStyle() {
+        val ui = app.repository.uiStateFlow.value
+        // Runs on every frame reading the weight off: compares without building a ThemeStyle.
+        if (ThemeStyleGate.isShowing(ui.activeThemePack)) return
+        if (!app.repository.themeStyleMayChange()) return
+        renderDiscreteUiState(ui, app.repository.telemetryFlow.value)
+    }
+
+    /** Rebuilds the profile pills when the lifters, the active one or the palette (which clears the key) changed. */
+    private fun renderProfilePillsIfChanged(ui: KioskUiState) {
+        val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
+            "::active=${ui.activeUser?.id}::dark=${currentPalette.isDark}"
+        if (usersKey != lastUsersKey) {
+            lastUsersKey = usersKey
+            rebuildProfilePills(ui)
+            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
+            StrengthBadge.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
+        }
+    }
+
+    /**
+     * The main screen's UI-text typefaces in the theme pack's [family]. Re-run in place when the
+     * family changes (see renderDiscreteUiState): it only sets typefaces, never visibility, enabled
+     * state or layout params. The load dial and the safety banners aren't here: the dial draws its
+     * labels in fixed Inter, and the banners keep the system font they've always had.
+     */
+    private fun applyUiFonts(family: ThemeFontFamily) {
+        appliedFontFamily = family
+        val sansBold = SwonalFonts.sans(this, family, FontRole.BOLD)
+        val sansExtraBold = SwonalFonts.sans(this, family, FontRole.EXTRABOLD)
+        val sansBlack = SwonalFonts.sans(this, family, FontRole.BLACK)
+
+        // Display & label weights
+        binding.tvExerciseTitle.typeface = sansBlack
+        binding.tvRoutinePill.typeface = sansExtraBold
+        binding.tvMuscleGroup.typeface = sansBold
+        binding.tvSidesTag.typeface = sansExtraBold
+        binding.tvExerciseSubtitle.typeface = sansBold
+        binding.tvLastTime.typeface = sansBold
+        binding.btnCompleteSet.typeface = sansBlack
+        binding.btnFinishWorkout.typeface = sansBold
+        binding.tvUpNextTitle.typeface = sansExtraBold
+        binding.tvTrackTitle.typeface = sansExtraBold
+        binding.tvActiveSpeaker.typeface = sansBold
+        binding.tvSymmetryHeader.typeface = sansBlack
+        binding.tvVelocityHeader.typeface = sansBlack
+        listOf(
+            binding.btnModeStandard,
+            binding.btnModeEccentric,
+            binding.btnModeChains,
+            binding.btnModeSpotter,
+            binding.btnModeBurnout,
+            binding.btnModeSmartFlex
+        ).forEach { it.typeface = sansExtraBold }
     }
 
     private fun applyRoundedClip(view: View, radiusPx: Float) {
@@ -2043,7 +2107,8 @@ class MainActivity : AppCompatActivity() {
         val base = p.accentPillDrawable(d, radiusDp, interactive = false)
         val overlay = GradientDrawable().apply {
             setColor(0x59000000)
-            cornerRadius = radiusDp * d
+            // The pack's corners, as the accent pill under it.
+            cornerRadius = p.cornerRadiusPx(radiusDp, d)
         }
         // Drains from the right as the countdown runs.
         val drain = ClipDrawable(overlay, Gravity.RIGHT, ClipDrawable.HORIZONTAL)
@@ -2151,15 +2216,8 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
 
-        // 2. Theme & Accent Palette (honors "dark" | "light" | "system")
-        val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight"
-        if (paletteKey != lastPaletteKey) {
-            lastPaletteKey = paletteKey
-            currentPalette = SwonalThemeTokens.resolve(ui.activeThemeMode, ui.activeAccentHex, sysNight)
-            resetHotPathCaches()
-            applyPaletteToAllViews(currentPalette)
-        }
+        // 2. Theme, Accent & Theme Pack Palette (honors "dark" | "light" | "system")
+        renderThemePalette(ui)
         val p = currentPalette
         val d = resources.displayMetrics.density
 
@@ -2167,14 +2225,7 @@ class MainActivity : AppCompatActivity() {
         syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())
 
         // 3. Household Profile Pills
-        val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
-            "::active=${ui.activeUser?.id}::dark=${p.isDark}"
-        if (usersKey != lastUsersKey) {
-            lastUsersKey = usersKey
-            rebuildProfilePills(ui)
-            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
-            StrengthBadge.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
-        }
+        renderProfilePillsIfChanged(ui)
 
         // 4. Partner Work-In Toggle (diffed to avoid per-second drawable reallocations)
         val todayScheduled = findTodayScheduledRoutine(ui)
@@ -2398,6 +2449,8 @@ class MainActivity : AppCompatActivity() {
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        // A theme pack font / corner style held back while the weight was on (gated on its own signal).
+        if (!engagedNow) applyHeldThemeStyle()
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null || coachBarGate.pending != null) {
@@ -2821,7 +2874,7 @@ class MainActivity : AppCompatActivity() {
                 text = user.name.take(1).uppercase(Locale.US)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                typeface = SwonalFonts.interBlack(this@MainActivity)
+                typeface = SwonalFonts.sans(this@MainActivity, p.fontFamily, FontRole.BLACK)
                 setTextColor(ColorMath.getContrastTextColor(userAccent))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -2833,7 +2886,7 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 text = if (isTrigger && !isActive) "Select profile ▾" else if (isTrigger) "${user.name} ▾" else user.name
                 textSize = 13f
-                typeface = SwonalFonts.interBold(this@MainActivity)
+                typeface = SwonalFonts.sans(this@MainActivity, p.fontFamily, FontRole.BOLD)
                 setTextColor(p.textPrimary)
             })
         }.also { PressFeedback.attachSingle(it) }
@@ -2908,14 +2961,15 @@ class MainActivity : AppCompatActivity() {
         ).forEach { ViewCompat.setElevation(it, 0f) }
         ViewCompat.setElevation(binding.restTimerOverlay, floatElev)
 
-        // Banners
-        binding.queuedWorkoutBanner.background = p.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
+        // Banners: today's corner radii in every pack (the safety spine), like their system font.
+        val banner = p.standardCorners()
+        binding.queuedWorkoutBanner.background = banner.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
         binding.ivQueuedIcon.setColorFilter(p.accentInk)
         binding.tvQueuedSubtitle.setTextColor(p.accentInk)
         binding.tvQueuedTitle.setTextColor(p.textPrimary)
-        binding.btnDismissQueued.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnDismissQueued.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissQueued.setTextColor(p.textPrimary)
-        binding.btnStartQueued.background = p.accentPillDrawable(d, 10f)
+        binding.btnStartQueued.background = banner.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
 
         binding.safetyCutoutBanner.background = p.criticalBannerDrawable(d, 14f)
@@ -2934,7 +2988,7 @@ class MainActivity : AppCompatActivity() {
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
-        binding.btnDismissBootMotorNotice.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnDismissBootMotorNotice.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
 
         // Top Bar Icon Pills
@@ -3666,7 +3720,8 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
-        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}"
+        // The corners too: a held style can change them with the colors unchanged.
+        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}_${p.corners}"
         if (binding.btnHeartRatePill.tag != tagKey) {
             binding.btnHeartRatePill.tag = tagKey
             if (accentHex != null) {

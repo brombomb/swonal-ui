@@ -73,7 +73,7 @@ internal fun comingSoonView(host: HistoryHost, title: String, detail: String): V
         addView(TextView(ctx).apply {
             text = title
             textSize = 22f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             gravity = Gravity.CENTER
         })

@@ -56,7 +56,7 @@ abstract class HistoryModalDialog : BaseSwonalDialog() {
     protected fun bodyText(value: String): TextView = TextView(requireContext()).apply {
         text = value
         textSize = 15f
-        typeface = SwonalFonts.interSemiBold(requireContext())
+        typeface = SwonalFonts.sansSemiBold(requireContext())
         setTextColor(palette.textMuted)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = dp(14) }
@@ -75,7 +75,7 @@ abstract class HistoryModalDialog : BaseSwonalDialog() {
         })
         val confirmBtn = if (destructive) {
             makePillButton(confirmLabel) { onConfirm() }.apply {
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(palette.criticalText)
                 background = palette.criticalBannerDrawable(resources.displayMetrics.density, 14f, interactive = true)
             }

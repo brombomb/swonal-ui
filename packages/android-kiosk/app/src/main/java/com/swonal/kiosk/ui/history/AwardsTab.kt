@@ -314,14 +314,14 @@ private class AwardsPanel(
                 contentDescription = h.scoreDescription
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 addView(mutedText("SCORE", 14f).apply {
-                    typeface = SwonalFonts.interBold(ctx)
+                    typeface = SwonalFonts.sansBold(ctx)
                     maxLines = 1
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 })
                 addView(TextView(ctx).apply {
                     text = h.score
                     textSize = 20f
-                    typeface = SwonalFonts.interBlack(ctx)
+                    typeface = SwonalFonts.sansBlack(ctx)
                     setTextColor(p.textPrimary)
                     maxLines = 1
                     setPadding(host.dp(10), 0, 0, 0)
@@ -347,7 +347,7 @@ private class AwardsPanel(
             text = h.thisWeek
             contentDescription = h.thisWeekSpoken
             textSize = 16f
-            typeface = SwonalFonts.interSemiBold(ctx)
+            typeface = SwonalFonts.sansSemiBold(ctx)
             setTextColor(if (h.thisWeekDone) p.successText else p.textPrimary)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -401,13 +401,13 @@ private class AwardsPanel(
         addView(TextView(ctx).apply {
             text = r.name
             textSize = 16f
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             setTextColor(p.textPrimary)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(mutedText(r.pointsText, 14f).apply {
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             maxLines = 1
         })
     }
@@ -440,7 +440,7 @@ private class AwardsPanel(
         contentDescription = "$label: $value"
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         addView(mutedText(label.uppercase(Locale.US), 11f).apply {
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -448,7 +448,7 @@ private class AwardsPanel(
         addView(TextView(ctx).apply {
             text = value
             textSize = 26f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(4), 0, 0)
             maxLines = 1
@@ -468,7 +468,7 @@ private class AwardsPanel(
                 textSize = 16f
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                typeface = SwonalFonts.interBold(ctx)
+                typeface = SwonalFonts.sansBold(ctx)
                 setTextColor(p.textPrimary)
                 background = p.elevatedPillDrawable(density, 10f)
                 isClickable = true
@@ -483,7 +483,7 @@ private class AwardsPanel(
     private fun sectionTitle(value: String): TextView = TextView(ctx).apply {
         text = value
         textSize = 20f
-        typeface = SwonalFonts.interBlack(ctx)
+        typeface = SwonalFonts.sansBlack(ctx)
         setTextColor(p.textPrimary)
         setPadding(0, host.dp(8), 0, host.dp(10))
     }
