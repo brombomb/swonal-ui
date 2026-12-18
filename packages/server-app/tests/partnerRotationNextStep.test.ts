@@ -598,6 +598,44 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  // CodeRabbit (#339 round 3): a set logged off the Tonal goes out at the lowest weight in standard whatever mode it was
+  // logged in (rotationLoad), so the experimental gates must judge that, not the logged mode.
+  it("loads the lowest weight when a next step's lookup fails after an off-Tonal set logged in an experimental mode, opted out", async () => {
+    await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: 'off-tonal' } });
+    failingLookups.add(nextExerciseId);
+    try {
+      const { status, body } = await logSet({ mode: 'perturbation', modifierPct: 20, nextStep: standardNextStep() });
+      expect(status).toBe(201);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      failingLookups.clear();
+      await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: null } });
+    }
+  });
+
+  it("resends the lowest weight for a held experimental next step once the owner opts out, after an off-Tonal set", async () => {
+    await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: 'off-tonal' } });
+    const nextStep = { exerciseId: nextExerciseId, mode: 'perturbation', modifierPct: 20, targetWeightLb: 40, targetReps: 8 };
+    setExperimentalModesEnabled(true);
+    try {
+      // The off-Tonal set itself was logged in an experimental mode (an older client): its fallback still goes out.
+      await logSet({ mode: 'perturbation', modifierPct: 20, nextStep });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 85, profile: 'perturbation', modifier_pct: 20, require_disengaged: true },
+      ]);
+      expect(resendAfterEngagedRefusal(() => setExperimentalModesEnabled(false))).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+    } finally {
+      setExperimentalModesEnabled(false);
+      await prisma.exercise.update({ where: { id: loggedExerciseId }, data: { place: null } });
+    }
+  });
+
   it("keeps a next step whose AUTO fields it doesn't use are odd (a long rep goal, a non-boolean flag)", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 47.5, targetReps: 1200, autoWeight: 'yes' },

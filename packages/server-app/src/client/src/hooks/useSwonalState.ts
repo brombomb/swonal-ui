@@ -1835,14 +1835,16 @@ export function useSwonalState() {
       profile: DynamicMode = telemetry.profile_mode,
       modifierPct = telemetry.modifier_pct
     ): boolean => {
-      lastLoadWasAppRef.current.set_weight = false;
       // A move done off the Tonal: only the motor's lowest weight, in standard, flagged. A step weight owed since the
       // weight was on is that lowest weight too, so it stays owed (it goes out once the weight is off): cancelling it
-      // here, with this send refused under load, would leave the previous step's weight as the motor's.
+      // here, with this send refused under load, would leave the previous step's weight as the motor's. For the same
+      // reason the last load stays the app's: a step load still waiting for its answer (the lowest weight too) is
+      // owed if refused under load, as it would be without this tap.
       if (isOffTonal(activeExercise)) {
         showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
         return sendWs(setWeightMessage(OFF_TONAL_WEIGHT_LB, 'standard', 0, true));
       }
+      lastLoadWasAppRef.current.set_weight = false;
       // The lifter's own weight cancels a step weight owed since the weight was on.
       owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
       return sendWs(setWeightMessage(weightLb, profile, modifierPct));
@@ -1858,12 +1860,13 @@ export function useSwonalState() {
       profile: DynamicMode = telemetry.profile_mode,
       modifierPct = telemetry.modifier_pct
     ): boolean => {
-      lastLoadWasAppRef.current.set_weight = false;
-      // A move done off the Tonal: a coach load is refused, nothing sent (the motor stays at its lowest weight).
+      // A move done off the Tonal: a coach load is refused, nothing sent (the motor stays at its lowest weight), so the
+      // last load sent stays what it was (a step load still waiting for its answer keeps its classification).
       if (isOffTonal(activeExercise)) {
         showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
         return false;
       }
+      lastLoadWasAppRef.current.set_weight = false;
       return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct, activeExercise, showMotorNotice]

@@ -110,6 +110,19 @@ describe("the web client's own weight controls off the Tonal", () => {
     expect(body('setCoachWeight')).toMatch(/if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*return false;/);
   });
 
+  it("keeps a pending step load counted as the app's when a tap or coach load meets an off-Tonal move", () => {
+    // CodeRabbit (#339 round 3): an off-Tonal tap sends the lowest weight again and a coach load sends nothing, so neither
+    // may mark the last load as the lifter's: a step load (the lowest weight) refused under load must still be owed.
+    for (const name of ['setWeight', 'setCoachWeight']) {
+      const fn = body(name);
+      const guard = fn.indexOf('if (isOffTonal(activeExercise)) {');
+      const reset = fn.indexOf('lastLoadWasAppRef.current.set_weight = false;');
+      expect(guard).toBeGreaterThanOrEqual(0);
+      expect(reset).toBeGreaterThan(fn.indexOf('}', guard));
+      expect(fn.split('lastLoadWasAppRef.current.set_weight = false;')).toHaveLength(2);
+    }
+  });
+
   it('refuses Weight On but never WEIGHT OFF', () => {
     // Its toggle never goes out as a toggle (stale telemetry reading off could make it an engage): a WEIGHT OFF does.
     const toggle = body('toggleWeight');

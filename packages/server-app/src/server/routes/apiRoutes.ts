@@ -1105,9 +1105,14 @@ const PUBLIC_USER_SELECT = {
           partnerStep = loggedStep;
           gaveWay = true;
         }
+        // The mode a step's rotation load goes out in: standard for one done off the Tonal (rotationLoad), whatever mode
+        // it was logged or planned in, so the experimental gates below never pass over (or drop) a lowest weight that
+        // the daemon would take.
+        const sentMode = (step: { exerciseId: string; mode: string }) =>
+          offTonalExercises.has(step.exerciseId) ? 'standard' : step.mode;
         const noPartnerLoad =
           failedLookups.has(partnerStep.exerciseId) ||
-          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
+          (gaveWay && isExperimentalSetMode(sentMode(partnerStep)) && !getExperimentalModesEnabled());
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
@@ -1118,7 +1123,7 @@ const PUBLIC_USER_SELECT = {
         // on); with no load that isn't experimental, it drops the held one.
         // (Not if the logged set's lookup failed: then the held weight is dropped.)
         const heldFallback =
-          isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
+          isExperimentalSetMode(sentMode(partnerStep)) && !isExperimentalSetMode(sentMode(loggedStep)) &&
           partnerMaxLbs.has(loggedStep.exerciseId)
             ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null, offTonalExercises.has(loggedStep.exerciseId))
             : undefined;
