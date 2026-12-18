@@ -629,11 +629,13 @@ async def test_a_press_during_the_profile_write_that_stays_on_faults_the_bring_u
     """As above, but the board ignores the disengage: the bring-up raises
     DisengageNotConfirmedError and stays in FAULT with the weight counted as possibly on."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
     log: list = []
     board = ProfileBoard("board", log)
 
     def press_and_stick():
+        # The bring-up's own disengage has confirmed by now, with the full window. Only the
+        # re-sent one, which can't confirm, gets a short window, so the test fails it quickly.
+        monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
         board.disable_takes_effect = False  # from now on the board ignores the disengage
         board.press_handle()
 
@@ -853,12 +855,14 @@ async def test_the_bring_up_profile_ends_a_pending_experimental_revert_only_in_f
 
 async def test_no_profile_is_written_while_the_latch_stays_on(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
     log: list = []
     board = ProfileBoard("board", log, latch_on=True)
 
     def press_and_stick():
         if not board.telemetry.device_enabled:
+            # As above: the full window for the bring-up's own disengage, which has confirmed by
+            # now, and a short one for the re-sent disengage, which can't confirm.
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
             board.disable_takes_effect = False  # from now on the board ignores the disengage
             board.press_handle()
 

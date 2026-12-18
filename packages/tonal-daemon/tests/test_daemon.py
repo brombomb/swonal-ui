@@ -915,6 +915,11 @@ def _fake_proc(root, own_pid: int, holder: bool) -> int:
     with it."""
     import os as _os
 
+    if _os.name == "nt":
+        # Skipped here rather than on each caller: the "check_fails" case of the hung-teardown
+        # test builds no /proc tree, and it still runs.
+        pytest.skip("POSIX /proc fd symlinks (os.symlink needs a privilege or Developer Mode on Windows)")
+
     def process(pid, links, cmdline=b""):
         fd = root / str(pid) / "fd"
         fd.mkdir(parents=True)
@@ -950,6 +955,7 @@ def test_motor_port_holders_reads_the_fd_links(tmp_path):
     assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(free), _os.getpid()) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell and background jobs")
 async def test_a_cut_short_command_is_tracked_until_its_pipes_close(tmp_path):
     """A real subprocess: its direct child (as the su client) is killed and reaped at once, while
     a background child it started (as the command Magisk runs) keeps the pipes open until the
@@ -1801,13 +1807,21 @@ async def test_mode_switcher_mock_and_hardware_transitions():
     hw_bridge._controller = fake_ctrl
     stream2 = _SampleStream(fake_ctrl, device_enabled=False)
     try:
-        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=mock_proc)) as sub_mock:
+        # The kiosk relaunch is an exec of su: stubbed too, so no real su runs on the test host.
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=mock_proc)
+        ) as sub_mock, patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=mock_proc)
+        ) as exec_mock:
             custom_res = await hw_switcher.switch_to_custom()
             assert custom_res["status"] == "success"
             teardown_cmd = sub_mock.call_args_list[0].args[0]
             assert "pm disable com.riptlabs.mcb.service" in teardown_cmd
             assert "pm disable com.tonal.apps.machineclient2.beta" in teardown_cmd
             assert "pm disable com.tonal.app" in teardown_cmd
+            launch_args = exec_mock.call_args.args
+            assert launch_args[:2] == ("su", "-c")
+            assert "am start -n com.swonal.kiosk/" in launch_args[2]
     finally:
         stream2.stop()
         await hw_bridge.release_port()
