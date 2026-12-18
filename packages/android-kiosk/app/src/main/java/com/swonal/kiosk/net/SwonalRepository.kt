@@ -4790,7 +4790,8 @@ class SwonalRepository(
      * weight asked for (a newer weight, Finish, the owed weight dropped), or as [userId] stops lifting. It takes the
      * place of any step load before it, superseded ([supersedeRemoteStepLoadLocked]), as the newer weight would
      * supersede it on the next frame. Nothing new if [seq] is no longer the newest intent, or is neither owed nor the
-     * last send (a frame already showed that send go in, [retireShownWeightSend]: the motor has it).
+     * last send (a frame already showed that send go in, [retireShownWeightSend]: the motor has it); the step load
+     * before it is still superseded then, and the hold follows what is left.
      */
     private fun holdButtonForPartnerWeightLocked(userId: String, seq: Long) {
         supersedeRemoteStepLoadLocked()
@@ -4809,10 +4810,11 @@ class SwonalRepository(
                 it.seq = seq
                 it.weight = command
                 it.owing = owed
-                // Sent: it went out just now (a resend waits HELD_WEIGHT_LAND_MS from here, the next frame asks the
-                // daemon to acknowledge it).
+                // Sent: it went out just now (a resend waits HELD_WEIGHT_LAND_MS from here).
                 if (!owed) it.weightOutAtMs = monotonicNowMs()
                 it.holdsButton = true
+                // The daemon is asked to acknowledge that send now, while it is still the last on the direct socket.
+                if (!owed) ackHeldStepWeightLocked(it)
             }
         }
         updateButtonEngageHoldLocked()
@@ -5081,15 +5083,21 @@ class SwonalRepository(
      * held ([RemoteStepLoad.weightUnknown]) until a newer weight intent (the step sent again once its weight is known,
      * which then holds until the motor has that weight; another step's; the lifter's own weight; Finish) or a lifter
      * switch (a Companion that disconnects doesn't end it). The weight a hold it replaces still waits for is a weight
-     * intent too, so it doesn't end it: the new hold follows that weight as it goes out ([followRemoteStepLoad]). A
-     * newer step load carries the hold on ([applyRemoteStepLoad]) until the motor has its weight; one with no weight of
-     * its own (an attachment alone) releases it once that attachment is out. Takes [telemetryLock] itself.
+     * intent too, so it doesn't end it: the new hold takes that weight over and follows it as it goes out
+     * ([followRemoteStepLoad]). A newer step load carries the hold on ([applyRemoteStepLoad]) until the motor has its
+     * weight; one with no weight of its own (an attachment alone) waits for the weight taken over, if any, and else
+     * releases it once that attachment is out. Takes [telemetryLock] itself.
      */
     fun refuseRemoteStepLoad(status: StepLoadStatus, reply: (StepLoadStatus) -> Unit) {
         synchronized(telemetryLock) {
             val previous = remoteStepLoad
             if (previous != null) settleRemoteStepLoadAnswer(_telemetryFlow.value, live = false)
             val weightUnknown = status.reason == StepLoadStatus.REASON_AUTO_UNKNOWN
+            // A hold still waiting for a weight on its way or owed (a Work-In partner's, a Companion step's), which an
+            // AUTO_UNKNOWN hold takes over if that weight is still the newest asked for.
+            val waiting = remoteStepLoad?.takeIf {
+                it === previous && it.holdsButton && it.weight != null && (it.owing || !it.weightShown)
+            }
             val stillHolding = !weightUnknown && remoteStepLoad?.let {
                 it === previous && (
                     it.weightUnknown || (it.partnerWeight && (it.owing || !it.weightShown)) ||
@@ -5106,6 +5114,15 @@ class SwonalRepository(
                     it.seq = synchronized(weightSendLock) { weightIntentSeq.get() }
                     it.owing = true
                     it.holdsButton = true
+                    // It also waits for that weight, so a step load that carries the hold on without a weight of its
+                    // own (an attachment alone) still waits for it ([applyRemoteStepLoad]), as [heldWeightWaiterLocked]
+                    // keeps one.
+                    if (waiting != null && waiting.seq == it.seq) {
+                        it.weight = waiting.weight
+                        it.weightOutAtMs = waiting.weightOutAtMs
+                        it.weightAlreadyOn = waiting.weightAlreadyOn
+                        it.weightAlreadyOnVia = waiting.weightAlreadyOnVia
+                    }
                 }
             }
             updateButtonEngageHoldLocked()
