@@ -122,6 +122,21 @@ class WeightLimitsTest {
     }
 
     @Test
+    fun `a fractional owner top sends its 0_1 lb step down, so the daemon's rounding never peaks over it`() {
+        // 60.26 lb: 60.3 would round over it; 60.06: 60.1 would
+        assertEquals(60.2, Units.clampWeightForDynamicMode(70.0, "standard", 0, WeightLimits(5.0, 60.26)), 1e-9)
+        assertEquals(60.0, Units.clampWeightForDynamicMode(70.0, "standard", 0, WeightLimits(5.0, 60.06)), 1e-9)
+        assertTrue(Units.motorPeakLb(60.2, "standard", 0) <= 60.26)
+        assertEquals(0, Units.capModifierPct(60.2, "eccentric", 25, WeightLimits(5.0, 60.26)))
+        // Whole and one-decimal tops are sent as they are (Kevin's 60, a 60.3 owner top, 100, 125)
+        for (top in listOf(60.0, 60.3, 100.0, 125.0)) {
+            assertEquals(top, Units.clampWeightForDynamicMode(200.0, "standard", 0, WeightLimits(5.0, top)), 1e-9)
+        }
+        // Below the top nothing changes
+        assertEquals(50.5, Units.clampWeightForDynamicMode(50.5, "standard", 0, WeightLimits(5.0, 60.26)), 1e-9)
+    }
+
+    @Test
     fun `the trimmed percent never peaks over the cap in the motor's 0_1 lb steps`() {
         // Whole-% totals just under the cap can still round over it in tenths: never sent
         for (maxLb in listOf(60.0, 100.0, 125.0, 60.3)) {

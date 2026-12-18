@@ -132,6 +132,16 @@ internal class CoachRepoHarness(
     }
 
     /** Has the daemon report its motor board link down, with the weight off, and waits until the kiosk reads it. */
+    /** The daemon reports its motor board link back (weight off), and the kiosk read it. */
+    suspend fun reportBoardLinkBack(targetLb: Double = 45.0) {
+        synchronized(daemonSockets) {
+            daemonSockets.forEach {
+                it.send("""{"type":"telemetry","weight_enabled":false,"link_lost":false,"target_weight_lb":$targetLb}""")
+            }
+        }
+        withTimeoutOrNull(AWAIT_MS) { while (repo.latestTelemetryFrame().linkLost) delay(10) }
+    }
+
     suspend fun reportBoardLinkLost() {
         synchronized(daemonSockets) {
             daemonSockets.forEach {

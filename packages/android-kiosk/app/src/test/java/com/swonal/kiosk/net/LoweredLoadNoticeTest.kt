@@ -134,6 +134,49 @@ class LoweredLoadNoticeTest {
         }
 
     @Test
+    fun `a load owed while the board link is down is not said while it is only owed`() =
+        withCoachRepo(legacyWeightRange = false) {
+            start()
+            reportBoardLinkLost()
+            clear()
+            repo.setWeight(185.0, allowWhileEngaged = false)
+            settle()
+            // Owed at the 100 lb it will go out at; nothing went out, so nothing is said yet (a newer weight can still
+            // replace it). Delivery goes through setWeight / carryOwedWeight with the weight asked, and says it then.
+            assertEquals(100.0, repo.owedWeightForTest())
+            assertEquals(0, sent().size)
+            assertEquals(emptyList<String>(), messages().filter { "per cable" in it })
+        }
+
+    @Test
+    fun `a command worked out before (a Work-In partner's 170 lb) is said with the weight it asked`() =
+        withCoachRepo(legacyWeightRange = false) {
+            start()
+            // As the partner, owed and routine-advance paths pass it: the 100 lb command and the 170 asked.
+            repo.setWeight(100.0, "standard", 0, allowWhileEngaged = false, askedWeightLb = 170.0)
+            awaitSent(1)
+            assertEquals(Triple(100.0, "standard", 0), sent().last())
+            assertEquals(listOf("170 LB is over the 100 LB per cable limit. Set to 100 LB."), messages())
+        }
+
+    @Test
+    fun `the % asked is still known for a load shown after three newer sends not echoed yet`() =
+        withCoachRepo(legacyWeightRange = false) {
+            start()
+            repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+            repo.setWeight(95.0, allowWhileEngaged = false)
+            repo.setWeight(90.0, allowWhileEngaged = false)
+            awaitSent(3)
+            assertEquals(Triple(90.0, "eccentric", 11), sent().last())
+            // Frames built before those sends still show 100 lb at 0%.
+            repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = 100.0, profileMode = "eccentric", modifierPct = 0))
+            settle()
+            repo.setWeight(80.0, allowWhileEngaged = false)
+            awaitSent(4)
+            assertEquals(Triple(80.0, "eccentric", 25), sent().last())
+        }
+
+    @Test
     fun `a weight over the limit in a mode says both`() = withCoachRepo(legacyWeightRange = false) {
         start()
         repo.setWeight(185.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)

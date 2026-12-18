@@ -251,7 +251,12 @@ object Units {
         profileMode: String,
         modifierPct: Int,
         limits: WeightLimits = WeightLimits.DEFAULT
-    ): Double = limits.clamp(round(weightLb * 2.0) / 2.0)
+    ): Double {
+        // A fractional owner top (60.26 lb) is sent as its 0.1 lb step down (60.2): the daemon rounds a weight to 0.1 lb,
+        // and 60.3 would peak over the top. Whole and one-decimal tops (60, 60.3, 100, 125) stay as they are.
+        val top = floor(limits.maxLb * 10.0 + 1e-6) / 10.0
+        return min(limits.clamp(round(weightLb * 2.0) / 2.0), max(top, limits.minLb))
+    }
 
     /**
      * The modifier % to send with [baseLb] in [mode]: its effective % ([effectiveModifierPct] of [modifierPct]), or

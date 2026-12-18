@@ -765,7 +765,7 @@ class SwonalRepository(
                 val c = deliverableCommand(weightCommandFor(w, p, m))
                 setWeightTracked(
                     c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false,
-                    askedModifierPct = c.askedModifierPct
+                    askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb
                 )
             }
         },
@@ -4705,7 +4705,8 @@ class SwonalRepository(
         val weightLb: Double,
         val mode: String,
         val modifierPct: Int,
-        val askedModifierPct: Int = modifierPct
+        val askedModifierPct: Int = modifierPct,
+        val askedWeightLb: Double = weightLb
     ) {
         fun isSameLoadAs(other: WeightCommand): Boolean = isLoad(other.weightLb, other.mode, other.modifierPct)
 
@@ -4810,11 +4811,12 @@ class SwonalRepository(
                 if (motorHasLoad(c)) {
                     // Already the motor's load: nothing to send, but it is the newest weight, so one
                     // owed for the previous lifter no longer goes out for this one.
+                    noteDialShows(c)
                     owedWeight = null
                     weightIntentSeq.incrementAndGet()
                 } else {
                     val result = if (isWeightCurrentlyEngaged()) MotorSend.REFUSED
-                    else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false, askedModifierPct = c.askedModifierPct)
+                    else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false, askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb)
                     if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
                     // Sent, setWeight's send took the intent: either way it is the newest now.
                     heldSeq = weightIntentSeq.get()
@@ -5087,14 +5089,15 @@ class SwonalRepository(
                     step.weight = c
                     if (motorHasLoad(c)) {
                         // Already the motor's load: nothing to send, but it is the newest weight, so
-                        // one owed before it no longer goes out.
+                        // one owed before it no longer goes out. Its asked % is the one a weight change goes from.
+                        noteDialShows(c)
                         owedWeight = null
                         weightIntentSeq.incrementAndGet()
                         step.weightAlreadyOn = true
                         step.weightAlreadyOnVia = localDaemon.currentSocket()
                     } else {
                         val result = if (owing) MotorSend.REFUSED
-                        else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false, askedModifierPct = c.askedModifierPct)
+                        else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false, askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb)
                         if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
                     }
                     // For this lifter only, or for no lifter if there is none: a switch ends it
@@ -5672,6 +5675,7 @@ class SwonalRepository(
         step.weightAlreadyOn = false
         ackHeldStepWeightLocked(step)
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
+        noteDialShows(c)
         carried(true)
         afterHeldWeightResendForTest?.invoke()
     }
@@ -5943,13 +5947,18 @@ class SwonalRepository(
             weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits)
         } else {
             // From the % it went out with (never heavier than when it was taken in), still telling what was asked.
-            withAskedPct(weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits), c.askedModifierPct)
+            withAsked(weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits), c.askedModifierPct, c.askedWeightLb)
         }
 
-    /** [c] with [askedPct] (effective for its mode) as what was asked, if that is more than [c] says: for the notice. */
-    private fun withAskedPct(c: WeightCommand, askedPct: Int?): WeightCommand {
-        val asked = askedPct?.let { Units.effectiveModifierPct(c.mode, it) } ?: return c
-        return if (asked > c.askedModifierPct) WeightCommand(c.weightLb, c.mode, c.modifierPct, asked) else c
+    /**
+     * [c] with [askedPct] (effective for its mode) and [askedLb] as what was asked, where more than [c] says: for the
+     * notice and for a later weight change ([askedPctShown]). The load sent is [c]'s.
+     */
+    private fun withAsked(c: WeightCommand, askedPct: Int?, askedLb: Double? = null): WeightCommand {
+        val pct = askedPct?.let { Units.effectiveModifierPct(c.mode, it) }?.takeIf { it > c.askedModifierPct } ?: c.askedModifierPct
+        val lb = askedLb?.takeIf { it.isFinite() && it > c.askedWeightLb } ?: c.askedWeightLb
+        return if (pct == c.askedModifierPct && lb == c.askedWeightLb) c
+        else WeightCommand(c.weightLb, c.mode, c.modifierPct, pct, lb)
     }
 
     /**
@@ -6084,7 +6093,7 @@ class SwonalRepository(
         )
         // The lifter's base (within the range); a mode's extra is trimmed to fit, never the base (Tonal's own rule).
         val base = Units.clampWeightForDynamicMode(weightLb, mode, effMod, limits)
-        return WeightCommand(base, mode, Units.capModifierPct(base, mode, effMod, limits), effMod)
+        return WeightCommand(base, mode, Units.capModifierPct(base, mode, effMod, limits), effMod, weightLb)
     }
 
     /**
@@ -6109,6 +6118,7 @@ class SwonalRepository(
      *   pass false and note it themselves once the change took effect ([sendHandChangeLocked]).
      * @param askedModifierPct the % a command worked out before [modifierPct] was trimmed from ([Units.capModifierPct]):
      *   the one-time notice says the mode's extra was trimmed.
+     * @param askedWeightLb the weight a command worked out before was lowered from (the range's top): the notice says so.
      * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
      *   [MotorSend.NO_LINK] if no link was up to carry it; [MotorSend.SENT] otherwise.
      */
@@ -6119,9 +6129,11 @@ class SwonalRepository(
         allowWhileEngaged: Boolean = true,
         owedIfLinkLost: Boolean = true,
         byLifter: Boolean = allowWhileEngaged,
-        askedModifierPct: Int? = null
+        askedModifierPct: Int? = null,
+        askedWeightLb: Double? = null
     ): MotorSend = setWeightTracked(
-        weightLb, profileMode, modifierPct, allowWhileEngaged, owedIfLinkLost, byLifter, askedModifierPct = askedModifierPct
+        weightLb, profileMode, modifierPct, allowWhileEngaged, owedIfLinkLost, byLifter,
+        askedModifierPct = askedModifierPct, askedWeightLb = askedWeightLb
     ).result
 
     /**
@@ -6145,7 +6157,8 @@ class SwonalRepository(
         refuseIfCutDown: Boolean = false,
         maxPeakLb: Double? = null,
         handChange: Boolean = false,
-        askedModifierPct: Int? = null
+        askedModifierPct: Int? = null,
+        askedWeightLb: Double? = null
     ): WeightSendResult {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return WeightSendResult(MotorSend.REFUSED, null)
@@ -6174,7 +6187,7 @@ class SwonalRepository(
         // below already showed the refused weight.
         val limits = _uiStateFlow.value.weightLimits
         // [askedModifierPct]: a command worked out before (a step, an owed or partner weight) passes the % it trimmed.
-        val command = withAskedPct(weightCommandFor(weightLb, profileMode, modifierPct, limits), askedModifierPct)
+        val command = withAsked(weightCommandFor(weightLb, profileMode, modifierPct, limits), askedModifierPct, askedWeightLb)
         if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
                 KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
@@ -6195,8 +6208,6 @@ class SwonalRepository(
         if (requireDisengaged && motorBoardLinkLost()) {
             val owedSeq = if (owedIfLinkLost) oweWeightUntilLinkBack(command) else null
             if (owedSeq != null && !handChange) weightLoadSeq.incrementAndGet()
-            // Owed: it goes out as it is once the link is back, so it is said now.
-            if (owedSeq != null) noteLoweredLoad(weightLb, command, limits, handChange)
             return WeightSendResult(
                 MotorSend.NO_LINK,
                 owedSeq,
@@ -6216,9 +6227,7 @@ class SwonalRepository(
                 modifierPct = command.modifierPct
             )
         }
-        // The one before stays matchable: a send put back or refused, or a frame built before this one, still shows it.
-        if (askedForShownLoad?.isSameLoadAs(command) != true) previousAskedForShownLoad = askedForShownLoad
-        askedForShownLoad = command
+        noteDialShows(command)
 
         // Sent and recorded under one lock: a refusal (on the link's reader thread) can't be
         // matched in between, however soon it comes back.
@@ -6241,8 +6250,9 @@ class SwonalRepository(
                 dialLoadSeq.incrementAndGet()
             }
         }
-        // Said only once a socket took it (or it is owed, above): a load that went nowhere changed nothing.
-        if (seq != null) noteLoweredLoad(weightLb, command, limits, handChange)
+        // Said only once a socket took it: a load that went nowhere, or is owed (it may never go out), changed nothing
+        // yet. An owed one is said when it is delivered ([deliverOwedWeight], [carryOwedWeight]).
+        if (seq != null) noteLoweredLoad(command, limits, handChange)
         return WeightSendResult(carried(seq != null), seq, command = command, limits = limits)
     }
 
@@ -6640,15 +6650,21 @@ class SwonalRepository(
      * [lastWeightSend] too.
      */
     /**
-     * The last load the dial was set to show ([setWeightTracked]), with the modifier asked for it before a trim
-     * ([WeightCommand.askedModifierPct]), for [askedPctShown].
+     * The last [ASKED_LOADS_KEPT] distinct loads the dial was set to show, newest first, each with the modifier asked
+     * for it before a trim ([WeightCommand.askedModifierPct]), for [askedPctShown]. More than one: a send put back or
+     * refused, or frames built before the newer sends, still show an older one.
      */
     @Volatile
-    private var askedForShownLoad: WeightCommand? = null
+    private var askedLoadsShown: List<WeightCommand> = emptyList()
 
-    /** The load [askedForShownLoad] held before, for a dial that still shows it (see [askedPctShown]). */
-    @Volatile
-    private var previousAskedForShownLoad: WeightCommand? = null
+    /**
+     * Notes that the dial now shows [c] (or the motor already has it): every path that moves the dial or accepts a load
+     * as the motor's own ([setWeightTracked], [carryOwedWeight], [resendHeldStepWeightLocked], a step load already on
+     * the motor) calls it, so a later weight change starts from the % asked for it.
+     */
+    private fun noteDialShows(c: WeightCommand) {
+        askedLoadsShown = (listOf(c) + askedLoadsShown.filterNot { it.isSameLoadAs(c) }).take(ASKED_LOADS_KEPT)
+    }
 
     /**
      * The modifier asked for with the load [frame] shows: what was asked when the dial was set to it and its % was
@@ -6657,9 +6673,7 @@ class SwonalRepository(
      * lift keeps the frame's (what was lifted).
      */
     private fun askedPctShown(frame: TelemetryFrame): Int =
-        askedForShownLoad?.takeIf { it.isShownBy(frame) }?.askedModifierPct
-            ?: previousAskedForShownLoad?.takeIf { it.isShownBy(frame) }?.askedModifierPct
-            ?: frame.modifierPct
+        askedLoadsShown.firstOrNull { it.isShownBy(frame) }?.askedModifierPct ?: frame.modifierPct
 
     private fun tapBaseLocked(): WeightCommand? {
         val sent = lastWeightSend ?: return null
@@ -6724,11 +6738,13 @@ class SwonalRepository(
     /**
      * Tells the lifter, once, when a load that isn't their own dial change goes out lighter than [askedLb] because of
      * [limits] ([WeightLimits.loweredLoadMessage]: over the machine's per-cable limit, or a mode's extra load): a
-     * step, a remembered weight, a template, a coach or remote weight. Called once a socket took it or it is owed.
+     * step, a remembered weight, a template, a coach or remote weight. Called once a socket took it (an owed one: once delivered).
      * The lifter's own dial changes ([handChange]) say it themselves ([sendHandChangeLocked]); they only end the
-     * "already told", as any other weight that went out does, so the next lowered load is said again.
+     * "already told", as any other weight that went out does, so the next lowered load is said again. The weight asked
+     * is [WeightCommand.askedWeightLb] (a command worked out before carries it, e.g. a Work-In partner's 170 lb).
      */
-    private fun noteLoweredLoad(askedLb: Double, command: WeightCommand, limits: WeightLimits, handChange: Boolean) {
+    private fun noteLoweredLoad(command: WeightCommand, limits: WeightLimits, handChange: Boolean) {
+        val askedLb = command.askedWeightLb
         if (handChange) {
             loweredLoadNoticed = null
             return
@@ -7632,7 +7648,7 @@ class SwonalRepository(
             // Sent: the newest weight now, whose own refusal would owe it again.
             if (setWeight(
                     c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false,
-                    askedModifierPct = c.askedModifierPct
+                    askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb
                 ) == MotorSend.SENT
             ) {
                 owedWeight = null
@@ -7677,6 +7693,9 @@ class SwonalRepository(
             c
         }
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
+        noteDialShows(c)
+        // Delivered: a lowered owed load is said now ([noteLoweredLoad]), not when it was owed.
+        noteLoweredLoad(c, _uiStateFlow.value.weightLimits, handChange = false)
         carried(true)
     }
 
@@ -8153,7 +8172,8 @@ class SwonalRepository(
             autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift, s),
             stepMode = s.mode,
             stepModifierPct = s.modifierPct,
-            unit = ui.activeUnit
+            unit = ui.activeUnit,
+            maxLb = ui.weightLimits.maxLb
         )
     }
 
@@ -11282,7 +11302,7 @@ class SwonalRepository(
                         // As it may go out now (deliverableCommand): experimental modes may have been turned off since.
                         sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
                             val c = deliverableCommand(rotationLoad)
-                            setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, askedModifierPct = c.askedModifierPct)
+                            setWeightTracked(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb)
                         }
                     }
                 }
@@ -11387,7 +11407,9 @@ class SwonalRepository(
                                     sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                         setWeightTracked(
                                             partnerNextStepLoad.weightLb, partnerNextStepLoad.mode, partnerNextStepLoad.modifierPct,
-                                            allowWhileEngaged = false, owedIfLinkLost = false
+                                            allowWhileEngaged = false, owedIfLinkLost = false,
+                                            askedModifierPct = partnerNextStepLoad.askedModifierPct,
+                                            askedWeightLb = partnerNextStepLoad.askedWeightLb
                                         ).also { partnerNextStepSeq = it.seq }
                                     }
                                 } else {
@@ -11399,7 +11421,8 @@ class SwonalRepository(
                                     val c = deliverableCommand(rotationLoad)
                                     setWeightTracked(
                                         c.weightLb, c.mode, c.modifierPct,
-                                        allowWhileEngaged = false, owedIfLinkLost = false
+                                        allowWhileEngaged = false, owedIfLinkLost = false,
+                                        askedModifierPct = c.askedModifierPct, askedWeightLb = c.askedWeightLb
                                     )
                                 }
                                 // The partner's rotation weight is the next step's too: nothing more to send.
@@ -13398,6 +13421,9 @@ class SwonalRepository(
 
         /** The daemon's default resistance profile, never experimental. */
         private const val STANDARD_PROFILE = "standard"
+
+        /** How many loads the dial was set to show [askedPctShown] still knows the asked % of. */
+        private const val ASKED_LOADS_KEPT = 4
 
         /**
          * After the daemon refused a load (require_disengaged), how long loads the kiosk sends by
