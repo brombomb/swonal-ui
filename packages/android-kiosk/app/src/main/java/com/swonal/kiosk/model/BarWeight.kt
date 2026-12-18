@@ -1,0 +1,101 @@
+package com.swonal.kiosk.model
+
+import kotlin.math.floor
+
+/**
+ * Smart Bar moves show the weight on the bar (both arms), like stock Tonal ("40 lbs total"), while the motor,
+ * the database, sync and every API keep the weight each cable pulls (per arm, 20 there).
+ *
+ * The motor's weight field is per cable: set 20 and each arm pulls 20, so a bar clipped to both pulls 40. Stock
+ * shows that 40 on bar moves and sends half of it; handles, rope and one-arm moves show the per-arm number, as
+ * swonal always did. Only what a lifter sees and types changes here: shown = per arm x 2, and a typed or stepped
+ * total is halved before it is stored or sent.
+ *
+ * A bar move is decided by the move, as stock does: its own accessory is the BAR and both sides pull together.
+ * The attachment picked for a routine item, the lifter's default and the attachment buttons don't change it
+ * (history doesn't record them, and one move keeps one meaning everywhere). Anything unknown is not a bar move:
+ * per arm, what swonal shows today.
+ *
+ * Same rules as server-app's client `utils/barWeight.ts`.
+ */
+object BarWeight {
+    /** Shown weight / per-arm weight on a bar move. */
+    const val FACTOR = 2.0
+
+    /** Word after the unit on a bar move: "40 lb total", "TARGET LB TOTAL". */
+    const val TOTAL_WORD = "total"
+
+    /** Float slack for the round-down: 9.0718474 kg x KG_TO_LB is 19.99999… lb and must count as 20. */
+    private const val EPSILON = 1e-6
+
+    /** True for a move whose own [accessory] is the BAR and whose sides pull together. */
+    fun isBarMove(accessory: String?, sides: String?, unilateral: Boolean): Boolean =
+        AccessoryCatalog.normalizeOrNull(accessory) == Accessories.BAR &&
+            ExerciseFields.effectiveSides(sides, unilateral) == ExerciseFields.SIDES_TOGETHER
+
+    /** [isBarMove] for [exercise]; null (no move, or one not in the library) is not a bar move. */
+    fun isBarMove(exercise: Exercise?): Boolean =
+        exercise != null && isBarMove(exercise.accessory, exercise.sides, exercise.unilateral)
+
+    /** [isBarMove] for the exercise with [exerciseId] in [exercises]; an unknown id is not a bar move. */
+    fun isBarMove(exerciseId: String?, exercises: List<Exercise>): Boolean =
+        exerciseId != null && isBarMove(exercises.firstOrNull { it.id == exerciseId })
+
+    fun factor(bar: Boolean): Double = if (bar) FACTOR else 1.0
+
+    /** The lb to show for [perArmLb]: the bar total on a bar move, else the per-arm weight itself. */
+    fun shownLb(perArmLb: Double, bar: Boolean): Double = perArmLb * factor(bar)
+
+    /**
+     * The per-arm lb for a weight [value] the lifter typed in [unit]. Not a bar move: exactly
+     * [Units.parseDisplayWeightToLb]. A bar move: the total in lb, rounded DOWN to a whole lb, halved (so the
+     * per-arm weight is on the 0.5 lb grid and twice it never exceeds what was typed), within [limits]. A total
+     * below twice the minimum goes up to the minimum, as a per-arm value below it does.
+     */
+    fun perArmFromShown(value: Double, unit: String, bar: Boolean, limits: WeightLimits = WeightLimits.DEFAULT): Double {
+        if (!bar) return Units.parseDisplayWeightToLb(value, unit, limits)
+        val totalLb = if (Units.isKg(unit)) value * Units.KG_TO_LB else value
+        return limits.clamp(floor(totalLb + EPSILON) / FACTOR)
+    }
+
+    /**
+     * The per-arm lb after one stepper tap of [deltaDisplay] (in [unit]) from [currentPerArmLb]. Not a bar
+     * move: exactly [Units.stepWeightLb]. A bar move: the step moves the total as it is shown (kg rounded like
+     * the dial), converted by [perArmFromShown]; a step up that the round-down would leave in place moves up
+     * 0.5 lb per arm, so a tap always moves the way it points (until a range end).
+     */
+    fun stepPerArm(
+        currentPerArmLb: Double,
+        deltaDisplay: Double,
+        unit: String,
+        bar: Boolean,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): Double {
+        if (!bar) return Units.stepWeightLb(currentPerArmLb, deltaDisplay, unit, limits)
+        val shownTotal = Units.formatDisplayWeight(shownLb(currentPerArmLb, true), unit)
+        var next = perArmFromShown(shownTotal + deltaDisplay, unit, true, limits)
+        if (deltaDisplay > 0 && next <= currentPerArmLb) next = limits.clamp(floor(currentPerArmLb * 2.0) / 2.0 + 0.5)
+        if (deltaDisplay < 0 && next >= currentPerArmLb) next = limits.clamp(Math.ceil(currentPerArmLb * 2.0) / 2.0 - 0.5)
+        return next
+    }
+
+    /** The range to offer in shown numbers: twice the per-arm range on a bar move. */
+    fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits =
+        if (bar) WeightLimits(limits.minLb * FACTOR, limits.maxLb * FACTOR) else limits
+
+    /** "LB" / "KG", with " TOTAL" on a bar move (dial and keypad headings). */
+    fun unitLabel(unit: String, bar: Boolean): String {
+        val u = if (Units.isKg(unit)) "KG" else "LB"
+        return if (bar) "$u TOTAL" else u
+    }
+
+    /** "lb" / "kg", with " total" on a bar move (running text: "80 lb total"). */
+    fun unitWord(unit: String, bar: Boolean): String {
+        val u = if (Units.isKg(unit)) "kg" else "lb"
+        return if (bar) "$u $TOTAL_WORD" else u
+    }
+
+    /** [Units.formatCompactWeight] of the shown weight: "80" for 40 lb per arm on a bar move. */
+    fun compact(perArmLb: Double, unit: String, bar: Boolean, exact: Boolean = false): String =
+        Units.formatCompactWeight(shownLb(perArmLb, bar), unit, exact)
+}
