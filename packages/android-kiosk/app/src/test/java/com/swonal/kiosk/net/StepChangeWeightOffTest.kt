@@ -9954,4 +9954,75 @@ class StepChangeWeightOffTest {
             whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(true, false) }
             assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
         }
+
+    /**
+     * Bea is rotated to from a phone's log of Alex's Free Lift set (the weight off, her 50 lb sent and held), and her
+     * Companion's AUTO step can't be worked out: its hold takes her 50 lb over.
+     */
+    private suspend fun Harness.partnerWeightTakenOverByAnAutoHold(
+        ws: WebSocket,
+        received: MutableList<JsonObject>,
+        port: Int
+    ) {
+        repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+        val sessionId = workInFreeLift()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            awaitButtonHolds(true)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != userId("Bea")) delay(20) }
+            autoStepRefusedUnknown(ws, received, "Bea")
+        }
+    }
+
+    @Test
+    fun `a step load after an AUTO step's hold saw its carried weight on the motor holds until its own weight is`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                partnerWeightTakenOverByAnAutoHold(ws, received, port)
+                // Bea's 50 lb is on the motor, but the AUTO step's weight still isn't known: the button stays held.
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { delay(500) }
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+                // Its weight known now, the Companion sends the step again with it: held until the motor has it.
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) {
+                    ws.send(stepLoad("s2", "HANDLES", 60.0, userId("Bea")))
+                    received.awaitStepLoad("s2", "sent")
+                    delay(300)
+                }
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "released before a frame showed the step's 60 lb: ${buttonHolds()}")
+                whileDaemonStreams(weightOn = false, targetLb = 60.0) {
+                    withTimeoutOrNull(5_000) { while (false !in buttonHolds()) delay(20) }
+                }
+                assertEquals(false, buttonHolds().lastOrNull(), "${buttonHolds()}")
+                ws.close(1000, null)
+            }
+        }
+
+    @Test
+    fun `an AUTO step's hold never sends again a partner's weight it took over once the Work-In stops`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            partnerWeightTakenOverByAnAutoHold(ws, received, port)
+            // Work In stops with Bea still lifting: her 50 lb is no longer hers to wait for or send again, while the
+            // AUTO step's own hold stays (its weight still isn't known).
+            repo.setPartnerMode(false)
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+            repo.heldWeightLandMsForTest = 300L
+            whileDaemonStreams(weightOn = false) { delay(1_500) }
+            awaitKioskSocketFlushed()
+            assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+            assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+            ws.close(1000, null)
+        }
+    }
 }
