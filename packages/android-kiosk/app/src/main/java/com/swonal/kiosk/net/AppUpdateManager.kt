@@ -561,8 +561,9 @@ object AppUpdateManager {
      * Runs the automatic boot deploy, [deploy], then ends [beginBootDeploy] (in a finally). [deploy]
      * returns whether its root command timed out; that result isn't used here, since every deploy that
      * ran forgets the tree (below). Skipped, and logged, when a Settings sync or an update already runs
-     * (one started before [beginBootDeploy]): that sync or update deploys anyway, and the next boot
-     * deploys again.
+     * (one started before [beginBootDeploy]). That sync or update may deploy a daemon itself: a sync
+     * unless it is refused or fails, an update only when its release ships a daemon bundle (the
+     * release's, not the one in this APK). Either way, the next boot runs its deploy again.
      * Returns whether it ran.
      *
      * Every boot deploy that ran forgets [daemonTreeConfirmed]: it may have moved the trees, and one whose
