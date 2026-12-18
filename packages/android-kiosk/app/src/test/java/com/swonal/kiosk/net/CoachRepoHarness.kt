@@ -203,8 +203,12 @@ private class MemoryPrefs : SharedPreferences {
  * Runs [body] against a fresh [CoachRepoHarness] whose lifter, Alex, is active and lifts in [unit].
  * Nothing sent while connecting counts.
  */
-internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.() -> Unit) {
-    val seedJson = CoachRepoHarness.seedJson(unit)
+internal fun withCoachRepo(
+    unit: String = "LB",
+    seed: String = CoachRepoHarness.seedJson(unit),
+    body: suspend CoachRepoHarness.() -> Unit
+) {
+    val seedJson = seed
     val tempDir = Files.createTempDirectory("swonal-coach-test-").toFile()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val prefsStore = MemoryPrefs()

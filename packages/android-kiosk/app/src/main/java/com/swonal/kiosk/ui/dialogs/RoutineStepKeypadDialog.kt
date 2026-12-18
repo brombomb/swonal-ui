@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
@@ -50,12 +51,15 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         get() = requireArguments().getBoolean(KEY_AUTO)
     private val offerAuto: Boolean
         get() = requireArguments().getBoolean(KEY_OFFER_AUTO)
+    /** The step is a Smart Bar move: its weight is the bar total, and the range twice the per-arm one ([BarWeight]). */
+    private val barTotal: Boolean
+        get() = requireArguments().getBoolean(KEY_BAR_TOTAL)
 
     override val headerTitle: String
-        get() = RoutineStepKeypad.title(stepField, requireArguments().getString(KEY_NAME).orEmpty(), unit)
+        get() = RoutineStepKeypad.title(stepField, requireArguments().getString(KEY_NAME).orEmpty(), BarWeight.unitLabel(unit, barTotal))
     override val unitLabel: String
         get() = when (stepField) {
-            RoutineStepField.WEIGHT -> unit.uppercase(Locale.US)
+            RoutineStepField.WEIGHT -> BarWeight.unitLabel(unit, barTotal)
             RoutineStepField.SETS -> "SETS"
             RoutineStepField.REPS -> "REPS"
             RoutineStepField.REST -> "SEC"
@@ -89,7 +93,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override val clearHeightDp: Int = TOUCH_TARGET_DP
 
     override fun prepare() {
-        limits = repo.uiStateFlow.value.weightLimits
+        limits = BarWeight.shownLimits(repo.uiStateFlow.value.weightLimits, barTotal)
     }
 
     /**
@@ -165,7 +169,9 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         }
         val chosen = when (stepField) {
             RoutineStepField.WEIGHT ->
-                RoutineStepKeypad.chooseWeightDisplay(value, unit, repo.uiStateFlow.value.weightLimits) ?: return false
+                RoutineStepKeypad.chooseWeightDisplay(
+                    value, unit, BarWeight.shownLimits(repo.uiStateFlow.value.weightLimits, barTotal)
+                ) ?: return false
             RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST ->
                 RoutineStepKeypad.chooseCount(stepField, value)?.toDouble() ?: return false
         }
@@ -207,6 +213,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             putString(KEY_UNIT, unit)
             putBoolean(KEY_AUTO, auto)
             putDouble(KEY_VALUE, value)
+            // How the weight was shown and typed: the builder reads it this way, or refuses it if that changed.
+            putBoolean(KEY_BAR_TOTAL, barTotal)
         })
     }
 
@@ -233,7 +241,9 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         /** WEIGHT only: AUTO was chosen ([value] is then the step's unchanged weight). */
         val auto: Boolean,
         /** Weight in [unit], the count, or the rest in seconds. */
-        val value: Double
+        val value: Double,
+        /** WEIGHT only: the keypad showed and took [value] as a Smart Bar total ([BarWeight]). */
+        val barTotal: Boolean = false
     )
 
     companion object {
@@ -251,6 +261,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         private const val KEY_VALUE = "value"
         private const val KEY_AUTO = "auto"
         private const val KEY_OFFER_AUTO = "offer_auto"
+        private const val KEY_BAR_TOTAL = "bar_total"
 
         private const val DEFAULT_UNIT = "LB"
         private const val WEIGHT_PRESET_COLUMNS = 3
@@ -278,7 +289,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             unit: String,
             value: Double,
             auto: Boolean,
-            offerAuto: Boolean
+            offerAuto: Boolean,
+            barTotal: Boolean = false
         ): RoutineStepKeypadDialog = RoutineStepKeypadDialog().apply {
             arguments = Bundle().apply {
                 putString(KEY_DRAFT_TOKEN, draftToken)
@@ -291,6 +303,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 putDouble(KEY_VALUE, value)
                 putBoolean(KEY_AUTO, auto)
                 putBoolean(KEY_OFFER_AUTO, offerAuto)
+                putBoolean(KEY_BAR_TOTAL, barTotal)
             }
         }
 
@@ -306,7 +319,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 exerciseId = result.getString(KEY_EXERCISE_ID) ?: return null,
                 unit = result.getString(KEY_UNIT) ?: return null,
                 auto = result.getBoolean(KEY_AUTO),
-                value = result.getDouble(KEY_VALUE)
+                value = result.getDouble(KEY_VALUE),
+                barTotal = result.getBoolean(KEY_BAR_TOTAL)
             )
         }
     }

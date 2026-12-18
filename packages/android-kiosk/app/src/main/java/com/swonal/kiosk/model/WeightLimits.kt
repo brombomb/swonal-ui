@@ -37,6 +37,40 @@ data class WeightLimits(
         return buildRangeLabel(unit, separator)
     }
 
+    /**
+     * The per-arm range on a Smart Bar move: this range, its top held to half of [BarWeight.V1_MAX_TOTAL_LB] (100 lb
+     * per arm on a V1). A range whose bottom is above that (no real daemon reports one) keeps nothing above the cap:
+     * its bottom comes down to it, and the daemon refuses what it won't take.
+     */
+    val barPerArm: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val top = minOf(maxLb, BarWeight.V1_MAX_TOTAL_LB / BarWeight.FACTOR)
+        if (top == maxLb) this else WeightLimits(minOf(minLb, top), top)
+    }
+
+    /**
+     * [barPerArm] as Smart Bar totals (twice each end, [BarWeight.shownLimits]): 10–200 lb on a V1. Made once per
+     * range, so its cached labels serve the dial's 30 Hz path too.
+     */
+    val barTotal: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        WeightLimits(barPerArm.minLb * BarWeight.FACTOR, barPerArm.maxLb * BarWeight.FACTOR)
+    }
+
+    /** [rangeLabel] of [barTotal] plus " TOTAL": "10–200 LB TOTAL", made once per range and unit. */
+    fun barTotalRangeLabel(unit: String): String = if (Units.isKg(unit)) barKgLabel else barLbLabel
+
+    private val barLbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + " TOTAL" }
+    private val barKgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("KG") + " TOTAL" }
+
+    /**
+     * [barTotalRangeLabel] for the dial's slot between the -1 and +1 buttons, on two lines: "10–200 LB" over "TOTAL".
+     * The slot is a fixed width that fits about a dozen monospace characters on one line, so "10–120 LB TOTAL" there
+     * read "10–120 LB TO…" on a Tonal. The range line alone is no wider than a per-arm label ("2.5–90.5 KG").
+     */
+    fun barTotalDialLabel(unit: String): String = if (Units.isKg(unit)) barKgDialLabel else barLbDialLabel
+
+    private val barLbDialLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + "\nTOTAL" }
+    private val barKgDialLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("KG") + "\nTOTAL" }
+
     // The dial shows the label on its 30 Hz telemetry path; format it once per range.
     private val lbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("LB", "–") }
     private val kgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("KG", "–") }
