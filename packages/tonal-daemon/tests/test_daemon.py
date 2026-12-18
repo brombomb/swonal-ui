@@ -15375,3 +15375,34 @@ async def test_link_loss_declared_by_a_failed_weight_off_during_a_switch_confirm
         assert bridge.engage_block_reason is None
     finally:
         await _stop_loop_if_running(bridge)
+
+
+async def test_a_fail_safe_fault_begun_during_the_switch_disengage_write_is_not_cleared(
+    monkeypatch,
+):
+    """The telemetry-loop fail-safe enters FAULT without _cmd_lock, so it can begin while the
+    switch's disengage write runs in its worker thread. That FAULT is not the switch's
+    provisional one: a confirmed settle window afterwards clears weight_enabled but leaves the
+    bridge in FAULT, as for a switch that began in FAULT (Neon review of the #327 rebase)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl)
+    await bridge.initialize()
+    real_disable = bridge._disable_resistance_unlocked
+
+    async def disable_during_which_the_fail_safe_faults(*args, **kwargs):
+        await real_disable(*args, **kwargs)
+        if kwargs.get("hold_on") is True:
+            bridge.state = "FAULT"  # as _telemetry_loop_failsafe() does, on the event loop
+
+    monkeypatch.setattr(
+        bridge, "_disable_resistance_unlocked", disable_during_which_the_fail_safe_faults
+    )
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert await bridge.disengage_and_confirm() is True  # the board did confirm it off
+        assert bridge.weight_enabled is False
+        assert bridge.state == "FAULT"  # the fail-safe's FAULT stays
+    finally:
+        await _stop_loop_if_running(bridge)

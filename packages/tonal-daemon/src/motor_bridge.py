@@ -5593,7 +5593,12 @@ class MotorBridge:
                 await self._disable_resistance_unlocked()
                 return True
             was_fault = self.state == "FAULT"
+            fault_events_before_write = self._fault_events
             await self._disable_resistance_unlocked(hold_on=True)
+            if self._fault_events != fault_events_before_write:
+                # A FAULT that began while the write ran (the telemetry-loop fail-safe enters it
+                # without _cmd_lock) is not this switch's: kept, as if the switch began in FAULT.
+                was_fault = True
             self.state = "FAULT"
             self.weight_enabled = True
             # Until the commit below (lock reacquisition included): a WEIGHT OFF meanwhile, even
