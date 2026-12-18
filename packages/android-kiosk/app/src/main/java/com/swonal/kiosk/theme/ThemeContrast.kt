@@ -124,6 +124,9 @@ object ThemeContrast {
  *   lowest ratio counting: the weight number, the unit label, and the WEIGHT ON pill label at the low
  *   point of its pulse, when the pill's fill is most translucent and the disk under it shows through
  *   most: 4.5:1 vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
+ *   The label is also measured across the whole pulse (k/8 of the way from its low point to opaque),
+ *   held to Classic's lowest ratio over the pulse: the opaque frame is the same with every pack (the
+ *   accent and its text color), but a frame between can read worse than both ends.
  * - Accent ink (icons and accent text) on every background textPrimary is checked on: 3:1 vs Classic.
  * - Accent ink on a selected chip (the accent tint on a card: surface top, bottom, solid and the card
  *   gradient between top and bottom, over all of the backdrop): 4.5:1 vs Classic.
@@ -341,16 +344,22 @@ object ThemePackValidator {
             disk.minOf { color -> unders.minOf { under -> measure(ThemeContrast.composite(color, under)) } }
         fun weightOnDisk(q: SwonalPalette, disk: List<Int>, unders: List<Int>) =
             onEngagedDisk(disk, unders) { textRatio(q.textPrimary, it) }
-        fun weightOnPill(q: SwonalPalette, disk: List<Int>, unders: List<Int>) = onEngagedDisk(disk, unders) {
-            val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = DialLook.PILL_PULSE_MIN_ALPHA)
+        fun weightOnPillAt(pulseAlpha: Float, q: SwonalPalette, disk: List<Int>, unders: List<Int>) = onEngagedDisk(disk, unders) {
+            val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = pulseAlpha)
             textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, it))
         }
+        fun weightOnPill(q: SwonalPalette, disk: List<Int>, unders: List<Int>) =
+            weightOnPillAt(DialLook.PILL_PULSE_MIN_ALPHA, q, disk, unders)
+        // The whole pulse, its low point to opaque: the lowest frame counts, on both sides.
+        fun weightOnPillPulse(q: SwonalPalette, disk: List<Int>, unders: List<Int>) =
+            PULSE_ALPHAS.minOf { weightOnPillAt(it, q, disk, unders) }
         fun engagedUnitLabel(q: SwonalPalette, disk: List<Int>, unders: List<Int>) = onEngagedDisk(disk, unders) {
             textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), it)
         }
         listOf(
             "dial weight on the engaged disk" to ::weightOnDisk,
             "WEIGHT ON pill label on the engaged disk" to ::weightOnPill,
+            "WEIGHT ON pill label across its pulse on the engaged disk" to ::weightOnPillPulse,
             "dial unit label on the engaged disk" to ::engagedUnitLabel
         ).forEach { (what, measure) ->
             disk.zip(classicDisk).forEach { (mine, theirs) ->
@@ -397,6 +406,14 @@ object ThemePackValidator {
         val glowAlpha = DialLook.DISK_GLOW_MAX_ALPHA.toInt()
         val spotlight = ThemeContrast.composite(withPaintAlpha(q.accentGlow, spotlightAlpha), backdrop)
         return ThemeContrast.composite(withPaintAlpha(q.accentGlow, glowAlpha), spotlight)
+    }
+
+    /**
+     * The WEIGHT ON pill's fill alphas the check measures: its pulse from [DialLook.PILL_PULSE_MIN_ALPHA]
+     * to opaque, at k / [ThemeContrast.GRADIENT_STEPS] of the way.
+     */
+    private val PULSE_ALPHAS: List<Float> = ThemeContrast.WHOLE_SEGMENT.map {
+        (DialLook.PILL_PULSE_MIN_ALPHA + (1f - DialLook.PILL_PULSE_MIN_ALPHA) * it.toFloat())
     }
 
     /** [color] drawn by a paint at [paintAlpha] (0 to 255): the two alphas multiply. */

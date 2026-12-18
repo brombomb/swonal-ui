@@ -474,6 +474,29 @@ class ThemeContrastTest {
     }
 
     @Test
+    fun `the WEIGHT ON label is measured across its whole pulse, and its opaque frame is the same in every pack`() {
+        // CodeRabbit on #366: the opaque frame of the pulse can read worse than its low point. That frame
+        // is the accent and its text color alone, which no pack sets: with Emerald, white on #10B981 is
+        // 2.54:1 in Classic and in every pack, so the check compares a pack with Classic there and never
+        // fails it for that frame.
+        val emerald = SwonalThemeTokens.resolveVariant(true, "#10B981", ThemePacks.CLASSIC)
+        assertEquals(2.54, ThemeContrast.textRatio(emerald.accentTextColor, emerald.accentPrimary), 0.005)
+        for (pack in ThemePacks.BUILT_IN) {
+            assertTrue(ThemePackValidator.failures(pack).none { "across its pulse" in it }, pack.id)
+        }
+        // Where it counts is the advice for a custom accent: a pink just under the 0.42 luminance line
+        // gets a white label, 2.27:1 on the opaque pill, under 90% of any swatch's lowest (Emerald,
+        // 2.54:1), while at the low point of the pulse over the dark disk it passes.
+        val custom = "#FF87A5"
+        val q = SwonalThemeTokens.resolveVariant(true, custom, ThemePacks.CLASSIC)
+        assertEquals(0xFFFFFFFF.toInt(), q.accentTextColor)
+        assertEquals(2.27, ThemeContrast.textRatio(q.accentTextColor, q.accentPrimary), 0.005)
+        val advice = ThemePackValidator.accentFailuresInEveryPack(true, custom)
+        assertTrue(advice.any { it.startsWith("dark, $custom: WEIGHT ON pill label across its pulse on the engaged disk center is 2.27:1") }, advice.toString())
+        assertTrue(advice.all { "across its pulse" in it }, advice.toString())
+    }
+
+    @Test
     fun `accent ink is checked on every background, and selected chips on every card`() {
         // Neon review 3 of #366: a see-through card top over a grey center glow hides Dark Blue ink there
         // (about 1.4:1), and on the glow itself.
