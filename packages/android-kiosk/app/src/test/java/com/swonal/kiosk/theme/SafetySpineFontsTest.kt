@@ -223,6 +223,9 @@ class SafetySpineFontsTest {
         val held = body(activity, "applyHeldThemeStyle")
         assertTrue(held.contains("if (!app.repository.themeStyleMayChange()) return"))
         assertTrue(held.contains("renderDiscreteUiState(ui, "), "a held style applies with a full render (keyed drawables)")
+        // It runs on every frame reading the weight off: no ThemeStyle built per frame (CodeRabbit on #367).
+        assertTrue(held.contains("if (ThemeStyleGate.isShowing(ui.activeThemePack)) return"), held)
+        assertFalse(Regex("""\bThemeStyle(\.of)?\(""").containsMatchIn(held), "applyHeldThemeStyle allocates a ThemeStyle per frame")
         assertFalse(activity.contains("isWeightConfirmedOff()"), "the gate uses the stricter themeStyleMayChange()")
         // applyUiFonts only sets typefaces.
         val fonts = body(activity, "applyUiFonts")

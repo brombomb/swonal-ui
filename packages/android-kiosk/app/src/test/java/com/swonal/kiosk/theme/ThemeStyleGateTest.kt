@@ -3,7 +3,9 @@ package com.swonal.kiosk.theme
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /** A pack's font and corners only change while live telemetry confirms the weight off. */
@@ -48,6 +50,19 @@ class ThemeStyleGateTest {
         assertEquals(atkinson, ThemeStyleGate.update(atkinson, weightConfirmedOff = true))
         // Back to A while engaged: held again.
         assertEquals(atkinson, ThemeStyleGate.update(barlow, weightConfirmedOff = false))
+    }
+
+    @Test
+    fun `isShowing compares the shown style with a pack's`() {
+        // Before anything is shown: Inter and standard, so Classic only.
+        assertTrue(ThemeStyleGate.isShowing(ThemePacks.CLASSIC))
+        assertFalse(ThemeStyleGate.isShowing(ThemePacks.MIDNIGHT))
+        ThemeStyleGate.update(barlow, weightConfirmedOff = true)
+        assertTrue(ThemeStyleGate.isShowing(ThemePacks.MIDNIGHT))
+        // Same font, other corners (Graphite is Inter, round): not showing.
+        ThemeStyleGate.update(inter, weightConfirmedOff = true)
+        assertFalse(ThemeStyleGate.isShowing(ThemePacks.GRAPHITE))
+        for (pack in ThemePacks.BUILT_IN) assertEquals(ThemeStyleGate.shown == ThemeStyle.of(pack), ThemeStyleGate.isShowing(pack), pack.id)
     }
 
     @Test

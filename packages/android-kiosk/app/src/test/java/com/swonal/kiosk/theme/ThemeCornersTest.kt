@@ -96,4 +96,27 @@ class ThemeCornersTest {
         val all = Regex("""fun (\w+Drawable)\([^)]*radiusDp""").findAll(source).map { it.groupValues[1] }.toSet()
         assertEquals(all, (themed + "warningPillDrawable" + "criticalBannerDrawable").toSet())
     }
+
+    /** CodeRabbit on #367: two main-screen drawables built outside the palette's own ones. */
+    @Test
+    fun `the Complete Set countdown overlay and the heart-rate pill follow the corner style`() {
+        val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText().replace("\r\n", "\n")
+        fun body(fn: String): String {
+            val start = activity.indexOf("private fun $fn(")
+            assertTrue(start >= 0, "no $fn")
+            val end = activity.indexOf("\n    private fun ", start + 1).let { if (it < 0) activity.length else it }
+            return activity.substring(start, end)
+        }
+        // The overlay drains over an accent pill (pack corners): same radius, or it pokes out of it.
+        val countdown = body("createCountdownButtonDrawable")
+        assertTrue(countdown.contains("p.accentPillDrawable(d, radiusDp, "), countdown)
+        assertTrue(countdown.contains("cornerRadius = p.cornerRadiusPx(radiusDp, d)"), "the countdown overlay ignores the corner style")
+        assertTrue(!countdown.contains("radiusDp * d"), countdown)
+        // The idle heart-rate pill is a palette drawable cached by a key: a held corner style can apply
+        // with the colors unchanged, so the key must change with the corners.
+        val hr = body("renderHeartRatePill")
+        assertTrue(hr.contains("p.elevatedPillDrawable("), hr)
+        val key = Regex("""val tagKey = "(.*)"""").find(hr)?.groupValues?.get(1).orEmpty()
+        assertTrue(key.contains("\${p.corners}"), "the heart-rate pill's cache key leaves out the corners: $key")
+    }
 }

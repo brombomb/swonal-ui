@@ -914,7 +914,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun applyHeldThemeStyle() {
         val ui = app.repository.uiStateFlow.value
-        if (ThemeStyleGate.shown == ThemeStyle.of(ui.activeThemePack)) return
+        // Runs on every frame reading the weight off: compares without building a ThemeStyle.
+        if (ThemeStyleGate.isShowing(ui.activeThemePack)) return
         if (!app.repository.themeStyleMayChange()) return
         renderDiscreteUiState(ui, app.repository.telemetryFlow.value)
     }
@@ -2054,7 +2055,8 @@ class MainActivity : AppCompatActivity() {
         val base = p.accentPillDrawable(d, radiusDp, interactive = false)
         val overlay = GradientDrawable().apply {
             setColor(0x59000000)
-            cornerRadius = radiusDp * d
+            // The pack's corners, as the accent pill under it.
+            cornerRadius = p.cornerRadiusPx(radiusDp, d)
         }
         // Drains from the right as the countdown runs.
         val drain = ClipDrawable(overlay, Gravity.RIGHT, ClipDrawable.HORIZONTAL)
@@ -3674,7 +3676,8 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
-        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}"
+        // The corners too: a held style can change them with the colors unchanged.
+        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}_${p.corners}"
         if (binding.btnHeartRatePill.tag != tagKey) {
             binding.btnHeartRatePill.tag = tagKey
             if (accentHex != null) {

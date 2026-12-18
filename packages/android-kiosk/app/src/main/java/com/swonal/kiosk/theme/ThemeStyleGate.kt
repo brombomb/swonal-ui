@@ -41,6 +41,12 @@ object ThemeStyleGate {
     val shown: ThemeStyle
         get() = current ?: ThemeStyle.DEFAULT
 
+    /** Whether the screens show [pack]'s font and corners now. Allocation-free, for telemetry frames. */
+    fun isShowing(pack: ThemePack): Boolean {
+        val s = shown
+        return s.fontFamily == pack.fontFamily && s.corners == pack.corners
+    }
+
     /** Decides and records the style to show for [desired]; see [decide]. Main thread. */
     fun update(desired: ThemeStyle, weightConfirmedOff: Boolean): ThemeStyle =
         decide(current, desired, weightConfirmedOff).also { current = it }
