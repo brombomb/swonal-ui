@@ -413,15 +413,29 @@ const SURFACES: Record<string, string> = {
   'surface solid': 'solid panels (surfaceSolid)',
   elevated: 'raised buttons (elevated)',
   'elevated on a card': 'raised buttons on a panel (elevated over surfaceSolid)',
+  'elevated on a card top': 'raised buttons on the top of cards (elevated over surfaceTop)',
+  'elevated on a card bottom': 'raised buttons on the bottom of cards (elevated over surfaceBottom)',
   'secondary bar': 'secondary bars (secondaryBar)',
   dialog: 'dialogs (dialog)',
   'a dialog': 'dialogs (dialog)',
+  'surface top over the canvas center': 'the top of cards over the background glow (surfaceTop over canvasCenter)',
+  'surface bottom over the canvas center': 'the bottom of cards over the background glow (surfaceBottom over canvasCenter)',
+  'surface solid over the canvas center': 'solid panels over the background glow (surfaceSolid over canvasCenter)',
+  'elevated over the canvas center': 'raised buttons over the background glow (elevated over canvasCenter)',
+  'elevated on a card over the canvas center':
+    'raised buttons on a panel over the background glow (elevated over surfaceSolid over canvasCenter)',
+  'elevated on a card top over the canvas center':
+    'raised buttons on the top of cards over the background glow (elevated over surfaceTop over canvasCenter)',
+  'elevated on a card bottom over the canvas center':
+    'raised buttons on the bottom of cards over the background glow (elevated over surfaceBottom over canvasCenter)',
+  'secondary bar over the canvas center': 'secondary bars over the background glow (secondaryBar over canvasCenter)',
+  'dialog over the canvas center': 'dialogs over the background glow (dialog over canvasCenter)',
   'the idle disk center': "the idle dial's center (dialIdleCenter)",
   'the idle disk mid': "the idle dial's middle (dialIdleMid)",
   'the idle disk edge': "the idle dial's edge (dialIdleEdge)",
   'the engaged disk': 'the accent-tinted dial (accent over canvas)',
-  'the engaged disk center': "the accent-tinted dial's center (accent over canvas)",
-  'the engaged disk edge': "the accent-tinted dial's edge (surfaceSolid)",
+  'the engaged disk center': "the accent-tinted dial's center (accent tint, with and without the accent's glow behind it)",
+  'the engaged disk edge': "the accent-tinted dial's edge (surfaceSolid, with and without the accent's glow behind it)",
   'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
 };
 

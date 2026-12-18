@@ -430,7 +430,7 @@ describe('plain-language reasons', () => {
     for (const f of readableFailures(lines)) {
       // Recognised: rewritten, and no raw validator wording left.
       expect(f.text, f.lines[0]).toMatch(/^(Dark|Light) mode: /);
-      expect(f.text).not.toMatch(/ on (surface top|surface solid|canvas center|secondary bar(?!s)|the idle disk)/);
+      expect(f.text).not.toMatch(/ on (surface top|surface solid|canvas center|secondary bar(?!s)|the idle disk)|over the canvas center/);
     }
   });
 });
