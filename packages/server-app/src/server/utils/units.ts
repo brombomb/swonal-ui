@@ -43,7 +43,9 @@ export function motorMaxPerCableLb(): number {
  * top already on the 0.1 lb grid (60.3, 100, 125) is itself. Same as the web client's motorTopLb.
  */
 export function motorTopLb(maxLb: number = motorMaxPerCableLb()): number {
-  return Math.floor(maxLb * 10 + 1e-9) / 10;
+  const top = Math.floor(maxLb * 10 + 1e-9) / 10;
+  // The tolerance can't lift it over the max itself: then the step below.
+  return top > maxLb ? (Math.round(top * 10) - 1) / 10 : top;
 }
 
 /**

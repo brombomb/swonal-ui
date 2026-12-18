@@ -20,7 +20,7 @@ import {
 } from '../src/client/src/utils/units';
 import { routineStepLoad, setWeightMessage, stepLoadMessage } from '../src/client/src/utils/motorCommands';
 import { flaggedStepLoadMessages } from '../src/client/src/utils/owedStepLoad';
-import { executeCoachSuggestedAction, voiceDialRangeReply, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
+import { executeCoachSuggestedAction, voiceActionFitsDial, voiceDialRangeReply, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 // The motor's weight is per cable: a Tonal 1 takes at most 100 lb per cable, a Tonal 2 125 (stock's own ranges).
 const TONAL2_HEALTH = {
@@ -408,6 +408,21 @@ describe("an AUTO step's step_load keeps the mode's % (the kiosk trims it at the
     expect(setWeightMessage(auto.weightLb, auto.mode, auto.modifierPct, true).modifier_pct).toBe(0);
     const [weight] = flaggedStepLoadMessages({ accessory: null, load: auto });
     expect(weight).toMatchObject({ type: 'set_weight', weight_lb: 100, modifier_pct: 0 });
+  });
+});
+
+describe('the Companion voice guard takes the grid top it offered', () => {
+  it('accepts a 60.3 lb target under a 60.36 lb max, and refuses it once the max falls below', () => {
+    setMachineMaxFromHealth({ maximum_resistance_lb: 60.36, model_max_per_cable_lb: 100 });
+    try {
+      expect(motorTopLb()).toBe(60.3);
+      const action = { type: 'set_weight_target', targetLb: 60.3 } as Parameters<typeof voiceActionFitsDial>[0];
+      expect(voiceActionFitsDial(action, 50, 'standard', 0)).toBe(true);
+      setMachineMaxFromHealth({ maximum_resistance_lb: 55, model_max_per_cable_lb: 100 });
+      expect(voiceActionFitsDial(action, 50, 'standard', 0)).toBe(false);
+    } finally {
+      setMachineMaxFromHealth({});
+    }
   });
 });
 

@@ -68,7 +68,9 @@ export function machineMaxLb(): number {
  * grid (60.3, 100, 125) is itself. Same as the server's motorTopLb.
  */
 export function motorTopLb(maxLb: number = machineMaxLb()): number {
-  return Math.floor(maxLb * 10 + 1e-9) / 10;
+  const top = Math.floor(maxLb * 10 + 1e-9) / 10;
+  // The tolerance can't lift it over the max itself: then the step below.
+  return top > maxLb ? (Math.round(top * 10) - 1) / 10 : top;
 }
 
 /** A /health reply with nothing to read: an error status (null), or the server's `offline` stand-in. */
