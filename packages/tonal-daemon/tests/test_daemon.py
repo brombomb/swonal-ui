@@ -6461,7 +6461,7 @@ async def test_off_tonal_step_is_not_kept_across_a_daemon_restart(monkeypatch, t
 
 def test_websocket_off_tonal_step_sets_and_clears_the_hold(monkeypatch):
     monkeypatch.setenv("MOCK_TONAL", "true")
-    daemon_main._cli_mock_override = True
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
 
     def next_of(ws, msg_type: str) -> dict:
         for _ in range(30):
@@ -8839,7 +8839,7 @@ async def test_held_press_disengage_never_undoes_an_app_engage_that_came_first(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP"])
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP", "ACCESSORY_PENDING"])
 async def test_held_press_disengage_failure_is_reported_as_possibly_on_not_as_a_refusal(
     monkeypatch, hold
 ):
@@ -8867,6 +8867,8 @@ async def test_held_press_disengage_failure_is_reported_as_possibly_on_not_as_a_
         ctrl.disable_resistance = disable_eio
         if hold == "OFF_TONAL_STEP":
             bridge.set_off_tonal_step(True)
+        elif hold == "ACCESSORY_PENDING":
+            await bridge.set_expected_accessory("BAR")
         else:
             bridge.set_button_engage_hold(True)
         assert bridge.weight_enabled is False
@@ -8880,6 +8882,8 @@ async def test_held_press_disengage_failure_is_reported_as_possibly_on_not_as_a_
         assert event["type"] == "safety_event"
         assert event["source"] == "button"
         assert event["held_reason"] == hold
+        if hold == "ACCESSORY_PENDING":  # the owed attachment's fields ride along
+            assert event["expected_accessory"] == "BAR"
         assert "may still be on" in event["message"]
         assert broadcasts[1]["type"] == "handle_event"
 
@@ -8955,7 +8959,7 @@ async def test_held_press_disengages_in_fault_where_the_weight_may_be_on(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP"])
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP", "ACCESSORY_PENDING"])
 async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch, hold):
     """allow_motor_commands: false: like the automatic cutoffs, the refused press sends no
     disengage (swolectl would refuse it) and leaves the state alone. Nothing confirmed off the
@@ -8983,6 +8987,8 @@ async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch, hold):
         refused.clear()
         if hold == "OFF_TONAL_STEP":
             bridge.set_off_tonal_step(True)
+        elif hold == "ACCESSORY_PENDING":
+            await bridge.set_expected_accessory("BAR")
         else:
             bridge.set_button_engage_hold(True)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
@@ -8990,6 +8996,8 @@ async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch, hold):
         assert bridge.state == state
         assert broadcasts[0]["reason"] == "HELD_PRESS_NOT_CONFIRMED_OFF"
         assert broadcasts[0]["held_reason"] == hold
+        if hold == "ACCESSORY_PENDING":
+            assert broadcasts[0]["expected_accessory"] == "BAR"
         assert "may still be on" in broadcasts[0]["message"]
     finally:
         await _stop_loop(bridge)
