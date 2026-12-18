@@ -15,7 +15,10 @@ import com.swonal.kiosk.R
  *   family changes; dialogs rebuild when they reopen).
  * - `inter*`: always Inter, whatever the pack. Only for the safety spine (the load dial's labels and
  *   the WEIGHT OFF buttons) and unthemed surfaces like the stock-app overlay.
- * - `mono*`: JetBrains Mono for numbers (weights, reps, timers), the same in every pack.
+ * - `mono*`: JetBrains Mono, the same in every pack, where a screen already sets numbers in it (the
+ *   dial's weight, the cable bars, timers, set tables). Numbers a screen has always set in Inter
+ *   (the PR pop-up's weight, a chart caption, a summary tile) are UI text like the words around
+ *   them and use `sans*`: a pack changes their font, never their size, and Classic stays Inter.
  */
 object SwonalFonts {
     /** Which family `sans*` uses. The app points this at [ThemeStyleGate.shown] at startup. */
@@ -48,7 +51,7 @@ object SwonalFonts {
     fun interExtraBold(context: Context): Typeface = sans(context, ThemeFontFamily.INTER, FontRole.EXTRABOLD)
     fun interBlack(context: Context): Typeface = sans(context, ThemeFontFamily.INTER, FontRole.BLACK)
 
-    // Numbers, in every pack.
+    // JetBrains Mono, in every pack.
     fun monoMedium(context: Context): Typeface = load(context, "jetbrains_mono_500") ?: Typeface.MONOSPACE
     fun monoBold(context: Context): Typeface = load(context, "jetbrains_mono_700") ?: Typeface.MONOSPACE
     fun monoExtraBold(context: Context): Typeface = load(context, "jetbrains_mono_800") ?: Typeface.MONOSPACE
