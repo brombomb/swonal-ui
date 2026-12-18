@@ -134,22 +134,71 @@ class ThemeCornersTest {
         assertTrue(!body.contains("toString") && !body.contains("third"), body)
     }
 
+    /** Neon review 3 of #367: a default lambda, braces in comments and strings, and an expression body. */
+    @Test
+    fun `functionBody skips the parameters, comments and strings, and refuses an expression body`() {
+        val source = """
+            |class A {
+            |    private fun withDefault(onDone: () -> Unit = {}) {
+            |        // if (x) {
+            |        /* } */
+            |        val s = "}"
+            |        val c = '}'
+            |        call()
+            |    }
+            |    private fun expression(x: Int) = x + 1
+            |    private fun next() { other() }
+            |}
+        """.trimMargin()
+        val body = functionBody(source, "withDefault")
+        assertTrue(body.contains("call()") && body.endsWith("call()\n    }"), body)
+        assertTrue(!body.contains("expression"), body)
+        val refused = runCatching { functionBody(source, "expression") }.exceptionOrNull()
+        assertTrue(refused is AssertionError && refused.message.orEmpty().contains("expression body"), refused.toString())
+    }
+
     /**
-     * The source of the function [fn] in [source], from `private fun fn(` to its balanced closing brace
-     * (braces in its strings and templates come in pairs here), not just up to the next `private fun`.
+     * The source of the function [fn] in [source], from `private fun fn(` to its balanced closing brace,
+     * not just up to the next `private fun`. The parameter list is skipped first (a default `= {}` there
+     * isn't the body), an expression body (`= ...`) fails rather than running on into the next member,
+     * and braces in comments, strings and char literals don't count.
      */
     private fun functionBody(source: String, fn: String): String {
         val start = source.indexOf("private fun $fn(")
         assertTrue(start >= 0, "no $fn")
-        val open = source.indexOf('{', start)
-        assertTrue(open >= 0, "$fn has no body")
+        var i = skipBalanced(source, start + "private fun $fn".length, '(', ')')
+        while (i < source.length && source[i] != '{' && source[i] != '=') i++
+        assertTrue(i < source.length && source[i] == '{', "$fn has an expression body or none")
+        val end = skipBalanced(source, i, '{', '}')
+        return source.substring(start, end)
+    }
+
+    /**
+     * From the [open] character at [from] to just past its matching [close], skipping `//` and `/* */`
+     * comments, string literals (plain and raw) and char literals.
+     */
+    private fun skipBalanced(source: String, from: Int, open: Char, close: Char): Int {
+        assertTrue(source[from] == open, "expected '$open' at $from")
         var depth = 0
-        for (i in open until source.length) {
-            when (source[i]) {
-                '{' -> depth++
-                '}' -> if (--depth == 0) return source.substring(start, i + 1)
+        var i = from
+        while (i < source.length) {
+            when {
+                source.startsWith("//", i) -> i = source.indexOf('\n', i).let { if (it < 0) source.length else it }
+                source.startsWith("/*", i) -> i = source.indexOf("*/", i + 2).let { if (it < 0) source.length else it + 2 }
+                source.startsWith("\"\"\"", i) -> i = source.indexOf("\"\"\"", i + 3).let { if (it < 0) source.length else it + 3 }
+                source[i] == '"' || source[i] == '\'' -> {
+                    val quote = source[i]
+                    i++
+                    while (i < source.length && source[i] != quote) i += if (source[i] == '\\') 2 else 1
+                    i++
+                }
+                else -> {
+                    if (source[i] == open) depth++
+                    if (source[i] == close && --depth == 0) return i + 1
+                    i++
+                }
             }
         }
-        throw AssertionError("$fn's braces don't balance")
+        throw AssertionError("unbalanced '$open' from $from")
     }
 }

@@ -213,10 +213,15 @@ class ThemeFontsTest {
         // Written by syncFontLicenseAssets (app/build.gradle.kts), which runs before every build, into a
         // directory the build adds to the main assets; and the unit tests rerun when a text changes.
         val packaged = File("build/generated/fontLicenseAssets/licenses/fonts")
-        val gradle = File("build.gradle.kts").readText()
+        // The build script without its comments, so a commented-out line doesn't count.
+        val gradle = withoutComments(File("build.gradle.kts").readText())
         assertTrue(gradle.contains("val fontLicenseAssetsDir = layout.buildDirectory.dir(\"generated/fontLicenseAssets\")"), "the license texts moved")
         assertTrue(gradle.contains("android.sourceSets.getByName(\"main\").assets.srcDir(fontLicenseAssetsDir)"), "the license texts aren't in the APK's assets")
-        assertTrue(gradle.contains("it.inputs.dir(file(\"../licenses/fonts\"))"), "the unit tests don't rerun when a license text changes")
+        val sync = block(gradle, "val syncFontLicenseAssets by tasks.registering")
+        assertTrue(sync.contains("outputs.dir(fontLicenseAssetsDir)") && sync.contains("fontLicenseAssetsDir.get()"), "syncFontLicenseAssets doesn't write the packaged directory")
+        val unitTests = block(gradle, "unitTests.all")
+        assertTrue(unitTests.contains("it.inputs.dir(file(\"../licenses/fonts\"))"), "the unit tests don't rerun when a license text changes")
+        assertTrue(unitTests.contains("it.inputs.file(file(\"build.gradle.kts\"))"), "the unit tests don't rerun when these build lines change")
         for (name in licenses.values + "SOURCES.txt") {
             val text = File(source, name).readText()
             if (name != "SOURCES.txt") {
@@ -227,5 +232,27 @@ class ThemeFontsTest {
             assertTrue(copy.exists(), "${copy.path} missing: syncFontLicenseAssets did not run or skipped it")
             assertEquals(text, copy.readText(), name)
         }
+    }
+
+    /**
+     * [source] with its `//` and `/* */` comments removed. A `//` inside a string (the Vosk model URL)
+     * also cuts the rest of its line; none of the lines checked here has one.
+     */
+    private fun withoutComments(source: String): String =
+        source.replace(Regex("/\\*[\\s\\S]*?\\*/"), "").replace(Regex("//[^\\n]*"), "")
+
+    /** The `{ ... }` block that follows the first [head] in [source], braces balanced. */
+    private fun block(source: String, head: String): String {
+        val start = source.indexOf(head)
+        assertTrue(start >= 0, "no $head in app/build.gradle.kts")
+        val open = source.indexOf('{', start)
+        var depth = 0
+        for (i in open until source.length) {
+            when (source[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) return source.substring(open, i + 1)
+            }
+        }
+        throw AssertionError("$head's braces don't balance")
     }
 }

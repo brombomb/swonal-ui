@@ -144,8 +144,10 @@ android {
     testOptions {
         unitTests.all {
             it.useJUnitPlatform()
-            // ThemeFontsTest reads the font license texts: rerun it when one changes.
+            // ThemeFontsTest reads the font license texts and this script's packaging lines: rerun it
+            // when either changes.
             it.inputs.dir(file("../licenses/fonts")).withPropertyName("fontLicenseTexts")
+            it.inputs.file(file("build.gradle.kts")).withPropertyName("appBuildScript")
             // The tests that run the daemon listener probe under a real /bin/sh only run on Linux:
             // print their outcome, so a CI log shows they ran rather than skipped.
             it.afterTest(
