@@ -337,7 +337,9 @@ class LocalAiCoachEngine(
                 "set_weight_delta" -> {
                     val d = action.deltaLb ?: 0.0
                     val tap = "Tap the button for ${coachWeightText(abs(d), unit, barTotal = barTotal)} ${if (d > 0) "more" else "less"}."
-                    if (action.capped) "Coach steps are capped at ${coachWeightText(MAX_VOICE_DELTA_LB, unit)}. $tap" else tap
+                    // On a bar move the cap is on what was said, the total ([barTotalCommand]): "20 LB TOTAL".
+                    val cap = coachWeightText(MAX_VOICE_DELTA_LB / BarWeight.factor(barTotal), unit, barTotal = barTotal)
+                    if (action.capped) "Coach steps are capped at $cap. $tap" else tap
                 }
                 "set_weight_target" -> action.targetLb?.let { lb ->
                     val tap = "Tap to set ${coachWeightText(lb, unit, exact = false, barTotal = barTotal)}."

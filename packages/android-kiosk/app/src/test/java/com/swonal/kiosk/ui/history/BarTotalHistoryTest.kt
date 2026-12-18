@@ -36,9 +36,11 @@ class BarTotalHistoryTest {
         assertEquals(42.5, lb)
         assertNull(reps)
         assertEquals(85.0, HistoryEditRules.toDisplay(lb!!, "LB", bar = true))
-        // The steppers reach twice the per-arm max on a bar move, and stored values never pass 200 per arm.
-        assertEquals(400.0, HistoryEditRules.stepWeight(398.0, 5.0, "LB", bar = true))
-        assertEquals(200.0, HistoryEditRules.toLb(400.0, "LB", bar = true))
+        // The steppers stop at the bar's top on a bar move (200 lb total on a V1), and stored values never pass 100
+        // per arm.
+        assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB", bar = true))
+        assertEquals(100.0, HistoryEditRules.toLb(400.0, "LB", bar = true))
+        assertEquals(90.7, HistoryEditRules.maxWeight("KG", bar = true))
         // A handle set is unchanged.
         assertEquals(85.0, HistoryEditRules.change(40.0, 85.0, 10, 10, "LB")!!.first)
         assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB"))

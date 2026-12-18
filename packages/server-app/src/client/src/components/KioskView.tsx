@@ -112,6 +112,7 @@ import {
 import {
   isBarExerciseId,
   isBarMove,
+  barPerArmLimits,
   barRangeLabel,
   perArmFromShown,
   shownWeight,
@@ -1090,7 +1091,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     );
     return false;
   };
-  const progress = Math.min(Math.max(shownWeightLb / 200, 0.025), 1);
+  // Per cable over the range's top: on a bar move the bar's (100 per cable, 200 shown), so the ring fills at its top.
+  const progress = Math.min(Math.max(shownWeightLb / (activeBar ? barPerArmLimits().maxLb : 200), 0.025), 1);
   const strokeDashoffset = circumference - progress * circumference;
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;

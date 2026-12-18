@@ -1999,7 +1999,8 @@ class MainActivity : AppCompatActivity() {
             targetLb = frame.targetWeightLb,
             appliedLb = frame.appliedResistanceLb,
             unit = unit,
-            maxLb = ui.weightLimits.maxLb,
+            // The arc's top: on a bar move the bar's per-cable top (100 lb, 200 shown), as its range label says.
+            maxLb = BarWeight.perArmLimits(ui.weightLimits, bar).maxLb,
             barTotal = bar
         )
         binding.leftCableBar.updateCable(frame.leftCable, unit)

@@ -125,6 +125,11 @@ function labelWeight(weightLb: number, unit: WeightUnit, exact: boolean, bar = f
  * (per arm). On a bar move ([bar]) the numbers are bar totals ("Add +10 lb total" for +5 lb per arm).
  * Other actions keep their label.
  */
+/** The per-cable top a voice weight goes up to: 200 lb, or on a bar move the bar's ([barPerArmLimits]: 100 on a V1). */
+function voiceTopLb(bar: boolean): number {
+  return bar ? barPerArmLimits().maxLb : 200;
+}
+
 export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit, bar = false): string {
   if (action.type === 'set_weight_delta' && action.deltaLb !== undefined) {
     const deltaLb = Math.max(-20, Math.min(20, action.deltaLb));
@@ -133,7 +138,7 @@ export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit,
       : `Drop -${labelWeight(-deltaLb, unit, true, bar)}`;
   }
   if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
-    return `Set Weight to ${labelWeight(Math.max(5, Math.min(200, action.targetLb)), unit, false, bar)}`;
+    return `Set Weight to ${labelWeight(Math.max(5, Math.min(voiceTopLb(bar), action.targetLb)), unit, false, bar)}`;
   }
   return action.label;
 }
@@ -181,7 +186,7 @@ export function offeredVoiceAction(
 ): CoachSuggestedAction {
   const modeChange = voiceModeChange(action);
   if (modeChange) {
-    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct, voiceTopLb(bar));
     return sendsLb === Math.round(currentLb * 2) / 2
       ? { ...action, offeredLb: undefined }
       : {
@@ -193,7 +198,7 @@ export function offeredVoiceAction(
   }
   const shown =
     action.type === 'set_weight_target' && action.targetLb !== undefined
-      ? { ...action, targetLb: safeBaseWeightLb(action.targetLb, profile, modifierPct) }
+      ? { ...action, targetLb: safeBaseWeightLb(action.targetLb, profile, modifierPct, voiceTopLb(bar)) }
       : action;
   return { ...shown, label: voiceActionLabel(shown, unit, bar) };
 }
@@ -215,7 +220,7 @@ export function voiceActionFitsDial(
 ): boolean {
   const modeChange = voiceModeChange(action);
   if (modeChange) {
-    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct);
+    const sendsLb = safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct, voiceTopLb(bar));
     return sendsLb === (action.offeredLb ?? Math.round(currentLb * 2) / 2);
   }
   let loadLb: number;
@@ -227,8 +232,7 @@ export function voiceActionFitsDial(
     return true;
   }
   const onDial = Math.round(loadLb * 2) / 2;
-  if (bar && onDial > barPerArmLimits().maxLb) return false;
-  return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
+  return safeBaseWeightLb(onDial, profile, modifierPct, voiceTopLb(bar)) === onDial;
 }
 
 /**
@@ -242,10 +246,8 @@ export function voiceDialRangeReply(
   modeName?: string,
   bar = false
 ): string {
-  // On a bar move no higher than the bar's per-arm top ([barPerArmLimits]: 200 lb total on a V1).
-  const top = bar
-    ? Math.min(safeBaseWeightLb(200, profile, modifierPct), barPerArmLimits().maxLb)
-    : safeBaseWeightLb(200, profile, modifierPct);
+  // On a bar move no higher than the bar's per-cable top, a mode's peak included ([voiceTopLb]: 200 lb total on a V1).
+  const top = safeBaseWeightLb(200, profile, modifierPct, voiceTopLb(bar));
   const range = `${formatDisplayWeight(shownLb(5, bar), unit)}–${formatDisplayWeight(shownLb(top, bar), unit)} ${
     unit === 'KG' ? 'kg' : 'lb'
   }${totalSuffix(bar)}`;
@@ -271,7 +273,7 @@ export function voiceActionRangeReply(
 ): string {
   const modeChange = voiceModeChange(action);
   if (!modeChange) return voiceDialRangeReply(unit, profile, modifierPct, undefined, bar);
-  if (safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct) === Math.round(currentLb * 2) / 2) {
+  if (safeBaseWeightLb(currentLb, modeChange.mode, modeChange.modifierPct, voiceTopLb(bar)) === Math.round(currentLb * 2) / 2) {
     return VOICE_WEIGHT_CHANGED_REPLY;
   }
   const modeName = modeChange.mode.charAt(0).toUpperCase() + modeChange.mode.slice(1);
@@ -755,7 +757,8 @@ export function executeCoachSuggestedAction(
     case 'set_weight_delta': {
       // deltaLb is ALWAYS canonical pounds per arm from matchClientVoiceCommand / AI coach endpoints
       const deltaLbCanonical = Math.max(-20, Math.min(20, action.deltaLb ?? 0));
-      const nextLb = Math.max(5, Math.min(200, handlers.currentWeightLb + deltaLbCanonical));
+      // Never past the bar's top on a bar move ([voiceTopLb]).
+      const nextLb = Math.max(5, Math.min(voiceTopLb(bar), handlers.currentWeightLb + deltaLbCanonical));
       if (handlers.setTargetWeight(nextLb) === false) return VOICE_NOT_SENT_REPLY;
       // To the tenth, as the button showed it ("Add +2.3 kg"); bar totals on a bar move.
       const dispDelta = formatDisplayWeight(shownLb(Math.abs(deltaLbCanonical), bar), handlers.activeUnit, true);
@@ -766,7 +769,7 @@ export function executeCoachSuggestedAction(
     case 'set_weight_target': {
       // targetLb is ALWAYS canonical pounds per arm
       const targetLbCanonical = action.targetLb ?? handlers.currentWeightLb;
-      const clampedLb = Math.max(5, Math.min(200, targetLbCanonical));
+      const clampedLb = Math.max(5, Math.min(voiceTopLb(bar), targetLbCanonical));
       if (handlers.setTargetWeight(clampedLb) === false) return VOICE_NOT_SENT_REPLY;
       const dispTarget = formatDisplayWeight(shownLb(clampedLb, bar), handlers.activeUnit);
       return `Target set to ${dispTarget} ${unitLabel}.`;

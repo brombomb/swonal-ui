@@ -258,19 +258,33 @@ describe('Hands-Free AirPods Voice Agent & Audio Coaching Commands', () => {
       expect((await ask('add 10 kg', true)).suggestedAction?.deltaLb).toBe(10);
     });
 
-    it('takes a target as a total, kept within 5-200 lb per arm', async () => {
+    it('takes a target as a total, kept within 5-100 lb per arm (200 lb total on a V1)', async () => {
       const set = await ask('set weight to 80', true);
       expect(set.suggestedAction).toEqual({ type: 'set_weight_target', targetLb: 40, label: 'Set Weight to 80 lb total' });
       expect(set.reply).toBe('Setting target weight to 80 LB total.');
-      expect((await ask('set weight to 500', true)).suggestedAction?.targetLb).toBe(200);
+      expect((await ask('set weight to 500', true)).suggestedAction?.targetLb).toBe(100);
+      expect((await ask('set weight to 300', true)).suggestedAction).toMatchObject({
+        targetLb: 100,
+        label: 'Set Weight to 200 lb total',
+      });
       expect((await ask('set weight to 6', true)).suggestedAction?.targetLb).toBe(5);
+      // Without barTotal the per-arm range is as before.
+      expect((await ask('set weight to 150')).suggestedAction?.targetLb).toBe(150);
     });
 
-    it('never sends more per arm than half the spoken total', async () => {
+    it('never sends more per arm than half the spoken total, nor over 100 per arm', async () => {
       for (let total = 10; total <= 400; total += 0.5) {
         const target = (await ask(`set weight to ${total}`, true)).suggestedAction?.targetLb as number;
         expect(target * 2, `${total}`).toBeLessThanOrEqual(Math.max(total, 10));
+        expect(target, `${total}`).toBeLessThanOrEqual(100);
       }
+    });
+
+    it('a step near the bar\'s top replies with the top, never past 200 lb total', async () => {
+      // 196 total + 10: the reply's target stops at 200 total (the tap, on the kiosk or web, is held there too).
+      expect((await ask('add 10 pounds', true, 98)).reply).toBe('Adding 10 LB total. Target is now 200 LB total.');
+      // Without barTotal: 98 + 10 per arm, as before.
+      expect((await ask('add 10 pounds', false, 98)).reply).toBe('Adding 10 LB. Target is now 108 LB.');
     });
 
     it('is exactly the old behaviour without barTotal (or with false)', async () => {

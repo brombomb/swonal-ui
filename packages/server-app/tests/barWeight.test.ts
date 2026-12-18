@@ -258,31 +258,38 @@ describe('Smart Bar voice and coach (web)', () => {
       'Set Weight to 80 lb total'
     );
     const target = matchClientVoiceCommand('set weight to 360', 'LB', true) as CoachSuggestedAction;
-    // 360 total is held to the bar's 200 (100 per arm); Eccentric 25% leaves 100 (125 peak) as it is.
+    // 360 total is held to the bar's 200 (100 per arm); Eccentric 25% then lowers it so the peak stays within 100 per
+    // arm: 80 per arm, offered as 160 lb total, still marked as a bar offer.
     expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45, true)).toMatchObject({
+      targetLb: 80,
+      label: 'Set Weight to 160 lb total',
+      bar: true,
+    });
+    // SAFETY: a target from elsewhere (the server's coach) above the bar's top is offered at the top, never above.
+    const fromServer: CoachSuggestedAction = { type: 'set_weight_target', targetLb: 180, label: '', bar: true };
+    expect(offeredVoiceAction(fromServer, 'LB', 'standard', 0, 45, true)).toMatchObject({
       targetLb: 100,
       label: 'Set Weight to 200 lb total',
-      bar: true,
     });
+    expect(voiceActionLabel(fromServer, 'LB', true)).toBe('Set Weight to 200 lb total');
     const eccentric = matchClientVoiceCommand('eccentric mode', 'LB', true) as CoachSuggestedAction;
-    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 180, true)).toMatchObject({
-      offeredLb: 160,
-      label: 'Switch to Eccentric Mode, 320 lb total',
+    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90, true)).toMatchObject({
+      offeredLb: 80,
+      label: 'Switch to Eccentric Mode, 160 lb total',
       bar: true,
     });
-    // The bar's top (200 lb total on a V1) is below what Eccentric 25% leaves of the per-cable range (160 x 2).
     expect(voiceDialRangeReply('LB', 'eccentric', 25, undefined, true)).toBe(
-      'The dial allows 10–200 lb total now. Ask the Coach again.'
+      'The dial allows 10–160 lb total now. Ask the Coach again.'
     );
     expect(voiceActionRangeReply(target, 'LB', 'standard', 0, 45, true)).toBe(
       'The dial allows 10–200 lb total now. Ask the Coach again.'
     );
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
     // SAFETY: a step or weight that would take the bar over 200 lb total is not sent as offered.
     const add = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
     expect(voiceActionFitsDial(add, 95, 'standard', 0, true)).toBe(true);
     expect(voiceActionFitsDial(add, 98, 'standard', 0, true)).toBe(false);
     expect(voiceActionFitsDial(add, 98, 'standard', 0, false)).toBe(true);
-    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
   });
 
   it('speaks confirmations in totals and sends per arm', async () => {
@@ -294,6 +301,23 @@ describe('Smart Bar voice and coach (web)', () => {
     const set = matchClientVoiceCommand('set weight to 80', 'LB', true) as CoachSuggestedAction;
     expect(await executeCoachSuggestedAction(set, handlers(sent, true))).toBe('Target set to 80 pounds total.');
     expect(sent).toEqual([25, 40]);
+  });
+
+  it('SAFETY: a spoken step or a server target run on a bar move never goes past 200 lb total', async () => {
+    const sent: number[] = [];
+    // 196 total + 10 (a web kiosk runs it at once, without voiceActionFitsDial): 100 per arm, 200 total.
+    const step = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
+    expect(await executeCoachSuggestedAction(step, { ...handlers(sent, true), currentWeightLb: 98 })).toBe(
+      'Adding 10 pounds total. Target is now 200 pounds total.'
+    );
+    // A server coach target of 180 per arm (360 total) on a bar move: 100 per arm.
+    const target: CoachSuggestedAction = { type: 'set_weight_target', targetLb: 180, label: '', bar: true };
+    expect(await executeCoachSuggestedAction(target, handlers(sent, true))).toBe('Target set to 200 pounds total.');
+    expect(sent).toEqual([100, 100]);
+    // Handle moves keep 200 per arm.
+    const perArm: CoachSuggestedAction = { type: 'set_weight_target', targetLb: 180, label: '' };
+    await executeCoachSuggestedAction(perArm, handlers(sent, false));
+    expect(sent).toEqual([100, 100, 180]);
   });
 
   it('SAFETY: a weight offered for a bar move is not sent once the move is not one, nor the other way', async () => {

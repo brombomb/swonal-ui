@@ -318,15 +318,59 @@ class BarTotalRepositoryTest {
         }
 
     @Test
-    fun `a mode's cap on a bar move is told in bar totals, as the dial shows them`() = withCoachRepo(seed = seed) {
-        barAt(90.0) // 180 total
-        repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
-        // Eccentric's 25% on 90 per cable is over 100: 80 is the most each cable's base can be, 160 on the bar.
+    fun `SAFETY a mode pill or the modifier on a bar move keeps each cable's peak within 100 lb, told in bar totals`() =
+        withCoachRepo(seed = seed) {
+            // main's daemon range: 200 lb per cable. The bar's top still holds each cable's peak to 100 (V1).
+            assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
+            barAt(90.0) // 180 total
+            // Eccentric's 25% on 90 per cable would peak at 112.5: 80 is the most each cable's base can be, 160 on the bar.
+            repo.setDynamicMode("eccentric")
+            awaitSetWeights(1)
+            assertEquals(listOf("80.0 eccentric 25"), sentLoads())
+            awaitMessage("This mode adds load on top, so the bar total stops at 160 LB to keep each arm within 100 LB.")
+            assertEquals(80.0 to 160.0, dial())
+            // The modifier up to 30%: 76.5 (peak 99.45), never back over 100 per cable.
+            repo.stepModifierPct(5)
+            awaitSetWeights(2)
+            assertEquals(listOf("80.0 eccentric 25", "76.5 eccentric 30"), sentLoads())
+            // + at the cap goes nowhere higher.
+            repo.stepWeight(5.0)
+            settle()
+            assertTrue(sentWeights().all { it <= 80.0 }, "${sentLoads()}")
+        }
+
+    @Test
+    fun `a handle move keeps the daemon's range for a mode's cap`() = withCoachRepo(seed = seed) {
+        select("ex-bench")
+        frame(90.0)
+        settle()
+        clear()
         repo.setDynamicMode("eccentric")
         awaitSetWeights(1)
-        assertEquals(listOf("80.0 eccentric 25"), sentLoads())
-        awaitMessage("This mode adds load on top, so the bar total stops at 160 LB to keep each arm within 100 LB.")
-        assertEquals(80.0 to 160.0, dial())
+        // 90 x 1.25 = 112.5, within 200 per cable: sent as it is.
+        assertEquals(listOf("90.0 eccentric 25"), sentLoads())
+    }
+
+    @Test
+    fun `SAFETY the repository holds a keypad weight on a bar move to the bar's top whatever it is given`() =
+        withCoachRepo(seed = seed) {
+            barAt(50.0)
+            // 150 per cable handed in directly (not through BarWeight.perArmFromShown): still 100 per cable, 200 total.
+            assertTrue(repo.enterWeight(150.0, typedAsBarTotal = true))
+            awaitSetWeights(1)
+            assertEquals(listOf(100.0), sentWeights())
+            // On a handle move 150 stays 150 (the daemon's 200 per cable).
+            select("ex-bench")
+            assertTrue(repo.enterWeight(150.0, typedAsBarTotal = false))
+            awaitSetWeights(1)
+            assertEquals(listOf(150.0), sentWeights())
+        }
+
+    @Test
+    fun `a capped coach step on a bar move says its cap as a bar total`() = withCoachRepo(seed = seed) {
+        select("ex-deadlift")
+        repo.askCoach("add 30 pounds")
+        assertEquals("Coach steps are capped at 20 LB TOTAL. Tap the button for 20 LB TOTAL more.", awaitCoachReply())
     }
 
     @Test

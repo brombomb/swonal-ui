@@ -126,6 +126,13 @@ function parseSpokenNumber(token: string): number | null {
  * A spoken weight ([value] in [unit]) on a bar move, where it is the bar total: as lb, rounded down to a whole lb
  * and halved, so the per-arm weight on the 0.5 lb grid never adds up to more than was said.
  */
+/**
+ * The most a Smart Bar move takes per arm on a Tonal V1: 100 lb (200 lb total). Same as the web client's
+ * `barWeight.V1_MAX_TOTAL_LB / 2` and the kiosk's `BarWeight`. TODO(model-weight-limits): follow the daemon's per-cable
+ * cap once it reports the model's.
+ */
+export const V1_BAR_MAX_PER_ARM_LB = 100;
+
 function spokenTotalToPerArmLb(value: number, unit: WeightUnit): number {
   const totalLb = unit === 'KG' ? value * KG_TO_LB : value;
   return Math.floor(totalLb + 1e-9) / 2;
@@ -336,7 +343,9 @@ class AiCoachService {
       if (rawNum !== null) {
         const spokenUnit = resolveUnit(targetMatch[2]);
         if (barTotal) {
-          const targetLb = Math.max(MIN_WEIGHT_LB, Math.min(MAX_WEIGHT_LB, spokenTotalToPerArmLb(rawNum, spokenUnit)));
+          // Held to the bar's top: 200 lb total, 100 per arm on a V1.
+          const barTop = Math.min(MAX_WEIGHT_LB, V1_BAR_MAX_PER_ARM_LB);
+          const targetLb = Math.max(MIN_WEIGHT_LB, Math.min(barTop, spokenTotalToPerArmLb(rawNum, spokenUnit)));
           return { type: 'set_weight_target', targetLb, label: `Set Weight to ${barTotalLabel(targetLb, false)}` };
         }
         const targetLb = Math.max(5, Math.min(200, toCanonicalLb(rawNum, spokenUnit, true)));
@@ -695,7 +704,8 @@ class AiCoachService {
       const currentW = req.currentWeightLb ?? 45;
       let reply = `Got it, ${user?.name ?? 'athlete'} — ready to ${suggestedAction.label.toLowerCase()}.`;
       if (suggestedAction.type === 'set_weight_delta' && suggestedAction.deltaLb !== undefined) {
-        const nextW = Math.max(5, Math.min(200, currentW + suggestedAction.deltaLb));
+        // On a bar move never past the bar's top (200 lb total on a V1).
+        const nextW = Math.max(5, Math.min(bar ? V1_BAR_MAX_PER_ARM_LB : 200, currentW + suggestedAction.deltaLb));
         const verb = suggestedAction.deltaLb > 0 ? 'Adding' : 'Dropping';
         reply = `${verb} ${shown(Math.abs(suggestedAction.deltaLb))}. Target is now ${shown(nextW)}.`;
       } else if (suggestedAction.type === 'set_weight_target' && suggestedAction.targetLb !== undefined) {

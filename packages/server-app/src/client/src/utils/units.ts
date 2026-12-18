@@ -170,10 +170,11 @@ export function routineModifierPctForModeChange(nextMode: string, currentPct: nu
  * (base x (1 + pct)) over 200 lb, which the daemon refuses.
  * Matches the kiosk's Units.clampWeightForDynamicMode.
  */
-export function safeBaseWeightLb(weightLb: number, profile: string, modifierPct: number): number {
-  const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
+export function safeBaseWeightLb(weightLb: number, profile: string, modifierPct: number, maxLb = 200): number {
+  // [maxLb]: the range's top, 200 lb per cable, or a Smart Bar move's per-cable top (barWeight.barPerArmLimits).
+  const clamped = Math.min(maxLb, Math.max(5, Math.round(weightLb * 2) / 2));
   const multiplier = 1 + effectiveModifierPct(profile, modifierPct) / 100;
-  return clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
+  return clamped * multiplier > maxLb ? Math.max(5, Math.floor((maxLb / multiplier) * 2) / 2) : clamped;
 }
 
 /**

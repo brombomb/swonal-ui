@@ -2948,7 +2948,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 <input
                                   type="number"
                                   min={itemBar ? (fieldUnit === 'KG' ? 4.5 : 10) : fieldUnit === 'KG' ? 2.5 : 5}
-                                  max={itemBar ? (fieldUnit === 'KG' ? 181.5 : 400) : fieldUnit === 'KG' ? 91 : 200}
+                                  max={itemBar ? (fieldUnit === 'KG' ? 90.5 : 200) : fieldUnit === 'KG' ? 91 : 200}
                                   step={fieldUnit === 'KG' ? 0.5 : 5}
                                   // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
                                   // entering a weight turns the step into a fixed weight

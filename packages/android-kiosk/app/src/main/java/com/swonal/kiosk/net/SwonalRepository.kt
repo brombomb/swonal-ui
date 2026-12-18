@@ -6226,10 +6226,15 @@ class SwonalRepository(
         val suggestion = ui.overloadSuggestion ?: return false
         if (!suggestion.ready || suggestion.recommendedWeightLb < Units.MIN_WEIGHT_LB) return false
         if (ui.autoAdjustWeights && ui.currentStep?.autoWeight == true) return false
-        return Units.clampWeightForDynamicMode(
-            suggestion.recommendedWeightLb, frame.profileMode, frame.modifierPct, ui.weightLimits
-        ) > frame.targetWeightLb
+        return overloadPillLoadLb(ui, frame, suggestion.recommendedWeightLb) > frame.targetWeightLb
     }
+
+    /**
+     * The weight the overload pill sends for [recommendedLb] in [frame]'s mode and modifier: within the lifter's
+     * range ([handLimits]; on a bar move no more than the bar's top), lowered for a mode that adds load.
+     */
+    private fun overloadPillLoadLb(ui: KioskUiState, frame: TelemetryFrame, recommendedLb: Double): Double =
+        Units.clampWeightForDynamicMode(recommendedLb, frame.profileMode, frame.modifierPct, handLimits(ui))
 
     /**
      * The overload pill's tap: loads the hint shown ([KioskUiState.overloadSuggestion]) in the mode and
@@ -6246,7 +6251,8 @@ class SwonalRepository(
         if (suggestion == null || !overloadPillOffered(ui)) return@synchronized MotorSend.REFUSED
         // A switched-to lifter's weight still loading: the hint, and the mode shown, may be the previous lifter's.
         if (heldForSwitchLoadLocked()) return@synchronized MotorSend.REFUSED
-        setWeight(suggestion.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
+        // Within the lifter's range as offered ([overloadPillLoadLb]): on a bar move never past the bar's top.
+        setWeight(overloadPillLoadLb(ui, _telemetryFlow.value, suggestion.recommendedWeightLb), allowWhileEngaged = false, byLifter = true)
     }
 
     /**
@@ -6318,7 +6324,8 @@ class SwonalRepository(
                 noteLifterTookOverLaunchRestore()
                 noteLifterWeightChange()
                 val sentCommand = tracked.command ?: command
-                val sentLimits = tracked.limits ?: limits
+                // The range the send used, held to the bar's top on a bar move as the pick was ([handLimits]).
+                val sentLimits = BarWeight.perArmLimits(tracked.limits ?: limits, ui.activeBarMove)
                 val cappedLb = sentCommand.weightLb
                 // What the range used for the send alone makes of it (its half pounds, its ends): only less
                 // than that, and actually capped at those limits, is the mode's cap.
@@ -6499,9 +6506,10 @@ class SwonalRepository(
         // Both loads are per cable. On a bar move ([KioskUiState.activeBarMove]) the tap moves the bar total shown,
         // so each cable moves half of it ([BarWeight.stepPerArm]): +5 on the bar is +2.5 per cable.
         val bar = ui.activeBarMove
-        val (nextLb, command) = lighterOfShownAndSent(tappedOn, sent, ui.weightLimits) { base ->
+        val limits = handLimits(ui)
+        val (nextLb, command) = lighterOfShownAndSent(tappedOn, sent, limits) { base ->
             val lb = BarWeight.stepPerArm(base.weightLb, deltaDisplay, ui.activeUnit, bar, ui.weightLimits)
-            lb to weightCommandFor(lb, base.mode, base.modifierPct, ui.weightLimits)
+            lb to weightCommandFor(lb, base.mode, base.modifierPct, limits)
         } ?: return
         afterTapReadForTest?.invoke()
         synchronized(telemetryLock) {
@@ -6510,7 +6518,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(TAP_WEIGHT_CHANGED))
                 return
             }
-            sendHandChangeLocked(nextLb, command, ui.weightLimits)
+            sendHandChangeLocked(nextLb, command, limits)
         }
     }
 
@@ -6553,9 +6561,10 @@ class SwonalRepository(
                 return true
             }
             if (heldForSwitchLoadLocked()) return false
-            val limits = _uiStateFlow.value.weightLimits
+            // On a bar move (checked equal to [typedAsBarTotal] above) held to the bar's top, a mode's peak included.
+            val limits = handLimits()
             val sent = synchronized(weightSendLock) { tapBaseLocked() }
-            val picked = lighterOfShownAndSent(_telemetryFlow.value, sent) { base ->
+            val picked = lighterOfShownAndSent(_telemetryFlow.value, sent, limits) { base ->
                 val cmd = weightCommandFor(weightLb, base.mode, base.modifierPct, limits)
                 val uncappedLb = Units.clampWeightForDynamicMode(weightLb, STANDARD_PROFILE, 0, limits)
                 if (cmd.isSameLoadAs(base) && cmd.weightLb >= uncappedLb) null else weightLb to cmd
@@ -6577,6 +6586,14 @@ class SwonalRepository(
      * two loads the half-pound display shows as equal can differ there.
      */
     private fun totalLoadLb(c: WeightCommand): Double = Units.motorPeakLb(c.weightLb, c.mode, c.modifierPct)
+
+    /**
+     * The per-cable range the lifter's own weight buttons (+/-, keypad, mode pills, modifier, overload pill) work in on
+     * the move [ui] shows: the daemon's, held on a Smart Bar move to [BarWeight.V1_MAX_TOTAL_LB] on the bar
+     * ([BarWeight.perArmLimits]), so no button there sends a load (a mode's peak included) past 100 lb per cable.
+     */
+    private fun handLimits(ui: KioskUiState = _uiStateFlow.value): WeightLimits =
+        BarWeight.perArmLimits(ui.weightLimits, ui.activeBarMove)
 
     /**
      * [tapBaseLocked] and the dial for a tap, read without waiting on [telemetryLock]: the tap is worked out as the
@@ -6838,10 +6855,11 @@ class SwonalRepository(
             // the last one sent ([lighterOfShownAndSent]): a frame built before a +/- tap went out mustn't send the
             // weight before it again.
             val sent = synchronized(weightSendLock) { tapBaseLocked() }
-            val picked = lighterOfShownAndSent(current, sent) { base ->
-                base.weightLb to weightCommandFor(base.weightLb, next, targetPct)
+            val limits = handLimits()
+            val picked = lighterOfShownAndSent(current, sent, limits) { base ->
+                base.weightLb to weightCommandFor(base.weightLb, next, targetPct, limits)
             } ?: return@synchronized
-            when (sendHandChangeLocked(picked.first, picked.second)) {
+            when (sendHandChangeLocked(picked.first, picked.second, limits)) {
                 HandChange.SHOWN_UNSENT -> modeShownUnsent = next
                 HandChange.SENT -> modeShownUnsent = null
                 // Put back: the mode shown is the one before the pick, as is the marker.
@@ -6883,13 +6901,14 @@ class SwonalRepository(
     private inline fun sendModifierLocked(newPct: (mode: String, pct: Int) -> Int?) {
         if (heldForSwitchLoadLocked()) return
         val sent = synchronized(weightSendLock) { tapBaseLocked() }
-        val picked = lighterOfShownAndSent(_telemetryFlow.value, sent) { base ->
+        val limits = handLimits()
+        val picked = lighterOfShownAndSent(_telemetryFlow.value, sent, limits) { base ->
             val mode = base.mode.lowercase(Locale.US)
             if (!Units.modeSupportsModifier(mode)) return@lighterOfShownAndSent null
             val pct = newPct(mode, base.modifierPct) ?: return@lighterOfShownAndSent null
-            base.weightLb to weightCommandFor(base.weightLb, mode, pct)
+            base.weightLb to weightCommandFor(base.weightLb, mode, pct, limits)
         } ?: return
-        sendHandChangeLocked(picked.first, picked.second)
+        sendHandChangeLocked(picked.first, picked.second, limits)
     }
 
     /**
