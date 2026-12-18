@@ -435,8 +435,9 @@ const SURFACES: Record<string, string> = {
   'secondary bar over the canvas center': 'secondary bars over the background glow (secondaryBar over canvasCenter)',
   'dialog over the canvas center': 'dialogs over the background glow (dialog over canvasCenter)',
   // The check also measures each gradient between its ends: the background between its glow and its
-  // edge, the card between its top and bottom, the dial's disks between their stops. Everything
-  // see-through over the background is also measured with a line of its gridLine grid under it.
+  // edge, the card between its top and bottom, the dial's disks between their stops. The gridLine grid
+  // counts only for text drawn directly on a grid line (the three "grid line on ..." places above):
+  // cards, dialogs and the dial over it are measured over the background alone.
   'canvas between center and edge': 'the background where its glow fades out (between canvasCenter and canvas)',
   'surface between top and bottom': 'the middle of cards (between surfaceTop and surfaceBottom)',
   'elevated on a card between top and bottom':
@@ -468,23 +469,23 @@ const SURFACES: Record<string, string> = {
   'elevated on a card between top and bottom over the canvas between center and edge':
     'raised buttons on the middle of cards where the background glow fades out (elevated over the card gradient over the canvasCenter to canvas gradient)',
   'the idle disk center':
-    "the idle dial's center (dialIdleCenter over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
+    "the idle dial's center (dialIdleCenter over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk mid':
-    "the idle dial's middle (dialIdleMid over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
+    "the idle dial's middle (dialIdleMid over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk edge':
-    "the idle dial's edge (dialIdleEdge over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
+    "the idle dial's edge (dialIdleEdge over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk between center and mid':
-    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
+    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk between mid and edge':
-    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
+    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the engaged disk':
-    'the accent-tinted dial before its glow comes up (the accent tint blending into surfaceSolid, over the background: canvas, canvasCenter and between them, and the gridLine grid on it)',
+    'the accent-tinted dial before its glow comes up (the accent tint blending into surfaceSolid, over the background: canvas, canvasCenter and between them)',
   'the engaged disk center':
-    "the accent-tinted dial's center (accent tint over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without the accent's glow behind it)",
+    "the accent-tinted dial's center (accent tint over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'the engaged disk edge':
-    "the accent-tinted dial's edge (surfaceSolid over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without the accent's glow behind it)",
+    "the accent-tinted dial's edge (surfaceSolid over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'the engaged disk between center and edge':
-    "the accent-tinted dial between its center and edge (the accent tint blending into surfaceSolid, over the background (canvas, canvasCenter and between them, and the gridLine grid on it), with and without the accent's glow behind it)",
+    "the accent-tinted dial between its center and edge (the accent tint blending into surfaceSolid, over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
   'a selected chip on surface top': 'a selected chip on the top of cards (accent tint over surfaceTop)',
   'a selected chip on surface bottom': 'a selected chip on the bottom of cards (accent tint over surfaceBottom)',
