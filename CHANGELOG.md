@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.2](https://github.com/brombomb/swonal-ui/compare/v2.41.1...v2.41.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **daemon,kiosk:** motor FAULT recovery, SerialException safety, and startup disengage retry ([#327](https://github.com/brombomb/swonal-ui/issues/327)) ([c454692](https://github.com/brombomb/swonal-ui/commit/c45469214644d6c80e129d8b90396aa167f89ec7))
+* **daemon:** compare the board's profile echo with the weight sent ([#372](https://github.com/brombomb/swonal-ui/issues/372)) ([d5ac780](https://github.com/brombomb/swonal-ui/commit/d5ac7800baa9290047fd92cce585c4bbc865a3ba))
+
 ## [2.41.1](https://github.com/brombomb/swonal-ui/compare/v2.41.0...v2.41.1) (2026-12-18)
 
 
