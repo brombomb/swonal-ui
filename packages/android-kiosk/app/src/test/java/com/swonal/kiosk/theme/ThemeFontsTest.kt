@@ -219,6 +219,9 @@ class ThemeFontsTest {
         assertTrue(gradle.contains("android.sourceSets.getByName(\"main\").assets.srcDir(fontLicenseAssetsDir)"), "the license texts aren't in the APK's assets")
         val sync = block(gradle, "val syncFontLicenseAssets by tasks.registering")
         assertTrue(sync.contains("outputs.dir(fontLicenseAssetsDir)") && sync.contains("fontLicenseAssetsDir.get()"), "syncFontLicenseAssets doesn't write the packaged directory")
+        // Wired to run before every build, so a clean build has the texts (not just a warm build directory).
+        val preBuild = block(gradle, "tasks.matching { it.name == \"preBuild\" }.configureEach")
+        assertTrue(Regex("""dependsOn\([^)]*\bsyncFontLicenseAssets\b""").containsMatchIn(preBuild), "syncFontLicenseAssets doesn't run before the build")
         val unitTests = block(gradle, "unitTests.all")
         assertTrue(unitTests.contains("it.inputs.dir(file(\"../licenses/fonts\"))"), "the unit tests don't rerun when a license text changes")
         assertTrue(unitTests.contains("it.inputs.file(file(\"build.gradle.kts\"))"), "the unit tests don't rerun when these build lines change")
@@ -235,17 +238,51 @@ class ThemeFontsTest {
     }
 
     /**
-     * [source] with its `//` and `/* */` comments removed. A `//` inside a string (the Vosk model URL)
-     * also cuts the rest of its line; none of the lines checked here has one.
+     * [source] with its line comments and (nested) block comments blanked out, newlines kept; comment
+     * markers inside a string literal (a URL, a glob) are left alone.
      */
-    private fun withoutComments(source: String): String =
-        source.replace(Regex("/\\*[\\s\\S]*?\\*/"), "").replace(Regex("//[^\\n]*"), "")
+    private fun withoutComments(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        while (i < source.length) {
+            when {
+                source.startsWith("//", i) -> {
+                    while (i < source.length && source[i] != '\n') i++
+                }
+                source.startsWith("/*", i) -> {
+                    var depth = 0
+                    while (i < source.length) {
+                        if (source.startsWith("/*", i)) { depth++; i += 2; continue }
+                        if (source.startsWith("*/", i)) { i += 2; if (--depth == 0) break; continue }
+                        if (source[i] == '\n') out.append('\n')
+                        i++
+                    }
+                    out.append(' ')
+                }
+                source.startsWith("\"\"\"", i) -> {
+                    val end = source.indexOf("\"\"\"", i + 3).let { if (it < 0) source.length else it + 3 }
+                    out.append(source, i, end)
+                    i = end
+                }
+                source[i] == '"' -> {
+                    var k = i + 1
+                    while (k < source.length && source[k] != '"' && source[k] != '\n') k += if (source[k] == '\\') 2 else 1
+                    val end = minOf(k + 1, source.length)
+                    out.append(source, i, end)
+                    i = end
+                }
+                else -> out.append(source[i++])
+            }
+        }
+        return out.toString()
+    }
 
-    /** The `{ ... }` block that follows the first [head] in [source], braces balanced. */
+    /** The `{ ... }` block that follows the first [head] in [source] (comments already removed), braces balanced. */
     private fun block(source: String, head: String): String {
         val start = source.indexOf(head)
         assertTrue(start >= 0, "no $head in app/build.gradle.kts")
-        val open = source.indexOf('{', start)
+        val open = source.indexOf('{', start + head.length)
+        assertTrue(open >= 0 && source.substring(start + head.length, open).isBlank(), "$head isn't followed by a block")
         var depth = 0
         for (i in open until source.length) {
             when (source[i]) {
