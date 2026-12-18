@@ -117,7 +117,7 @@ def load_config(path: Optional[str] = None) -> dict:
         cfg = {
             "daemon": {"host": "0.0.0.0", "port": 8765, "mock_mode": False, "watchdog_timeout_sec": 5.0},
             "serial": {"port": "/dev/ttyACM0", "baudrate": 115200, "expected_board": "501-0100_rev004", "expected_firmware": "5.2.18.0"},
-            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 200.0, "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
+            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 100.0, "machine_model": "auto", "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
             "bluetooth": {},
         }
 
@@ -412,10 +412,18 @@ async def get_health():
         "step_load_hold": motor.step_load_hold,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
-        # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
-        # clients can show and clamp the same range the daemon enforces on set_weight.
+        # Read-only copy of the safety range the daemon enforces on set_weight, so clients can show
+        # and clamp the same one. Per cable: the maximum is the lower of
+        # safety.maximum_resistance_lb and the model's own limit (machine_model.py), and a mode's
+        # extra load counts toward it.
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
+        "weight_is_per_cable": True,
+        # Which Tonal (tonal1 / tonal2), where that came from (serial / config / default: not
+        # recognised, Tonal 1 limits), and that model's own per-cable limit.
+        "machine_model": motor.machine_limits.model,
+        "machine_model_source": motor.machine_limits.source,
+        "model_max_per_cable_lb": motor.machine_limits.model_max_lb,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
         # How the motor firmware on the current link was verified (announcement, last_cold_start
         # or none), its version, and why it couldn't be (the bridge is then in FAULT).

@@ -103,22 +103,23 @@ async def test_safety_bounds_enforced():
     await bridge.set_target_weight(5.0, profile="standard", modifier_pct=0)
     assert bridge.target_weight_lb == 5.0
 
-    await bridge.set_target_weight(200.0, profile="standard", modifier_pct=0)
-    assert bridge.target_weight_lb == 200.0
+    # The config says 200, but a Tonal 1 (no serial in tests) takes at most 100 lb per cable.
+    await bridge.set_target_weight(100.0, profile="standard", modifier_pct=0)
+    assert bridge.target_weight_lb == 100.0
 
     with pytest.raises(ValueError, match="safety bounds"):
         await bridge.set_target_weight(4.5, profile="standard", modifier_pct=0)
 
     with pytest.raises(ValueError, match="safety bounds"):
-        await bridge.set_target_weight(201.0, profile="standard", modifier_pct=0)
+        await bridge.set_target_weight(101.0, profile="standard", modifier_pct=0)
 
-    # 170 lb with +25% eccentric = 212.5 lb -> exceeds 200 lb limit
+    # 85 lb with +25% eccentric = 106.25 lb -> exceeds the 100 lb limit
     with pytest.raises(ValueError, match="safety bounds"):
-        await bridge.set_target_weight(170.0, profile="eccentric", modifier_pct=25)
+        await bridge.set_target_weight(85.0, profile="eccentric", modifier_pct=25)
 
-    # 160 lb with +25% chains = 200.0 lb -> valid
-    await bridge.set_target_weight(160.0, profile="chains", modifier_pct=25)
-    assert bridge.target_weight_lb == 160.0
+    # 80 lb with +25% chains = 100.0 lb -> valid
+    await bridge.set_target_weight(80.0, profile="chains", modifier_pct=25)
+    assert bridge.target_weight_lb == 80.0
     assert bridge.profile_mode == "chains"
 
 
@@ -1843,7 +1844,7 @@ def test_fastapi_rest_and_websocket_integration(monkeypatch):
             ws.send_json(
                 {
                     "type": "set_weight",
-                    "weight_lb": 85,
+                    "weight_lb": 75,
                     "profile": "chains",
                     "modifier_pct": 25,
                 }
@@ -1854,7 +1855,7 @@ def test_fastapi_rest_and_websocket_integration(monkeypatch):
             for _ in range(15):
                 msg = ws.receive_json()
                 if msg.get("type") == "telemetry" and msg.get("weight_enabled"):
-                    assert msg["target_weight_lb"] == 85.0
+                    assert msg["target_weight_lb"] == 75.0
                     assert msg["profile_mode"] == "chains"
                     saw_enabled = True
                     break
@@ -11680,7 +11681,7 @@ def test_ws_set_weight_refused_by_swolectl_answers_error_and_keeps_link(monkeypa
 
 
 def test_ws_set_weight_over_the_cap_after_rounding_answers_error_and_keeps_link(monkeypatch):
-    """The Chains request whose 0.1 lb profile peaks at 200.1 lb gets the daemon's own error
+    """The Chains request whose 0.1 lb profile peaks at 100.1 lb (a Tonal 1's limit is 100) gets the daemon's own error
     reply over the socket, which stays open; no profile goes to the board."""
     monkeypatch.setenv("MOCK_TONAL", "true")
     monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
@@ -11697,13 +11698,13 @@ def test_ws_set_weight_over_the_cap_after_rounding_answers_error_and_keeps_link(
                 before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
 
                 ws.send_json(
-                    {"type": "set_weight", "weight_lb": 147.05, "profile": "chains", "modifier_pct": 36}
+                    {"type": "set_weight", "weight_lb": 72.45, "profile": "chains", "modifier_pct": 38}
                 )
                 err = _next_of(ws, "error")
                 assert err == {
                     "type": "error",
-                    "message": "Requested resistance 200.1lb (in the motor's 0.1 lb steps) "
-                    "exceeds safety bounds (5.0-200.0lb)",
+                    "message": "Requested resistance 100.1lb (in the motor's 0.1 lb steps) "
+                    "exceeds safety bounds (5.0-100.0lb)",
                 }
                 assert ctrl.profiles == []
                 assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
@@ -12006,26 +12007,27 @@ def test_daemon_says_it_answers_flagged_loads(monkeypatch):
 
 @pytest.mark.parametrize("mock_mode", [True, False])
 async def test_set_weight_whose_rounded_peak_exceeds_cap_is_refused_by_the_daemon(mock_mode):
-    """147.05 lb + 36% Chains is 199.99 lb unrounded, but swolectl sends 147.1 lb with a
-    floor(1471 * 0.36 + 0.5) = 530 tenths modifier: a 200.1 lb peak. The daemon refuses it with its
-    own ValueError, before any state change or write, instead of swolectl's SafetyError."""
+    """At a Tonal 1's 100 lb per cable: 72.45 lb + 38% Chains is 99.98 lb unrounded, but swolectl
+    sends 72.5 lb with a floor(725 * 0.38 + 0.5) = 276 tenths modifier: a 100.1 lb peak. The daemon
+    refuses it with its own ValueError, before any state change or write, instead of swolectl's
+    SafetyError."""
     ctrl = _CapCheckingController()
     bridge = MotorBridge(make_test_config(mock_mode=mock_mode), controller=None if mock_mode else ctrl)
     await bridge.set_target_weight(100.0, "standard", 0)
     before = (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct)
     sent = len(ctrl.profiles)
 
-    with pytest.raises(ValueError, match="200.1lb"):
-        await bridge.set_target_weight(147.05, "chains", 36)
+    with pytest.raises(ValueError, match="100.1lb"):
+        await bridge.set_target_weight(72.45, "chains", 38)
 
     assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == before
     assert len(ctrl.profiles) == sent
 
-    # Just under: 147.0 lb + 36% rounds to a 199.9 lb peak, which still goes out.
-    await bridge.set_target_weight(147.0, "chains", 36)
-    assert bridge.target_weight_lb == 147.0
+    # Just under: 72.4 lb + 38% rounds to a 99.9 lb peak, which still goes out.
+    await bridge.set_target_weight(72.4, "chains", 38)
+    assert bridge.target_weight_lb == 72.4
     if not mock_mode:
-        assert ctrl.profiles[-1].peak_tenths_lb == 1999
+        assert ctrl.profiles[-1].peak_tenths_lb == 999
 
 
 async def test_profile_peak_matches_the_profile_the_bridge_sends():
@@ -12041,8 +12043,10 @@ async def test_profile_peak_matches_the_profile_the_bridge_sends():
             sent.append(profile)
 
     cfg = make_test_config(mock_mode=False)
-    cfg["safety"]["maximum_resistance_lb"] = 400.0  # no cap refusal: compare every profile built
     bridge = MotorBridge(cfg, controller=Recorder())
+    # No cap refusal: compare every profile built, up to 200 lb (above any model's own limit, which
+    # this test is not about).
+    bridge.max_weight = 400.0
     bridge.experimental_modes_enabled = True
     checked = 0
     for profile in sorted(motor_bridge_mod.VALID_PROFILES):

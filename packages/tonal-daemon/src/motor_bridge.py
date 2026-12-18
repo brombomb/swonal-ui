@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 if not hasattr(BaseModel, "model_dump"):
     BaseModel.model_dump = BaseModel.dict  # type: ignore[attr-defined]
 
+from src.machine_model import read_android_serial, resolve_machine_limits
 from src.mock_motor import MockMotorSimulator
 from src.profile_modes import COMPOSITE_PROFILES, profile_parts
 
@@ -1771,11 +1772,14 @@ class MotorBridge:
         controller: Any = None,
         controller_factory: Optional[Callable[[str], Any]] = None,
         read_lock_in_background: Optional[bool] = None,
+        serial_reader: Optional[Callable[[], Optional[str]]] = None,
     ):
         """read_lock_in_background: read the kept maintenance lock in a worker thread, starting
         locked (see _restore_maintenance_lock()), instead of here. By default only the daemon's
         own bridge does: built on its event loop (main.py's lifespan), opening its own port (no
-        controller handed in). Any other caller reads it here, at once."""
+        controller handed in). Any other caller reads it here, at once.
+        serial_reader: returns the tablet serial the model is told from (see machine_model.py);
+        default: Android's getprop."""
         self.config = config
         env_mock = os.getenv("MOCK_TONAL", "").strip().lower() in {"1", "true", "yes"}
         self.mock_mode = env_mock or bool(config.get("daemon", {}).get("mock_mode", False))
@@ -1841,7 +1845,12 @@ class MotorBridge:
         self._loop_stops_blocked = False
 
         safety_cfg = config.get("safety", {})
-        self.max_weight = float(safety_cfg.get("maximum_resistance_lb", 200.0))
+        # Per cable: the lower of safety.maximum_resistance_lb and the model's own limit (100 lb on a
+        # Tonal 1, 125 on a Tonal 2), never above 125. See machine_model.py.
+        self.machine_limits = resolve_machine_limits(
+            safety_cfg, serial_reader if serial_reader is not None else read_android_serial
+        )
+        self.max_weight = self.machine_limits.max_lb
         self.min_weight = float(safety_cfg.get("minimum_resistance_lb", 5.0))
         self.bar_tilt_enabled = bool(safety_cfg.get("bar_tilt_cutoff_enabled", True))
         self.bar_tilt_threshold = float(safety_cfg.get("bar_tilt_threshold_delta", 35.0))
