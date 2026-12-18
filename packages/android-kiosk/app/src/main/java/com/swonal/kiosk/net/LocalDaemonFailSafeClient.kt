@@ -82,6 +82,13 @@ class LocalDaemonFailSafeClient(
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    // Motor fault recovery / Custom-mode bring-up may reopen serial, send disengage, wait for
+    // the board's off-confirmation settle window, and run bring-up checks before replying.
+    private val recoveryHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val _connected = MutableStateFlow(false)
@@ -708,7 +715,7 @@ class LocalDaemonFailSafeClient(
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            recoveryHttpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 
@@ -724,7 +731,7 @@ class LocalDaemonFailSafeClient(
                 .url("$base/api/motor/clear-fault")
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { resp ->
+            recoveryHttpClient.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 Triple(resp.code, resp.isSuccessful, body)
             }

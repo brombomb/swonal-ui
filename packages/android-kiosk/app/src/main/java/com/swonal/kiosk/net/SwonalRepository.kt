@@ -12357,10 +12357,13 @@ class SwonalRepository(
 
     fun clearMotorFault() {
         if (_uiStateFlow.value.authRequired) return
+        val pendingEvent = _uiStateFlow.value.safetyEvent
         scope.launch {
             val (ok, message) = localDaemon.clearMotorFaultDirect()
             if (ok) {
-                _uiStateFlow.update { it.copy(safetyEvent = null) }
+                _uiStateFlow.update { state ->
+                    if (state.safetyEvent === pendingEvent) state.copy(safetyEvent = null) else state
+                }
             }
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
         }

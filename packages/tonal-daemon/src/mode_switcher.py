@@ -280,6 +280,11 @@ class ModeSwitcher:
         return [what for what, _fut in kept if what in whats]
 
     @_one_transition_at_a_time
+    async def clear_motor_fault(self) -> Dict[str, Any]:
+        """Recover from motor FAULT while serialized against Stock/Custom transitions."""
+        return await self.motor_bridge.clear_fault()
+
+    @_one_transition_at_a_time
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Zero load, release serial/BLE locks, and launch Stock Tonal app."""
         logger.info("Executing Mode Transition: CUSTOM -> STOCK TONAL APP")

@@ -690,6 +690,8 @@ async def route_motor_clear_fault():
     if motor is None:
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
     try:
+        if switcher is not None:
+            return await switcher.clear_motor_fault()
         return await motor.clear_fault()
     except DisengageNotConfirmedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

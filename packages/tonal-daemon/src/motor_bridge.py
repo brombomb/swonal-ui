@@ -1727,6 +1727,8 @@ class MotorBridge:
         self._record_read: "Optional[asyncio.Future]" = None  # the latest read
         # Why the last reconnect kept its link in FAULT (see _try_reconnect()), for initialize().
         self._retained_link_fault: Optional[DisengageNotConfirmedError] = None
+        # Confirmation failure from the last failed _try_reconnect() (link opened, disengage not confirmed).
+        self._last_reconnect_confirm_error: Optional[DisengageNotConfirmedError] = None
         # Opt-in (set_button_engage_hold, WS hold_button_engage): an app owes the next step's
         # load, so a handle / bar button press can't engage. In memory only: a daemon restart
         # clears it, and the kiosk sends its current value again after every (re)connect.
@@ -2232,7 +2234,9 @@ class MotorBridge:
         self._save_cached_arm_positions(self._hardware_arm_positions)
         return self._hardware_arm_positions
 
-    async def initialize(self, *, startup: bool = False) -> None:
+    async def initialize(
+        self, *, startup: bool = False, allow_stock_reacquire: bool = True
+    ) -> None:
         """Start hardware or mock motor loop.
 
         ``startup`` marks the daemon's first bring-up (lifespan). If its link never comes up
@@ -2243,6 +2247,10 @@ class MotorBridge:
         self.update_heartbeat()
         self._link_io_errors = 0
         if self.mock_mode:
+            if not allow_stock_reacquire and self.state == "STOCK_MODE":
+                raise MotorPortReleasedError(
+                    "Motor port is released to Stock mode; switch to Custom mode to re-acquire"
+                )
             self._link_lost = False
             logger.info("Initializing Motor Bridge in MOCK MODE")
             self.state = "IDLE_WEIGHT_OFF"
@@ -2254,10 +2262,19 @@ class MotorBridge:
         self._start_loading_firmware_record()
         if not self._link_lost:
             async with self._cmd_lock:
+                if not allow_stock_reacquire and self.state == "STOCK_MODE":
+                    raise MotorPortReleasedError(
+                        "Motor port is released to Stock mode; switch to Custom mode to re-acquire"
+                    )
                 if not self._link_lost:
                     await self._bring_up_link_unlocked(startup=startup)
                     return
             # The telemetry loop declared link loss while we waited for _cmd_lock: reconnect.
+
+        if not allow_stock_reacquire and self.state == "STOCK_MODE":
+            raise MotorPortReleasedError(
+                "Motor port is released to Stock mode; switch to Custom mode to re-acquire"
+            )
 
         # release_port() clears _link_lost, so it is only still set if initialize() runs during an
         # outage (e.g. /api/mode/custom while reconnecting) or the old handle failed to close.
@@ -2295,15 +2312,25 @@ class MotorBridge:
                     "Motor board link restored, but the motor is still in FAULT"
                 )
             return
+        if self._last_reconnect_confirm_error is not None:
+            confirm_err = self._last_reconnect_confirm_error
+            raise DisengageNotConfirmedError(
+                "Motor board reconnected, but disengage was not confirmed: %s" % confirm_err
+            ) from confirm_err
         raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
     async def clear_fault(self) -> Dict[str, Any]:
         """Safely recover from a motor FAULT state.
 
-        On live hardware this delegates to initialize(startup=False), which reopens a lost
-        link if needed, sends a disengage, and only transitions FAULT -> IDLE_WEIGHT_OFF
-        after fresh board telemetry confirms device_enabled == False.
+        On live hardware this delegates to initialize(startup=False, allow_stock_reacquire=False),
+        which reopens a lost link if needed, sends a disengage, and only transitions
+        FAULT -> IDLE_WEIGHT_OFF after fresh board telemetry confirms device_enabled == False.
+        Refuses recovery if motor ownership has been handed off to Stock mode.
         """
+        if self.state == "STOCK_MODE":
+            raise MotorPortReleasedError(
+                "Motor port is released to Stock mode; switch to Custom mode to re-acquire"
+            )
         was_fault = self.state == "FAULT" or self._link_lost
         if self.mock_mode:
             if was_fault:
@@ -2324,7 +2351,7 @@ class MotorBridge:
                 "weight_enabled": self.weight_enabled,
                 "recovered": False,
             }
-        await self.initialize(startup=False)
+        await self.initialize(startup=False, allow_stock_reacquire=False)
         return {
             "status": "ok",
             "state": self.state,
@@ -5642,7 +5669,7 @@ class MotorBridge:
                 self._off_write_settled_gen = own
                 return True
             except RuntimeError as exc:
-                if attempt + 1 < attempts:
+                if attempt + 1 < attempts and not self._controller_link_dead():
                     logger.warning(
                         "Startup disengage not confirmed on first attempt (%s); retrying once",
                         exc,
@@ -5776,7 +5803,7 @@ class MotorBridge:
             if superseded is not None and superseded():
                 raise _OffConfirmationSuperseded()
             if now >= deadline:
-                raise RuntimeError(
+                raise DisengageNotConfirmedError(
                     "motor board did not report resistance off within %.1f s of the disengage"
                     % LINK_DISENGAGE_CONFIRM_SEC
                 )
@@ -5799,6 +5826,7 @@ class MotorBridge:
                     logger.warning("Closing dead motor link failed (ignored): %s", exc)
             port = self._detect_port()
             self._retained_link_fault = None
+            self._last_reconnect_confirm_error = None
             off_writes = self._off_write_gen  # tells whether its own disengage was sent
             try:
                 self._controller = self._make_controller(port)
@@ -5838,6 +5866,8 @@ class MotorBridge:
                     )
                     return True
                 logger.warning("Motor link reconnect on %s failed: %s", port, exc)
+                if isinstance(exc, DisengageNotConfirmedError) and not self._controller_link_dead():
+                    self._last_reconnect_confirm_error = exc
                 # Recorded before the close below (it awaits, and may be cancelled): its
                 # disengage was sent and the reconnect failed after it (the write failed, it
                 # wasn't confirmed, or a later step failed) with the latest write unconfirmed:
