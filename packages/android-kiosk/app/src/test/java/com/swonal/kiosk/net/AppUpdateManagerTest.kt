@@ -640,7 +640,7 @@ class AppUpdateManagerTest {
             assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
             runBlocking { AppUpdateManager.treeCheckJob!!.join() }
             assertEquals(2, probes)
-            AppUpdateManager.lockedUntilRebootMessage()
+            assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
             assertEquals(AppUpdateManager.DAEMON_SYNC_UNCHECKED_MESSAGE, AppUpdateManager.beginDaemonSync())
             runBlocking { AppUpdateManager.treeCheckJob!!.join() }
             assertEquals(2, probes)
@@ -660,7 +660,7 @@ class AppUpdateManagerTest {
         withLockOrigin(update = false, restored = true) {
             AppUpdateManager.daemonTreeProbe = { null }
             val unchecked = AppUpdateManager.recordUnreadableMessage()
-            assertTrue(unchecked.startsWith("Swonal couldn't read its power-action record from storage. "), unchecked)
+            assertTrue(unchecked.startsWith("Swonal couldn't read its power-action record from storage, so weight stays locked until Swonal can read it again. "), unchecked)
             assertTrue(unchecked.endsWith(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE), unchecked)
             assertFalse(unchecked.contains("Tap Restart in Settings, or use the power switch"), unchecked)
             AppUpdateManager.manualDaemonRestorePending.set(true)
@@ -726,7 +726,7 @@ class AppUpdateManagerTest {
                 assertEquals(AppUpdateManager.DAEMON_SYNC_UPDATE_RUNNING_MESSAGE, AppUpdateManager.beginDaemonSync())
                 running.set(false)
                 handoff.set(true)
-                assertEquals(AppUpdateManager.DAEMON_SYNC_UPDATE_RUNNING_MESSAGE, AppUpdateManager.beginDaemonSync())
+                assertEquals(AppUpdateManager.DAEMON_SYNC_STARTUP_CHECK_MESSAGE, AppUpdateManager.beginDaemonSync())
                 handoff.set(false)
                 assertNull(AppUpdateManager.beginDaemonSync())
                 AppUpdateManager.endDaemonSync()
@@ -741,14 +741,103 @@ class AppUpdateManagerTest {
         val settings = File("src/main/java/com/swonal/kiosk/ui/dialogs/AppSettingsDialog.kt").readText().replace("\r\n", "\n")
         val sync = settings.substringAfter("private fun triggerBundledDaemonSync(button: TextView) {").substringBefore("\n    private fun ")
         val claim = sync.indexOf("com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->")
-        val deploy = sync.indexOf("BootReceiver.deployBundledDaemon(appContext, force = true)")
-        val release = sync.indexOf("} finally {\n                // After the deploy has ended (withContext waits for it, also when cancelled).\n                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync()")
-        assertTrue(claim in 0 until deploy && deploy < release, sync)
-        assertTrue(sync.contains("lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {\n            val outcome = try {"), sync)
+        val deploy = sync.indexOf("BootReceiver.deployBundledDaemonRun(appContext, force = true)")
+        val release = sync.indexOf("com.swonal.kiosk.net.AppUpdateManager.endDaemonSync(timedOut)")
+        // Claimed after everything that could throw, right before the undispatched launch.
+        val lastThrowing = sync.indexOf("val scope = viewLifecycleOwner.lifecycleScope")
+        val launch = sync.indexOf("scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {\n            val outcome = try {")
+        assertTrue(lastThrowing in 0 until claim && claim < launch && launch < deploy && deploy < release, sync)
+        assertTrue(sync.substring(deploy, release).contains("timedOut = run.timedOut"), sync)
+        assertTrue(sync.substring(deploy, release).contains("} finally {"), sync)
         assertEquals(2, Regex("triggerBundledDaemonSync\\((syncDaemonBtn|manualSyncBtn)\\)").findAll(settings).count())
+        // The boot receiver's deploy reports a timed-out root command.
+        val boot = File("src/main/java/com/swonal/kiosk/receiver/BootReceiver.kt").readText().replace("\r\n", "\n")
+        assertTrue(boot.contains("DeployRun(outcome, result.timedOut)"), boot)
+    }
+
+    @Test
+    fun `an update isn't admitted while a sync runs, and a sync isn't claimed while an update runs`() {
+        val running = AppUpdateManager.isUpdateInProgress
+        val wasRunning = running.get()
+        running.set(false)
+        try {
+            withLockOrigin(update = false, restored = false) {
+                assertNull(AppUpdateManager.beginDaemonSync())
+                assertEquals(AppUpdateManager.DAEMON_SYNC_RUNNING_UPDATE_MESSAGE, AppUpdateManager.claimUpdateUnlessSyncing())
+                assertFalse(running.get(), "a refused update claims nothing")
+                AppUpdateManager.endDaemonSync()
+                assertNull(AppUpdateManager.claimUpdateUnlessSyncing())
+                assertTrue(running.get())
+                assertEquals("An update is already in progress", AppUpdateManager.claimUpdateUnlessSyncing())
+                assertEquals(AppUpdateManager.DAEMON_SYNC_UPDATE_RUNNING_MESSAGE, AppUpdateManager.beginDaemonSync())
+            }
+        } finally {
+            running.set(wasRunning)
+        }
+        // The update's admission claims through it, under the reboot-lock gate, and says why it refused.
         val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
-        assertTrue(manager.contains("syncRunning = daemonSyncRunning\n                    !syncRunning && isUpdateInProgress.compareAndSet(false, true)"))
-        assertTrue(manager.contains("isUpdateInProgress.get() || daemonHandoffInProgress.get() || pendingInstallRecoveryRunning() ->"))
+        assertTrue(manager.contains("admissionRefusal = claimUpdateUnlessSyncing()\n                admissionRefusal == null"))
+        assertTrue(manager.contains("UpdateInstallResult.Failed(admissionRefusal ?: \"An update is already in progress\")"))
+    }
+
+    @Test
+    fun `a sync is refused while the startup update check runs`() = withLockOrigin(update = false, restored = false) {
+        val recovery = kotlinx.coroutines.Job()
+        AppUpdateManager.pendingInstallRecovery.start { recovery }
+        try {
+            assertEquals(AppUpdateManager.DAEMON_SYNC_STARTUP_CHECK_MESSAGE, AppUpdateManager.beginDaemonSync())
+        } finally {
+            recovery.cancel()
+        }
+        assertNull(AppUpdateManager.beginDaemonSync())
+        AppUpdateManager.endDaemonSync()
+    }
+
+    @Test
+    fun `a sync that timed out forgets the confirmed tree and refuses syncs and updates with the careful text until restart`() {
+        try {
+            withLockOrigin(update = false, restored = true) {
+                AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
+                runBlocking { AppUpdateManager.checkDaemonTree() }
+                assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+                assertNull(AppUpdateManager.beginDaemonSync())
+                AppUpdateManager.daemonTreeProbe = { null }
+                AppUpdateManager.endDaemonSync(timedOut = true)
+                // The trees are unknown again.
+                assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
+                val text = AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                assertTrue(text.startsWith("A motor daemon sync didn't finish and may still be running. Wait a minute, then before restarting check that ${DaemonBundleInstaller.DAEMON_DIR} is there"), text)
+                assertTrue(text.contains("copy it and every config.yaml aside and recover first"), text)
+                assertTrue(text.endsWith("Then restart the Tonal before updating."), text)
+                assertEquals(text, AppUpdateManager.updatesBlockedUntilRestart())
+                assertEquals(text, AppUpdateManager.updateBlockedMessage(text))
+                // Even once a later check finds the tree, a sync stays refused until restart.
+                AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
+                runBlocking { AppUpdateManager.treeCheckJob?.join(); AppUpdateManager.checkDaemonTree() }
+                assertEquals(text, AppUpdateManager.beginDaemonSync())
+            }
+            AppUpdateManager.clearUpdatesBlockedForTest()
+            // With no lock at all, a timed-out sync still blocks; a finished one doesn't.
+            withLockOrigin(update = false, restored = false) {
+                assertNull(AppUpdateManager.beginDaemonSync())
+                AppUpdateManager.endDaemonSync(timedOut = false)
+                assertNull(AppUpdateManager.updatesBlockedUntilRestart())
+                assertNull(AppUpdateManager.beginDaemonSync())
+                AppUpdateManager.endDaemonSync(timedOut = true)
+                assertEquals(AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE, AppUpdateManager.beginDaemonSync())
+            }
+            AppUpdateManager.clearUpdatesBlockedForTest()
+            // Another reason updates wait for a restart (an unsettled install keeps the original tree in .bak) refuses a sync too.
+            withLockOrigin(update = false, restored = false) {
+                AppUpdateManager.blockUpdatesUntilRestart("the install couldn't be confirmed")
+                assertEquals("Daemon sync is off until the Tonal restarts: the install couldn't be confirmed.", AppUpdateManager.beginDaemonSync())
+                assertEquals("Restart the Tonal before updating again: the install couldn't be confirmed.", AppUpdateManager.updateBlockedMessage("the install couldn't be confirmed"))
+            }
+        } finally {
+            AppUpdateManager.clearUpdatesBlockedForTest()
+        }
+        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
+        assertTrue(manager.contains("UpdateInstallResult.Failed(updateBlockedMessage(reason), retryable = false)"))
     }
 
     @Test

@@ -91,7 +91,14 @@ class BootReceiver : BroadcastReceiver() {
          * boot" is on (see [DaemonDeployer.deployCommand]). Runs before [BootSequence], so its daemon
          * probe finds a fresh install. Never throws: a failed deploy must not stop the boot hook.
          */
-        fun deployBundledDaemon(context: Context, force: Boolean = false): DaemonDeployer.Outcome {
+        fun deployBundledDaemon(context: Context, force: Boolean = false): DaemonDeployer.Outcome =
+            deployBundledDaemonRun(context, force).outcome
+
+        /** A [deployBundledDaemonRun]: its [outcome], and whether its root command [timedOut] (Magisk may still run it). */
+        data class DeployRun(val outcome: DaemonDeployer.Outcome, val timedOut: Boolean)
+
+        /** [deployBundledDaemon], also saying whether its root command timed out. Never throws. */
+        fun deployBundledDaemonRun(context: Context, force: Boolean = false): DeployRun {
             return try {
                 val assets = context.assets
                 val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
@@ -114,10 +121,10 @@ class BootReceiver : BroadcastReceiver() {
                 // After a timeout Magisk may still run the command later: keep the stage it copies from
                 // (the next boot replaces it), so it can't copy from a half-deleted one.
                 if (!result.timedOut) stage.deleteRecursively()
-                outcome
+                DeployRun(outcome, result.timedOut)
             } catch (e: Exception) {
                 Log.e(TAG, "Bundled daemon deploy failed", e)
-                DaemonDeployer.Outcome.FAILED
+                DeployRun(DaemonDeployer.Outcome.FAILED, timedOut = false)
             }
         }
 

@@ -1955,25 +1955,32 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).show()
             return
         }
+        val context = requireContext()
+        val appContext = context.applicationContext
+        val scope = viewLifecycleOwner.lifecycleScope
         // A forced deploy can delete tonal-daemon.bak: refused while an update runs, or while the
         // previous tonal-daemon may need recovering from it (see AppUpdateManager.beginDaemonSync).
         com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->
-            Toast.makeText(requireContext(), refusal, Toast.LENGTH_LONG).show()
+            Toast.makeText(context, refusal, Toast.LENGTH_LONG).show()
             return
         }
         val originalText = button.text
         button.isEnabled = false
         button.text = "Syncing daemon…"
-        val appContext = requireContext().applicationContext
+        var timedOut = false
         // Undispatched: its try is entered now, so the finally below always releases the claim.
-        viewLifecycleOwner.lifecycleScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val outcome = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemon(appContext, force = true)
+                    val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(appContext, force = true)
+                    timedOut = run.timedOut
+                    run.outcome
                 }
             } finally {
-                // After the deploy has ended (withContext waits for it, also when cancelled).
-                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync()
+                // After the deploy's root command has ended or been given up on (withContext waits for
+                // it, also when cancelled). Given up on, Magisk may still run it: endDaemonSync keeps
+                // syncs and updates refused until the kiosk restarts.
+                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync(timedOut)
             }
             if (!isAdded) return@launch
             button.isEnabled = true
@@ -1989,7 +1996,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Termux Python 3 not found — run install-device.sh first"
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.MISSING_DEPENDENCIES ->
                     "Termux Python dependencies missing — run install-device.sh --sync"
-                else -> "Daemon sync failed (check Root / Magisk permissions)"
+                else -> if (timedOut) com.swonal.kiosk.net.AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                else "Daemon sync failed (check Root / Magisk permissions)"
             }
             Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
             if (outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ||
