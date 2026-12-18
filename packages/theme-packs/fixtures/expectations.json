@@ -692,6 +692,30 @@
       "note": "see-through pills on the see-through top of a card"
     },
     {
+      "file": "contrast-idle-disk-over-spotlight.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: motor status pill on the idle disk center is",
+      "note": "a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1"
+    },
+    {
+      "file": "contrast-idle-dial-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: dial weight on the idle disk center is",
+      "note": "a half-see-through white idle disk: the dial's text is measured over the canvas, the center glow and each idle spotlight under it"
+    },
+    {
+      "file": "contrast-tick-ring-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on canvas center is",
+      "note": "the idle tick ring is lost on a mid-grey center glow too (in results.json)"
+    },
+    {
+      "file": "contrast-accent-ink-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Dark Blue: accent ink on canvas center is 2.29:1, needs 2.55:1",
+      "note": "everything else reads on a navy center glow; Dark Blue accent ink on it doesn't"
+    },
+    {
       "file": "near-light-text-pass.json",
       "ok": true,
       "warnings": [],

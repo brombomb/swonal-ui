@@ -193,6 +193,20 @@ add("contrast-dialog-over-center-glow", dump(base(dark={"canvasCenter": "#393939
 add("contrast-pills-on-card-top", dump(base(dark={"surfaceTop": "#32FFFFFF", "elevated": "#20FFFFFF"})), False,
     reason="contrast check failed: dark: textMuted on elevated on a card top is",
     note="see-through pills on the see-through top of a card")
+add("contrast-idle-disk-over-spotlight",
+    dump(base(dark={"canvasCenter": "#06090E", "dialIdleCenter": "#3FFFFFFF", "dialIdleMid": "#3FFFFFFF", "dialIdleEdge": "#3FFFFFFF"})), False,
+    reason="contrast check failed: dark: motor status pill on the idle disk center is",
+    note="a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1")
+add("contrast-idle-dial-over-center-glow",
+    dump(base(dark={"canvasCenter": "#1E2A40", "dialIdleCenter": "#80FFFFFF", "dialIdleMid": "#80FFFFFF", "dialIdleEdge": "#80FFFFFF"})), False,
+    reason="contrast check failed: dark: dial weight on the idle disk center is",
+    note="a half-see-through white idle disk: the dial's text is measured over the canvas, the center glow and each idle spotlight under it")
+add("contrast-tick-ring-over-center-glow", dump(base(dark={"canvasCenter": "#4A5260"})), False,
+    reason="contrast check failed: dark: textMuted on canvas center is",
+    note="the idle tick ring is lost on a mid-grey center glow too (in results.json)")
+add("contrast-accent-ink-over-center-glow", dump(base(dark={"canvasCenter": "#1A2440"})), False,
+    reason="contrast check failed: dark, Dark Blue: accent ink on canvas center is 2.29:1, needs 2.55:1",
+    note="everything else reads on a navy center glow; Dark Blue accent ink on it doesn't")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
 add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")

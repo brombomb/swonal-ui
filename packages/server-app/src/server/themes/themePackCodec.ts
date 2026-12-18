@@ -344,6 +344,7 @@ class Backgrounds {
   secondaryBar: Color;
   dialog: Color;
   private onCanvasCenter: Array<[string, Color]>;
+  private cardsOnCenter: Array<[string, Color]>;
   constructor(p: Palette) {
     const c = (k: ColorKey) => p.c.get(k)!;
     this.canvas = c('canvas');
@@ -373,6 +374,21 @@ class Backgrounds {
       ['elevated on a card bottom over the canvas center', composite(c('elevated'), bottomOnCenter)],
       ['secondary bar over the canvas center', composite(c('secondaryBar'), this.canvasCenter)],
       ['dialog over the canvas center', composite(c('dialog'), this.canvasCenter)],
+    ];
+    this.cardsOnCenter = [
+      ['surface top over the canvas center', topOnCenter],
+      ['surface bottom over the canvas center', bottomOnCenter],
+      ['surface solid over the canvas center', solidOnCenter],
+    ];
+  }
+
+  /** The card backgrounds (a selected chip sits on one), by name, over the canvas and the center glow. */
+  cards(): Array<[string, Color]> {
+    return [
+      ['surface solid', this.surfaceSolid],
+      ['surface top', this.surfaceTop],
+      ['surface bottom', this.surfaceBottom],
+      ...this.cardsOnCenter,
     ];
   }
 
@@ -407,7 +423,11 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
   return p.dialPillIdleText;
 }
 
-function surfaceFailures(variant: string, p: Palette, classic: Palette): string[] {
+/**
+ * The checks that don't name an accent. [spotlights] is each swatch's accentGlow: the idle disk is
+ * measured over each one's idle spotlight, and the lowest ratio counts.
+ */
+function surfaceFailures(variant: string, p: Palette, classic: Palette, spotlights: Color[]): string[] {
   const out: string[] = [];
   const need = (what: string, ratio: number, min: number) => {
     if (ratio < min) out.push(`${variant}: ${what} is ${javaFixed2(ratio)}:1, needs ${javaFixed2(min)}:1`);
@@ -430,24 +450,38 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette): string[
     ['mid', p.c.get('dialIdleMid')!],
     ['edge', p.c.get('dialIdleEdge')!],
   ];
+  // What LoadDialView draws beneath the idle disk: the backdrop (anywhere between the canvas and
+  // the center glow) and, over it, the idle accent spotlight. A translucent disk shows them through.
+  const underIdleDisk = [bg.canvas, bg.canvasCenter].flatMap((backdrop) => [
+    backdrop,
+    ...spotlights.map((glow) => composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop)),
+  ]);
   for (const [name, stop] of stops) {
-    const disk = composite(stop, bg.canvas);
-    need(`dial weight on the idle disk ${name}`, textRatio(textPrimary, disk), CONTRAST.minText);
-    need(`dial unit label on the idle disk ${name}`, textRatio(unitLabel, disk), CONTRAST.minText);
+    const lowest = (measure: (disk: Color) => number) =>
+      Math.min(...underIdleDisk.map((under) => measure(composite(stop, under))));
+    need(`dial weight on the idle disk ${name}`, lowest((disk) => textRatio(textPrimary, disk)), CONTRAST.minText);
+    need(`dial unit label on the idle disk ${name}`, lowest((disk) => textRatio(unitLabel, disk)), CONTRAST.minText);
     need(
       `WEIGHT OFF pill label on the idle disk ${name}`,
-      textRatio(weightOffText, composite(weightOffFill, disk)),
+      lowest((disk) => textRatio(weightOffText, composite(weightOffFill, disk))),
       CONTRAST.minText
     );
     need(
       `motor status pill on the idle disk ${name}`,
-      textRatio(unknownText, composite(unknownFill, disk)),
+      lowest((disk) => textRatio(unknownText, composite(unknownFill, disk))),
       CONTRAST.minText
     );
   }
-  const tickRing = (q: Palette) =>
-    textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), q.c.get('canvas')!);
-  need('idle tick ring on canvas', tickRing(p), tickRing(classic) * CONTRAST.classicShare);
+  // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
+  const tickRing = (q: Palette, backdrop: Color) =>
+    textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), backdrop);
+  const classicBg = new Backgrounds(classic);
+  need('idle tick ring on canvas', tickRing(p, bg.canvas), tickRing(classic, classicBg.canvas) * CONTRAST.classicShare);
+  need(
+    'idle tick ring on canvas center',
+    tickRing(p, bg.canvasCenter),
+    tickRing(classic, classicBg.canvasCenter) * CONTRAST.classicShare
+  );
 
   for (const [name, color] of bg.all()) {
     need(`warning text on ${name}`, textRatio(p.warningText, composite(p.warningBg, color)), CONTRAST.minText);
@@ -508,25 +542,26 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
     });
   }
 
-  const inks: Array<[string, Color, Color]> = [
-    ['canvas', bg.canvas, classicBg.canvas],
-    ['surface solid', bg.surfaceSolid, classicBg.surfaceSolid],
-    ['elevated on a card', bg.elevatedOnCard, classicBg.elevatedOnCard],
-  ];
-  for (const [name, color, classicColor] of inks) {
+  // Accent ink goes wherever text does: every background, over the canvas and the center glow.
+  const classicAll = classicBg.all();
+  bg.all().forEach(([name, color], i) => {
     needVsClassic(
       `accent ink on ${name}`,
       textRatio(p.accentInk, color),
-      textRatio(classic.accentInk, classicColor),
+      textRatio(classic.accentInk, classicAll[i][1]),
       CONTRAST.minLarge
     );
-  }
-  needVsClassic(
-    'accent ink on a selected chip',
-    textRatio(p.accentInk, composite(p.accentMuted, bg.surfaceSolid)),
-    textRatio(classic.accentInk, composite(classic.accentMuted, classicBg.surfaceSolid)),
-    CONTRAST.minText
-  );
+  });
+  // A selected chip is the accent tint on a card, so on each card background.
+  const classicCards = classicBg.cards();
+  bg.cards().forEach(([name, color], i) => {
+    needVsClassic(
+      name === 'surface solid' ? 'accent ink on a selected chip' : `accent ink on a selected chip on ${name}`,
+      textRatio(p.accentInk, composite(p.accentMuted, color)),
+      textRatio(classic.accentInk, composite(classic.accentMuted, classicCards[i][1])),
+      CONTRAST.minText
+    );
+  });
   return out;
 }
 
@@ -537,6 +572,8 @@ const SPOTLIGHT_ENGAGED_PAINT_ALPHA = Math.trunc(
   )
 );
 const DISK_GLOW_PAINT_ALPHA = Math.trunc(Math.fround(DIAL.diskGlowMaxAlpha));
+/** The idle spotlight's paint alpha (0 to 255). */
+const SPOTLIGHT_IDLE_PAINT_ALPHA = Math.trunc(Math.fround(Math.fround(DIAL.spotlightIdleAlpha) * 255));
 
 /**
  * What shows under the engaged disk's center at full engagement, as LoadDialView draws it: the
@@ -564,7 +601,14 @@ function variantFailures(pack: ThemePack, isDark: boolean): string[] {
   if (!isDark && lum < CONTRAST.canvasLuminanceSplit) out.push(`${variant}: canvas is too dark for a light variant`);
 
   const first = ACCENT_SWATCHES[0].hex;
-  out.push(...surfaceFailures(variant, resolveVariant(isDark, first, pack), resolveVariant(isDark, first, null)));
+  out.push(
+    ...surfaceFailures(
+      variant,
+      resolveVariant(isDark, first, pack),
+      resolveVariant(isDark, first, null),
+      ACCENT_SWATCHES.map((swatch) => resolveVariant(isDark, swatch.hex, pack).accentGlow)
+    )
+  );
   for (const swatch of ACCENT_SWATCHES) {
     out.push(
       ...accentFailuresFor(
