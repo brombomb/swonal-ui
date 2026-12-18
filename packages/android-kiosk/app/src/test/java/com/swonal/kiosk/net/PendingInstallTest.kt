@@ -703,7 +703,10 @@ class PendingInstallTest {
         assertTrue(
             manager.contains(
                 "rebootLockClaim.admitUpdate(recoveryRunning = { pendingInstallRecovery.current?.isActive == true }) {\n" +
-                    "                isUpdateInProgress.compareAndSet(false, true)\n            }"
+                    "                synchronized(daemonSyncLock) {\n" +
+                    "                    syncRunning = daemonSyncRunning\n" +
+                    "                    !syncRunning && isUpdateInProgress.compareAndSet(false, true)\n" +
+                    "                }\n            }"
             )
         )
 
