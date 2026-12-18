@@ -50,6 +50,22 @@ function passesSchema(text: string): boolean {
 }
 
 describe('generated theme docs are up to date', () => {
+  it('generate-docs.mjs runs when started through a symlinked path too', () => {
+    const real = path.resolve(__dirname, '../../theme-packs/generate-docs.mjs');
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(require('os').tmpdir()), 'gen-docs-'));
+    const link = path.join(dir, 'linked');
+    fs.symlinkSync(path.dirname(real), link);
+    try {
+      const selfUrl = require('url').pathToFileURL(real).href;
+      expect(gen.isMainModule(path.join(link, 'generate-docs.mjs'), selfUrl)).toBe(true);
+      expect(gen.isMainModule(real, selfUrl)).toBe(true);
+      expect(gen.isMainModule(path.join(link, 'nope.mjs'), selfUrl)).toBe(false);
+      expect(gen.isMainModule(undefined, selfUrl)).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('the schema, the AI prompt and docs/THEMES.md match what generate-docs.mjs writes', () => {
     const expected: Record<string, string> = gen.generateAll(SHARED);
     expect(Object.keys(expected)).toHaveLength(4);

@@ -354,7 +354,17 @@ export function generateAll(dir = HERE) {
   };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** True when this file is the script node was started with (also through a symlinked path). */
+export function isMainModule(argv1 = process.argv[1], selfUrl = import.meta.url) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(path.resolve(argv1)) === fs.realpathSync(fileURLToPath(selfUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   const check = process.argv.includes('--check');
   let stale = 0;
   for (const [file, text] of Object.entries(generateAll())) {

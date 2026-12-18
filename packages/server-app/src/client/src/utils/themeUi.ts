@@ -85,8 +85,9 @@ export async function copyToClipboard(text: string, env: ClipboardEnv = browserE
   }
   const doc = env.document;
   if (!doc) return false;
+  let area: HTMLTextAreaElement | null = null;
   try {
-    const area = doc.createElement('textarea');
+    area = doc.createElement('textarea');
     area.value = text;
     area.setAttribute('readonly', '');
     area.style.position = 'fixed';
@@ -94,10 +95,13 @@ export async function copyToClipboard(text: string, env: ClipboardEnv = browserE
     area.style.opacity = '0';
     doc.body.appendChild(area);
     area.select();
-    const ok = doc.execCommand('copy');
-    doc.body.removeChild(area);
-    return ok;
+    // iOS Safari selects a read-only text box only with an explicit range.
+    area.setSelectionRange?.(0, text.length);
+    return doc.execCommand('copy');
   } catch {
     return false;
+  } finally {
+    // Never leave the hidden text box in the page, even when the copy throws.
+    if (area?.parentNode) area.parentNode.removeChild(area);
   }
 }

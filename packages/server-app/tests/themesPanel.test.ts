@@ -532,14 +532,32 @@ describe('the page\'s browser helpers', () => {
   it('copying falls back from the Clipboard API to execCommand, then reports failure', async () => {
     const written: string[] = [];
     const clipboard = { writeText: async (t: string) => { written.push(t); } };
-    const fakeDocument = (ok: boolean) => {
-      const area = { value: '', style: {} as Record<string, string>, setAttribute() {}, select() {} };
+    const fakeDocument = (ok: boolean | 'throws') => {
+      const children: unknown[] = [];
+      const body = {
+        children,
+        appendChild: (c: unknown) => { children.push(c); return c; },
+        removeChild: (c: unknown) => { children.splice(children.indexOf(c), 1); return c; },
+      };
+      const area = {
+        value: '',
+        style: {} as Record<string, string>,
+        range: null as null | [number, number],
+        setAttribute() {},
+        select() {},
+        setSelectionRange(a: number, b: number) { area.range = [a, b]; },
+        get parentNode() { return children.includes(area) ? body : null; },
+      };
       return {
         area,
+        body,
         doc: {
           createElement: () => area,
-          execCommand: (cmd: string) => cmd === 'copy' && ok,
-          body: { appendChild: () => area, removeChild: () => area },
+          execCommand: (cmd: string) => {
+            if (ok === 'throws') throw new Error('no copy');
+            return cmd === 'copy' && ok;
+          },
+          body,
         } as unknown as NonNullable<Parameters<typeof copyToClipboard>[1]>['document'],
       };
     };
@@ -549,12 +567,18 @@ describe('the page\'s browser helpers', () => {
     const lan = fakeDocument(true);
     expect(await copyToClipboard('lan', { isSecureContext: false, clipboard, document: lan.doc })).toBe(true);
     expect(lan.area.value).toBe('lan');
+    expect(lan.area.range).toEqual([0, 3]); // iOS needs the explicit range
+    expect(lan.body.children).toEqual([]); // the hidden box is removed
     expect(written).toEqual(['secure']);
     // A Clipboard API that throws also falls back.
     const refused = { writeText: async () => { throw new Error('denied'); } };
     expect(await copyToClipboard('x', { isSecureContext: true, clipboard: refused, document: fakeDocument(true).doc })).toBe(true);
     expect(await copyToClipboard('x', { isSecureContext: false, document: fakeDocument(false).doc })).toBe(false);
     expect(await copyToClipboard('x', { isSecureContext: false })).toBe(false);
+    // A copy that throws reports failure and still removes the hidden box.
+    const throwing = fakeDocument('throws');
+    expect(await copyToClipboard('x', { isSecureContext: false, document: throwing.doc })).toBe(false);
+    expect(throwing.body.children).toEqual([]);
   });
 });
 
