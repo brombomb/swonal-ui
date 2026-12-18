@@ -247,11 +247,22 @@ export const WEIGHT_UNIT_DESCRIPTION =
  */
 export const STORED_WEIGHT_UNIT: WeightUnit = 'LB';
 
+/**
+ * Weights read back are per arm, like the ones the workout tools take. Said on every tool and resource that returns
+ * weights: a lifter now quotes Smart Bar weights as the bar total the apps show, and an agent pairing that total with
+ * a per-arm number read here could program the total per arm (twice the load).
+ */
+export const PER_ARM_READ_NOTE =
+  'Every weight returned is per arm: what each cable (arm) pulls, the number the workout tools take. ' +
+  'On Smart Bar moves (accessory BAR with both sides together; history and records mark them barMove: true) the kiosk and web app show twice it as the bar total ("40 lb total" = 20 here), ' +
+  'so a bar weight the lifter quotes is a total: halve it before comparing it with these numbers or sending it to a workout tool.';
+
 /** Appended to the tools and resources that return routine blocks, so a round trip keeps the weights. */
 export const RETURNED_WEIGHTS_NOTE =
   'Every targetWeightLb in the returned blocks is in pounds (unit "LB"), whatever the lifter\'s own unit; ' +
   'send unit "LB" with them to update_workout_template or create_custom_workout, ' +
-  'else a KG lifter\'s weights are read as kilograms.';
+  'else a KG lifter\'s weights are read as kilograms. ' +
+  PER_ARM_READ_NOTE;
 
 /** The `swonal://modes` resource body. */
 export function resistanceModesDocument() {

@@ -15,7 +15,7 @@ import {
   WorkoutHistoryArgsSchema,
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
+import { isBarMove, Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
 import {
   createExercise,
   CreateExerciseSchema,
@@ -43,6 +43,7 @@ import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
   MODIFIER_PCT_DESCRIPTION,
+  PER_ARM_READ_NOTE,
   RESISTANCE_MODES,
   resistanceModesDocument,
   RETURNED_WEIGHTS_NOTE,
@@ -213,6 +214,7 @@ export async function getUserProfileAndPrs(userId: string) {
       exerciseId: pr.exerciseId,
       exerciseName: pr.exercise.name,
       muscleGroup: pr.exercise.muscleGroup,
+      ...(isBarMove(pr.exercise) ? { barMove: true } : {}),
       maxWeightLb: pr.maxWeightLb,
       oneRepMaxEstLb: pr.oneRepMaxEst,
       displayUnit: unit,
@@ -286,6 +288,12 @@ export async function getUserStrengthHistory(params: {
       }
     : null;
 
+  // Flags a Smart Bar move: its weights below are per arm, and the apps show twice them as the bar total.
+  const exercise = await prisma.exercise.findUnique({
+    where: { id: params.exerciseId },
+    select: { accessory: true, sides: true, unilateral: true },
+  });
+
   const setLogs = await prisma.setLog.findMany({
     where: {
       ...LIVE_SET,
@@ -299,6 +307,7 @@ export async function getUserStrengthHistory(params: {
 
   return {
     unit: effectiveUnit,
+    ...(exercise && isBarMove(exercise) ? { barMove: true } : {}),
     personalRecord: pr
       ? {
           ...pr,
@@ -610,7 +619,8 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
       title: 'User Profile & Personal Records',
       description:
         'User profile preferences, 1RM estimates, max weights, and recent volume trends. ' +
-        'For recent workouts with new records, next-weight hints and effort, call get_workout_history.',
+        'For recent workouts with new records, next-weight hints and effort, call get_workout_history. ' +
+        PER_ARM_READ_NOTE,
       mimeType: 'application/json',
     },
     async (uri, variables) => {
@@ -757,7 +767,8 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
         'Retrieve past performance logs and 1RM metrics for a specific user and exercise. ' +
         'unit (the call\'s, else the lifter\'s own setting) is the unit of the display* fields only: ' +
         'the raw weights (recentLogs weightLb, targetWeightLb and volumeLb; personalRecord maxWeightLb and oneRepMaxEst) are always pounds, ' +
-        'so send unit "LB" with those to the workout tools.',
+        'so send unit "LB" with those to the workout tools. ' +
+        PER_ARM_READ_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         exerciseId: z.string().uuid(),
