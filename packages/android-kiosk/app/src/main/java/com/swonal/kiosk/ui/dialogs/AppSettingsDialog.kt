@@ -1968,10 +1968,17 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         button.isEnabled = false
         button.text = "Syncing daemon…"
         var timedOut = false
+        var recordRefusal: String? = null
         // Undispatched: its try is entered now, so the finally below always releases the claim.
         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val outcome = try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // Read under the claim, so no update can write a record meanwhile: an install of this
+                    // boot that hasn't settled may keep the previous tree only in tonal-daemon.bak.
+                    recordRefusal = com.swonal.kiosk.net.AppUpdateManager.installRecordSyncRefusal(
+                        com.swonal.kiosk.net.PendingInstall.store(appContext)
+                    )
+                    if (recordRefusal != null) return@withContext null
                     val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(
                         appContext,
                         force = true,
@@ -1989,7 +1996,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             if (!isAdded) return@launch
             button.isEnabled = true
             button.text = originalText
-            val msg = when (outcome) {
+            val msg = recordRefusal ?: when (outcome) {
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ->
                     "Motor daemon updated and restarting — wait a few seconds for reconnect"
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED ->

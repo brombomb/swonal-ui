@@ -165,6 +165,67 @@ class PendingInstallTest {
     }
 
     @Test
+    fun `a committed install's record is cleared only on a reboot marker that was read, handed over or not`() {
+        val power = com.swonal.kiosk.util.DevicePower
+        val thisBootsLock = com.swonal.kiosk.util.PendingPowerRecord.Stored("boot-a", 9_000L, lockedPhase.name)
+        val markers = mapOf(
+            "marked" to { ScriptedReads(thisBootsLock) },
+            "not marked" to { ScriptedReads(null) },
+            "unreadable" to { ScriptedReads(java.io.IOException("can't be opened")) }
+        )
+        val expected = mapOf(
+            // Handed over: the earlier process saw its marker reach the disk.
+            (true to "marked") to PendingInstall.Startup.CLEAR,
+            (true to "not marked") to PendingInstall.Startup.CLEAR,
+            (true to "unreadable") to PendingInstall.Startup.LOCK_UNTIL_REBOOT,
+            // Not handed over: a marker this process can't see never clears it.
+            (false to "marked") to PendingInstall.Startup.CLEAR,
+            (false to "not marked") to PendingInstall.Startup.HANDOFF,
+            (false to "unreadable") to PendingInstall.Startup.HANDOFF
+        )
+        assertEquals(
+            com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN,
+            power.markerThisBoot(markers.getValue("unreadable")(), "boot-a", 9_500L)
+        )
+        assertEquals(
+            com.swonal.kiosk.util.DevicePower.RebootMarker.NOT_MARKED,
+            power.markerThisBoot(markers.getValue("not marked")(), "boot-a", 9_500L)
+        )
+        assertEquals(
+            com.swonal.kiosk.util.DevicePower.RebootMarker.MARKED,
+            power.markerThisBoot(markers.getValue("marked")(), "boot-a", 9_500L)
+        )
+        for ((key, startup) in expected) {
+            val (handedOver, markerName) = key
+            val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true, handedOver = handedOver)
+            val marker = power.markerThisBoot(markers.getValue(markerName)(), "boot-a", 9_500L)
+            assertEquals(
+                startup,
+                PendingInstall.decideAtStartup(
+                    record, sameBoot = true, InstalledApk.NEW,
+                    rebootLocked = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.MARKED,
+                    markerUnknown = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN
+                ),
+                "handedOver=$handedOver marker=$markerName"
+            )
+            // With the old APK, or from an earlier boot, the marker changes nothing.
+            assertEquals(
+                PendingInstall.Startup.LOCK_UNTIL_REBOOT,
+                PendingInstall.decideAtStartup(record, sameBoot = true, InstalledApk.OLD, markerUnknown = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN)
+            )
+            assertEquals(
+                PendingInstall.Startup.CLEAR,
+                PendingInstall.decideAtStartup(record, sameBoot = false, InstalledApk.NEW, markerUnknown = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN)
+            )
+        }
+        // The startup recovery passes the marker's three states through.
+        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
+        assertTrue(manager.contains("val marker = com.swonal.kiosk.util.DevicePower.rebootMarker(context)"), "rebootMarker")
+        assertTrue(manager.contains("rebootLocked = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.MARKED,"), "MARKED")
+        assertTrue(manager.contains("markerUnknown = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN"), "UNKNOWN")
+    }
+
+    @Test
     fun `an unreadable reboot marker never clears a committed install, and a held lock defers its handoff to a later process`() = runVirtual {
         val power = com.swonal.kiosk.util.DevicePower
         val record = PendingInstall.Record("boot-a", 5_000L, "10/1000", restartDaemon = true)

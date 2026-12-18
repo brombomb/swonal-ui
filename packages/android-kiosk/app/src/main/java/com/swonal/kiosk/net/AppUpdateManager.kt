@@ -507,19 +507,37 @@ object AppUpdateManager {
     }
 
     /**
-     * Ends a sync claimed by [beginDaemonSync]. [timedOut]: its root command was given up on, and
-     * Magisk may still run it later, part-way through its `rm` and swap of the daemon trees. Then the
-     * tree is no longer known ([daemonTreeConfirmed] is forgotten), and updates and syncs are refused
-     * with [DAEMON_SYNC_TIMED_OUT_MESSAGE] until the kiosk restarts.
+     * Ends a sync claimed by [beginDaemonSync]. The tree is no longer known ([daemonTreeConfirmed] is
+     * forgotten): the deploy may have moved it. [timedOut]: its root command was given up on, and
+     * Magisk may still run it later, part-way through its `rm` and swap of the daemon trees; then
+     * updates and syncs are refused with [DAEMON_SYNC_TIMED_OUT_MESSAGE] until the kiosk restarts.
      */
     fun endDaemonSync(timedOut: Boolean = false) {
         synchronized(daemonSyncLock) {
-            if (timedOut) {
-                daemonTreeConfirmed.set(false)
-                blockUpdatesUntilRestart(DAEMON_SYNC_TIMED_OUT_MESSAGE)
-            }
+            // A deploy can end having moved the trees (even one that reports a failure), so the next
+            // refusal that needs the tree checks it again.
+            daemonTreeConfirmed.set(false)
+            if (timedOut) blockUpdatesUntilRestart(DAEMON_SYNC_TIMED_OUT_MESSAGE)
             daemonSyncRunning = false
         }
+    }
+
+    /**
+     * Run on [kotlinx.coroutines.Dispatchers.IO] once [beginDaemonSync] has claimed the sync (so no update
+     * can write a record meanwhile): [DAEMON_SYNC_INSTALL_UNSETTLED_MESSAGE] if the pending-install record
+     * in [store] refuses the sync ([PendingInstall.blocksDaemonSync]; a failed read refuses), else null.
+     */
+    internal fun installRecordSyncRefusal(
+        store: PendingInstall.Store,
+        bootId: String? = PendingInstall.currentBootId(),
+        elapsedMs: Long = PendingInstall.currentElapsedMs()
+    ): String? {
+        val raw = try {
+            store.read()
+        } catch (e: Exception) {
+            PendingInstall.UNREADABLE
+        }
+        return if (PendingInstall.blocksDaemonSync(raw, bootId, elapsedMs)) DAEMON_SYNC_INSTALL_UNSETTLED_MESSAGE else null
     }
 
     /** The automatic boot deploy may still run ([beginBootDeploy] .. [endBootDeploy]). Under [daemonSyncLock]. */
@@ -540,16 +558,17 @@ object AppUpdateManager {
     }
 
     /**
-     * Runs the automatic boot deploy, [deploy], which returns whether its root command timed out,
-     * then ends [beginBootDeploy] (in a finally). Skipped, and logged, when a Settings sync or an
+     * Runs the automatic boot deploy, [deploy], then ends [beginBootDeploy] (in a finally). [deploy]
+     * returns whether its root command timed out; that result isn't used here, since every deploy that
+     * ran forgets the tree (below). Skipped, and logged, when a Settings sync or an
      * update already runs (one started before [beginBootDeploy]): it deploys anyway, and the next boot
      * deploys again. Returns whether it ran.
      *
-     * A boot deploy whose `su` timed out (Magisk can take over a minute to answer the first one after
-     * boot) may still run later, so the daemon tree is no longer known ([daemonTreeConfirmed] is
-     * forgotten), but syncs and updates aren't blocked: the boot deploy runs `su` on every boot, so a
+     * Every boot deploy that ran forgets [daemonTreeConfirmed]: it may have moved the trees, and one whose
+     * `su` timed out (Magisk can take over a minute to answer the first one after boot) may still run
+     * later. Syncs and updates aren't blocked after a timeout, though: the boot deploy runs `su` on every boot, so a
      * block until restart would hit slow boots routinely, and its late run racing a sync or an update
-     * is a known limit. [deploy] throwing counts as a timeout too.
+     * is a known limit.
      */
     fun runBootDeploy(deploy: () -> Boolean): Boolean {
         try {
@@ -558,11 +577,11 @@ object AppUpdateManager {
                 logWarning("Skipped the boot daemon deploy: a daemon sync or an update is already running")
                 return false
             }
-            var timedOut = true
             try {
-                timedOut = deploy()
+                deploy()
             } finally {
-                if (timedOut) daemonTreeConfirmed.set(false)
+                // Whether it finished, failed or timed out, it may have moved the trees: check them again.
+                daemonTreeConfirmed.set(false)
             }
             return true
         } finally {
@@ -607,6 +626,12 @@ object AppUpdateManager {
         "Daemon sync is off: it can delete tonal-daemon.bak. First copy tonal-daemon.bak (if it exists) and every " +
             "config.yaml aside, then check or recover the previous tonal-daemon (see \"Recovering tonal-daemon after a " +
             "failed update\" in the README)."
+
+    internal const val DAEMON_SYNC_INSTALL_UNSETTLED_MESSAGE =
+        "Daemon sync is off until the Tonal restarts: an update's install in this boot isn't settled (or its record " +
+            "can't be read), and a sync can delete tonal-daemon.bak, which may hold the previous daemon. Before " +
+            "restarting, check that /data/swonal/packages/tonal-daemon is there: if only tonal-daemon.bak is, copy it " +
+            "and every config.yaml aside and recover first (see \"Recovering tonal-daemon after a failed update\" in the README)."
 
     internal const val DAEMON_SYNC_UNCHECKED_MESSAGE =
         "Daemon sync is off until the kiosk has checked that /data/swonal/packages/tonal-daemon is there (a sync can " +
@@ -2142,8 +2167,10 @@ object AppUpdateManager {
      * its records on [Dispatchers.IO], then acting on the main thread:
      * - none, or one from an earlier boot (forgotten): nothing pending;
      * - the new APK runs: [startDaemonHandoff], which keeps the lock until the daemon runs from the
-     *   new tree; or, if the record was already handed over to the reboot lock, the record is
-     *   cleared (the install committed, and the persisted marker keeps the motor locked);
+     *   new tree; or, if this boot's reboot marker is on disk, or the record was already handed over
+     *   to the reboot lock and the marker reads as absent, the record is cleared (the install
+     *   committed, and the persisted marker keeps the motor locked); a handed-over record whose
+     *   marker can't be read is locked until reboot as below, which writes the marker again;
      * - the old APK (or an unreadable one) runs, in the same boot: `pm install` may still be
      *   running, so the motor is locked until reboot here (unless an update or handoff is
      *   already running when the recovery decides, under [rebootLockClaim]: then the record is
@@ -2198,9 +2225,17 @@ object AppUpdateManager {
                 PendingInstall.sameBoot(record, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs())
             val installed = record?.let { compareApkStamps(it.stampBefore, installedApkStamp(context)) } ?: InstalledApk.UNKNOWN
             // This boot's reboot marker as it is on disk (not the in-memory flag, set also when writing it failed).
-            // One that can't be read counts as not marked: a committed install then gets the handoff, not a clear.
-            val rebootLocked = com.swonal.kiosk.util.DevicePower.markedLockedUntilReboot(context)
-            Triple(store, raw, PendingInstall.decideAtStartup(record, sameBoot, installed, rebootLocked))
+            // One that can't be read never clears a committed install: it gets the handoff, or stays locked
+            // until reboot if it was already handed over.
+            val marker = com.swonal.kiosk.util.DevicePower.rebootMarker(context)
+            Triple(
+                store, raw,
+                PendingInstall.decideAtStartup(
+                    record, sameBoot, installed,
+                    rebootLocked = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.MARKED,
+                    markerUnknown = marker == com.swonal.kiosk.util.DevicePower.RebootMarker.UNKNOWN
+                )
+            )
         } } ?: return
         val record = PendingInstall.decode(raw)
         if (freshStart &&
@@ -2215,12 +2250,14 @@ object AppUpdateManager {
             PendingInstall.Startup.CLEAR -> withContext(Dispatchers.IO) { PendingInstall.clearIfUnchanged(store, raw) }
             PendingInstall.Startup.LOCK_UNTIL_REBOOT -> {
                 // installRebootLock is already set ([rebootLockClaim]'s decide): no update starts or unlocks now.
-                Log.e(TAG, "An earlier kiosk process didn't settle its update; keeping the motor locked until reboot")
+                Log.e(TAG, "An earlier kiosk process didn't settle its update, or its reboot marker can't be read; keeping the motor locked until reboot")
                 val power = com.swonal.kiosk.util.DevicePower
                 power.actionInProgress.set(true)
                 // That install may still commit and replace this process: keep the relaunch armed
                 // (once per process, also if a recreated activity finds the record again). Armed at
                 // once: the alarm that opened this kiosk may be the one-shot fallback, already spent.
+                // For a committed install whose marker couldn't be read it isn't needed: the alarm
+                // only brings the kiosk to the front, for up to UNSETTLED_RELAUNCH_WINDOW_MS.
                 if (unsettledInstallMayCommit.compareAndSet(false, true)) {
                     runCatching { armRelaunchWithoutRoot(context, RELAUNCH_FALLBACK_LEAD_MS) }
                     backgroundScope.launch {

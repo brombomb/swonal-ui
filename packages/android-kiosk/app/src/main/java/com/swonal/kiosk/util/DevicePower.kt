@@ -396,41 +396,52 @@ object DevicePower {
             StockTonalControl.ownershipUncertainty.isUncertain() ||
             !com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()
 
+    /** This boot's locked-until-reboot record as read from disk ([rebootMarker]). */
+    enum class RebootMarker { MARKED, NOT_MARKED, UNKNOWN }
+
     /**
      * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
-     * reads it except on an I/O error (below), without changing anything. Not [lockedUntilReboot]:
-     * that is set in memory before the record is written, also when writing it then fails.
+     * reads it, without changing anything: [RebootMarker.UNKNOWN] when the read fails (an I/O error,
+     * or any other exception). Not [lockedUntilReboot]: that is set in memory before the record is
+     * written, also when writing it then fails.
      *
-     * A record that can't be read (an I/O error, or any other exception) reads as not marked. Its one caller is the startup
-     * install recovery, where "marked" lets a committed install's record be cleared with no daemon
-     * handoff, on the strength of this record. So "not marked" is the fail-closed answer there: the
-     * recovery keeps the record and runs the handoff, which keeps the motor locked until the new
-     * daemon is confirmed (or until reboot). If the startup restore already holds a lock until reboot,
-     * the recovery runs no handoff and keeps the record for a later process
+     * Its one caller is the startup install recovery
+     * ([com.swonal.kiosk.net.PendingInstall.decideAtStartup]), where only [RebootMarker.MARKED] lets a
+     * committed install's record be cleared with no daemon handoff, on the strength of this record. An
+     * unknown marker never clears it: a record not yet handed over gets the handoff, which keeps the
+     * motor locked until the new daemon is confirmed (or until reboot), and a handed-over one stays
+     * locked until reboot. If the startup restore already holds a lock until reboot, the recovery runs
+     * no handoff and keeps the record for a later process
      * ([com.swonal.kiosk.net.PendingInstall.runsHandoffAtStartup]).
      */
-    fun markedLockedUntilReboot(context: Context): Boolean =
-        markedThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
+    fun rebootMarker(context: Context): RebootMarker =
+        markerThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
 
-    /** [markedLockedUntilReboot] on [store], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
-    internal fun markedThisBoot(
+    /** [rebootMarker] on [store], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
+    internal fun markerThisBoot(
         store: PendingPowerRecord.Store,
         currentBootId: String?,
         nowElapsedMs: Long
-    ): Boolean {
+    ): RebootMarker {
         // Not a suspend function, so nothing here can throw a CancellationException.
         val stored = try {
             store.read()
         } catch (_: Exception) {
-            return false
-        } ?: return false
+            return RebootMarker.UNKNOWN
+        } ?: return RebootMarker.NOT_MARKED
         val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {
             stored.bootId == currentBootId
         } else {
             nowElapsedMs >= stored.elapsedMs
         }
-        return sameBoot && stored.phase != PendingPowerRecord.Phase.PREPARING.name
+        return if (sameBoot && stored.phase != PendingPowerRecord.Phase.PREPARING.name) RebootMarker.MARKED
+        else RebootMarker.NOT_MARKED
     }
+
+    /** Whether [markerThisBoot] reads [RebootMarker.MARKED]; a failed read is not marked. */
+    internal fun markedThisBoot(store: PendingPowerRecord.Store, currentBootId: String?, nowElapsedMs: Long): Boolean =
+        markerThisBoot(store, currentBootId, nowElapsedMs) == RebootMarker.MARKED
+
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
         "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."
 

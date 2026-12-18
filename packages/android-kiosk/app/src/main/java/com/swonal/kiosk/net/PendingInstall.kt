@@ -88,8 +88,10 @@ internal object PendingInstall {
 
         /**
          * Nothing left to settle: a record from an earlier boot (no `pm install` survives a reboot, and
-         * the boot started the daemon on disk), or the new APK runs and either the record was already
-         * handed over to the reboot lock or this boot's reboot marker is on disk (it keeps the motor locked).
+         * the boot started the daemon on disk), or the new APK runs and either this boot's reboot marker
+         * is on disk (it keeps the motor locked) or the record was already handed over to the reboot
+         * lock and the marker was read as absent. A handed-over record whose marker can't be read is
+         * [LOCK_UNTIL_REBOOT] instead.
          */
         CLEAR,
 
@@ -99,6 +101,8 @@ internal object PendingInstall {
         /**
          * The old APK (or one that can't be read) runs, in the same boot: the update's process died
          * before its outcome was settled, and `pm install` may still be running. Lock until reboot.
+         * Also the new APK with a handed-over record whose reboot marker can't be read: the install
+         * committed, and the lock until reboot it was handed over to is kept (its marker written again).
          */
         LOCK_UNTIL_REBOOT
     }
@@ -153,6 +157,21 @@ internal object PendingInstall {
         return if (written) fresh else raw
     }
 
+    /**
+     * Whether Settings' Sync Local Daemon must be refused for the stored record [raw] (as read, or
+     * [UNREADABLE] if the read failed). A record of this boot means an install that hasn't settled,
+     * whose original tree may be only in `tonal-daemon.bak`, which the sync's forced deploy deletes
+     * when its marker doesn't match, whatever the tree check said. An unreadable or malformed record
+     * counts as one of this boot. A record of an earlier boot doesn't: that boot's reboot ended the
+     * install, and the startup recovery clears it ([Startup.CLEAR]).
+     */
+    fun blocksDaemonSync(raw: String?, currentBootId: String?, currentElapsedMs: Long): Boolean {
+        if (raw == null) return false
+        if (raw === UNREADABLE || isMalformed(raw)) return true
+        val record = decode(raw) ?: return true
+        return sameBoot(record, currentBootId, currentElapsedMs)
+    }
+
     /** Same boot by boot id; without one, by uptime, which only grows within a boot (unsure counts as the same boot). */
     fun sameBoot(record: Record, currentBootId: String?, currentElapsedMs: Long): Boolean =
         if (record.bootId.isNotEmpty() && !currentBootId.isNullOrEmpty()) {
@@ -169,11 +188,25 @@ internal object PendingInstall {
      * over must not restart the daemon (its replacement would run unlocked until the lock is taken
      * again); it only waits for the reboot. With the old or an unreadable APK, it stays locked until
      * reboot, and the install may still commit.
+     *
+     * [markerUnknown]: this boot's marker couldn't be read (so [rebootLocked] is false). A handed-over
+     * record then isn't cleared on the strength of a marker nobody could see: it stays, locked until
+     * reboot (which writes the marker again). A record not handed over gets the handoff, as without one.
      */
-    fun decideAtStartup(record: Record?, sameBoot: Boolean, installed: InstalledApk, rebootLocked: Boolean = false): Startup = when {
+    fun decideAtStartup(
+        record: Record?,
+        sameBoot: Boolean,
+        installed: InstalledApk,
+        rebootLocked: Boolean = false,
+        markerUnknown: Boolean = false
+    ): Startup = when {
         record == null -> Startup.NONE
         !sameBoot -> Startup.CLEAR
-        installed == InstalledApk.NEW -> if (record.handedOver || rebootLocked) Startup.CLEAR else Startup.HANDOFF
+        installed == InstalledApk.NEW -> when {
+            rebootLocked -> Startup.CLEAR
+            record.handedOver -> if (markerUnknown) Startup.LOCK_UNTIL_REBOOT else Startup.CLEAR
+            else -> Startup.HANDOFF
+        }
         else -> Startup.LOCK_UNTIL_REBOOT
     }
 
