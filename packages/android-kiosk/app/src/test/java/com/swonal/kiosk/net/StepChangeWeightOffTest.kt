@@ -9784,10 +9784,11 @@ class StepChangeWeightOffTest {
                 val (ws, received) = companion(port)
                 whileDaemonStreams(weightOn = true) {
                     // Bea's AUTO step can't be worked out, then the Companion shows a step with an attachment alone
-                    // (the one the motor has): neither moves the motor, which still has Alex's load, Bea's owed.
+                    // (the one the motor has, owed under load as a newer pick): neither moves the motor, which still
+                    // has Alex's load, Bea's owed.
                     autoStepRefusedUnknown(ws, received, "Bea")
                     ws.send("""{"type":"step_load","id":"s3","accessory":"HANDLES"}""")
-                    received.awaitStepLoad("s3", "sent")
+                    received.awaitStepLoad("s3", "owed")
                 }
                 assertEquals(50.0, repo.owedWeightForTest())
                 // Weight off: Bea's weight goes out. The step shown asked for no weight, but the hold it carried on still
