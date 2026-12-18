@@ -508,6 +508,14 @@ class ModeSwitchEngageRefused(RuntimeError):
 
 
 class CableState(BaseModel):
+    """One cable: position and velocity are measured per cable (telemetry words 12-15).
+
+    `load_lb` is not: the board reports one applied weight for its single motor and no force per
+    cable. That weight is what each cable pulls (the profile's base weight is per cable), so
+    `load_lb` is the frame's `applied_resistance_lb`, the same on both sides, with the weight on
+    (else 0). It was `applied / 2` before, half of each cable's real pull. Kept for older clients.
+    """
+
     position: float = 0.0
     velocity: float = 0.0
     load_lb: float = 0.0
@@ -7294,12 +7302,12 @@ class MotorBridge:
                 left_cable=CableState(
                     position=left_pos,
                     velocity=left_vel,
-                    load_lb=round(applied / 2.0, 1) if hw_enabled else 0.0,
+                    load_lb=applied if hw_enabled else 0.0,
                 ),
                 right_cable=CableState(
                     position=right_pos,
                     velocity=right_vel,
-                    load_lb=round(applied / 2.0, 1) if hw_enabled else 0.0,
+                    load_lb=applied if hw_enabled else 0.0,
                 ),
                 arm_positions=arm_positions,
                 motor_state=self.state,
@@ -7360,12 +7368,12 @@ class MotorBridge:
                     left_cable=CableState(
                         position=left_pos,
                         velocity=left_vel,
-                        load_lb=round(applied / 2.0, 1) if self.weight_enabled else 0.0,
+                        load_lb=applied if self.weight_enabled else 0.0,
                     ),
                     right_cable=CableState(
                         position=right_pos,
                         velocity=right_vel,
-                        load_lb=round(applied / 2.0, 1) if self.weight_enabled else 0.0,
+                        load_lb=applied if self.weight_enabled else 0.0,
                     ),
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),
                     # Gated on weight_enabled at frame time, like applied, in case a check above
@@ -7404,12 +7412,12 @@ class MotorBridge:
                 left_cable=CableState(
                     position=round(left_pos, 1),
                     velocity=round(left_vel, 1),
-                    load_lb=round(applied / 2.0, 1),
+                    load_lb=round(applied, 1),
                 ),
                 right_cable=CableState(
                     position=round(right_pos, 1),
                     velocity=round(right_vel, 1),
-                    load_lb=round(applied / 2.0, 1),
+                    load_lb=round(applied, 1),
                 ),
                 arm_positions=self._read_swolectl_arm_positions(),
                 motor_state=self.state,
