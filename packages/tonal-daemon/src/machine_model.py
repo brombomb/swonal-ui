@@ -49,7 +49,7 @@ class MachineLimits(NamedTuple):
 
 
 def grid_max_lb(lb: float) -> float:
-    """[lb] down to the motor's 0.1 lb steps (60.26 -> 60.2); a value within 1e-6 lb of a step is that step."""
+    """[lb] down to the motor's 0.1 lb steps (60.26 -> 60.2); a value within 1e-7 lb under a step is that step."""
     return math.floor(lb * 10.0 + 1e-6) / 10.0
 
 
@@ -147,9 +147,10 @@ def resolve_machine_limits(
         model_max,
         configured_max,
     )
-    if effective != raw_effective:
+    # Only a real step down (float noise snapped onto a step isn't one).
+    if effective < raw_effective - 1e-7:
         logger.info(
-            "Weight limit %.6g lb is not on the motor's 0.1 lb steps; using %.1f lb per cable",
+            "Weight limit %.10g lb is not on the motor's 0.1 lb steps; using %.1f lb per cable",
             raw_effective,
             effective,
         )

@@ -418,8 +418,15 @@ describe('the Companion voice guard takes the grid top it offered', () => {
       expect(motorTopLb()).toBe(60.3);
       const action = { type: 'set_weight_target', targetLb: 60.3 } as Parameters<typeof voiceActionFitsDial>[0];
       expect(voiceActionFitsDial(action, 50, 'standard', 0)).toBe(true);
+      // Float noise at the top still fits
+      const noisy = { type: 'set_weight_target', targetLb: 60.1 + 0.2 } as Parameters<typeof voiceActionFitsDial>[0];
+      expect(voiceActionFitsDial(noisy, 50, 'standard', 0)).toBe(true);
       setMachineMaxFromHealth({ maximum_resistance_lb: 55, model_max_per_cable_lb: 100 });
       expect(voiceActionFitsDial(action, 50, 'standard', 0)).toBe(false);
+      // A 60.2 grid top offered under 60.26, then the max falls to 60.16: refused, not rounded down to 60.0
+      setMachineMaxFromHealth({ maximum_resistance_lb: 60.16, model_max_per_cable_lb: 100 });
+      const offered = { type: 'set_weight_target', targetLb: 60.2 } as Parameters<typeof voiceActionFitsDial>[0];
+      expect(voiceActionFitsDial(offered, 50, 'standard', 0)).toBe(false);
     } finally {
       setMachineMaxFromHealth({});
     }

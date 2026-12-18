@@ -208,8 +208,11 @@ export function voiceActionFitsDial(
   } else {
     return true;
   }
-  // The dial's half pounds, except the machine's own top (a 60.3 grid top under a 60.36 max is offered as itself).
-  const onDial = Math.abs(loadLb - motorTopLb()) < 1e-9 ? loadLb : Math.round(loadLb * 2) / 2;
+  // Over the machine's top (offered before it fell): never as is. The top itself (a 60.3 grid top under a 60.36 max)
+  // is offered as itself; anything else on the dial's half pounds.
+  const top = motorTopLb();
+  if (loadLb > top + 1e-9) return false;
+  const onDial = Math.abs(loadLb - top) < 1e-9 ? top : Math.round(loadLb * 2) / 2;
   return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
 }
 

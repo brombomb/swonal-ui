@@ -250,6 +250,9 @@ def test_the_max_is_put_on_the_motors_0_1_lb_steps(configured, expected, caplog)
     assert lim.max_lb == expected
     if configured in (60.26, 60.06, 55.55):
         assert "not on the motor's 0.1 lb steps" in caplog.text
+    else:
+        # Float noise snapped onto a step, or already on one: nothing to say
+        assert "not on the motor's 0.1 lb steps" not in caplog.text
 
 
 @pytest.mark.asyncio

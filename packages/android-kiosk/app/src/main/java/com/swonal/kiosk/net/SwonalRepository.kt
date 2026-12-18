@@ -6352,7 +6352,7 @@ class SwonalRepository(
         val shown = _telemetryFlow.value
         val intentBefore = weightIntentSeq.get()
         // The asked-% record as it was, for a change put back below ([askedPctShown] must keep the load shown's).
-        val askedBefore = askedLoadsShown
+        val askedBefore = synchronized(askedLoadsLock) { askedLoadsShown }
         val tracked = setWeightTracked(
             command.weightLb,
             command.mode,
@@ -6368,7 +6368,10 @@ class SwonalRepository(
                 _telemetryFlow.update {
                     it.copy(targetWeightLb = shown.targetWeightLb, profileMode = shown.profileMode, modifierPct = shown.modifierPct)
                 }
-                synchronized(askedLoadsLock) { askedLoadsShown = askedBefore }
+                // Only if nothing newer was recorded since (this change's own command is still the newest).
+                synchronized(askedLoadsLock) {
+                    if (askedLoadsShown.firstOrNull() === tracked.command) askedLoadsShown = askedBefore
+                }
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_UNREACHABLE_NOT_CHANGED))
                 HandChange.PUT_BACK
             }
