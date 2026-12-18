@@ -38,12 +38,24 @@ data class WeightLimits(
     }
 
     /**
-     * This range as Smart Bar totals (twice each end, [BarWeight.shownLimits]); made once per range, so its
-     * cached labels serve the dial's 30 Hz path too.
+     * The per-arm range on a Smart Bar move: this range, its top held to half of [BarWeight.V1_MAX_TOTAL_LB] (100 lb
+     * per arm on a V1). A range whose bottom is above that (no real daemon reports one) keeps nothing above the cap:
+     * its bottom comes down to it, and the daemon refuses what it won't take.
      */
-    val barTotal: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) { WeightLimits(minLb * BarWeight.FACTOR, maxLb * BarWeight.FACTOR) }
+    val barPerArm: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val top = minOf(maxLb, BarWeight.V1_MAX_TOTAL_LB / BarWeight.FACTOR)
+        if (top == maxLb) this else WeightLimits(minOf(minLb, top), top)
+    }
 
-    /** [rangeLabel] of [barTotal] plus " TOTAL": "10–400 LB TOTAL", made once per range and unit. */
+    /**
+     * [barPerArm] as Smart Bar totals (twice each end, [BarWeight.shownLimits]): 10–200 lb on a V1. Made once per
+     * range, so its cached labels serve the dial's 30 Hz path too.
+     */
+    val barTotal: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        WeightLimits(barPerArm.minLb * BarWeight.FACTOR, barPerArm.maxLb * BarWeight.FACTOR)
+    }
+
+    /** [rangeLabel] of [barTotal] plus " TOTAL": "10–200 LB TOTAL", made once per range and unit. */
     fun barTotalRangeLabel(unit: String): String = if (Units.isKg(unit)) barKgLabel else barLbLabel
 
     private val barLbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + " TOTAL" }

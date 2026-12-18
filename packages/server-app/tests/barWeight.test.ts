@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import catalog from '../../catalog/exercises.json';
 import type { CoachSuggestedAction, Exercise } from '../src/client/src/types';
 import {
+  barRangeLabel,
   factor,
   isBarExerciseId,
   isBarMove,
@@ -14,6 +15,7 @@ import {
   stepPerArm,
   totalSuffix,
   unitLabel,
+  V1_MAX_TOTAL_LB,
 } from '../src/client/src/utils/barWeight';
 import { KG_TO_LB, stepDisplayWeight, type WeightUnit } from '../src/client/src/utils/units';
 import {
@@ -23,6 +25,7 @@ import {
   offeredVoiceAction,
   VOICE_BAR_CHANGED_REPLY,
   voiceActionBarChanged,
+  voiceActionFitsDial,
   voiceActionLabel,
   voiceActionRangeReply,
   voiceDialRangeReply,
@@ -88,7 +91,11 @@ describe('Smart Bar weight helpers (web)', () => {
     expect(unitLabel('LB', false)).toBe('LB');
     expect(totalSuffix(true)).toBe(' total');
     expect(totalSuffix(false)).toBe('');
-    expect(shownLimits({ minLb: 5, maxLb: 200 }, true)).toEqual({ minLb: 10, maxLb: 400 });
+    // V1: 100 lb per arm on the bar (V1_MAX_TOTAL_LB), however high the per-cable range goes.
+    expect(shownLimits({ minLb: 5, maxLb: 200 }, true)).toEqual({ minLb: 10, maxLb: 200 });
+    expect(shownLimits({ minLb: 5, maxLb: 60 }, true)).toEqual({ minLb: 10, maxLb: 120 });
+    expect(barRangeLabel('LB')).toBe('10–200 LB TOTAL');
+    expect(barRangeLabel('KG')).toBe('4.5–90.5 KG TOTAL');
     expect(shownLimits({ minLb: 5, maxLb: 100 }, false)).toEqual({ minLb: 5, maxLb: 100 });
   });
 
@@ -99,12 +106,13 @@ describe('Smart Bar weight helpers (web)', () => {
     // 20 kg = 44.09 lb: 44 lb total, 22 per arm.
     expect(perArmFromShown(20, 'KG', true)).toBe(22);
     expect(perArmFromShown(9, 'LB', true)).toBe(5);
-    expect(perArmFromShown(500, 'LB', true)).toBe(200);
+    expect(perArmFromShown(500, 'LB', true)).toBe(100);
+    expect(perArmFromShown(300, 'LB', true)).toBe(100);
     expect(perArmFromShown(150, 'LB', true, { minLb: 5, maxLb: 60 })).toBe(60);
     expect(perArmFromShown(Number.NaN, 'LB', true)).toBeNaN();
   });
 
-  it('SAFETY: a typed bar total never gives more than half of it per arm (lb 10-400, kg 4.5-180)', () => {
+  it('SAFETY: a typed bar total never gives more than half of it per arm, nor over 100 per arm (lb 1-400, kg 0.5-180)', () => {
     const check = (value: number, unit: WeightUnit) => {
       const totalLb = unit === 'KG' ? value * KG_TO_LB : value;
       const perArm = perArmFromShown(value, unit, true);
@@ -112,14 +120,14 @@ describe('Smart Bar weight helpers (web)', () => {
       // On the 0.5 lb grid and inside the per-arm range.
       expect(Number.isInteger(perArm * 2), where).toBe(true);
       expect(perArm, where).toBeGreaterThanOrEqual(5);
-      expect(perArm, where).toBeLessThanOrEqual(200);
+      expect(perArm, where).toBeLessThanOrEqual(100);
       if (totalLb < 10) {
         // Below twice the minimum: up to the minimum, as any typed weight.
         expect(perArm, where).toBe(5);
       } else {
         // Never more than shown; at most 1 lb total less (whole-lb totals).
         expect(perArm * 2, where).toBeLessThanOrEqual(totalLb + 1e-9);
-        expect(perArm * 2, where).toBeGreaterThan(Math.min(totalLb, 400) - 1);
+        expect(perArm * 2, where).toBeGreaterThan(Math.min(totalLb, V1_MAX_TOTAL_LB) - 1);
         // Shown back, the dial never reads more than was typed.
         expect(shownWeight(perArm, unit, true, unit === 'KG'), where).toBeLessThanOrEqual(value + 0.05);
       }
@@ -144,17 +152,17 @@ describe('Smart Bar weight helpers (web)', () => {
     }
   });
 
-  it('SAFETY: bar steps always move the way pressed (never stuck), in lb and kg, within 5-200 per arm', () => {
+  it('SAFETY: bar steps always move the way pressed (never stuck), in lb and kg, within 5-100 per arm', () => {
     for (const unit of ['LB', 'KG'] as const) {
       const deltas = unit === 'KG' ? [-2.5, -0.5, 0.5, 2.5] : [-5, -1, 1, 5];
-      for (const current of [...sweep(5, 200, 0.5), 22.3, 47.7, 99.9]) {
+      for (const current of [...sweep(5, 100, 0.5), 22.3, 47.7, 99.9]) {
         for (const delta of deltas) {
           const next = stepPerArm(current, delta, unit, true);
           const where = `${current} ${delta} ${unit}`;
           expect(Number.isInteger(next * 2), where).toBe(true);
           expect(next, where).toBeGreaterThanOrEqual(5);
-          expect(next, where).toBeLessThanOrEqual(200);
-          if (delta > 0) expect(next > current || next === 200, where).toBe(true);
+          expect(next, where).toBeLessThanOrEqual(100);
+          if (delta > 0) expect(next > current || next === 100, where).toBe(true);
           else expect(next < current || next === 5, where).toBe(true);
         }
       }
@@ -166,10 +174,13 @@ describe('Smart Bar weight helpers (web)', () => {
     expect(stepPerArm(20, -1, 'LB', true)).toBe(19.5);
     expect(stepPerArm(20, 5, 'LB', true)).toBe(22.5);
     expect(stepPerArm(20, -5, 'LB', true)).toBe(17.5);
-    expect(stepPerArm(200, 1, 'LB', true)).toBe(200);
+    expect(stepPerArm(100, 1, 'LB', true)).toBe(100);
+    // Above the bar's top (a per-arm weight from before the cap): any press brings it down to the top, never up.
+    expect(stepPerArm(150, 1, 'LB', true)).toBe(100);
+    expect(stepPerArm(150, -5, 'LB', true)).toBe(100);
     expect(stepPerArm(5, -1, 'LB', true)).toBe(5);
     // A stepped total is never more than the shown total plus the step.
-    for (const current of sweep(5, 199.5, 0.5)) {
+    for (const current of sweep(5, 99.5, 0.5)) {
       for (const delta of [1, 5]) {
         expect(stepPerArm(current, delta, 'LB', true) * 2).toBeLessThanOrEqual(current * 2 + delta);
       }
@@ -215,7 +226,8 @@ describe('Smart Bar voice and coach (web)', () => {
     });
     expect(matchClientVoiceCommand('set weight to 41', 'LB', true)).toMatchObject({ targetLb: 20.5 });
     expect(matchClientVoiceCommand('set weight to 20 kg', 'KG', true)).toMatchObject({ targetLb: 22 });
-    expect(matchClientVoiceCommand('set weight to 900', 'LB', true)).toMatchObject({ targetLb: 200 });
+    // Held to the bar's top: 200 lb total, 100 per arm (V1).
+    expect(matchClientVoiceCommand('set weight to 900', 'LB', true)).toMatchObject({ targetLb: 100 });
   });
 
   it('SAFETY: a spoken bar weight never sends more per arm than half of what was said', () => {
@@ -246,10 +258,10 @@ describe('Smart Bar voice and coach (web)', () => {
       'Set Weight to 80 lb total'
     );
     const target = matchClientVoiceCommand('set weight to 360', 'LB', true) as CoachSuggestedAction;
-    // 180 per arm, lowered to 160 by Eccentric 25%: offered as 320 lb total, still marked as a bar offer.
+    // 360 total is held to the bar's 200 (100 per arm); Eccentric 25% leaves 100 (125 peak) as it is.
     expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45, true)).toMatchObject({
-      targetLb: 160,
-      label: 'Set Weight to 320 lb total',
+      targetLb: 100,
+      label: 'Set Weight to 200 lb total',
       bar: true,
     });
     const eccentric = matchClientVoiceCommand('eccentric mode', 'LB', true) as CoachSuggestedAction;
@@ -258,12 +270,18 @@ describe('Smart Bar voice and coach (web)', () => {
       label: 'Switch to Eccentric Mode, 320 lb total',
       bar: true,
     });
+    // The bar's top (200 lb total on a V1) is below what Eccentric 25% leaves of the per-cable range (160 x 2).
     expect(voiceDialRangeReply('LB', 'eccentric', 25, undefined, true)).toBe(
-      'The dial allows 10–320 lb total now. Ask the Coach again.'
+      'The dial allows 10–200 lb total now. Ask the Coach again.'
     );
     expect(voiceActionRangeReply(target, 'LB', 'standard', 0, 45, true)).toBe(
-      'The dial allows 10–400 lb total now. Ask the Coach again.'
+      'The dial allows 10–200 lb total now. Ask the Coach again.'
     );
+    // SAFETY: a step or weight that would take the bar over 200 lb total is not sent as offered.
+    const add = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
+    expect(voiceActionFitsDial(add, 95, 'standard', 0, true)).toBe(true);
+    expect(voiceActionFitsDial(add, 98, 'standard', 0, true)).toBe(false);
+    expect(voiceActionFitsDial(add, 98, 'standard', 0, false)).toBe(true);
     expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
   });
 

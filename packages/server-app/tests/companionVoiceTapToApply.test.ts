@@ -189,7 +189,7 @@ describe('Companion Voice: tap to apply', () => {
   it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {
     const apply = body('applyPendingVoiceAction');
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThanOrEqual(0);
     const refused = apply.slice(fits, apply.indexOf('return;', fits)).replace(/\s+/g, ' ');
@@ -339,7 +339,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
     // A load the dial no longer sends as shown sends nothing.
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(applied).toBeGreaterThan(apply.indexOf('return;', fits));

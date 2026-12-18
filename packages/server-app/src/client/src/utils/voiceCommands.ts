@@ -2,7 +2,7 @@ import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
 import { assistPart, label } from './modeCombos';
 import { isWeightMode, liveModeLabel, type ModePick } from './modePicks';
 import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, safeBaseWeightLb, WeightUnit } from './units';
-import { perArmFromShown, shownLb, totalSuffix } from './barWeight';
+import { barPerArmLimits, perArmFromShown, shownLb, totalSuffix } from './barWeight';
 import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -203,13 +203,15 @@ export function offeredVoiceAction(
  * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
  * down by the range or the mode ([safeBaseWeightLb]); for a mode change, the weight its button named
  * ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, not lowered by the new mode.
- * Anything else always is.
+ * On a bar move ([bar]) a weight or step must also stay within the bar's per-arm range ([barPerArmLimits]: 200 lb
+ * total on a V1). Anything else always is.
  */
 export function voiceActionFitsDial(
   action: CoachSuggestedAction,
   currentLb: number,
   profile: string,
-  modifierPct: number
+  modifierPct: number,
+  bar = false
 ): boolean {
   const modeChange = voiceModeChange(action);
   if (modeChange) {
@@ -225,6 +227,7 @@ export function voiceActionFitsDial(
     return true;
   }
   const onDial = Math.round(loadLb * 2) / 2;
+  if (bar && onDial > barPerArmLimits().maxLb) return false;
   return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
 }
 
@@ -239,7 +242,10 @@ export function voiceDialRangeReply(
   modeName?: string,
   bar = false
 ): string {
-  const top = safeBaseWeightLb(200, profile, modifierPct);
+  // On a bar move no higher than the bar's per-arm top ([barPerArmLimits]: 200 lb total on a V1).
+  const top = bar
+    ? Math.min(safeBaseWeightLb(200, profile, modifierPct), barPerArmLimits().maxLb)
+    : safeBaseWeightLb(200, profile, modifierPct);
   const range = `${formatDisplayWeight(shownLb(5, bar), unit)}–${formatDisplayWeight(shownLb(top, bar), unit)} ${
     unit === 'KG' ? 'kg' : 'lb'
   }${totalSuffix(bar)}`;

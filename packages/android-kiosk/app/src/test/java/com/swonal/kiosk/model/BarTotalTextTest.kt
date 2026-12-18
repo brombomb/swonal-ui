@@ -78,9 +78,14 @@ class BarTotalTextTest {
         val half = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 81.5", "LB", barTotal = true)!!, "LB")
         assertEquals(40.5, half.targetLb, "81.5 total rounds down to 81")
 
-        // Up to the bar total's range: 300 total is 150 per arm, not cut to 200 total first.
+        // Up to the bar total's range, which a V1 holds to 200 lb total: 300 said is 100 per arm (not 150), and
+        // marked as cut down.
         val big = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 300", "LB", barTotal = true)!!, "LB")
-        assertEquals(150.0, big.targetLb)
+        assertEquals(100.0, big.targetLb)
+        assertTrue(big.capped)
+        // 180 said is under that top: 90 per arm, as said.
+        val under = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 180", "LB", barTotal = true)!!, "LB")
+        assertEquals(90.0, under.targetLb)
 
         val add = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("add 5 pounds", "LB", barTotal = true)!!, "LB")
         assertEquals(2.5, add.deltaLb)

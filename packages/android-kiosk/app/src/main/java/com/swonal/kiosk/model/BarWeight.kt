@@ -22,6 +22,15 @@ object BarWeight {
     /** Shown weight / per-arm weight on a bar move. */
     const val FACTOR = 2.0
 
+    /**
+     * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar (Kevin, 12-18). The bar's
+     * range is twice the daemon's per-cable range ([WeightLimits.barPerArm]), held to this: `main`'s daemon reports
+     * 200 lb per cable, which alone would offer 400 on the bar.
+     * TODO(model-weight-limits): once the daemon reports the model's per-cable cap on /health (100 lb on a V1,
+     * [WeightLimits.maxLb] follows it), twice that is the bar's top on its own; drop this then.
+     */
+    const val V1_MAX_TOTAL_LB = 200.0
+
     /** Word after the unit on a bar move: "40 lb total", "TARGET LB TOTAL". */
     const val TOTAL_WORD = "total"
 
@@ -49,13 +58,14 @@ object BarWeight {
     /**
      * The per-arm lb for a weight [value] the lifter typed in [unit]. Not a bar move: exactly
      * [Units.parseDisplayWeightToLb]. A bar move: the total in lb, rounded DOWN to a whole lb, halved (so the
-     * per-arm weight is on the 0.5 lb grid and twice it never exceeds what was typed), within [limits]. A total
-     * below twice the minimum goes up to the minimum, as a per-arm value below it does.
+     * per-arm weight is on the 0.5 lb grid and twice it never exceeds what was typed), within the bar's per-arm range
+     * ([WeightLimits.barPerArm] of [limits]). A total below twice the minimum goes up to the minimum, as a per-arm
+     * value below it does; one above the bar's top comes down to it.
      */
     fun perArmFromShown(value: Double, unit: String, bar: Boolean, limits: WeightLimits = WeightLimits.DEFAULT): Double {
         if (!bar) return Units.parseDisplayWeightToLb(value, unit, limits)
         val totalLb = if (Units.isKg(unit)) value * Units.KG_TO_LB else value
-        return limits.clamp(floor(totalLb + EPSILON) / FACTOR)
+        return limits.barPerArm.clamp(floor(totalLb + EPSILON) / FACTOR)
     }
 
     /**
@@ -74,8 +84,9 @@ object BarWeight {
         if (!bar) return Units.stepWeightLb(currentPerArmLb, deltaDisplay, unit, limits)
         val shownTotal = Units.formatDisplayWeight(shownLb(currentPerArmLb, true), unit)
         var next = perArmFromShown(shownTotal + deltaDisplay, unit, true, limits)
-        if (deltaDisplay > 0 && next <= currentPerArmLb) next = limits.clamp(floor(currentPerArmLb * 2.0) / 2.0 + 0.5)
-        if (deltaDisplay < 0 && next >= currentPerArmLb) next = limits.clamp(Math.ceil(currentPerArmLb * 2.0) / 2.0 - 0.5)
+        val range = limits.barPerArm
+        if (deltaDisplay > 0 && next <= currentPerArmLb) next = range.clamp(floor(currentPerArmLb * 2.0) / 2.0 + 0.5)
+        if (deltaDisplay < 0 && next >= currentPerArmLb) next = range.clamp(Math.ceil(currentPerArmLb * 2.0) / 2.0 - 0.5)
         return next
     }
 
@@ -94,7 +105,10 @@ object BarWeight {
         }
     }
 
-    /** The range to offer in shown numbers: twice the per-arm range on a bar move. */
+    /** The per-arm range a move takes: [WeightLimits.barPerArm] (held to [V1_MAX_TOTAL_LB]) on a bar move. */
+    fun perArmLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barPerArm else limits
+
+    /** The range to offer in shown numbers: twice the per-arm range on a bar move, held to [V1_MAX_TOTAL_LB]. */
     fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barTotal else limits
 
     /** "LB" / "KG", with " TOTAL" on a bar move (dial and keypad headings). */

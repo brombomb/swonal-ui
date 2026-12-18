@@ -112,6 +112,7 @@ import {
 import {
   isBarExerciseId,
   isBarMove,
+  barRangeLabel,
   perArmFromShown,
   shownWeight,
   stepPerArm,
@@ -2041,9 +2042,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 : telemetry.modifier_pct > 0
                   ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
                   : activeBar
-                    ? activeUnit === 'KG'
-                      ? '4.5–181 KG TOTAL'
-                      : '10–400 LB TOTAL'
+                    ? barRangeLabel(activeUnit)
                     : activeUnit === 'KG'
                       ? '2.5–90 KG'
                       : '5–200 LB'}

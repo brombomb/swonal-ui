@@ -21,6 +21,20 @@ export interface WeightLimits {
 
 export const PER_ARM_LIMITS: WeightLimits = { minLb: 5, maxLb: 200 };
 
+/**
+ * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar. Same as the kiosk's
+ * `BarWeight.V1_MAX_TOTAL_LB`. The per-arm range above is 200 lb per cable, which alone would offer 400 on the bar.
+ * TODO(model-weight-limits): once the daemon reports the model's per-cable cap (100 lb on a V1) and the web app
+ * follows it, twice that is the bar's top on its own; drop this then.
+ */
+export const V1_MAX_TOTAL_LB = 200;
+
+/** The per-arm range on a bar move: [limits], its top held to half of [V1_MAX_TOTAL_LB]. */
+export function barPerArmLimits(limits: WeightLimits = PER_ARM_LIMITS): WeightLimits {
+  const top = Math.min(limits.maxLb, V1_MAX_TOTAL_LB / 2);
+  return { minLb: Math.min(limits.minLb, top), maxLb: top };
+}
+
 /** The fields of an exercise the rule reads. */
 export type BarMoveFields = Pick<Exercise, 'accessory' | 'unilateral'> & Partial<Pick<Exercise, 'sides'>>;
 
@@ -65,10 +79,20 @@ export function unitLabel(unit: WeightUnit, bar: boolean): string {
   return bar ? `${unit} TOTAL` : unit;
 }
 
-/** The range a lifter sees (labels, keypad, builder): the per-arm limits x 2 on a bar move. */
+/**
+ * The range a lifter sees (labels, keypad, builder): on a bar move the bar's per-arm range ([barPerArmLimits]) x 2,
+ * so 10-200 lb total on a V1.
+ */
 export function shownLimits(limits: WeightLimits, bar: boolean): WeightLimits {
-  const f = factor(bar);
-  return { minLb: limits.minLb * f, maxLb: limits.maxLb * f };
+  if (!bar) return limits;
+  const perArm = barPerArmLimits(limits);
+  return { minLb: perArm.minLb * 2, maxLb: perArm.maxLb * 2 };
+}
+
+/** The dial's range line on a bar move: "10–200 LB TOTAL" / "4.5–90.5 KG TOTAL" (kg ends as the dial rounds them). */
+export function barRangeLabel(unit: WeightUnit, limits: WeightLimits = PER_ARM_LIMITS): string {
+  const total = shownLimits(limits, true);
+  return `${formatDisplayWeight(total.minLb, unit)}–${formatDisplayWeight(total.maxLb, unit)} ${unit} TOTAL`;
 }
 
 /**
@@ -76,7 +100,7 @@ export function shownLimits(limits: WeightLimits, bar: boolean): WeightLimits {
  *
  * Not a bar move: exactly what was sent before (kg converted to lb; the send path rounds and clamps).
  * Bar move: the total in lb, rounded down to a whole lb, halved (so the 0.5 lb per-arm grid), then kept within
- * [limits]. 2 x the result never exceeds the typed total, except a total under 2 x the minimum, which goes up to
+ * the bar's per-arm range ([barPerArmLimits] of [limits]: 100 lb per arm on a V1). 2 x the result never exceeds the typed total, except a total under 2 x the minimum, which goes up to
  * the minimum as any typed weight does. A value that is not a finite number gives NaN: callers check value > 0.
  */
 export function perArmFromShown(
@@ -89,7 +113,7 @@ export function perArmFromShown(
   if (!bar) return lb;
   if (!Number.isFinite(lb)) return NaN;
   const totalLb = Math.floor(lb + 1e-9);
-  return clamp(totalLb / 2, limits);
+  return clamp(totalLb / 2, barPerArmLimits(limits));
 }
 
 /**
@@ -97,7 +121,7 @@ export function perArmFromShown(
  *
  * Not a bar move: exactly stepDisplayWeight. Bar move: the step moves the shown total (as the dial shows it, kg to
  * 0.5), the result goes back through perArmFromShown, and a press always moves the way it points (kg rounding can
- * leave an up step where it was: then +0.5 lb per arm), within [limits].
+ * leave an up step where it was: then +0.5 lb per arm), within the bar's per-arm range ([barPerArmLimits]).
  */
 export function stepPerArm(
   currentPerArmLb: number,
@@ -111,7 +135,7 @@ export function stepPerArm(
   let next = perArmFromShown(shown + delta, unit, true, { minLb: -Infinity, maxLb: Infinity });
   if (delta > 0 && next <= currentPerArmLb) next = Math.floor(currentPerArmLb * 2) / 2 + 0.5;
   if (delta < 0 && next >= currentPerArmLb) next = Math.ceil(currentPerArmLb * 2) / 2 - 0.5;
-  return clamp(next, limits);
+  return clamp(next, barPerArmLimits(limits));
 }
 
 function clamp(lb: number, limits: WeightLimits): number {

@@ -833,7 +833,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     // A load the dial no longer sends as its button shows (the mode or its percentage changed since, a step would
     // pass the range, or a mode change would now send another weight than the one it named, or lower one it named
     // none for) sends nothing, and the offer goes.
-    if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {
+    if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {
       const reply = voiceActionRangeReply(
         action,
         activeUnit,

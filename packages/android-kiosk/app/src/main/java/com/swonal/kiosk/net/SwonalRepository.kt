@@ -6330,7 +6330,7 @@ class SwonalRepository(
                 } else {
                     // Not again for a change at the same cap with nothing else sent or asked for since.
                     if (handCapNoticedLb != cappedLb || handCapNoticedSeq != intentBefore) {
-                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, sentLimits)))
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, sentLimits, ui.activeBarMove)))
                     }
                     handCapNoticedLb = cappedLb
                     // With no motor expected nothing went out, and the intent is still the one before.
@@ -6673,12 +6673,18 @@ class SwonalRepository(
 
     /**
      * What the lifter is told of a change of their own ([sendHandChangeLocked]) when the mode adds load on top and the weight sent stops at
-     * [capLb] so the total stays within the range's top ([WeightLimits.maxLb]), in [unit].
+     * [capLb] so the total stays within the range's top ([WeightLimits.maxLb]), in [unit]. On a Smart Bar move ([bar])
+     * the cap is shown as the bar total, like the dial ([BarWeight]), and the range's top as what each arm may pull.
      */
-    private fun dynamicModeCapMessage(capLb: Double, unit: String, limits: WeightLimits): String {
+    private fun dynamicModeCapMessage(capLb: Double, unit: String, limits: WeightLimits, bar: Boolean = false): String {
         val suffix = if (Units.isKg(unit)) "KG" else "LB"
+        val max = Units.formatCompactWeight(limits.maxLb, unit)
+        if (bar) {
+            return "This mode adds load on top, so the bar total stops at ${BarWeight.compact(capLb, unit, true)} $suffix " +
+                "to keep each arm within $max $suffix."
+        }
         return "This mode adds load on top, so the weight stops at ${Units.formatCompactWeight(capLb, unit)} $suffix " +
-            "to keep the total within ${Units.formatCompactWeight(limits.maxLb, unit)} $suffix."
+            "to keep the total within $max $suffix."
     }
 
     private val experimentalStateLock = Any()
@@ -12864,7 +12870,8 @@ class SwonalRepository(
                 // into 60.5); a step's as the dial sends it now ([coachDialLoad]), only if the step itself
                 // stays inside the range. Anything else is the range or the mode changing it, so the tap
                 // would send a load it didn't show.
-                val limitsNow = coachWeightLimits()
+                // On a bar move (the action's, checked equal to the move's above) the bar's per-arm range.
+                val limitsNow = BarWeight.perArmLimits(coachWeightLimits(), action.barTotal)
                 // A step from the dial as read here; refused under the lock below if a frame or a lifter switch
                 // (each sets the dial under that lock) moved it in between, so "+5 LB" isn't sent from a weight
                 // they replaced. A load another path puts on the dial without that lock (a Companion's, a routine
@@ -13411,9 +13418,11 @@ class SwonalRepository(
                     CoachSuggestedAction(type = "set_weight_delta", deltaLb = delta, label = "Adjust $sign$amount", barTotal = barTotal)
                 }
                 "set_weight_target" -> {
-                    val target = raw.weightLb?.takeIf { it.isFinite() }?.let(limits::clamp) ?: return null
+                    // On a bar move within the bar's per-arm range ([BarWeight.perArmLimits]: 100 lb on a V1).
+                    val range = BarWeight.perArmLimits(limits, barTotal)
+                    val target = raw.weightLb?.takeIf { it.isFinite() }?.let(range::clamp) ?: return null
                     // Labeled with the load a tap sends, not the target before the dial's rounding.
-                    val offered = coachDialLoad(target, limits)
+                    val offered = coachDialLoad(target, range)
                     CoachSuggestedAction(
                         type = "set_weight_target",
                         weightLb = target,
