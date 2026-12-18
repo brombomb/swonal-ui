@@ -162,8 +162,21 @@ class StepChangeWeightOffTest {
          */
         val refuseLoads: AtomicReference<String?>,
         /** Runs on the daemon's side as each emergency disengage reaches its HTTP fallback. */
-        val onDisable: AtomicReference<(() -> Unit)?>
+        val onDisable: AtomicReference<(() -> Unit)?>,
+        /** While set, the daemon sends no pong: neither its keepalive nor the answer to a ping, counted instead. */
+        private val holdPongs: AtomicBoolean,
+        /** The kiosk's pings the daemon left unanswered while [holdPongs] was set. */
+        private val heldPings: AtomicInteger
     ) {
+        /** From here, the daemon leaves the kiosk's pings unanswered ([answerHeldPings]), and sends no keepalive. */
+        fun holdPongs() = holdPongs.set(true)
+
+        /** The daemon answers every ping it held, in order, and pongs as it did before [holdPongs]. */
+        fun answerHeldPings() {
+            holdPongs.set(false)
+            repeat(heldPings.getAndSet(0)) { daemonSocket.get()?.send("""{"type":"pong"}""") }
+        }
+
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
         }
@@ -250,6 +263,8 @@ class StepChangeWeightOffTest {
         val healthJson = AtomicReference("""{"step_load_hold":false}""")
         val refuseLoads = AtomicReference<String?>(null)
         val onDisable = AtomicReference<(() -> Unit)?>(null)
+        val holdPongs = AtomicBoolean(false)
+        val heldPings = AtomicInteger(0)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val repoRef = AtomicReference<SwonalRepository?>(null)
         val openSockets = AtomicInteger(0)
@@ -275,7 +290,9 @@ class StepChangeWeightOffTest {
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 synchronized(wsCommands) { wsCommands += obj }
                 // Answer the kiosk's keepalive so it doesn't drop the socket as stalled.
-                if (obj["type"]?.jsonPrimitive?.content == "ping") webSocket.send("""{"type":"pong"}""")
+                if (obj["type"]?.jsonPrimitive?.content == "ping") {
+                    if (holdPongs.get()) heldPings.incrementAndGet() else webSocket.send("""{"type":"pong"}""")
+                }
                 if (obj["type"]?.jsonPrimitive?.content == "expect_accessory" && rejectExpect.get()) {
                     webSocket.send("""{"type":"error","command":"expect_accessory","message":"Unsupported accessory"}""")
                 }
@@ -328,7 +345,7 @@ class StepChangeWeightOffTest {
         val keepalive = Thread {
             try {
                 while (true) {
-                    daemonSocket.get()?.send("""{"type":"pong"}""")
+                    if (!holdPongs.get()) daemonSocket.get()?.send("""{"type":"pong"}""")
                     Thread.sleep(DAEMON_KEEPALIVE_MS)
                 }
             } catch (ignored: InterruptedException) {
@@ -348,7 +365,10 @@ class StepChangeWeightOffTest {
                 repo.localDaemon.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads, onDisable).body()
+                Harness(
+                    repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads,
+                    onDisable, holdPongs, heldPings
+                ).body()
             }
         } finally {
             keepalive.interrupt()
@@ -9787,6 +9807,8 @@ class StepChangeWeightOffTest {
                     // (the one the motor has, owed under load as a newer pick): neither moves the motor, which still
                     // has Alex's load, Bea's owed.
                     autoStepRefusedUnknown(ws, received, "Bea")
+                    // The AUTO step's own hold took over, not Bea's left in place: a press held now says so.
+                    assertEquals(listOf(AUTO_STEP_WEIGHT_NOT_LOADED_MESSAGE), messagesFrom(1) { daemonHeldAPress() })
                     ws.send("""{"type":"step_load","id":"s3","accessory":"HANDLES"}""")
                     received.awaitStepLoad("s3", "owed")
                 }
@@ -9861,5 +9883,114 @@ class StepChangeWeightOffTest {
                 assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
                 ws.close(1000, null)
             }
+        }
+
+    // --- CodeRabbit on #376: the holds a same-load advance, a stopped pairing and an AUTO takeover keep or end ---
+
+    @Test
+    fun `a Work-In partner's weight the advance keeps for their next set holds the button until a frame shows it`() =
+        withRepo(seed = workInSeed()) {
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            // Two straight bench sets: Bea's next set is the logged one's exercise, mode and %, so the advance adopts
+            // the weight her rotation sent and sends none of its own.
+            workInBenchLifted(benchMode = "standard", benchPct = 0, withRow = false)
+            repo.logCompletedSet(8)
+            withTimeout(15_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+            val sent = commands("set_weight").map { it["weight_lb"]!!.jsonPrimitive.double }
+            assertEquals(1, sent.size, "${motorLog()}")
+            awaitButtonHolds(true)
+            // Frames still at Alex's 100 lb: a press would start Bea's set at it.
+            repeat(5) { workInFrame(on = false, lb = 100.0, mode = "standard", pct = 0) }
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+            whileDaemonStreams(weightOn = false, targetLb = sent.single()) { awaitButtonHolds(true, false) }
+            assertEquals(1, commands("set_weight").size, "${motorLog()}")
+        }
+
+    @Test
+    fun `a Work-In partner's weight is neither sent again nor held for once the Work-In stops`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        val sessionId = workInFreeLift()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            withEmbeddedServer { port ->
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                assertEquals(201, code, "$body")
+            }
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            awaitButtonHolds(true)
+        }
+        // Work In stops with Bea still lifting: her rotation's weight is that pairing's, no longer one to wait for or
+        // to send again, as an owed one would no longer go out.
+        repo.setPartnerMode(false)
+        assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+        repo.heldWeightLandMsForTest = 300L
+        whileDaemonStreams(weightOn = false) {
+            withTimeoutOrNull(3_000) { while (buttonHolds() != listOf<Boolean?>(true, false)) delay(20) }
+            delay(800)
+        }
+        awaitKioskSocketFlushed()
+        assertEquals(listOf<Boolean?>(true, false), buttonHolds())
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `an AUTO step refused AUTO_UNKNOWN sends the partner's weight it took over again, the button still held`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+            val sessionId = workInFreeLift()
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                whileDaemonStreams(weightOn = false) {
+                    clearCommands()
+                    val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                    assertEquals(201, code, "$body")
+                    withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+                    withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                    awaitButtonHolds(true)
+                    // The switch's read of Bea's records is in, so nothing shows them again once they're hidden below.
+                    withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != userId("Bea")) delay(20) }
+                    // Bea's AUTO step can't be worked out: its hold takes over her weight, not yet known to be on the
+                    // motor. Never shown (its send lost, say): it goes out again once the land time is up.
+                    autoStepRefusedUnknown(ws, received, "Bea")
+                    repo.heldWeightLandMsForTest = 300L
+                    withTimeoutOrNull(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                }
+                assertTrue(commands("set_weight").isNotEmpty(), "never sent again")
+                val weights = motorLog().filter { it.startsWith("set_weight") }
+                assertTrue(weights.all { it == "set_weight:50.0!" }, "${motorLog()}")
+                // Shown on the motor now, but the AUTO step's weight still isn't known: the button stays held.
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { delay(800) }
+                awaitKioskSocketFlushed()
+                assertTrue(false !in buttonHolds(), "${buttonHolds()}")
+                ws.close(1000, null)
+            }
+        }
+
+    @Test
+    fun `a Work-In partner's weight frames show before the daemon answers the ping after its send stays held`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            partnerWeightOwedFromAPhone()
+            awaitButtonHolds(true)
+            // The daemon answers no ping from here: her weight goes out, and frames show it, but none after the pong
+            // that says the daemon ran that send.
+            holdPongs()
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            whileDaemonStreams(weightOn = false, targetLb = 50.0) { delay(500) }
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released on frames before the daemon answered")
+            // Answered: a frame after it shows her weight, and the button is free.
+            answerHeldPings()
+            whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
         }
 }

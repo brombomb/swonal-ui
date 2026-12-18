@@ -5172,7 +5172,28 @@ class SwonalRepository(
     private fun updateButtonEngageHoldLocked() {
         val step = remoteStepLoad
         if (step != null && step.owing && setRepTracker.countedReps > 0) step.holdsButton = true
-        localDaemon.setButtonEngageHold(step != null && step.holdsButton && (step.owing || !step.weightShown))
+        // An AUTO step whose weight isn't known holds for as long as it is current, its carried weight shown or not.
+        localDaemon.setButtonEngageHold(
+            step != null && step.holdsButton && (step.owing || !step.weightShown || step.weightUnknown)
+        )
+    }
+
+    /**
+     * Under [telemetryLock]: whether the Work-In pairing a partner's weight at [seq] was sent for ([lifterWeightSeq],
+     * [lifterWeightPairRevision]) has stopped or been replaced since, as [dropOwedWeightForAnotherLifterLocked] reads
+     * it for an owed one.
+     */
+    private fun partnerPairingEndedLocked(seq: Long): Boolean = synchronized(weightSendLock) {
+        val revision = lifterWeightPairRevision
+        seq == lifterWeightSeq && revision != null && revision != localEngine.workInRevision()
+    }
+
+    /**
+     * Under [telemetryLock]: whether the newest weight intent is still a Work-In partner's rotation weight for
+     * [userId] ([registerLifterWeightIntent]), which an advance that sends no weight of its own adopts.
+     */
+    private fun partnerRotationWeightNewestLocked(userId: String): Boolean = synchronized(weightSendLock) {
+        weightIntentSeq.get() == lifterWeightSeq && lifterWeightUserId == userId
     }
 
     /**
@@ -5416,12 +5437,19 @@ class SwonalRepository(
      */
     private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame, live: Boolean) {
         val step = remoteStepLoad ?: return
-        val current = followRemoteStepLoad(step)
-        val weightOwed = current && (step.hasWeight || step.partnerWeight) &&
+        // A Work-In partner's weight whose pairing has stopped or been replaced since is no longer theirs to wait for,
+        // nor to send again ([resendHeldStepWeightLocked]), as an owed one would no longer go out
+        // ([dropOwedWeightForAnotherLifterLocked]): it ends as a superseded one.
+        val current = followRemoteStepLoad(step) && !(step.partnerWeight && partnerPairingEndedLocked(step.seq))
+        // A weight an AUTO step whose weight isn't known carried on is owed, and goes out, as the one it replaced.
+        val carries = step.hasWeight || step.partnerWeight || (step.weightUnknown && step.weight != null)
+        val weightOwed = current && carries &&
             synchronized(weightSendLock) { owedWeight?.seq == step.seq }
-        // One whose weight isn't known stays owed while it is current: nothing it waits for can go out.
+        // One whose weight isn't known stays owed while it is current, with nothing it waits for that can go out.
+        // One that carried on a weight is held all the same ([updateButtonEngageHoldLocked]), but that weight is
+        // waited for, and sent again, as any held one.
         val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame)) ||
-            (current && step.weightUnknown)
+            (current && step.weightUnknown && step.weight == null)
         when {
             step.userId != activeLifterKey() -> {
                 remoteStepLoad = null
@@ -10903,6 +10931,8 @@ class SwonalRepository(
                     // the weight isn't turned off if it comes on during the send.
                     // The weightIntentSeq the partner's next-step load took as it went out, if it did.
                     var partnerNextStepSeq: Long? = null
+                    // Whether that send was the partner's rotation weight kept for the next step (no load of its own).
+                    var keptRotationWeight = false
                     val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean, nextStepLoadOwed: Boolean, forPartner: Boolean ->
                         sendAttachmentAndWeight(
                             nextAccessory?.takeIf { !forPartner || changesAttachment },
@@ -10933,7 +10963,8 @@ class SwonalRepository(
                                         allowWhileEngaged = false, owedIfLinkLost = false
                                     )
                                 }
-                                else -> MotorSend.SENT
+                                // The partner's rotation weight is the next step's too: nothing more to send.
+                                else -> MotorSend.SENT.also { keptRotationWeight = true }
                             }
                         }
                     }
@@ -10985,6 +11016,7 @@ class SwonalRepository(
                             // during the send: the step shown keeps its attachment and load either way.
                             changeAttachmentSend = null
                             changeWeightSeqAtStart = null
+                            keptRotationWeight = false
                             if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow, forPartner)
                             val sent = !stillEngaged && sendResult == MotorSend.SENT
                             refused = needsOffAtSend && !sent
@@ -10996,6 +11028,12 @@ class SwonalRepository(
                                 }
                                 if (advanced) {
                                     loggedAwaitingAdvance = null
+                                    // The partner's rotation weight is the next step's (the same exercise, mode and %),
+                                    // and still the newest asked for: it stays so, not dropped as one owed for the step
+                                    // before, and its button hold stays until the motor has it.
+                                    if (keptRotationWeight && rotation != null &&
+                                        partnerRotationWeightNewestLocked(rotation.rotatedToUserId)
+                                    ) changeWeightSeqAtStart = null
                                     noteChangeAttachment()
                                     // The next step shows: a tap from now on is for it.
                                     countCommitted()
