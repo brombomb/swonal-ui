@@ -570,6 +570,9 @@ class AppUpdateManagerTest {
         val unchecked = AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE
         val tapRestart = com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
         assertTrue(unchecked.contains("Before restarting, check that /data/swonal/packages/tonal-daemon is there"), unchecked)
+        // The path is the one the update and the boot deploy install to.
+        assertTrue(unchecked.contains("check that ${DaemonBundleInstaller.DAEMON_DIR} is there"), unchecked)
+        assertEquals(DaemonBundleInstaller.DAEMON_DIR, com.swonal.kiosk.receiver.DaemonDeployer.INSTALL_DIR)
         assertTrue(unchecked.contains("if only tonal-daemon.bak is, copy it and every config.yaml aside"), unchecked)
         // An update's lock of this process, and one restored at startup (origin unknown), alike.
         for ((update, restored) in listOf(true to false, false to true)) {

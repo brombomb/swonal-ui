@@ -659,7 +659,7 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `an update admitted while a startup recovery runs is refused, and admitted once it has finished`() = runVirtual {
+    fun `admitUpdate refuses an update while a recovery job is active, and admits it once the job has finished`() = runVirtual {
         val claim = PendingInstall.RebootLockClaim(AtomicBoolean(false))
         val updateRunning = AtomicBoolean(false)
         val flight = PendingInstall.SingleFlight()
@@ -667,8 +667,10 @@ class PendingInstallTest {
         val admit = { updateRunning.compareAndSet(false, true) }
         val recoveryRunning = { flight.current?.isActive == true }
         coroutineScope {
-            // A recovery (of a recreated activity) that decided HANDOFF under the gate and hasn't yet
-            // claimed the handoff when the update takes the gate.
+            // A recovery job held part-way, after its gate opened and before it claims anything, so
+            // the update's admission meets an active job. (In production nothing suspends between the
+            // recovery's decision and its handoff claim; this only shows admitUpdate refuses while the
+            // job is active.)
             val gateOpened = kotlinx.coroutines.CompletableDeferred<Unit>()
             val proceed = kotlinx.coroutines.CompletableDeferred<Unit>()
             flight.start {
