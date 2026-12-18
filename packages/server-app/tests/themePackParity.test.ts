@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { canonicalJson, MAX_DEPTH, parseStrictJson, plainInt } from '../src/server/themes/strictJson';
 import * as C from '../src/server/themes/themePackConstants';
 import {
+  accentAdvice,
   accentColors,
   formatHexColor,
   javaFixed2,
@@ -128,6 +129,28 @@ describe('shared theme pack fixtures', () => {
       const own = parseThemePack(original);
       expect(own.ok ? '' : own.reason).toBe(`id "${id}" belongs to a built-in pack`);
     }
+  });
+});
+
+describe('custom accent advice', () => {
+  it("measures the idle dial over the custom accent's idle spotlight, as the kiosk's accentFailures does", () => {
+    // ThemeContrastTest's pack: passes with every swatch's spotlight, not with a white accent's.
+    const disk = '#2FFFFFFF';
+    const result = parseThemePack(
+      JSON.stringify({
+        format: 'swonal-theme',
+        schemaVersion: 1,
+        id: 't',
+        name: 'T',
+        version: 1,
+        dark: { canvasCenter: C.CLASSIC.dark.canvas, dialIdleCenter: disk, dialIdleMid: disk, dialIdleEdge: disk },
+      })
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const white = accentAdvice(result.pack, true, '#FFFFFF');
+    expect(white.some((l) => l.startsWith('dark, #FFFFFF: motor status pill on the idle disk center is'))).toBe(true);
+    expect(accentAdvice(result.pack, true, C.ACCENT_SWATCHES[2].hex)).toEqual([]);
   });
 });
 

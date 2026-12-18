@@ -199,8 +199,8 @@ add("contrast-idle-disk-over-spotlight",
     note="a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1")
 add("contrast-idle-dial-over-center-glow",
     dump(base(dark={"canvasCenter": "#1E2A40", "dialIdleCenter": "#80FFFFFF", "dialIdleMid": "#80FFFFFF", "dialIdleEdge": "#80FFFFFF"})), False,
-    reason="contrast check failed: dark: dial weight on the idle disk center is",
-    note="a half-see-through white idle disk: the dial's text is measured over the canvas, the center glow and each idle spotlight under it")
+    reason="contrast check failed: dark: dial weight on the idle disk center is 2.62:1, needs 4.50:1",
+    note="a half-see-through white idle disk, lowest over the lit center glow (over the canvas alone it is higher, though still short)")
 add("contrast-tick-ring-over-center-glow", dump(base(dark={"canvasCenter": "#4A5260"})), False,
     reason="contrast check failed: dark: textMuted on canvas center is",
     note="the idle tick ring is lost on a mid-grey center glow too (in results.json)")

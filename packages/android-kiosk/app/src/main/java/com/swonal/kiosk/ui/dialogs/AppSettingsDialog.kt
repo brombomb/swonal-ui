@@ -998,8 +998,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             setOnClickListener {
                 val st = repo.uiStateFlow.value
                 // Against the stored choice of the profile this card shows: Classic must clear a deleted
-                // or rejected theme's choice.
-                if (ThemeChoices.isCurrentChoice(choice.id, cardUserId?.let { st.themePackByUser[it] })) return@setOnClickListener
+                // or rejected theme's choice. Only while that profile is still active and the kiosk
+                // unlocked: a stale card's tap goes on to the refusal and its note.
+                val cardIsCurrent = !st.authRequired && st.activeUser?.id == cardUserId
+                if (cardIsCurrent && ThemeChoices.isCurrentChoice(choice.id, cardUserId?.let { st.themePackByUser[it] })) return@setOnClickListener
                 // Saved for that profile; refused while locked or once another lifter is active.
                 if (!repo.setThemePack(cardUserId, choice.id)) themePackNotSavedToast(cardUserId)
                 bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)

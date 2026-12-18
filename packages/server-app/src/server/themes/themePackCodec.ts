@@ -424,6 +424,41 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
 }
 
 /**
+ * The idle dial's text and pills at each idle disk stop, each by its lowest ratio over what
+ * LoadDialView draws beneath the disk: the backdrop (anywhere between the canvas and the center
+ * glow) alone and with the idle spotlight of each of [spotlights] (accentGlow colors). A translucent
+ * disk shows them through. All need CONTRAST.minText.
+ */
+function idleDiskChecks(p: Palette, spotlights: Color[]): Array<[string, number]> {
+  const bg = new Backgrounds(p);
+  const textPrimary = p.c.get('textPrimary')!;
+  const unitLabel = withAlpha(textPrimary, DIAL.unitLabelAlpha);
+  const weightOffFill = pillFill(p, false, false, 1);
+  const weightOffText = pillText(p, false, false);
+  const unknownFill = pillFill(p, false, true, 1);
+  const unknownText = pillText(p, false, true);
+  const stops: Array<[string, Color]> = [
+    ['center', p.c.get('dialIdleCenter')!],
+    ['mid', p.c.get('dialIdleMid')!],
+    ['edge', p.c.get('dialIdleEdge')!],
+  ];
+  const underIdleDisk = [bg.canvas, bg.canvasCenter].flatMap((backdrop) => [
+    backdrop,
+    ...spotlights.map((glow) => composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop)),
+  ]);
+  return stops.flatMap(([name, stop]): Array<[string, number]> => {
+    const lowest = (measure: (disk: Color) => number) =>
+      Math.min(...underIdleDisk.map((under) => measure(composite(stop, under))));
+    return [
+      [`dial weight on the idle disk ${name}`, lowest((disk) => textRatio(textPrimary, disk))],
+      [`dial unit label on the idle disk ${name}`, lowest((disk) => textRatio(unitLabel, disk))],
+      [`WEIGHT OFF pill label on the idle disk ${name}`, lowest((disk) => textRatio(weightOffText, composite(weightOffFill, disk)))],
+      [`motor status pill on the idle disk ${name}`, lowest((disk) => textRatio(unknownText, composite(unknownFill, disk)))],
+    ];
+  });
+}
+
+/**
  * The checks that don't name an accent. [spotlights] is each swatch's accentGlow: the idle disk is
  * measured over each one's idle spotlight, and the lowest ratio counts.
  */
@@ -440,38 +475,7 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette, spotligh
     need(`textMuted on ${name}`, textRatio(textMuted, color), CONTRAST.minText);
   }
 
-  const unitLabel = withAlpha(textPrimary, DIAL.unitLabelAlpha);
-  const weightOffFill = pillFill(p, false, false, 1);
-  const weightOffText = pillText(p, false, false);
-  const unknownFill = pillFill(p, false, true, 1);
-  const unknownText = pillText(p, false, true);
-  const stops: Array<[string, Color]> = [
-    ['center', p.c.get('dialIdleCenter')!],
-    ['mid', p.c.get('dialIdleMid')!],
-    ['edge', p.c.get('dialIdleEdge')!],
-  ];
-  // What LoadDialView draws beneath the idle disk: the backdrop (anywhere between the canvas and
-  // the center glow) and, over it, the idle accent spotlight. A translucent disk shows them through.
-  const underIdleDisk = [bg.canvas, bg.canvasCenter].flatMap((backdrop) => [
-    backdrop,
-    ...spotlights.map((glow) => composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop)),
-  ]);
-  for (const [name, stop] of stops) {
-    const lowest = (measure: (disk: Color) => number) =>
-      Math.min(...underIdleDisk.map((under) => measure(composite(stop, under))));
-    need(`dial weight on the idle disk ${name}`, lowest((disk) => textRatio(textPrimary, disk)), CONTRAST.minText);
-    need(`dial unit label on the idle disk ${name}`, lowest((disk) => textRatio(unitLabel, disk)), CONTRAST.minText);
-    need(
-      `WEIGHT OFF pill label on the idle disk ${name}`,
-      lowest((disk) => textRatio(weightOffText, composite(weightOffFill, disk))),
-      CONTRAST.minText
-    );
-    need(
-      `motor status pill on the idle disk ${name}`,
-      lowest((disk) => textRatio(unknownText, composite(unknownFill, disk))),
-      CONTRAST.minText
-    );
-  }
+  for (const [what, ratio] of idleDiskChecks(p, spotlights)) need(what, ratio, CONTRAST.minText);
   // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
   const tickRing = (q: Palette, backdrop: Color) =>
     textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), backdrop);
@@ -633,11 +637,14 @@ export function validatorFailures(pack: ThemePack): string[] {
  * the dark ([isDark]) or light variant; empty when it reads well enough. Advice, not a rejection.
  */
 export function accentAdvice(pack: ThemePack, isDark: boolean, accentHex: string): string[] {
-  return accentFailuresFor(
-    isDark ? `dark, ${accentHex}` : `light, ${accentHex}`,
-    resolveVariant(isDark, accentHex, pack),
-    resolveVariant(isDark, accentHex, null)
-  );
+  const label = isDark ? `dark, ${accentHex}` : `light, ${accentHex}`;
+  const p = resolveVariant(isDark, accentHex, pack);
+  // Besides the accent checks, the idle dial over this accent's idle spotlight (the pack passed it
+  // with each swatch's).
+  const idle = idleDiskChecks(p, [p.accentGlow])
+    .filter(([, ratio]) => ratio < CONTRAST.minText)
+    .map(([what, ratio]) => `${label}: ${what} is ${javaFixed2(ratio)}:1, needs ${javaFixed2(CONTRAST.minText)}:1`);
+  return [...accentFailuresFor(label, p, resolveVariant(isDark, accentHex, null)), ...idle];
 }
 
 // --- Parse and serialize ---------------------------------------------------------------------
