@@ -806,8 +806,8 @@ class AppUpdateManagerTest {
                 AppUpdateManager.endDaemonSync(timedOut = true)
                 // The trees are unknown again.
                 assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
-                val text = AppUpdateManager.DAEMON_DEPLOY_TIMED_OUT_MESSAGE
-                assertTrue(text.startsWith("A motor daemon deploy didn't finish and may still be running. Wait a minute, then before restarting check that ${DaemonBundleInstaller.DAEMON_DIR} is there"), text)
+                val text = AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                assertTrue(text.startsWith("A motor daemon sync didn't finish and may still be running. Wait a minute, then before restarting check that ${DaemonBundleInstaller.DAEMON_DIR} is there"), text)
                 assertTrue(text.contains("copy it and every config.yaml aside and recover first"), text)
                 assertTrue(text.endsWith("Then restart the Tonal before updating."), text)
                 assertEquals(text, AppUpdateManager.updatesBlockedUntilRestart())
@@ -825,7 +825,7 @@ class AppUpdateManagerTest {
                 assertNull(AppUpdateManager.updatesBlockedUntilRestart())
                 assertNull(AppUpdateManager.beginDaemonSync())
                 AppUpdateManager.endDaemonSync(timedOut = true)
-                assertEquals(AppUpdateManager.DAEMON_DEPLOY_TIMED_OUT_MESSAGE, AppUpdateManager.beginDaemonSync())
+                assertEquals(AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE, AppUpdateManager.beginDaemonSync())
             }
             AppUpdateManager.clearUpdatesBlockedForTest()
             // Another reason updates wait for a restart (an unsettled install keeps the original tree in .bak) refuses a sync too.
@@ -853,7 +853,6 @@ class AppUpdateManagerTest {
                     assertEquals(AppUpdateManager.DAEMON_SYNC_BOOT_DEPLOY_MESSAGE, AppUpdateManager.beginDaemonSync())
                     assertEquals(AppUpdateManager.BOOT_DEPLOY_RUNNING_UPDATE_MESSAGE, AppUpdateManager.claimUpdateUnlessSyncing())
                     assertFalse(running.get(), "a refused update claims nothing")
-                    false
                 }
                 assertNull(AppUpdateManager.updatesBlockedUntilRestart())
                 assertNull(AppUpdateManager.beginDaemonSync())
@@ -867,37 +866,30 @@ class AppUpdateManagerTest {
         }
         // The boot receiver runs its deploy through it, in the kiosk's own process (no android:process).
         val boot = File("src/main/java/com/swonal/kiosk/receiver/BootReceiver.kt").readText().replace("\r\n", "\n")
-        assertTrue(boot.contains("com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemonRun(appContext).timedOut }"), boot)
+        assertTrue(boot.contains("com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemon(appContext) }"), boot)
         assertFalse(boot.contains("                        deployBundledDaemon(appContext)\n"), boot)
         assertFalse(File("src/main/AndroidManifest.xml").readText().contains("android:process"))
     }
 
     @Test
-    fun `a boot deploy that timed out or threw forgets the confirmed tree and refuses syncs and updates with the careful text`() {
+    fun `a boot deploy that ends, times out or throws clears its flag and blocks nothing afterwards`() {
         try {
-            for (ending in listOf("timed out", "threw")) {
+            for (ending in listOf("ended", "threw")) {
                 withLockOrigin(update = false, restored = true) {
                     AppUpdateManager.clearUpdatesBlockedForTest()
                     AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
                     runBlocking { AppUpdateManager.checkDaemonTree() }
-                    assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage())
-                    AppUpdateManager.daemonTreeProbe = { null }
-                    if (ending == "timed out") {
-                        AppUpdateManager.runBootDeploy { true }
+                    // A deploy whose su timed out returns normally too (its outcome is FAILED).
+                    if (ending == "ended") {
+                        AppUpdateManager.runBootDeploy { }
                     } else {
                         assertThrows(IllegalStateException::class.java) {
                             AppUpdateManager.runBootDeploy { throw IllegalStateException("deploy") }
                         }
                     }
-                    val text = AppUpdateManager.DAEMON_DEPLOY_TIMED_OUT_MESSAGE
-                    assertEquals(AppUpdateManager.UNCHECKED_TREE_LOCKED_MESSAGE, AppUpdateManager.lockedUntilRebootMessage(), ending)
-                    assertEquals(text, AppUpdateManager.updatesBlockedUntilRestart(), ending)
-                    assertEquals(text, AppUpdateManager.updateBlockedMessage(text), ending)
-                    // The flag is cleared: the refusal is the block's, not the boot deploy's.
-                    assertEquals(text, AppUpdateManager.beginDaemonSync(), ending)
-                    AppUpdateManager.clearUpdatesBlockedForTest()
-                    AppUpdateManager.daemonTreeProbe = { RootShell.CommandResult(0, "present", "") }
-                    runBlocking { AppUpdateManager.treeCheckJob?.join(); AppUpdateManager.checkDaemonTree() }
+                    assertNull(AppUpdateManager.updatesBlockedUntilRestart(), ending)
+                    // The confirmed tree is kept, and a sync is admitted.
+                    assertEquals(com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE, AppUpdateManager.lockedUntilRebootMessage(), ending)
                     assertNull(AppUpdateManager.beginDaemonSync(), ending)
                     AppUpdateManager.endDaemonSync()
                 }
@@ -905,6 +897,9 @@ class AppUpdateManagerTest {
         } finally {
             AppUpdateManager.clearUpdatesBlockedForTest()
         }
+        // The receiver passes no timeout on: runBootDeploy takes no result.
+        val manager = File("src/main/java/com/swonal/kiosk/net/AppUpdateManager.kt").readText().replace("\r\n", "\n")
+        assertTrue(manager.contains("fun runBootDeploy(deploy: () -> Unit) {"), manager)
     }
 
     @Test

@@ -39,8 +39,8 @@ class BootReceiver : BroadcastReceiver() {
             CoroutineScope(Dispatchers.IO).launch {
                 BootMotorGate.shared.runBootWork {
                     try {
-                        // Syncs and updates wait for it; timed out, they stay refused until restart.
-                        com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemonRun(appContext).timedOut }
+                        // Settings syncs and updates wait while it runs.
+                        com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemon(appContext) }
                         BootSequence(AndroidHost(appContext)).run()
                     } catch (e: Exception) {
                         Log.e(TAG, "Failed to initialize Swonal on boot", e)
