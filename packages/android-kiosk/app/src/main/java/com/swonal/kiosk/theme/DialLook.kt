@@ -19,6 +19,16 @@ object DialLook {
     const val PILL_PULSE_AMPLITUDE = 0.18f
     const val PILL_PULSE_MIN_ALPHA = PILL_PULSE_CENTER - PILL_PULSE_AMPLITUDE
 
+    /**
+     * The ambient spotlight behind the dial (accentGlow, center to transparent) is drawn at paint
+     * alpha `SPOTLIGHT_IDLE_ALPHA + engagedFactor * SPOTLIGHT_ENGAGED_GAIN` (0.95 engaged).
+     */
+    const val SPOTLIGHT_IDLE_ALPHA = 0.25f
+    const val SPOTLIGHT_ENGAGED_GAIN = 0.70f
+
+    /** The engaged disk's glow (accentGlow, solid inside, under the disk) is drawn at paint alpha `engagedFactor * this`. */
+    const val DISK_GLOW_MAX_ALPHA = 220f
+
     /** The idle disk's radial gradient, center to edge. */
     fun idleDiskColors(p: SwonalPalette): IntArray = intArrayOf(p.dialIdleCenter, p.dialIdleMid, p.dialIdleEdge)
 

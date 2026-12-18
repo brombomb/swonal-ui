@@ -154,6 +154,45 @@ class ThemeContrastTest {
     }
 
     @Test
+    fun `body and safety text are checked on translucent cards over the canvas glow`() {
+        // CodeRabbit on #367: a bright center glow under see-through cards. Over the plain canvas the
+        // cards are dark and every check passes; over the glow they are mid grey, and textMuted
+        // measures about 2.5:1 there.
+        val failures = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(
+                    ThemeColorKey.CANVAS_CENTER to 0xFF393939.toInt(),
+                    ThemeColorKey.SURFACE_TOP to 0x32FFFFFF,
+                    ThemeColorKey.SURFACE_BOTTOM to 0x32FFFFFF
+                )
+            )
+        )
+        assertTrue(failures.any { it.startsWith("dark: textMuted on surface top over the canvas center") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark: textMuted on surface bottom over the canvas center") }, failures.toString())
+        // Only the cards over the glow fail: each background alone passes.
+        assertTrue(failures.all { it.contains("over the canvas center") }, failures.toString())
+        // Classic (and every built-in, ThemePacksTest) still passes with these backgrounds.
+        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).isEmpty())
+    }
+
+    @Test
+    fun `the engaged unit label is checked over the spotlight and disk glow, with every accent`() {
+        assertEquals(0.95f, DialLook.SPOTLIGHT_IDLE_ALPHA + DialLook.SPOTLIGHT_ENGAGED_GAIN, 1e-6f)
+        assertEquals(220f, DialLook.DISK_GLOW_MAX_ALPHA)
+        // CodeRabbit on #367: grey text passes the engaged weight check (about 5.9:1 with Volt Lime, on
+        // the accent tint alone), but the unit label at 80% over the lime spotlight and glow is unreadable.
+        val failures = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.TEXT_PRIMARY to 0xFFA6A6A6.toInt()))
+        )
+        assertTrue(failures.none { it.contains("dial weight on the engaged disk") }, failures.toString())
+        assertTrue(failures.any { it.startsWith("dark, Volt Lime: dial unit label on the engaged disk center") }, failures.toString())
+        // Classic is the reference (vs Classic), so it passes with every swatch in both modes.
+        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).none { it.contains("unit label on the engaged") })
+    }
+
+    @Test
     fun `a custom accent unreadable even with Classic is flagged for every pack, and no swatch is`() {
         // Near Classic dark's canvas: invisible with any pack (Neon review of #366, finding 1). Per pack
         // it compares with Classic, which is just as bad, so only the every-pack check can catch it.

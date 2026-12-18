@@ -377,7 +377,7 @@ class LoadDialView @JvmOverloads constructor(
         val scale = cachedScale
 
         // 1. Continuous ambient radial spotlight (25% idle -> 95% engaged)
-        val spotAlpha = (0.25f + engagedFactor * 0.70f).coerceIn(0f, 1f)
+        val spotAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA + engagedFactor * DialLook.SPOTLIGHT_ENGAGED_GAIN).coerceIn(0f, 1f)
         val spotScale = 1f + engagedFactor * 0.05f
         spotlightPaint.alpha = (spotAlpha * 255f).toInt()
         canvas.save()
@@ -416,7 +416,7 @@ class LoadDialView @JvmOverloads constructor(
         canvas.scale(diskScale, diskScale, cx, cy)
 
         if (engagedFactor > 0.02f) {
-            diskGlowPaint.alpha = (engagedFactor * 220f).toInt()
+            diskGlowPaint.alpha = (engagedFactor * DialLook.DISK_GLOW_MAX_ALPHA).toInt()
             canvas.drawCircle(cx, cy, cachedDiskRadius * 1.18f, diskGlowPaint)
         }
 

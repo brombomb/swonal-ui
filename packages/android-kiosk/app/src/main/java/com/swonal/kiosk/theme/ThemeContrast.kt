@@ -50,7 +50,9 @@ object ThemeContrast {
  * dial is measured with [DialLook], the colors and alphas `LoadDialView` draws with.
  *
  * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), the card gradient, surface
- *   solid, elevated pills (on the canvas and on a card), the secondary bar and dialogs.
+ *   solid, elevated pills (on the canvas and on a card), the secondary bar and dialogs. The
+ *   translucent cards, pills and bar are measured over both ends of the backdrop's radial gradient:
+ *   the plain canvas and the center glow.
  * - The dial, at each idle disk color: the weight number (textPrimary) and unit label, the WEIGHT OFF
  *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The idle tick ring
  *   against the canvas: at least 90% of Classic's ratio (it isn't text).
@@ -60,6 +62,8 @@ object ThemeContrast {
  * With each accent ("vs Classic" = at least the target, or 90% of Classic's ratio with the same
  * accent when Classic itself is below the target, so a pack is never much worse than Classic):
  * - The weight number on the engaged disk's accent-tinted center: 4.5:1.
+ * - The unit label on the engaged disk (center and edge), over the accent spotlight and disk glow
+ *   drawn beneath it at full engagement: 4.5:1 vs Classic.
  * - The WEIGHT ON pill label at the low point of its pulse, when the pill's fill is most translucent
  *   and the engaged disk under it (accent-tinted center to the pack's surface solid edge) shows through
  *   most: 4.5:1 vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
@@ -219,6 +223,22 @@ object ThemePackValidator {
             )
         }
 
+        // The unit label (textPrimary at its alpha) on the engaged disk, with what LoadDialView draws
+        // beneath the disk at full engagement: the canvas, the accent spotlight, the disk glow.
+        fun engagedUnitLabel(q: SwonalPalette, stop: Int): Double {
+            val disk = ThemeContrast.composite(stop, engagedUnderDisk(q))
+            return textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), disk)
+        }
+        listOf("center", "edge").forEachIndexed { i, name ->
+            out += AccentCheck(
+                "dial unit label on the engaged disk $name",
+                engagedUnitLabel(p, stops[i]),
+                engagedUnitLabel(classic, classicStops[i]),
+                ThemeContrast.MIN_TEXT,
+                vsClassic = true
+            )
+        }
+
         listOf(
             Triple("canvas", bg.canvas, classicBg.canvas),
             Triple("surface solid", bg.surfaceSolid, classicBg.surfaceSolid),
@@ -240,6 +260,23 @@ object ThemePackValidator {
             vsClassic = true
         )
         return out
+    }
+
+    /**
+     * What shows under the engaged disk's center at full engagement, as LoadDialView draws it: the
+     * canvas, then the spotlight and the disk glow (both accentGlow, solid there) at their paint alphas.
+     */
+    private fun engagedUnderDisk(q: SwonalPalette): Int {
+        val spotlightAlpha = ((DialLook.SPOTLIGHT_IDLE_ALPHA + DialLook.SPOTLIGHT_ENGAGED_GAIN).coerceIn(0f, 1f) * 255f).toInt()
+        val glowAlpha = DialLook.DISK_GLOW_MAX_ALPHA.toInt()
+        val spotlight = ThemeContrast.composite(withPaintAlpha(q.accentGlow, spotlightAlpha), q.bgCanvas)
+        return ThemeContrast.composite(withPaintAlpha(q.accentGlow, glowAlpha), spotlight)
+    }
+
+    /** [color] drawn by a paint at [paintAlpha] (0 to 255): the two alphas multiply. */
+    private fun withPaintAlpha(color: Int, paintAlpha: Int): Int {
+        val a = (((color ushr 24) and 0xFF) * paintAlpha / 255.0).roundToInt().coerceIn(0, 255)
+        return (a shl 24) or (color and 0x00FFFFFF)
     }
 
     /** Per mode (dark = true), each accent check's lowest ratio over the swatches, with Classic. */
@@ -267,6 +304,18 @@ object ThemePackValidator {
         val secondaryBar = ThemeContrast.composite(p.bgSecondaryBar, canvas)
         val dialog = ThemeContrast.composite(p.bgDialog, canvas)
 
+        // The backdrop is a radial gradient from the canvas center glow to the canvas, so the
+        // translucent cards, pills and bar on it are also measured over the glow.
+        private val solidOnCenter = ThemeContrast.composite(p.bgSurfaceSolid, canvasCenter)
+        private val onCanvasCenter = listOf(
+            "surface top over the canvas center" to ThemeContrast.composite(p.bgSurfaceTop, canvasCenter),
+            "surface bottom over the canvas center" to ThemeContrast.composite(p.bgSurfaceBottom, canvasCenter),
+            "surface solid over the canvas center" to solidOnCenter,
+            "elevated over the canvas center" to ThemeContrast.composite(p.bgElevated, canvasCenter),
+            "elevated on a card over the canvas center" to ThemeContrast.composite(p.bgElevated, solidOnCenter),
+            "secondary bar over the canvas center" to ThemeContrast.composite(p.bgSecondaryBar, canvasCenter)
+        )
+
         /** Every background text can sit on, by name. */
         fun all(): List<Pair<String, Int>> = listOf(
             "canvas" to canvas,
@@ -278,7 +327,7 @@ object ThemePackValidator {
             "elevated on a card" to elevatedOnCard,
             "secondary bar" to secondaryBar,
             "dialog" to dialog
-        )
+        ) + onCanvasCenter
     }
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
