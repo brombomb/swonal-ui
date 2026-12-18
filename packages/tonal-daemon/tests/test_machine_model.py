@@ -154,6 +154,36 @@ async def test_a_modes_extra_load_counts_toward_the_per_cable_limit():
         await bridge.set_target_weight(63.0, profile="eccentric", modifier_pct=60)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "serial, base, mode, pct, ok",
+    [
+        # What the kiosk and web client send now (base kept, the mode's extra trimmed, Tonal's own rule)
+        (None, 100.0, "eccentric", 0, True),
+        (None, 80.0, "eccentric", 25, True),
+        (None, 70.0, "eccentric", 42, True),
+        (None, 60.0, "chains", 66, True),
+        ("0806XYZ", 100.0, "eccentric", 25, True),
+        # ...and one % more is still refused: the daemon's check stays the final word
+        (None, 100.0, "eccentric", 1, False),
+        (None, 80.0, "eccentric", 26, False),
+        (None, 70.0, "eccentric", 43, False),
+        (None, 60.0, "chains", 67, False),
+        ("0806XYZ", 100.0, "eccentric", 26, False),
+        # An old client's untrimmed command
+        (None, 100.0, "eccentric", 60, False),
+    ],
+)
+async def test_the_daemon_takes_a_trimmed_extra_and_refuses_one_over_the_cap(serial, base, mode, pct, ok):
+    bridge = _bridge(serial, maximum_resistance_lb=200.0)
+    if ok:
+        await bridge.set_target_weight(base, profile=mode, modifier_pct=pct)
+        assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (base, mode, pct)
+    else:
+        with pytest.raises(ValueError, match="exceeds safety bounds"):
+            await bridge.set_target_weight(base, profile=mode, modifier_pct=pct)
+
+
 def test_health_reports_the_model_and_its_per_cable_limit(monkeypatch):
     # config.example.yaml as it ships (see conftest): a Tonal 2 gets its 125 lb, not a config default's lower one.
     monkeypatch.setenv("MOCK_TONAL", "true")
