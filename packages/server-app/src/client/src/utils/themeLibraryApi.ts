@@ -463,22 +463,23 @@ const SURFACES: Record<string, string> = {
   'elevated on a card between top and bottom over the canvas between center and edge':
     'raised buttons on the middle of cards where the background glow fades out (elevated over the card gradient over the canvasCenter to canvas gradient)',
   'the idle disk center':
-    "the idle dial's center (dialIdleCenter over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+    "the idle dial's center (dialIdleCenter over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
   'the idle disk mid':
-    "the idle dial's middle (dialIdleMid over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+    "the idle dial's middle (dialIdleMid over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
   'the idle disk edge':
-    "the idle dial's edge (dialIdleEdge over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+    "the idle dial's edge (dialIdleEdge over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
   'the idle disk between center and mid':
-    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over canvas/canvasCenter, with and without each accent's faint glow behind it)",
+    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
   'the idle disk between mid and edge':
-    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over canvas/canvasCenter, with and without each accent's faint glow behind it)",
-  'the engaged disk': 'the accent-tinted dial (accent tint over canvas/canvasCenter)',
+    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+  'the engaged disk':
+    'the accent-tinted dial before its glow comes up (the accent tint blending into surfaceSolid, over the background: canvas, canvasCenter and between them)',
   'the engaged disk center':
-    "the accent-tinted dial's center (accent tint over canvas/canvasCenter, with and without the accent's glow behind it)",
+    "the accent-tinted dial's center (accent tint over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'the engaged disk edge':
-    "the accent-tinted dial's edge (surfaceSolid over canvas/canvasCenter, with and without the accent's glow behind it)",
+    "the accent-tinted dial's edge (surfaceSolid over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'the engaged disk between center and edge':
-    "the accent-tinted dial between its center and edge (the accent tint blending into surfaceSolid, over canvas/canvasCenter, with and without the accent's glow behind it)",
+    "the accent-tinted dial between its center and edge (the accent tint blending into surfaceSolid, over the background (canvas, canvasCenter and between them), with and without the accent's glow behind it)",
   'a selected chip': 'a selected chip (accent tint over surfaceSolid)',
   'a selected chip on surface top': 'a selected chip on the top of cards (accent tint over surfaceTop)',
   'a selected chip on surface bottom': 'a selected chip on the bottom of cards (accent tint over surfaceBottom)',
