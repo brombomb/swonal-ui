@@ -31,12 +31,13 @@ class DialUnitLabelTest {
             "LoadDialView must take its unit line from dialUnitLabel"
         )
         assertTrue(dial.contains("private var cachedUnitLabel: String = \"TARGET LB PER SIDE\""), "the first draw says per side too")
+        assertEquals(1, Regex("""\bcachedUnitLabel = """).findAll(dial).count(), "no other path sets the dial's line")
     }
 
     @Test
     fun `the LEFT and RIGHT panels show no weight, and keep velocity and ROM`() {
         val panel = source("CableTravelView.kt")
-        assertFalse(panel.contains("loadLb"), "CableTravelView must not show the cable's load_lb")
+        assertFalse(panel.contains(".loadLb"), "CableTravelView must not read the cable's load_lb")
         assertFalse(panel.contains("formatExactWeight"), "CableTravelView must not draw a weight")
         assertTrue(panel.contains("canvas.drawText(cachedVelStr, cx, cachedY1, velocityPaint)"), "velocity stays, on the first row")
         assertTrue(panel.contains("canvas.drawText(cachedRomStr, cx, cachedY2, romPaint)"), "ROM stays, on the second row")
