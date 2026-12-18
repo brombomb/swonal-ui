@@ -1625,8 +1625,8 @@ async def test_a_switch_to_stock_whose_wait_ends_with_the_latch_on_does_not_rele
             hung.stdout.feed_eof()
             hung.stderr.feed_eof()
 
-        async def zero():
-            confirmed = await real_off()
+        async def zero(**kwargs):
+            confirmed = await real_off(**kwargs)
             zeros.append(confirmed)
             if len(zeros) == 2:  # the first zero (after the switch's own disengage): the wait follows
                 loop.call_later(0.05, latch_on_by_itself)
@@ -14143,7 +14143,7 @@ async def test_queued_switches_each_hold_and_disengage_inside_the_transition_loc
         side_effect=lambda reason: (held.remove(reason), order.append("release"))
     )
 
-    async def disengage():
+    async def disengage(**_kwargs):
         order.append("disengage")
         return True
 

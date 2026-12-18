@@ -327,13 +327,17 @@ class ModeSwitcher:
         the automatic cutoffs: the write would only be refused and put an idle bridge in FAULT.
         That returns False (not confirmed), so a switch to Custom's bring-up checks the board's
         latch before it reports the weight off.
+
+        Right after the disengage write the minimum-weight profile is written too
+        (minimum_profile), so a handle press the board's firmware latches on by itself during the
+        switch engages at the minimum, not at the lifter's weight (tonal-dsx.146).
         """
         read_only = getattr(self.motor_bridge, "_read_only_link", None)
         if callable(read_only) and read_only():
             logger.info("%s: read-only motor link, no disengage sent before the switch", reason)
             return False
         try:
-            confirmed = await self.motor_bridge.disengage_and_confirm()
+            confirmed = await self.motor_bridge.disengage_and_confirm(minimum_profile=True)
         except Exception as exc:
             # e.g. the board link is lost (the board drops resistance when it stops hearing the
             # host). Engages stay held; the switch's own steps disengage again (Stock) or

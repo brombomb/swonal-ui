@@ -3689,6 +3689,23 @@ class MotorBridge:
                 "the board announced firmware %s, expected %s" % (detected_fw, expected_fw)
             )
             return False
+        await self._send_minimum_profile_unlocked(ctrl)
+        # A press the firmware handles can land while the write goes out (the check above reads
+        # the newest sample before it): turn that off too before the caller releases the lock,
+        # instead of leaving it to a queued WEIGHT OFF or the uncommanded-engage guard.
+        await self._disengage_if_latched_on("after the minimum-weight profile")
+        return True
+
+    async def _send_minimum_profile_unlocked(self, ctrl: Any) -> float:
+        """Write the configured minimum to ``ctrl`` as the "standard" profile set_weight sends,
+        and make it the target the daemon reports (caller holds _cmd_lock and has checked that
+        ``ctrl`` takes a profile: configure_resistance or set_profile). Returns the weight
+        written. Raises what the write raises, with the target left as it was; a cancelled caller
+        still waits for the write to return (the CancelledError follows). For a bring-up
+        (_write_bring_up_profile()) and a mode switch's opening disengage
+        (_write_switch_minimum_profile())."""
+        configure = getattr(ctrl, "configure_resistance", None)
+        set_profile = getattr(ctrl, "set_profile", None)
         # The minimum to one decimal, rounded up so it never falls below a configured minimum
         # with more decimals (swolectl and set_weight refuse a weight under it).
         weight_lb = math.ceil(float(self.min_weight) * 10 - 1e-9) / 10.0
@@ -3720,11 +3737,79 @@ class MotorBridge:
             # owed (as any supported profile written in full does, see
             # _set_target_weight_unlocked()). A weight alone doesn't, so the revert stays owed.
             self._pending_experimental_revert = False
-        # A press the firmware handles can land while the write goes out (the check above reads
-        # the newest sample before it): turn that off too before the caller releases the lock,
-        # instead of leaving it to a queued WEIGHT OFF or the uncommanded-engage guard.
-        await self._disengage_if_latched_on("after the minimum-weight profile")
-        return True
+        return weight_lb
+
+    async def _write_switch_minimum_profile(self, ctrl: Any) -> None:
+        """Right after a mode switch's opening disengage write (disengage_and_confirm() with
+        minimum_profile, caller holds _cmd_lock): write the minimum-weight profile, so that a
+        handle press the board's firmware latches on by itself anywhere in the switch window
+        engages at the minimum, not at the lifter's weight the board still holds.
+
+        Build 18 on a Tonal V1 (12-18, tonal-dsx.146): during a Switch to Custom with 15 lb on, a
+        press the daemon didn't answer latched the board on at 15 lb for ~0.5 s. The switch
+        used to write its minimum only at the bring-up, seconds later (and not at all on a
+        Switch to Stock). Every refused press is answered with a disengage now; this is the
+        second layer, for a press nothing answers in time (e.g. one the board relays late).
+
+        Written without waiting for the board to confirm the disengage: the latch may still read
+        on, but a profile write only changes the load, to the minimum, which is no more than any
+        load the daemon sends (as for the bring-up's write, see _write_bring_up_profile()), and
+        the disengage already went out before it. Like the bring-up's write it becomes the
+        target the daemon reports (target_weight_lb, standard, no modifier), so the record
+        matches the board: after a switch that ends before its bring-up (a refused Switch to
+        Stock, say) the next engage, including a handle press, is at the minimum and reported
+        so. The Stock app sends its own profile for its moves, and the port is released only
+        after the switch's later confirmations, so at a handoff the board holds the minimum,
+        not the last Custom weight.
+
+        Best effort: skipped (and logged) on a read-only link, a lost or replaced link, a
+        controller that takes no profile, or a board that has announced other firmware (the
+        bring-up deals with that). A failed write is logged CRITICAL and the switch goes on, as
+        before this layer (the disengage confirmation follows; a switch to Custom's bring-up
+        writes the minimum again). If it is cancelled, the bridge stays in FAULT with the weight
+        counted possibly on, as for a cancelled disengage."""
+        if not self._motor_commands_allowed():
+            logger.info("Mode switch: read-only motor link, no minimum-weight profile written")
+            return
+        if self._link_lost or self._controller is not ctrl:
+            return
+        if not callable(getattr(ctrl, "configure_resistance", None)) and not callable(
+            getattr(ctrl, "set_profile", None)
+        ):
+            logger.warning(
+                "Motor controller %s takes no resistance profile: no minimum written at the "
+                "switch start",
+                type(ctrl).__name__,
+            )
+            return
+        expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
+        detected_fw = getattr(getattr(ctrl, "last_announcement", None), "firmware_version", None)
+        if isinstance(detected_fw, str) and detected_fw and detected_fw != expected_fw:
+            logger.warning(
+                "Mode switch: the motor board announced firmware %s (expected %s): no "
+                "minimum-weight profile written at the switch start",
+                detected_fw,
+                expected_fw,
+            )
+            return
+        try:
+            weight_lb = await self._send_minimum_profile_unlocked(ctrl)
+        except asyncio.CancelledError:
+            if self._controller is ctrl:
+                self.state = "FAULT"
+                self.weight_enabled = True
+            raise
+        except Exception as exc:
+            logger.critical(
+                "Mode switch: the minimum-weight profile could not be written after the "
+                "disengage (%s); a press the board's firmware latches during the switch engages "
+                "at the profile it still holds",
+                exc,
+            )
+            return
+        logger.info(
+            "Mode switch: minimum-weight profile %.1f lb written after the disengage", weight_lb
+        )
 
     async def _disengage_if_latched_on(self, when: str) -> None:
         """If the newest latch sample reads on (e.g. a handle button the firmware handles), or
@@ -5626,7 +5711,9 @@ class MotorBridge:
         if not self._engage_blocks:
             logger.info("Engage hold released (%s)", reason)
 
-    async def disengage_and_confirm(self, timeout: Optional[float] = None) -> bool:
+    async def disengage_and_confirm(
+        self, timeout: Optional[float] = None, minimum_profile: bool = False
+    ) -> bool:
         """Turn the weight off, then wait for the board to report it off, with the same settle
         window as a reconnect (_wait_for_board_resistance_off(): the latch off in every sample
         received after the write for LINK_DISENGAGE_SETTLE_SEC, in at least
@@ -5643,6 +5730,12 @@ class MotorBridge:
         raises, as disable_resistance() does (weight_enabled stays True, state FAULT).
         ``timeout`` is ignored (kept for callers): the reconnect's deadline,
         LINK_DISENGAGE_CONFIRM_SEC, applies.
+
+        ``minimum_profile`` (a mode switch's opening disengage): right after the disengage write,
+        under the same lock, also write the minimum-weight profile
+        (_write_switch_minimum_profile()), before the board's confirmation is waited for. A
+        telemetry-loop fail-safe FAULT that begins during either write is not the switch's (see
+        below).
         """
         async with self._cmd_lock:
             ctrl = None if self.mock_mode else self._controller
@@ -5652,19 +5745,22 @@ class MotorBridge:
             was_fault = self.state == "FAULT"
             fault_events_before_write = self._fault_events
             await self._disable_resistance_unlocked(hold_on=True)
+            if minimum_profile:
+                await self._write_switch_minimum_profile(ctrl)
             if self._fault_events != fault_events_before_write:
-                # A FAULT that began while the write ran (the telemetry-loop fail-safe enters it
+                # A FAULT that began while the writes ran (the telemetry-loop fail-safe enters it
                 # without _cmd_lock) is not this switch's: kept, as if the switch began in FAULT.
                 was_fault = True
             self.state = "FAULT"
             self.weight_enabled = True
             fault_events = self._fault_events
             tap = self._latch_tap_for(ctrl)
-            # Only samples received after the write say anything about it.
+            # Only samples received after the write (and the profile write, if any) say anything
+            # about it.
             after_write = _rx_mark(ctrl)
             if tap is not None:
                 tap.start()
-            # Set last (no await since the write), so nothing above that raises can leave them
+            # Set last (no await since the writes), so nothing above that raises can leave them
             # set without the finally below that clears them.
             # Until the commit below (lock reacquisition included): a WEIGHT OFF meanwhile, even
             # one queued for the lock ahead of the commit, leaves weight_enabled to it.
