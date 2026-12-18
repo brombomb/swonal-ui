@@ -213,6 +213,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             putString(KEY_UNIT, unit)
             putBoolean(KEY_AUTO, auto)
             putDouble(KEY_VALUE, value)
+            // How the weight was shown and typed: the builder reads it this way, or refuses it if that changed.
+            putBoolean(KEY_BAR_TOTAL, barTotal)
         })
     }
 
@@ -239,7 +241,9 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         /** WEIGHT only: AUTO was chosen ([value] is then the step's unchanged weight). */
         val auto: Boolean,
         /** Weight in [unit], the count, or the rest in seconds. */
-        val value: Double
+        val value: Double,
+        /** WEIGHT only: the keypad showed and took [value] as a Smart Bar total ([BarWeight]). */
+        val barTotal: Boolean = false
     )
 
     companion object {
@@ -315,7 +319,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 exerciseId = result.getString(KEY_EXERCISE_ID) ?: return null,
                 unit = result.getString(KEY_UNIT) ?: return null,
                 auto = result.getBoolean(KEY_AUTO),
-                value = result.getDouble(KEY_VALUE)
+                value = result.getDouble(KEY_VALUE),
+                barTotal = result.getBoolean(KEY_BAR_TOTAL)
             )
         }
     }
