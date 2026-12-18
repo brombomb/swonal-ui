@@ -24,8 +24,8 @@ export const PER_ARM_LIMITS: WeightLimits = { minLb: 5, maxLb: 200 };
 /**
  * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar. Same as the kiosk's
  * `BarWeight.V1_MAX_TOTAL_LB`. The per-arm range above is 200 lb per cable, which alone would offer 400 on the bar.
- * TODO(model-weight-limits): once the daemon reports the model's per-cable cap (100 lb on a V1) and the web app
- * follows it, twice that is the bar's top on its own; drop this then.
+ * It holds a Tonal 2 (125 lb per cable) at 200 total too, the safe side. TODO(#388): once the daemon reports the
+ * model's per-cable cap and the web app follows it (its machineMaxLb), twice that is the bar's top; drop this then.
  */
 export const V1_MAX_TOTAL_LB = 200;
 

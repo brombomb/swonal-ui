@@ -128,8 +128,8 @@ function parseSpokenNumber(token: string): number | null {
  */
 /**
  * The most a Smart Bar move takes per arm on a Tonal V1: 100 lb (200 lb total). Same as the web client's
- * `barWeight.V1_MAX_TOTAL_LB / 2` and the kiosk's `BarWeight`. TODO(model-weight-limits): follow the daemon's per-cable
- * cap once it reports the model's.
+ * `barWeight.V1_MAX_TOTAL_LB / 2` and the kiosk's `BarWeight`. TODO(#388): follow the daemon's per-cable cap once it
+ * reports the model's (a Tonal 2 is held at 100 per arm until then, the safe side).
  */
 export const V1_BAR_MAX_PER_ARM_LB = 100;
 

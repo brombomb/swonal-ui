@@ -26,8 +26,9 @@ object BarWeight {
      * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar (Kevin, 12-18). The bar's
      * range is twice the daemon's per-cable range ([WeightLimits.barPerArm]), held to this: `main`'s daemon reports
      * 200 lb per cable, which alone would offer 400 on the bar.
-     * TODO(model-weight-limits): once the daemon reports the model's per-cable cap on /health (100 lb on a V1,
-     * [WeightLimits.maxLb] follows it), twice that is the bar's top on its own; drop this then.
+     * It holds a Tonal 2 (125 lb per cable) at 200 total too, the safe side. TODO(#388): once the daemon reports the
+     * model's per-cable cap on /health ([WeightLimits.maxLb] follows it: 100 on a V1, 125 on a Tonal 2), twice that
+     * is the bar's top on its own; drop this then.
      */
     const val V1_MAX_TOTAL_LB = 200.0
 
