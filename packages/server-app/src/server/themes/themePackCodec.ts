@@ -243,6 +243,45 @@ export function textRatio(text: Color, background: Color): number {
   return contrastRatio(composite(text, background), background);
 }
 
+/**
+ * The color [t] (0 to 1) of the way from [from] to [to] as Android 6 draws most gradients: each
+ * channel and the alpha interpolated on their own (unpremultiplied). ThemeContrast.mixUnpremultiplied.
+ */
+export function mixUnpremultiplied(from: Color, to: Color, t: number): Color {
+  const ch = (shift: number) => {
+    const f = (from >>> shift) & 0xff;
+    const g = (to >>> shift) & 0xff;
+    return Math.min(255, Math.max(0, Math.round(f + (g - f) * t)));
+  };
+  return ((ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)) >>> 0;
+}
+
+/**
+ * The color [t] (0 to 1) of the way from [from] to [to] as HWUI draws a two-color gradient with stops
+ * at 0 and 1: the premultiplied colors mixed, returned unpremultiplied. ThemeContrast.mixPremultiplied.
+ */
+export function mixPremultiplied(from: Color, to: Color, t: number): Color {
+  const fa = alphaOf(from) / 255.0;
+  const ta = alphaOf(to) / 255.0;
+  const a = fa + (ta - fa) * t;
+  const ch = (shift: number) => {
+    if (a <= 0.0) return 0;
+    const f = fa * ((from >>> shift) & 0xff);
+    const g = ta * ((to >>> shift) & 0xff);
+    return Math.min(255, Math.max(0, Math.round((f + (g - f) * t) / a)));
+  };
+  const alpha = Math.min(255, Math.max(0, Math.round(a * 255)));
+  return ((alpha << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)) >>> 0;
+}
+
+/** The points strictly between two gradient stops the check measures at: k / gradientSteps. */
+export const BETWEEN_STOPS: readonly number[] = Array.from(
+  { length: CONTRAST.gradientSteps - 1 },
+  (_, i) => (i + 1) / CONTRAST.gradientSteps
+);
+/** BETWEEN_STOPS and the two stops: a whole gradient segment. */
+const WHOLE_SEGMENT: readonly number[] = [0.0, ...BETWEEN_STOPS, 1.0];
+
 /** ColorMath.getContrastTextColor: near-black on a light accent, white on a dark one. */
 function contrastTextColor(bg: Color): Color {
   const lin = (s: number) => (s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4));
@@ -331,83 +370,105 @@ function resolveVariant(isDark: boolean, accentHex: string, pack: ThemePack | nu
 
 const PILL_PULSE_MIN_ALPHA = Math.fround(DIAL.pillPulseMinAlpha);
 
+/**
+ * One background (or disk position) by [name]: the [colors] its check measures, the lowest ratio
+ * counting, and the [span] of the gradient they lie in. Vs Classic, a point between two gradient
+ * stops is held to Classic's lowest ratio over its whole span, ends included. ThemePackValidator.Bg.
+ */
+interface Bg {
+  name: string;
+  colors: Color[];
+  span: Color[];
+}
+
+const bgOf = (name: string, colors: Color[], span: Color[] = colors): Bg => ({ name, colors, span });
+
+/** The cards, pills, bar and dialogs drawn over [under] (part of the backdrop), named with [where]. */
+class Over {
+  readonly cards: Bg[];
+  readonly cardsSolidFirst: Bg[];
+  readonly all: Bg[];
+  constructor(p: Palette, under: Bg, where: string) {
+    const c = (k: ColorKey) => p.c.get(k)!;
+    const on = (color: Color, base: Bg, name: string) =>
+      bgOf(
+        name,
+        base.colors.map((b) => composite(color, b)),
+        base.span.map((b) => composite(color, b))
+      );
+    const card = (ts: readonly number[], unders: Color[]) =>
+      unders.flatMap((u) => ts.map((t) => composite(mixPremultiplied(c('surfaceTop'), c('surfaceBottom'), t), u)));
+    const top = on(c('surfaceTop'), under, `surface top${where}`);
+    const bottom = on(c('surfaceBottom'), under, `surface bottom${where}`);
+    const solid = on(c('surfaceSolid'), under, `surface solid${where}`);
+    const cardBetween = bgOf(
+      `surface between top and bottom${where}`,
+      card(BETWEEN_STOPS, under.colors),
+      card(WHOLE_SEGMENT, under.span)
+    );
+    this.cards = [top, bottom, solid, cardBetween];
+    this.cardsSolidFirst = [solid, top, bottom, cardBetween];
+    this.all = [
+      top,
+      bottom,
+      solid,
+      on(c('elevated'), under, `elevated${where}`),
+      on(c('elevated'), solid, `elevated on a card${where}`),
+      on(c('elevated'), top, `elevated on a card top${where}`),
+      on(c('elevated'), bottom, `elevated on a card bottom${where}`),
+      on(c('secondaryBar'), under, `secondary bar${where}`),
+      on(c('dialog'), under, `dialog${where}`),
+      cardBetween,
+      on(c('elevated'), cardBetween, `elevated on a card between top and bottom${where}`),
+    ];
+  }
+}
+
+/**
+ * The palette's backgrounds as drawn, composited onto the (opaque) canvas: the backdrop (a radial
+ * gradient from the center glow to the canvas, unpremultiplied) and the card gradient (surface top to
+ * surface bottom, premultiplied) measured at their ends and between them. ThemePackValidator.Backgrounds.
+ */
 class Backgrounds {
   canvas: Color;
   canvasCenter: Color;
-  surfaceTop: Color;
-  surfaceBottom: Color;
-  surfaceSolid: Color;
-  elevated: Color;
-  elevatedOnCard: Color;
-  private elevatedOnCardTop: Color;
-  private elevatedOnCardBottom: Color;
-  secondaryBar: Color;
+  /** The whole backdrop, from the center glow to the canvas. */
+  backdrop: Color[];
   dialog: Color;
-  private onCanvasCenter: Array<[string, Color]>;
-  private cardsOnCenter: Array<[string, Color]>;
+  private parts: Bg[];
+  private overCanvas: Over;
+  private overCenter: Over;
+  private overBetween: Over;
   constructor(p: Palette) {
     const c = (k: ColorKey) => p.c.get(k)!;
     this.canvas = c('canvas');
     this.canvasCenter = composite(c('canvasCenter'), this.canvas);
-    this.surfaceTop = composite(c('surfaceTop'), this.canvas);
-    this.surfaceBottom = composite(c('surfaceBottom'), this.canvas);
-    this.surfaceSolid = composite(c('surfaceSolid'), this.canvas);
-    this.elevated = composite(c('elevated'), this.canvas);
-    this.elevatedOnCard = composite(c('elevated'), this.surfaceSolid);
-    this.elevatedOnCardTop = composite(c('elevated'), this.surfaceTop);
-    this.elevatedOnCardBottom = composite(c('elevated'), this.surfaceBottom);
-    this.secondaryBar = composite(c('secondaryBar'), this.canvas);
+    const canvasBetween = BETWEEN_STOPS.map((t) => composite(mixUnpremultiplied(c('canvasCenter'), this.canvas, t), this.canvas));
+    this.backdrop = [this.canvasCenter, ...canvasBetween, this.canvas];
     this.dialog = composite(c('dialog'), this.canvas);
-
-    // The backdrop is a radial gradient from the canvas center glow to the canvas, so the
-    // translucent cards, pills, bar and dialogs on it are also measured over the glow.
-    const topOnCenter = composite(c('surfaceTop'), this.canvasCenter);
-    const bottomOnCenter = composite(c('surfaceBottom'), this.canvasCenter);
-    const solidOnCenter = composite(c('surfaceSolid'), this.canvasCenter);
-    this.onCanvasCenter = [
-      ['surface top over the canvas center', topOnCenter],
-      ['surface bottom over the canvas center', bottomOnCenter],
-      ['surface solid over the canvas center', solidOnCenter],
-      ['elevated over the canvas center', composite(c('elevated'), this.canvasCenter)],
-      ['elevated on a card over the canvas center', composite(c('elevated'), solidOnCenter)],
-      ['elevated on a card top over the canvas center', composite(c('elevated'), topOnCenter)],
-      ['elevated on a card bottom over the canvas center', composite(c('elevated'), bottomOnCenter)],
-      ['secondary bar over the canvas center', composite(c('secondaryBar'), this.canvasCenter)],
-      ['dialog over the canvas center', composite(c('dialog'), this.canvasCenter)],
+    this.parts = [
+      bgOf('canvas', [this.canvas]),
+      bgOf('canvas center', [this.canvasCenter]),
+      bgOf('canvas between center and edge', canvasBetween, this.backdrop),
     ];
-    this.cardsOnCenter = [
-      ['surface top over the canvas center', topOnCenter],
-      ['surface bottom over the canvas center', bottomOnCenter],
-      ['surface solid over the canvas center', solidOnCenter],
-    ];
+    this.overCanvas = new Over(p, this.parts[0], '');
+    this.overCenter = new Over(p, this.parts[1], ' over the canvas center');
+    this.overBetween = new Over(p, this.parts[2], ' over the canvas between center and edge');
   }
 
-  /** The card backgrounds (a selected chip sits on one), by name, over the canvas and the center glow. */
-  cards(): Array<[string, Color]> {
-    return [
-      ['surface solid', this.surfaceSolid],
-      ['surface top', this.surfaceTop],
-      ['surface bottom', this.surfaceBottom],
-      ...this.cardsOnCenter,
-    ];
+  /** The backdrop by name: the canvas, the center glow, and the gradient between them. */
+  backdropParts(): Bg[] {
+    return this.parts;
+  }
+
+  /** The card backgrounds (a selected chip sits on one), by name, over all of the backdrop. */
+  cards(): Bg[] {
+    return [...this.overCanvas.cardsSolidFirst, ...this.overCenter.cards, ...this.overBetween.cards];
   }
 
   /** Every background text can sit on, by name. */
-  all(): Array<[string, Color]> {
-    return [
-      ['canvas', this.canvas],
-      ['canvas center', this.canvasCenter],
-      ['surface top', this.surfaceTop],
-      ['surface bottom', this.surfaceBottom],
-      ['surface solid', this.surfaceSolid],
-      ['elevated', this.elevated],
-      ['elevated on a card', this.elevatedOnCard],
-      ['elevated on a card top', this.elevatedOnCardTop],
-      ['elevated on a card bottom', this.elevatedOnCardBottom],
-      ['secondary bar', this.secondaryBar],
-      ['dialog', this.dialog],
-      ...this.onCanvasCenter,
-    ];
+  all(): Bg[] {
+    return [this.parts[0], this.parts[1], ...this.overCanvas.all, ...this.overCenter.all, this.parts[2], ...this.overBetween.all];
   }
 }
 
@@ -424,10 +485,10 @@ function pillText(p: Palette, engaged: boolean, statusUnknown: boolean): Color {
 }
 
 /**
- * The idle dial's text and pills at each idle disk stop, each by its lowest ratio over what
- * LoadDialView draws beneath the disk: the backdrop (anywhere between the canvas and the center
- * glow) alone and with the idle spotlight of each of [spotlights] (accentGlow colors). A translucent
- * disk shows them through. All need CONTRAST.minText.
+ * The idle dial's text and pills at each idle disk stop and between them (the disk is one gradient,
+ * mixed unpremultiplied), each by its lowest ratio over what LoadDialView draws beneath the disk: the
+ * backdrop (anywhere between the canvas and the center glow) alone and with the idle spotlight of each
+ * of [spotlights] (accentGlow colors). A translucent disk shows them through. All need CONTRAST.minText.
  */
 function idleDiskChecks(p: Palette, spotlights: Color[]): Array<[string, number]> {
   const bg = new Backgrounds(p);
@@ -437,18 +498,24 @@ function idleDiskChecks(p: Palette, spotlights: Color[]): Array<[string, number]
   const weightOffText = pillText(p, false, false);
   const unknownFill = pillFill(p, false, true, 1);
   const unknownText = pillText(p, false, true);
-  const stops: Array<[string, Color]> = [
-    ['center', p.c.get('dialIdleCenter')!],
-    ['mid', p.c.get('dialIdleMid')!],
-    ['edge', p.c.get('dialIdleEdge')!],
+  const center = p.c.get('dialIdleCenter')!;
+  const mid = p.c.get('dialIdleMid')!;
+  const edge = p.c.get('dialIdleEdge')!;
+  const between = (from: Color, to: Color) => BETWEEN_STOPS.map((t) => mixUnpremultiplied(from, to, t));
+  const disk: Array<[string, Color[]]> = [
+    ['center', [center]],
+    ['between center and mid', between(center, mid)],
+    ['mid', [mid]],
+    ['between mid and edge', between(mid, edge)],
+    ['edge', [edge]],
   ];
-  const underIdleDisk = [bg.canvas, bg.canvasCenter].flatMap((backdrop) => [
+  const underIdleDisk = bg.backdrop.flatMap((backdrop) => [
     backdrop,
     ...spotlights.map((glow) => composite(withPaintAlpha(glow, SPOTLIGHT_IDLE_PAINT_ALPHA), backdrop)),
   ]);
-  return stops.flatMap(([name, stop]): Array<[string, number]> => {
+  return disk.flatMap(([name, colors]): Array<[string, number]> => {
     const lowest = (measure: (disk: Color) => number) =>
-      Math.min(...underIdleDisk.map((under) => measure(composite(stop, under))));
+      Math.min(...colors.flatMap((color) => underIdleDisk.map((under) => measure(composite(color, under)))));
     return [
       [`dial weight on the idle disk ${name}`, lowest((disk) => textRatio(textPrimary, disk))],
       [`dial unit label on the idle disk ${name}`, lowest((disk) => textRatio(unitLabel, disk))],
@@ -470,27 +537,27 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette, spotligh
   const bg = new Backgrounds(p);
   const textPrimary = p.c.get('textPrimary')!;
   const textMuted = p.c.get('textMuted')!;
-  for (const [name, color] of bg.all()) {
-    need(`textPrimary on ${name}`, textRatio(textPrimary, color), CONTRAST.minText);
-    need(`textMuted on ${name}`, textRatio(textMuted, color), CONTRAST.minText);
+  const lowest = (colors: Color[], measure: (bg: Color) => number) => Math.min(...colors.map(measure));
+  for (const b of bg.all()) {
+    need(`textPrimary on ${b.name}`, lowest(b.colors, (col) => textRatio(textPrimary, col)), CONTRAST.minText);
+    need(`textMuted on ${b.name}`, lowest(b.colors, (col) => textRatio(textMuted, col)), CONTRAST.minText);
   }
 
   for (const [what, ratio] of idleDiskChecks(p, spotlights)) need(what, ratio, CONTRAST.minText);
-  // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
-  const tickRing = (q: Palette, backdrop: Color) =>
-    textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), backdrop);
-  const classicBg = new Backgrounds(classic);
-  need('idle tick ring on canvas', tickRing(p, bg.canvas), tickRing(classic, classicBg.canvas) * CONTRAST.classicShare);
-  need(
-    'idle tick ring on canvas center',
-    tickRing(p, bg.canvasCenter),
-    tickRing(classic, classicBg.canvasCenter) * CONTRAST.classicShare
-  );
+  // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
+  // the gradient between them.
+  const tickRing = (q: Palette, backdrop: Color[]) =>
+    lowest(backdrop, (col) => textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), col));
+  const classicParts = new Backgrounds(classic).backdropParts();
+  bg.backdropParts().forEach((mine, i) => {
+    need(`idle tick ring on ${mine.name}`, tickRing(p, mine.colors), tickRing(classic, classicParts[i].span) * CONTRAST.classicShare);
+  });
 
-  for (const [name, color] of bg.all()) {
-    need(`warning text on ${name}`, textRatio(p.warningText, composite(p.warningBg, color)), CONTRAST.minText);
-    need(`critical text on ${name}`, textRatio(p.criticalText, composite(p.criticalBg, color)), CONTRAST.minText);
-    need(`success text on ${name}`, textRatio(p.successText, composite(p.successBg, color)), CONTRAST.minText);
+  for (const b of bg.all()) {
+    const onTint = (text: Color, tint: Color) => lowest(b.colors, (col) => textRatio(text, composite(tint, col)));
+    need(`warning text on ${b.name}`, onTint(p.warningText, p.warningBg), CONTRAST.minText);
+    need(`critical text on ${b.name}`, onTint(p.criticalText, p.criticalBg), CONTRAST.minText);
+    need(`success text on ${b.name}`, onTint(p.successText, p.successBg), CONTRAST.minText);
   }
   need('award gold on a dialog', textRatio(p.goldInk, bg.dialog), CONTRAST.minLarge);
   return out;
@@ -506,63 +573,68 @@ function accentFailuresFor(label: string, p: Palette, classic: Palette): string[
 
   const bg = new Backgrounds(p);
   const classicBg = new Backgrounds(classic);
-  // The weight number on the bare accent tint (before the glow comes up), over both ends of the
-  // backdrop's gradient: 4.5:1 whatever Classic does.
+  const lowest = (colors: Color[], measure: (bg: Color) => number) => Math.min(...colors.map(measure));
+  // The weight number on the bare accent tint (before the glow comes up), over the backdrop's
+  // gradient (its ends and between): 4.5:1 whatever Classic does.
   need(
     'dial weight on the engaged disk',
-    Math.min(
-      ...[bg.canvas, bg.canvasCenter].map((backdrop) => textRatio(p.c.get('textPrimary')!, composite(p.accentMuted, backdrop)))
-    ),
+    lowest(bg.backdrop, (backdrop) => textRatio(p.c.get('textPrimary')!, composite(p.accentMuted, backdrop))),
     CONTRAST.minText
   );
 
-  // What sits on the engaged disk, measured at the disk's center and edge stops over what
-  // LoadDialView draws beneath the disk: the backdrop alone (as engagement starts) and with the
-  // accent spotlight and disk glow at full engagement. The backdrop under the dial lies between
-  // the canvas and the center glow, so both ends count. The lowest ratio is the one checked.
-  const onEngagedDisk = (q: Palette, stop: Color, measure: (disk: Color) => number) => {
-    const qBg = new Backgrounds(q);
-    const unders = [qBg.canvas, qBg.canvasCenter].flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
-    return Math.min(...unders.map((under) => measure(composite(stop, under))));
+  // What sits on the engaged disk, measured at the disk's center and edge stops and between them (a
+  // two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk: the
+  // backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
+  // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow, so
+  // its whole gradient counts. The lowest ratio is the one checked.
+  const onEngagedDisk = (q: Palette, disk: Color[], measure: (disk: Color) => number) => {
+    const unders = new Backgrounds(q).backdrop.flatMap((backdrop) => [backdrop, engagedUnderDisk(q, backdrop)]);
+    return Math.min(...disk.flatMap((color) => unders.map((under) => measure(composite(color, under)))));
   };
-  const weightOnDisk = (q: Palette, stop: Color) => onEngagedDisk(q, stop, (disk) => textRatio(q.c.get('textPrimary')!, disk));
-  const weightOnPill = (q: Palette, stop: Color) =>
-    onEngagedDisk(q, stop, (disk) => {
+  const weightOnDisk = (q: Palette, disk: Color[]) => onEngagedDisk(q, disk, (d) => textRatio(q.c.get('textPrimary')!, d));
+  const weightOnPill = (q: Palette, disk: Color[]) =>
+    onEngagedDisk(q, disk, (d) => {
       const fill = pillFill(q, true, false, PILL_PULSE_MIN_ALPHA);
-      return textRatio(pillText(q, true, false), composite(fill, disk));
+      return textRatio(pillText(q, true, false), composite(fill, d));
     });
-  const engagedUnitLabel = (q: Palette, stop: Color) =>
-    onEngagedDisk(q, stop, (disk) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), disk));
-  const stops = [p.accentMuted, p.c.get('surfaceSolid')!];
-  const classicStops = [classic.accentMuted, classic.c.get('surfaceSolid')!];
-  const onDisk: Array<[string, (q: Palette, stop: Color) => number]> = [
+  const engagedUnitLabel = (q: Palette, disk: Color[]) =>
+    onEngagedDisk(q, disk, (d) => textRatio(withAlpha(q.c.get('textPrimary')!, DIAL.unitLabelAlpha), d));
+  const engagedDisk = (q: Palette): Bg[] => {
+    const center = q.accentMuted;
+    const edge = q.c.get('surfaceSolid')!;
+    const at = (ts: readonly number[]) => ts.map((t) => mixPremultiplied(center, edge, t));
+    return [bgOf('center', [center]), bgOf('between center and edge', at(BETWEEN_STOPS), at(WHOLE_SEGMENT)), bgOf('edge', [edge])];
+  };
+  const disk = engagedDisk(p);
+  const classicDisk = engagedDisk(classic);
+  const onDisk: Array<[string, (q: Palette, disk: Color[]) => number]> = [
     ['dial weight on the engaged disk', weightOnDisk],
     ['WEIGHT ON pill label on the engaged disk', weightOnPill],
     ['dial unit label on the engaged disk', engagedUnitLabel],
   ];
   for (const [what, measure] of onDisk) {
-    ['center', 'edge'].forEach((name, i) => {
-      needVsClassic(`${what} ${name}`, measure(p, stops[i]), measure(classic, classicStops[i]), CONTRAST.minText);
+    disk.forEach((mine, i) => {
+      needVsClassic(`${what} ${mine.name}`, measure(p, mine.colors), measure(classic, classicDisk[i].span), CONTRAST.minText);
     });
   }
 
   // Accent ink goes wherever text does: every background, over the canvas and the center glow.
   const classicAll = classicBg.all();
-  bg.all().forEach(([name, color], i) => {
+  bg.all().forEach((mine, i) => {
     needVsClassic(
-      `accent ink on ${name}`,
-      textRatio(p.accentInk, color),
-      textRatio(classic.accentInk, classicAll[i][1]),
+      `accent ink on ${mine.name}`,
+      lowest(mine.colors, (col) => textRatio(p.accentInk, col)),
+      lowest(classicAll[i].span, (col) => textRatio(classic.accentInk, col)),
       CONTRAST.minLarge
     );
   });
   // A selected chip is the accent tint on a card, so on each card background.
   const classicCards = classicBg.cards();
-  bg.cards().forEach(([name, color], i) => {
+  bg.cards().forEach((mine, i) => {
     needVsClassic(
-      name === 'surface solid' ? 'accent ink on a selected chip' : `accent ink on a selected chip on ${name}`,
-      textRatio(p.accentInk, composite(p.accentMuted, color)),
-      textRatio(classic.accentInk, composite(classic.accentMuted, classicCards[i][1])),
+      mine.name === 'surface solid' ? 'accent ink on a selected chip' : `accent ink on a selected chip on ${mine.name}`,
+      lowest(mine.colors, (col) => textRatio(p.accentInk, composite(p.accentMuted, col))),
+      lowest(classicCards[i].span, (col) => textRatio(classic.accentInk, composite(classic.accentMuted, col))),
       CONTRAST.minText
     );
   });

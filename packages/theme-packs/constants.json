@@ -113,7 +113,8 @@
         "minText": 4.5,
         "minLarge": 3.0,
         "canvasLuminanceSplit": 0.18,
-        "classicShare": 0.9
+        "classicShare": 0.9,
+        "gradientSteps": 8
     },
     "dial": {
         "unitLabelAlpha": 0.800000011920929,

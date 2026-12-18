@@ -180,8 +180,8 @@ add("contrast-cards-over-center-glow", dump(base(dark={"canvasCenter": "#393939"
     reason="contrast check failed: dark: textMuted on surface top over the canvas center is",
     note="see-through cards pass over the plain canvas but not over a bright center glow")
 add("contrast-engaged-unit-label", dump(base(dark={"textPrimary": "#A6A6A6"})), False,
-    reason="dial unit label on the engaged disk center is",
-    note="the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow")
+    reason="dial weight on the engaged disk center is",
+    note="the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow (the unit label in results.json)")
 add("contrast-pill-over-glow", dump(base(dark={"surfaceSolid": "#00000000"})), False,
     reason="contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
     note="a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)")
@@ -207,6 +207,25 @@ add("contrast-tick-ring-over-center-glow", dump(base(dark={"canvasCenter": "#4A5
 add("contrast-accent-ink-over-center-glow", dump(base(dark={"canvasCenter": "#1A2440"})), False,
     reason="contrast check failed: dark, Dark Blue: accent ink on canvas center is 2.29:1, needs 2.55:1",
     note="everything else reads on a navy center glow; Dark Blue accent ink on it doesn't")
+# Between gradient stops (CodeRabbit on #367): a point between two stops can read worse than both.
+add("contrast-idle-disk-between-stops",
+    dump(base(light={"dialIdleCenter": "#0BE083", "dialIdleMid": "#FEA901", "dialIdleEdge": "#FEA901"})), False,
+    reason="contrast check failed: light: motor status pill on the idle disk between center and mid is",
+    note="two opaque stops that each pass blend to a darker color between them; it is the only failure")
+add("contrast-idle-disk-unpremultiplied",
+    dump(base(dark={"dialIdleCenter": "#00FFFFFF", "dialIdleMid": "#000000", "dialIdleEdge": "#000000"})), False,
+    reason="contrast check failed: dark: motor status pill on the idle disk between center and mid is",
+    note="a transparent white stop shows as the backdrop, but Android 6 blends the disk unpremultiplied: grey between the stops")
+add("contrast-backdrop-between-ends", dump(base(light={"canvas": "#F300CD", "canvasCenter": "#2D9A19"})), False,
+    reason="light: textPrimary on canvas between center and edge is",
+    note="magenta and green each give textPrimary about 4.8:1; blended between them, about 3:1")
+add("contrast-card-between-ends", dump(base(light={"surfaceTop": "#F300CD", "surfaceBottom": "#2D9A19"})), False,
+    reason="light: textPrimary on surface between top and bottom is",
+    note="the same two colors as the card gradient's top and bottom")
+add("contrast-engaged-disk-between",
+    dump(base(light={"canvas": "#FEA901", "canvasCenter": "#FEA901", "surfaceSolid": "#0BE083"})), False,
+    reason="contrast check failed",
+    note="with Hyper Pink the engaged unit label passes at the disk's center and edge and fails between them (in results.json)")
 
 # Near the 4.5:1 line, computed so both implementations must agree to the last digit of the colors.
 add("near-light-text-pass", dump(base(light={"textMuted": "#666687"})), True, note="textMuted on elevated is 4.506:1")

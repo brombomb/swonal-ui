@@ -665,8 +665,8 @@
     {
       "file": "contrast-engaged-unit-label.json",
       "ok": false,
-      "reason": "dial unit label on the engaged disk center is",
-      "note": "the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow"
+      "reason": "dial weight on the engaged disk center is",
+      "note": "the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow (the unit label in results.json)"
     },
     {
       "file": "contrast-pill-over-glow.json",
@@ -714,6 +714,36 @@
       "ok": false,
       "reason": "contrast check failed: dark, Dark Blue: accent ink on canvas center is 2.29:1, needs 2.55:1",
       "note": "everything else reads on a navy center glow; Dark Blue accent ink on it doesn't"
+    },
+    {
+      "file": "contrast-idle-disk-between-stops.json",
+      "ok": false,
+      "reason": "contrast check failed: light: motor status pill on the idle disk between center and mid is",
+      "note": "two opaque stops that each pass blend to a darker color between them; it is the only failure"
+    },
+    {
+      "file": "contrast-idle-disk-unpremultiplied.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: motor status pill on the idle disk between center and mid is",
+      "note": "a transparent white stop shows as the backdrop, but Android 6 blends the disk unpremultiplied: grey between the stops"
+    },
+    {
+      "file": "contrast-backdrop-between-ends.json",
+      "ok": false,
+      "reason": "light: textPrimary on canvas between center and edge is",
+      "note": "magenta and green each give textPrimary about 4.8:1; blended between them, about 3:1"
+    },
+    {
+      "file": "contrast-card-between-ends.json",
+      "ok": false,
+      "reason": "light: textPrimary on surface between top and bottom is",
+      "note": "the same two colors as the card gradient's top and bottom"
+    },
+    {
+      "file": "contrast-engaged-disk-between.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "with Hyper Pink the engaged unit label passes at the disk's center and edge and fails between them (in results.json)"
     },
     {
       "file": "near-light-text-pass.json",

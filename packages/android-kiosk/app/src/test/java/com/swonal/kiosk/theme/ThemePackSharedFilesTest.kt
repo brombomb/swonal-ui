@@ -64,6 +64,7 @@ class ThemePackSharedFilesTest {
                 put("minLarge", ThemeContrast.MIN_LARGE)
                 put("canvasLuminanceSplit", ThemePackValidator.CANVAS_LUMINANCE_SPLIT)
                 put("classicShare", ThemePackValidator.CLASSIC_SHARE)
+                put("gradientSteps", ThemeContrast.GRADIENT_STEPS)
             })
             // Floats, as the exact double each one is (TypeScript rounds them back with Math.fround).
             put("dial", buildJsonObject {

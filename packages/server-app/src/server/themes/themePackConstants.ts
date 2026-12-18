@@ -117,6 +117,8 @@ export const CONTRAST = {
   canvasLuminanceSplit: 0.18,
   /** "vs Classic": at least the target, or this share of Classic's ratio with the same accent. */
   classicShare: 0.9,
+  /** Each gradient segment is measured at its stops and at k / gradientSteps between them. */
+  gradientSteps: 8,
 } as const;
 
 /** The load dial's alphas (Kotlin Floats, as the exact doubles they are; use them through Math.fround). */
