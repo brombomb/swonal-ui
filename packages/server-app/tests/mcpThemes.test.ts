@@ -457,8 +457,11 @@ describe('theme tools over MCP', () => {
     expect(await prisma.householdTheme.count()).toBe(0);
 
     // See-through cards over a bright center glow: the lowest is where the check fails, over the glow.
+    // No grid here: a line of Midnight's grid under the cards would be lower still (tested below).
     const glow = await call('preview_theme', {
-      theme: pack({ dark: { ...MIDNIGHT_DARK, canvasCenter: '#393939', surfaceTop: '#32FFFFFF', surfaceBottom: '#32FFFFFF' } }),
+      theme: pack({
+        dark: { ...MIDNIGHT_DARK, canvasCenter: '#393939', surfaceTop: '#32FFFFFF', surfaceBottom: '#32FFFFFF', gridLine: '#00000000' },
+      }),
     });
     expect(glow.text).toMatch(/textMuted #[0-9A-F]{6}: lowest [\d.]+:1 \(on surface(Top|Bottom) over canvasCenter\)/);
     expect(glow.text).toMatch(/secondary text \(textMuted\) on the top of cards over the background glow \(surfaceTop over canvasCenter\)/);
@@ -520,6 +523,22 @@ describe('theme tools over MCP', () => {
     expect(gridLine).not.toBeNull();
     const gridPreview = await call('preview_theme', { theme: whiteGrid });
     expect(gridPreview.text).toContain(`textMuted #A3B6DE: lowest ${gridLine![1]}:1 (on a gridLine line on`);
+
+    // A see-through card over a faint but see-through grid (Neon): the lowest is a card over a grid
+    // line, named so, at the check's lowest ratio for that text (the check folds the grid line into
+    // the card's own name).
+    const gridUnderCards = pack({ dark: { ...MIDNIGHT_DARK, gridLine: '#40FFFFFF', surfaceTop: '#32FFFFFF', surfaceBottom: '#32FFFFFF' } });
+    const cardsChecked = parseThemePack(JSON.stringify(gridUnderCards));
+    const mutedRatios = (cardsChecked.ok ? [] : cardsChecked.failures)
+      .map((l) => /^dark: textMuted on .* is ([\d.]+):1/.exec(l)?.[1])
+      .filter((r): r is string => r !== undefined)
+      .map(Number);
+    expect(mutedRatios.length).toBeGreaterThan(0);
+    const cardsPreview = await call('preview_theme', { theme: gridUnderCards });
+    const mutedLow = /textMuted #A3B6DE: lowest ([\d.]+):1 \(on ([^)]*)\)/.exec(cardsPreview.text);
+    expect(mutedLow).not.toBeNull();
+    expect(Number(mutedLow![1])).toBe(Math.min(...mutedRatios));
+    expect(mutedLow![2]).toMatch(/over a gridLine line on/);
 
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);

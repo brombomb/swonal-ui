@@ -326,10 +326,15 @@ function variantPreview(text: string, isDark: boolean): string[] {
     ...gridOver([center]).map((col): [string, Color] => ['a gridLine line on canvasCenter', col]),
     ...gridOver(fade).map((col): [string, Color] => ['a gridLine line on the canvasCenter to canvas gradient', col]),
   ];
+  // Each with a grid line under it too, named so (after the plain ones, so a transparent grid's tie
+  // keeps the plain name).
   const backdrops: Array<[string, Color[]]> = [
-    ['', [opaqueCanvas, ...gridOver([opaqueCanvas])]],
-    [' over canvasCenter', [center, ...gridOver([center])]],
-    [' over the canvasCenter to canvas gradient', [...fade, ...gridOver(fade)]],
+    ['', [opaqueCanvas]],
+    [' over canvasCenter', [center]],
+    [' over the canvasCenter to canvas gradient', fade],
+    [' over a gridLine line on canvas', gridOver([opaqueCanvas])],
+    [' over a gridLine line on canvasCenter', gridOver([center])],
+    [' over a gridLine line on the canvasCenter to canvas gradient', gridOver(fade)],
   ];
   for (const [where, unders] of backdrops) {
     for (const under of unders) {
@@ -404,7 +409,7 @@ function variantPreview(text: string, isDark: boolean): string[] {
   const diskLow = Math.min(...onDisk.map((d) => textRatio(get('textPrimary'), d)));
   const unitLow = Math.min(...onDisk.map((d) => textRatio(withAlpha(get('textPrimary'), DIAL.unitLabelAlpha), d)));
   lines.push(
-    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, at and between the stops, over canvas, canvasCenter or between them, alone, over an accent's idle glow, or over its full glow as the weight goes off (both need ${CONTRAST.minText.toFixed(1)}:1).`
+    `  Idle dial disk (center, mid, edge as drawn over canvas): ${disk.map(hexOf).join(', ')}; weight number lowest ${ratio(diskLow)}, unit label ${ratio(unitLow)}, at and between the stops, over canvas, canvasCenter or between them (a gridLine line or not), alone, over an accent's idle glow, or over its full glow as the weight goes off (both need ${CONTRAST.minText.toFixed(1)}:1).`
   );
   const unset = COLOR_KEYS.filter((k) => !own?.has(k));
   lines.push(unset.length === 0 ? '  Every color key is set.' : `  Left at Classic: ${unset.join(', ')}.`);
