@@ -548,6 +548,14 @@ class TelemetryFrame(BaseModel):
     arm_positions: ArmPositions = Field(default_factory=ArmPositions)
     link_lost: bool = False  # True while the motor board link is down (values are not live)
     motor_state: Optional[str] = None  # Bridge state ("IDLE_WEIGHT_OFF", "ENGAGED", "FAULT", "STOCK_MODE")
+    # True only while motor_state reads FAULT because a refused handle / bar press is confirming its
+    # disengage (the board latched the press on by itself; MotorBridge.
+    # _disengage_after_held_press_unlocked() counts the weight possibly on until the board confirms
+    # off). A safety_event for the press follows within HELD_PRESS_CONFIRM_CAP_SEC either way: the
+    # hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a cutout). False
+    # in every other FAULT, including one the press began in and one the telemetry-loop fail-safe
+    # enters while it confirms. An app may hold back a fault banner meanwhile; nothing else changes.
+    held_press_confirming: bool = False
     # The motor's own base weight (telemetry word 3) and spotted weight (word 7), lb: on swolectl
     # hardware frames while the board reads engaged; on mock frames while the weight is on with
     # Spotter or Burnout (alone or combined). Else None.
@@ -5141,8 +5149,14 @@ class MotorBridge:
                         # would hold the lock for the switch's bring-up, or, once the port is
                         # released to Stock, send nothing and report a cutout).
                         self._check_engage_block()
+                        # Then the app hold that applies now, in the same order as a press that
+                        # finds them set (an off-Tonal hold set while this press waited outranks
+                        # the step load it first met). One that has cleared meanwhile keeps the
+                        # refusal the press first met: it is answered as refused, never as a new
+                        # engage.
+                        held = self._button_engage_held_now() or held
                         held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
-                    raise
+                    raise held
             self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
         async with self._cmd_lock_or_weight_off_bypass(self._toggle_turns_off) as bypass:
@@ -5296,7 +5310,10 @@ class MotorBridge:
         try:
             if not on_board:
                 await self._disable_resistance_unlocked()
-                return False
+                # Without a motor board (--mock) nothing can latch: a returned disengage is off. On
+                # hardware with no controller (a bring-up that failed before it made one), nothing
+                # reached the board and nothing confirmed its own latch off.
+                return not self.mock_mode
             self.state = "FAULT"
             self.weight_enabled = True
             self.last_interaction = time.monotonic()
@@ -5576,13 +5593,21 @@ class MotorBridge:
         The step-load hold comes before the attachment: the kiosk also declares the attachment of
         the step load it owes, and that attachment only lands with the load.
         """
+        held = self._button_engage_held_now()
+        if held is not None:
+            raise held
+
+    def _button_engage_held_now(self) -> Optional[ButtonEngageHeld]:
+        """The refusal _check_button_engage_allowed() raises now (the first app hold that applies,
+        in its order), or None while no app holds button engages."""
         if self.off_tonal_step_held:
-            raise OffTonalStepRefused()
+            return OffTonalStepRefused()
         if self.step_load_hold:
-            raise StepLoadPendingRefused()
+            return StepLoadPendingRefused()
         expected = self.expected_accessory
         if expected is not None and expected != self.active_accessory:
-            raise ButtonEngageRefused(expected, self.active_accessory)
+            return ButtonEngageRefused(expected, self.active_accessory)
+        return None
 
     def set_button_engage_hold(self, held: object) -> None:
         """Hold (True) or release (False) handle / bar button engages while an app owes a step load.
@@ -7187,6 +7212,7 @@ class MotorBridge:
                 ),
                 arm_positions=arm_positions,
                 motor_state=self.state,
+                held_press_confirming=self._held_press_fault_only(),
                 motor_base_weight_lb=_engaged_reading_lb(motor_t, "base_weight_lb", hw_enabled),
                 spotted_weight_lb=_engaged_reading_lb(motor_t, "spotted_weight_lb", hw_enabled),
             )
@@ -7201,6 +7227,18 @@ class MotorBridge:
             accessory=self.active_accessory,
             arm_positions=arm_positions,
             motor_state=self.state,
+            held_press_confirming=self._held_press_fault_only(),
+        )
+
+    def _held_press_fault_only(self) -> bool:
+        """The FAULT reported now is only a refused button press's provisional one, while it confirms
+        its disengage (TelemetryFrame.held_press_confirming): the press began outside FAULT and no
+        fault has been decided since (the telemetry-loop fail-safe clears
+        _held_press_fault_provisional when it enters FAULT meanwhile)."""
+        return (
+            self.state == "FAULT"
+            and self._held_press_confirming
+            and self._held_press_fault_provisional
         )
 
     async def _mock_telemetry_loop(self) -> None:
