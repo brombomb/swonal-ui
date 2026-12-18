@@ -44,9 +44,15 @@ export function setMotorMaxPerCableLbForTest(lb: number): void {
   currentMotorMaxLb = lb;
 }
 
-/** Notes a daemon /health reply the server passed on (an offline one included), and returns the top it allows. */
+/**
+ * Notes a daemon /health reply the server passed on, and returns the top it allows. None (null: an error or no
+ * reply) only ever lowers it (to 100 lb at most): an owner's lower cap stays through a failed poll.
+ */
 export function noteDaemonHealth(health: unknown): number {
-  currentMotorMaxLb = motorMaxFromHealth(health);
+  currentMotorMaxLb =
+    health && typeof health === 'object'
+      ? motorMaxFromHealth(health)
+      : Math.min(currentMotorMaxLb, DEFAULT_MAX_PER_CABLE_LB);
   return currentMotorMaxLb;
 }
 

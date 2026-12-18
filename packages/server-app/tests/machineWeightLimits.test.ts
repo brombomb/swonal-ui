@@ -27,7 +27,7 @@ const TONAL1_HEALTH = { ...TONAL2_HEALTH, maximum_resistance_lb: 100, machine_mo
 const OLD_DAEMON_HEALTH = { status: 'ok', mock_mode: false, maximum_resistance_lb: 200 };
 
 afterEach(() => {
-  setMachineMaxFromHealth(null);
+  setMachineMaxFromHealth({});
 });
 
 describe('machine max per cable (web client)', () => {
@@ -64,7 +64,8 @@ describe('machine max per cable (web client)', () => {
   it("keeps the owner's lower cap, and ignores values that aren't a weight", () => {
     expect(machineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: 60 })).toBe(60);
     expect(machineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: Number.NaN })).toBe(125);
-    expect(machineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: '125' })).toBe(125);
+    expect(machineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: '60' })).toBe(125);
+    expect(machineMaxFromHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: '125' })).toBe(100);
     expect(machineMaxFromHealth({ maximum_resistance_lb: 0, model_max_per_cable_lb: -1 })).toBe(100);
     expect(machineMaxFromHealth({ maximum_resistance_lb: 2 })).toBe(100);
     expect(machineMaxFromHealth({ status: 'offline', detail: 'Daemon unreachable' })).toBe(100);
@@ -72,6 +73,17 @@ describe('machine max per cable (web client)', () => {
     // A Tonal 2 that goes offline drops back to the safe fallback.
     setMachineMaxFromHealth(TONAL2_HEALTH);
     expect(setMachineMaxFromHealth({ status: 'offline' })).toBe(100);
+    // A failed poll never raises an owner's lower cap.
+    setMachineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: 40 });
+    expect(setMachineMaxFromHealth(null)).toBe(40);
+    expect(setMachineMaxFromHealth({ status: 'offline' })).toBe(40);
+    expect(setMachineMaxFromHealth(TONAL2_HEALTH)).toBe(125);
+  });
+
+  it('says nothing when the kg the lifter sees did not change', () => {
+    // 45.5 KG stored as 100.5 lb goes out at 100 lb on a Tonal 1: both read 45.5 KG.
+    expect(weightClampNotice(100.5, 'standard', 0, 'KG', 100)).toBeNull();
+    expect(weightClampNotice(150, 'standard', 0, 'KG', 100)).toBe('68 KG is over the 45.5 KG per cable limit. Set to 45.5 KG.');
   });
 
   it("voice targets and the dial's range reply stop at the machine's top", () => {
@@ -152,10 +164,12 @@ describe('server: the motor top for its own loads (Work-In rotation)', () => {
       expect(server.noteDaemonHealth({ maximum_resistance_lb: 200 })).toBe(100);
       // Bogus values are held at 125
       expect(server.noteDaemonHealth({ maximum_resistance_lb: 300, model_max_per_cable_lb: 300 })).toBe(125);
-      // Unreachable: back to 100
+      // Unreachable: back to 100 at most, never up (an owner's 40 lb cap stays)
       expect(server.noteDaemonHealth(null)).toBe(100);
+      server.noteDaemonHealth({ maximum_resistance_lb: 40, model_max_per_cable_lb: 100 });
+      expect(server.noteDaemonHealth(null)).toBe(40);
     } finally {
-      server.noteDaemonHealth(null);
+      server.noteDaemonHealth({});
     }
   });
 

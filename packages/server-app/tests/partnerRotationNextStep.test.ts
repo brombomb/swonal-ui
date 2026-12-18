@@ -120,7 +120,7 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
   });
 
   afterAll(() => {
-    noteDaemonHealth(null);
+    noteDaemonHealth({});
   });
 
   /** Lifter one logs [body] into their session with Work-In on; returns the response status and body. */
@@ -197,7 +197,7 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
   });
 
   it("sizes the rotation within a Tonal 1's 100 lb per cable until the daemon's /health says more", async () => {
-    noteDaemonHealth(null);
+    noteDaemonHealth({});
     await logSet({ mode: 'eccentric', modifierPct: 80, weightLb: 190 });
     // Eccentric uses at most 60%: 190 x 1.6 = 304 lb, lowered to 62.5 lb (62.5 x 1.6 = 100).
     expect(rotationWeights()).toEqual([

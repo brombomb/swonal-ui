@@ -45,9 +45,19 @@ export function machineMaxLb(): number {
   return currentMachineMaxLb;
 }
 
-/** Sets the per-cable top from a /health reply ([machineMaxFromHealth]) and returns it. */
+/** A /health reply with nothing to read: an error status (null), or the server's `offline` stand-in. */
+function healthUnread(health: unknown): boolean {
+  return !health || typeof health !== 'object' || (health as Record<string, unknown>).status === 'offline';
+}
+
+/**
+ * Sets the per-cable top from a /health reply ([machineMaxFromHealth]) and returns it. A reply with nothing to read
+ * only ever lowers it (to the fallback at most): an owner's lower cap (say 40 lb) stays through a failed poll.
+ */
 export function setMachineMaxFromHealth(health: unknown): number {
-  currentMachineMaxLb = machineMaxFromHealth(health);
+  currentMachineMaxLb = healthUnread(health)
+    ? Math.min(currentMachineMaxLb, MACHINE_MAX_FALLBACK_LB)
+    : machineMaxFromHealth(health);
   return currentMachineMaxLb;
 }
 
@@ -262,6 +272,8 @@ export function weightClampNotice(
   const sent = safeBaseWeightLb(askedLb, profile, pct, maxLb);
   if (sent >= asked) return null;
   const w = (lb: number) => `${formatDisplayWeight(lb, unit)} ${unit}`;
+  // Nothing the lifter could see changed (kg's half-kilo steps: 100.5 lb and 100 lb both read 45.5 KG).
+  if (w(sent) === w(asked)) return null;
   if (asked > maxLb && sent === maxLb) {
     return `${w(asked)} is over the ${w(maxLb)} per cable limit. Set to ${w(sent)}.`;
   }
