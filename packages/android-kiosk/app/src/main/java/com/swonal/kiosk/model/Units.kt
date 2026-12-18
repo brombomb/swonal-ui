@@ -211,6 +211,19 @@ object Units {
     }
 
     /**
+     * The peak load, in lb, the motor builds for [weightLb] in [mode] at [modifierPct], as the daemon works it out
+     * (`motor_bridge._profile_peak_lb`): in tenths of a pound, the base rounded to them and the modifier added
+     * rounded half up. Finer than [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal
+     * whose peaks differ by 0.1 lb.
+     */
+    fun motorPeakLb(weightLb: Double, mode: String, modifierPct: Int): Double {
+        val baseTenths = round(weightLb * 10.0)
+        val eff = effectiveModifierPct(mode, modifierPct)
+        val modifierTenths = if (eff <= 0) 0.0 else floor(baseTenths * eff / 100.0 + 0.5)
+        return (baseTenths + modifierTenths) / 10.0
+    }
+
+    /**
      * Base weight to send for [profileMode]: within [limits], and lowered when the mode's added
      * percentage would take the total (base x (1 + pct)) over [limits]'s max, which the daemon
      * refuses. It never goes below [limits]'s min. When even the min is too heavy for the mode

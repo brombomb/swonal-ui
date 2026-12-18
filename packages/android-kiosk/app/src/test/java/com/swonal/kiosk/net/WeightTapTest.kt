@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WeightLimits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -9,6 +10,7 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
@@ -164,6 +166,67 @@ class WeightTapTest {
         repo.stepWeight(5.0)
         awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0, 160.0, 160.0)
         assertEquals(listOf(capped, capped, capped), messages())
+    }
+
+    @Test
+    fun `a tap sends the load it picked, never a heavier one the range allows by the time it goes out`() = withCoachRepo {
+        repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+        // A 150 lb range: Eccentric +25% stops at 120 lb.
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 150.0))
+        startAt(115.0, mode = "eccentric", pct = 25)
+        repo.stepWeight(5.0)
+        awaitSentWeights(120.0)
+        // Another client's 145 lb Standard right after it: +5 makes both 150 lb in all, and the tap picks the
+        // send's Eccentric 120 lb. The range grows to 200 lb before it goes out.
+        frame(145.0)
+        repo.afterTapReadForTest = {
+            repo.afterTapReadForTest = null
+            repo.setWeightLimitsForTest(WeightLimits.DEFAULT)
+        }
+        repo.stepWeight(5.0)
+        awaitSentWeights(120.0, 120.0)
+    }
+
+    @Test
+    fun `a tap picks the lighter load by the motor's own peak, not the half-pound totals shown`() = withCoachRepo {
+        repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+        startAt(46.5, mode = "eccentric", pct = 25)
+        repo.stepWeight(-5.0)
+        awaitSentWeights(41.5)
+        // Another client's 50.5 lb Standard right after it. -5 from each: Standard 45.5 lb, or Eccentric 36.5 lb +25%,
+        // also 45.5 lb in half pounds but a 45.6 lb peak at the motor (365 + 91 tenths).
+        frame(50.5)
+        repo.stepWeight(-5.0)
+        awaitSentWeights(41.5, 45.5)
+        assertEquals("standard", repo.latestTelemetryFrame().profileMode)
+    }
+
+    @Test
+    fun `a tap the range only rounds in Standard says nothing about a mode's added load`() = withCoachRepo {
+        // A range that tops out between half pounds: +5 from 60 lb steps to 60.2 lb, sent as 60.
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 60.2))
+        startAt(60.0)
+        repo.stepWeight(5.0)
+        awaitSentWeights(60.0)
+        assertEquals(emptyList<String>(), messages())
+    }
+
+    @Test
+    fun `a tap never steps from a send in an experimental mode turned off since`() = withCoachRepo {
+        repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+        assertTrue(repo.setExperimentalModesEnabled(true))
+        settle()
+        startAt(15.0, mode = "bell_eccentric", pct = 25)
+        repo.stepWeight(5.0)
+        awaitSentWeights(20.0)
+        // Another client's 50 lb Standard, then experimental modes turned off: Standard is shown, so nothing is resent.
+        frame(50.0)
+        assertTrue(repo.setExperimentalModesEnabled(false))
+        settle()
+        clear()
+        repo.stepWeight(5.0)
+        awaitSentWeights(55.0)
+        assertEquals(emptyList<String>(), messages())
     }
 
     private companion object {

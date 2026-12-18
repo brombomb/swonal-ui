@@ -2748,6 +2748,9 @@ class SwonalRepository(
                     // Nor does a frame from before it say what the motor has now.
                     lastServerLiveFrame = null
                     _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
+                    // Its daemon link went or came back, maybe to another daemon: a weight sent before it is no load
+                    // to step from ([tapBaseLocked]); a tap goes from the load the next frame shows.
+                    retireTapBaseFrom(via ?: serverWs)
                     if (msg.connected) {
                         // Sent when our socket connects and when the server's daemon comes back. Either
                         // way the daemon may have restarted on HANDLES meanwhile (even if we never saw
@@ -5938,6 +5941,8 @@ class SwonalRepository(
      * client's pick since that send, never to be stepped up from, and a stale one only shows a load from
      * before the send. So quick taps the same way down are exact, and a quick tap after a stale lighter
      * frame can land lighter than tapped, never heavier. Otherwise it steps from the load shown. Both are
+     * compared as the motor builds them ([Units.motorPeakLb]); a send in an experimental mode turned off since is
+     * not stepped from. The load picked is what goes out, only ever cut to the range as it is by then. Both are
      * worked out from the dial and the last send as tapped, not as sent: a load the kiosk sends meanwhile
      * under [telemetryLock] (a launch restore, or a lifter switch's load) goes out first, and the tap after
      * it. Its mode and
@@ -5958,17 +5963,22 @@ class SwonalRepository(
         val sent = synchronized(weightSendLock) { tapBaseLocked() }
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
-        val fromSent = sent?.let { s ->
+        // Not a send in an experimental mode the lifter has turned off since: it would be refused.
+        val fromSent = sent?.takeIf { !Units.isExperimentalMode(it.mode) || prefs.experimentalModesEnabled }?.let { s ->
             val lb = Units.stepWeightLb(s.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
             lb to weightCommandFor(lb, s.mode, s.modifierPct)
         }
         // The step before the mode's cap ([nextLb]) and what goes out ([command]).
         val (nextLb, command) = fromSent?.takeIf { totalLoadLb(it.second) <= totalLoadLb(fromShown) } ?: (fromShownLb to fromShown)
+        afterTapReadForTest?.invoke()
         synchronized(telemetryLock) {
             // The dial as it is now, put back below, still under the lock, if no link took the tap.
             val shown = _telemetryFlow.value
             val intentAtTap = weightIntentSeq.get()
-            val tracked = setWeightTracked(nextLb, command.mode, command.modifierPct, allowWhileEngaged = true, byLifter = false)
+            // What the range alone makes of the step (its half pounds, its ends): only less than that is the mode's cap.
+            val uncappedLb = Units.clampWeightForDynamicMode(nextLb, STANDARD_PROFILE, 0, ui.weightLimits)
+            // The load picked, not the step: a range that grew since can't make it heavier, one that shrank still cuts it.
+            val tracked = setWeightTracked(command.weightLb, command.mode, command.modifierPct, allowWhileEngaged = true, byLifter = false)
             when (sentUnlessMotorExpected(tracked.result)) {
                 MotorSend.NO_LINK -> {
                     _telemetryFlow.update {
@@ -5980,7 +5990,7 @@ class SwonalRepository(
                     noteLifterTookOverLaunchRestore()
                     noteLifterWeightChange()
                     val cappedLb = command.weightLb
-                    if (cappedLb >= nextLb) {
+                    if (cappedLb >= uncappedLb) {
                         tapCapNoticedLb = null
                     } else {
                         // Not again for a tap at the same cap with nothing else sent or asked for since.
@@ -5997,9 +6007,18 @@ class SwonalRepository(
         }
     }
 
-    /** [c]'s weight with what its mode adds on top ([Units.calculateDynamicAddedWeightLb]). */
-    private fun totalLoadLb(c: WeightCommand): Double =
-        c.weightLb + Units.calculateDynamicAddedWeightLb(c.weightLb, c.mode, c.modifierPct)
+    /** Unit tests only: runs in [stepWeight] once the tap's step is worked out, before it takes [telemetryLock]. */
+    @Volatile
+    internal var afterTapReadForTest: (() -> Unit)? = null
+
+    /** Unit tests only: the daemon's weight range, as its health would report it. */
+    internal fun setWeightLimitsForTest(limits: WeightLimits) = _uiStateFlow.update { it.copy(weightLimits = limits) }
+
+    /**
+     * [c]'s peak load, its weight with what its mode adds on top, as the motor works it out ([Units.motorPeakLb]):
+     * two loads the half-pound display shows as equal can differ there.
+     */
+    private fun totalLoadLb(c: WeightCommand): Double = Units.motorPeakLb(c.weightLb, c.mode, c.modifierPct)
 
     /**
      * Under [weightSendLock]: the load a +/- tap also steps from ([stepWeight]): the last `set_weight`
@@ -6035,6 +6054,18 @@ class SwonalRepository(
      * still to take that 55. A frame relayed slower than that only loses a tap's step from the send: the
      * tap then steps from the load shown alone. Takes [weightSendLock]; allocation-free, for the 30 Hz path.
      */
+    /**
+     * The server socket [via]'s daemon link changed ([WsInboundMessage.DaemonStatus]): a weight sent on it before
+     * is settled for [tapBaseLocked], as a frame built after it would settle it ([settleTapBase]). Still matched to
+     * a refusal. Takes [weightSendLock].
+     */
+    private fun retireTapBaseFrom(via: WebSocket?) {
+        if (via == null) return
+        synchronized(weightSendLock) {
+            if (lastWeightSend?.via === via) lastWeightSendSettled = true
+        }
+    }
+
     private fun settleTapBase(arrivedAtMs: Long) {
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return

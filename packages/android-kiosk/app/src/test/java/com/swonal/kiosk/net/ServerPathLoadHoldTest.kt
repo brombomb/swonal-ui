@@ -379,6 +379,85 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
+    fun `a tap never steps from a weight sent before the server's daemon link changed`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status until the link is up only: each one is a daemon link change.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-tap-daemon-change-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        Thread.sleep(500) // startup's own sends are done
+        // No frame settles a tap by its arrival time alone here.
+        repo.tapBaseSettleMs = 60_000L
+        val weights = { fake.loads("set_weight").map { it["weight_lb"]!!.jsonPrimitive.content.toDouble() } }
+        fake.received.clear()
+        repo.stepWeight(-5.0)
+        waitUntil("the tap sent") { weights() == listOf(20.0) }
+
+        // The server's daemon link drops and comes back to a daemon at 50 lb, behind the same socket.
+        fake.weightLb.set(50.0)
+        fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
+        fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
+        waitUntil("the new daemon's load shown") {
+            repo.uiStateFlow.value.daemonConnected && repo.latestTelemetryFrame().targetWeightLb == 50.0
+        }
+        // From the load it shows, never from the 20 lb the previous link took.
+        repo.stepWeight(5.0)
+        waitUntil({ "the tap sent: ${weights()}" }) { weights().size == 2 }
+        assertEquals(listOf(20.0, 55.0), weights())
+    }
+
+    @Test
     fun `the server's own refusal of an unflagged weight starts no backoff and owes nothing`() {
         val fake = FakeServer()
         // No local daemon link: the lifter's weight goes through the server only.
