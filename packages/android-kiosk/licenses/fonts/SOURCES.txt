@@ -1,5 +1,7 @@
 Fonts bundled in the kiosk APK (packages/android-kiosk/app/src/main/res/font/).
 All are licensed under the SIL Open Font License 1.1; each family's license text is in this folder.
+The build copies this folder into the APK at assets/licenses/fonts/ (syncFontLicenseAssets in
+app/build.gradle.kts), so every copy of the fonts carries their licenses.
 The files are unmodified upstream static TTFs, renamed to Android resource names.
 
 Inter 4.001 (inter_400/600/700/800/900.ttf)

@@ -194,4 +194,33 @@ class ThemeFontsTest {
         assertEquals(ThemeFontFamily.INTER, other.activeThemePack.fontFamily)
         assertEquals(ThemeCorners.STANDARD, other.palette(true).corners)
     }
+
+    /**
+     * SIL OFL 1.1 asks every copy of a font to carry its copyright notice and license (CodeRabbit on
+     * #367): each bundled family has its license text, and the build puts those texts in the APK.
+     */
+    @Test
+    fun `every bundled font family ships its license text in the APK assets`() {
+        val licenses = mapOf(
+            "inter" to "Inter-OFL.txt",
+            "jetbrains_mono" to "JetBrainsMono-OFL.txt",
+            "atkinson_hyperlegible_next" to "AtkinsonHyperlegibleNext-OFL.txt",
+            "barlow" to "Barlow-OFL.txt"
+        )
+        val families = fontDir.listFiles().orEmpty().map { it.name.substringBeforeLast('_') }.toSet()
+        assertEquals(licenses.keys, families, "a font family in res/font without a license here, or the reverse")
+        val source = File("../licenses/fonts")
+        // Written by syncFontLicenseAssets (app/build.gradle.kts), which runs before every build.
+        val packaged = File("build/generated/fontLicenseAssets/licenses/fonts")
+        for (name in licenses.values + "SOURCES.txt") {
+            val text = File(source, name).readText()
+            if (name != "SOURCES.txt") {
+                assertTrue(text.startsWith("Copyright"), "$name has no copyright notice")
+                assertTrue(text.contains("SIL OPEN FONT LICENSE Version 1.1"), "$name is not the OFL 1.1 text")
+            }
+            val copy = File(packaged, name)
+            assertTrue(copy.exists(), "${copy.path} missing: syncFontLicenseAssets did not run or skipped it")
+            assertEquals(text, copy.readText(), name)
+        }
+    }
 }
