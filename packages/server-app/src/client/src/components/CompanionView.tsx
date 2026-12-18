@@ -76,7 +76,9 @@ import {
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  LB_TO_KG,
   liveModifierPctStep,
+  MIN_WEIGHT_LB,
   lowerRoutineModifierPct,
   raiseRoutineModifierPct,
   routineModifierPctForModeChange,
@@ -211,7 +213,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setWeightEnabled,
     setWeightMode,
     tapModePill,
-    setDaemonCompositeModes,
+    applyDaemonHealth,
+    machineMaxLb,
     switchUser,
     updateUserPreferences,
     togglePartnerMode,
@@ -514,14 +517,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           if (d && (d.mock_mode !== undefined || d.mock !== undefined)) {
             setIsMockMode(Boolean(d.mock_mode ?? d.mock));
           }
-          setDaemonCompositeModes(d?.composite_modes === true);
+          // The weight top per cable and composite_modes (useSwonalState).
+          applyDaemonHealth(d);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, [setDaemonCompositeModes]);
+  }, [applyDaemonHealth]);
 
   const beginHoldEngage = () => {
     if (telemetry.weight_enabled) return;
@@ -1262,8 +1266,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     if (draft.text.trim() === '' || !Number.isFinite(val)) return;
     const lb =
       draft.unit === 'KG'
-        ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
-        : Math.min(200, Math.max(5, val));
+        ? Math.min(machineMaxLb, Math.max(MIN_WEIGHT_LB, Math.round(val * KG_TO_LB * 2) / 2))
+        : Math.min(machineMaxLb, Math.max(MIN_WEIGHT_LB, val));
     updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
   };
 
@@ -2895,7 +2899,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 <input
                                   type="number"
                                   min={fieldUnit === 'KG' ? 2.5 : 5}
-                                  max={fieldUnit === 'KG' ? 91 : 200}
+                                  max={fieldUnit === 'KG' ? Math.ceil(machineMaxLb * LB_TO_KG * 2) / 2 : machineMaxLb}
                                   step={fieldUnit === 'KG' ? 0.5 : 5}
                                   // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
                                   // entering a weight turns the step into a fixed weight

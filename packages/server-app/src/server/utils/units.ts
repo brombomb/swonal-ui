@@ -5,7 +5,50 @@ export type WeightUnit = 'LB' | 'KG';
 export const LB_TO_KG = 0.45359237;
 export const KG_TO_LB = 1 / LB_TO_KG;
 export const MIN_WEIGHT_LB = 5.0;
+/** The heaviest weight a template, routine or logged set may hold. Not the motor's limit: see motorMaxPerCableLb. */
 export const MAX_WEIGHT_LB = 200.0;
+
+/** A Tonal 1's limit per cable: the motor's until the daemon's /health reports the machine's. */
+export const DEFAULT_MAX_PER_CABLE_LB = 100.0;
+/** The most any Tonal is asked for per cable (a Tonal 2's 125 lb), whatever /health says. */
+export const MAX_PER_CABLE_LB = 125.0;
+
+function reportedLb(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * The per-cable top a daemon /health reply allows: the lower of its maximum_resistance_lb and its model's own limit
+ * (model_max_per_cable_lb; a Tonal 1's 100 lb when it reports none, as daemons older than per-model limits, which
+ * still say 200), never above 125. Same rule as the kiosk's WeightLimits.fromDaemon and the web client's.
+ */
+export function motorMaxFromHealth(health: unknown): number {
+  const h = health && typeof health === 'object' ? (health as Record<string, unknown>) : {};
+  const modelTop = Math.min(reportedLb(h.model_max_per_cable_lb) ?? DEFAULT_MAX_PER_CABLE_LB, MAX_PER_CABLE_LB);
+  const top = Math.min(reportedLb(h.maximum_resistance_lb) ?? modelTop, modelTop);
+  return top >= MIN_WEIGHT_LB ? top : DEFAULT_MAX_PER_CABLE_LB;
+}
+
+let currentMotorMaxLb = DEFAULT_MAX_PER_CABLE_LB;
+
+/** The per-cable top the server sends the motor: from the last daemon /health reply it passed on, else 100 lb. */
+export function motorMaxPerCableLb(): number {
+  return currentMotorMaxLb;
+}
+
+/**
+ * Tests only: sets the top directly, without motorMaxFromHealth's 125 lb ceiling, for tests written for the 200 lb
+ * range before per-model limits (their scenarios are about other things). Reset with noteDaemonHealth(null).
+ */
+export function setMotorMaxPerCableLbForTest(lb: number): void {
+  currentMotorMaxLb = lb;
+}
+
+/** Notes a daemon /health reply the server passed on (an offline one included), and returns the top it allows. */
+export function noteDaemonHealth(health: unknown): number {
+  currentMotorMaxLb = motorMaxFromHealth(health);
+  return currentMotorMaxLb;
+}
 
 /**
  * Convert canonical pounds (lb) to kilograms (kg), rounded to 0.5 kg increments.
@@ -119,14 +162,20 @@ export function effectiveModifierPct(mode: string, modifierPct: number): number 
 }
 
 /**
- * The base weight to send for `mode`: rounded to 0.5 lb within 5-200 lb, and lowered when the mode's added load
- * (base x (1 + effective %)) would take the total over 200 lb, which the daemon refuses. Same as the web client's
- * safeBaseWeightLb and the kiosk's Units.clampWeightForDynamicMode.
+ * The base weight to send for `mode`: rounded to 0.5 lb within 5 lb and the motor's per-cable top (`maxLb`, default
+ * motorMaxPerCableLb()), and lowered when the mode's added load (base x (1 + effective %)) would take the peak over
+ * it, which the daemon refuses. Same as the web client's safeBaseWeightLb and the kiosk's
+ * Units.clampWeightForDynamicMode.
  */
-export function safeBaseWeightLb(weightLb: number, mode: string, modifierPct: number): number {
-  const clamped = Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+export function safeBaseWeightLb(
+  weightLb: number,
+  mode: string,
+  modifierPct: number,
+  maxLb: number = motorMaxPerCableLb()
+): number {
+  const clamped = Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
   const multiplier = 1 + effectiveModifierPct(mode, modifierPct) / 100;
-  return clamped * multiplier > MAX_WEIGHT_LB
-    ? Math.max(MIN_WEIGHT_LB, Math.floor((MAX_WEIGHT_LB / multiplier) * 2) / 2)
+  return clamped * multiplier > maxLb
+    ? Math.max(MIN_WEIGHT_LB, Math.floor((maxLb / multiplier) * 2) / 2)
     : clamped;
 }

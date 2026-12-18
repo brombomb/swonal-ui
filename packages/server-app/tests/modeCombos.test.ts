@@ -137,9 +137,9 @@ describe('client mode helpers read a combined mode by its weight part', () => {
     expect(dynamicModeDefaultPct('chains+spotter')).toBe(25);
     expect(effectiveModifierPct('chains+burnout', 80)).toBe(80);
     expect(effectiveModifierPct('eccentric+burnout', 80)).toBe(60);
-    // 150 lb at +60% would peak at 240 lb: lowered as for Eccentric alone.
+    // 150 lb at +60% would peak at 240 lb per cable: lowered as for Eccentric alone (to 62.5 at the default 100 lb).
     expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(safeBaseWeightLb(150, 'eccentric', 60));
-    expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(125);
+    expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(62.5);
     expect(setWeightCommand(150, 'chains+burnout', 50)).toEqual(setWeightCommand(150, 'chains', 50));
     expect(routineModifierPctSteps('chains+burnout')).toEqual(routineModifierPctSteps('chains'));
     expect(routineModifierPctForModeChange('eccentric+burnout', 80)).toBe(60);
@@ -197,7 +197,9 @@ describe("server units (Work-In partner load) read a combined mode by its weight
     }
     for (const mode of [...SINGLE_MODES, ...EXPERIMENTAL_IDS, ...serverCombos.COMPOSITE_MODES]) {
       expect(serverUnits.effectiveModifierPct(mode, 80), mode).toBe(effectiveModifierPct(mode, 80));
+      // The same rule at the same top: both follow the machine (a Tonal 1's 100 lb until /health says otherwise).
       expect(serverUnits.safeBaseWeightLb(190, mode, 80), mode).toBe(safeBaseWeightLb(190, mode, 80));
+      expect(serverUnits.safeBaseWeightLb(190, mode, 80, 125), mode).toBe(safeBaseWeightLb(190, mode, 80, 125));
     }
   });
 });

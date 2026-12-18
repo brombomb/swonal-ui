@@ -109,6 +109,7 @@ import {
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  MIN_WEIGHT_LB,
   stepDisplayWeight,
 } from '../utils/units';
 import {
@@ -184,7 +185,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setWeightEnabled,
     setWeightMode,
     tapModePill,
-    setDaemonCompositeModes,
+    applyDaemonHealth,
+    machineMaxLb,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -370,14 +372,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           if (h && (h.mock_mode !== undefined || h.mock !== undefined)) {
             setIsMockMode(Boolean(h.mock_mode ?? h.mock));
           }
-          setDaemonCompositeModes(h?.composite_modes === true);
+          // The weight top per cable and composite_modes (useSwonalState).
+          applyDaemonHealth(h);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, [setDaemonCompositeModes]);
+  }, [applyDaemonHealth]);
 
   useEffect(() => {
     void fetch('/api/network-info')
@@ -1046,7 +1049,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     : telemetry.target_weight_lb;
   const displayWeight = formatDisplayWeight(shownWeightLb, activeUnit, telemetry.weight_enabled);
   const displayTarget = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
-  const progress = Math.min(Math.max(shownWeightLb / 200, 0.025), 1);
+  const progress = Math.min(Math.max(shownWeightLb / machineMaxLb, 0.025), 1);
   const strokeDashoffset = circumference - progress * circumference;
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;
@@ -1991,9 +1994,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
                   ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
-                  : activeUnit === 'KG'
-                    ? '2.5–90 KG'
-                    : '5–200 LB'}
+                  : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(machineMaxLb, activeUnit)} ${activeUnit}`}
             </span>
             <button
               type="button"

@@ -12,6 +12,7 @@ import { sessionCoordinator } from '../src/server/services/sessionState';
 import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
 import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
+import { noteDaemonHealth, setMotorMaxPerCableLbForTest } from '../src/server/utils/units';
 
 // The partner's best is read with the real lookup; a test can queue something to run as each of the next ones returns
 // (another client's change during the rotation's await).
@@ -113,6 +114,13 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
 
   beforeEach(() => {
     rotationWeightHold.unsentRotation();
+    // These scenarios were written for the 200 lb per-cable range before per-model limits; the last test below
+    // checks the real one (a Tonal 1's 100 lb until the daemon's /health says otherwise).
+    setMotorMaxPerCableLbForTest(200);
+  });
+
+  afterAll(() => {
+    noteDaemonHealth(null);
   });
 
   /** Lifter one logs [body] into their session with Work-In on; returns the response status and body. */
@@ -185,6 +193,15 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     // 180 x 1.5 = 270 lb: lowered to 133 lb (133 x 1.5 = 199.5).
     expect(rotationWeights()).toEqual([
       { type: 'set_weight', weight_lb: 133, profile: 'chains', modifier_pct: 50, require_disengaged: true },
+    ]);
+  });
+
+  it("sizes the rotation within a Tonal 1's 100 lb per cable until the daemon's /health says more", async () => {
+    noteDaemonHealth(null);
+    await logSet({ mode: 'eccentric', modifierPct: 80, weightLb: 190 });
+    // Eccentric uses at most 60%: 190 x 1.6 = 304 lb, lowered to 62.5 lb (62.5 x 1.6 = 100).
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 62.5, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
     ]);
   });
 

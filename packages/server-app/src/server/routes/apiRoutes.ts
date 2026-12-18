@@ -230,8 +230,9 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
 
 /**
  * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
- * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
- * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
+ * else the step's weight, sized for the mode and sent with the % that mode uses, within the motor's per-cable top
+ * (motorMaxPerCableLb: a base whose added load would take the peak over it is refused by the daemon, and the previous
+ * lifter's weight would stay on). Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
  */
 function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {

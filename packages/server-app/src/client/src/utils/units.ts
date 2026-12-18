@@ -1,9 +1,55 @@
-import { weightPart } from './modeCombos';
+import { EXPERIMENTAL_DYNAMIC_MODES } from '../types';
+import { label as modeLabel, weightPart } from './modeCombos';
 
 export type WeightUnit = 'LB' | 'KG';
 
 export const LB_TO_KG = 0.45359237;
 export const KG_TO_LB = 1 / LB_TO_KG;
+
+/** The lightest weight the motor takes, per cable. */
+export const MIN_WEIGHT_LB = 5;
+/**
+ * The top per cable until the daemon says otherwise: a Tonal 1's (stock's own range for it, and for any model it
+ * can't tell). The motor's weight is per cable, so 100 lb here is 200 lb on the bar.
+ */
+export const MACHINE_MAX_FALLBACK_LB = 100;
+/** No per-cable top above this (a Tonal 2's), whatever a daemon reports. */
+export const ABSOLUTE_MAX_PER_CABLE_LB = 125;
+
+/** A reported pound value worth reading: a finite number above 0. */
+function reportedLb(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * The per-cable top a daemon /health reply ([health], as /api/daemon/health passes it on) allows, as the kiosk's
+ * WeightLimits.fromDaemon reads it: the reported `maximum_resistance_lb`, no higher than the model's own top
+ * (`model_max_per_cable_lb`; a daemon that doesn't report one, an older one that still says 200, gets
+ * MACHINE_MAX_FALLBACK_LB), never above ABSOLUTE_MAX_PER_CABLE_LB. A value that isn't a finite number above 0, or a
+ * top under MIN_WEIGHT_LB, isn't read; with none to read (an offline reply, no reply) it is the fallback.
+ */
+export function machineMaxFromHealth(health: unknown): number {
+  const h = health && typeof health === 'object' ? (health as Record<string, unknown>) : {};
+  const modelTop = Math.min(
+    reportedLb(h.model_max_per_cable_lb) ?? MACHINE_MAX_FALLBACK_LB,
+    ABSOLUTE_MAX_PER_CABLE_LB
+  );
+  const top = Math.min(reportedLb(h.maximum_resistance_lb) ?? modelTop, modelTop);
+  return top >= MIN_WEIGHT_LB ? top : MACHINE_MAX_FALLBACK_LB;
+}
+
+let currentMachineMaxLb = MACHINE_MAX_FALLBACK_LB;
+
+/** The per-cable top this client sends to the motor: the last /health reply's ([setMachineMaxFromHealth]). */
+export function machineMaxLb(): number {
+  return currentMachineMaxLb;
+}
+
+/** Sets the per-cable top from a /health reply ([machineMaxFromHealth]) and returns it. */
+export function setMachineMaxFromHealth(health: unknown): number {
+  currentMachineMaxLb = machineMaxFromHealth(health);
+  return currentMachineMaxLb;
+}
 
 export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = false): number {
   if (unit === 'KG') {
@@ -23,10 +69,10 @@ export function stepDisplayWeight(
     const nextKg = currentKg + deltaInUnit;
     const rawLb = nextKg * KG_TO_LB;
     const roundedLb = Math.round(rawLb * 2) / 2;
-    return Math.min(200, Math.max(5, roundedLb));
+    return Math.min(machineMaxLb(), Math.max(MIN_WEIGHT_LB, roundedLb));
   }
   const nextLb = Math.round((currentWeightLb + deltaInUnit) * 2) / 2;
-  return Math.min(200, Math.max(5, nextLb));
+  return Math.min(machineMaxLb(), Math.max(MIN_WEIGHT_LB, nextLb));
 }
 
 /**
@@ -165,15 +211,22 @@ export function routineModifierPctForModeChange(nextMode: string, currentPct: nu
 }
 
 /**
- * Base weight to send for `profile`: within 5-200 lb, and lowered when the mode's added
- * percentage (the effective one, see effectiveModifierPct) would take the total
- * (base x (1 + pct)) over 200 lb, which the daemon refuses.
+ * Base weight to send for `profile`: within 5 lb and the machine's per-cable top ([maxLb], machineMaxLb: 100 on a
+ * Tonal 1, 125 on a Tonal 2), and lowered when the mode's added percentage (the effective one, see
+ * effectiveModifierPct) would take the peak (base x (1 + pct)) over that top, which the daemon refuses.
  * Matches the kiosk's Units.clampWeightForDynamicMode.
  */
-export function safeBaseWeightLb(weightLb: number, profile: string, modifierPct: number): number {
-  const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
+export function safeBaseWeightLb(
+  weightLb: number,
+  profile: string,
+  modifierPct: number,
+  maxLb: number = machineMaxLb()
+): number {
+  const clamped = Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
   const multiplier = 1 + effectiveModifierPct(profile, modifierPct) / 100;
-  return clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
+  return clamped * multiplier > maxLb
+    ? Math.max(MIN_WEIGHT_LB, Math.floor((maxLb / multiplier) * 2) / 2)
+    : clamped;
 }
 
 /**
@@ -187,6 +240,55 @@ export function setWeightCommand(
 ): { weight_lb: number; modifier_pct: number } {
   const pct = effectiveModifierPct(profile, modifierPct);
   return { weight_lb: safeBaseWeightLb(weightLb, profile, pct), modifier_pct: pct };
+}
+
+/**
+ * What to tell the lifter when [setWeightCommand] sends less than was asked ([askedLb] in [profile] at
+ * [modifierPct]), or null when it sends what was asked (or more: a weight under 5 lb goes up to 5, as the dial
+ * shows). Over the machine: "185 LB is over the 100 LB per cable limit. Set to 100 LB." A mode's extra pushing
+ * the peak over it: "Eccentric adds 60%, so the weight is 62.5 LB to keep the peak within 100 LB per cable."
+ * Weights in [unit], as the dial shows them.
+ */
+export function weightClampNotice(
+  askedLb: number,
+  profile: string,
+  modifierPct: number,
+  unit: WeightUnit,
+  maxLb: number = machineMaxLb()
+): string | null {
+  if (!Number.isFinite(askedLb)) return null;
+  const asked = Math.round(askedLb * 2) / 2;
+  const pct = effectiveModifierPct(profile, modifierPct);
+  const sent = safeBaseWeightLb(askedLb, profile, pct, maxLb);
+  if (sent >= asked) return null;
+  const w = (lb: number) => `${formatDisplayWeight(lb, unit)} ${unit}`;
+  if (asked > maxLb && sent === maxLb) {
+    return `${w(asked)} is over the ${w(maxLb)} per cable limit. Set to ${w(sent)}.`;
+  }
+  // modePicks' liveModeLabel, which imports this file.
+  const experimental = EXPERIMENTAL_DYNAMIC_MODES.find((m) => m.id === profile.toLowerCase());
+  const name = experimental ? experimental.label : modeLabel(weightPart(profile));
+  return `${name} adds ${pct}%, so the weight is ${w(sent)} to keep the peak within ${w(maxLb)} per cable.`;
+}
+
+/**
+ * [weightClampNotice] once per asked/sent pair: [lastKey] is the pair last told about (null: none, or the last load
+ * went out as asked). Returns the pair for this load ([key], null when it goes out as asked, so the same cut is told
+ * again after an uncut load) and the notice to show ([notice], null when there is nothing new to say).
+ */
+export function nextWeightClampNotice(
+  lastKey: string | null,
+  askedLb: number,
+  profile: string,
+  modifierPct: number,
+  unit: WeightUnit,
+  maxLb: number = machineMaxLb()
+): { key: string | null; notice: string | null } {
+  const notice = weightClampNotice(askedLb, profile, modifierPct, unit, maxLb);
+  if (notice === null) return { key: null, notice: null };
+  const pct = effectiveModifierPct(profile, modifierPct);
+  const key = `${Math.round(askedLb * 2) / 2}>${safeBaseWeightLb(askedLb, profile, pct, maxLb)}`;
+  return { key, notice: key === lastKey ? null : notice };
 }
 
 export function hexToRgba(hex: string, alpha: number): string {

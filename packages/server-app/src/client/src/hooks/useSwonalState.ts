@@ -43,7 +43,14 @@ import {
   takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
-import { hexToRgba, WeightUnit } from '../utils/units';
+import {
+  hexToRgba,
+  machineMaxLb as currentMachineMaxLb,
+  MIN_WEIGHT_LB,
+  nextWeightClampNotice,
+  setMachineMaxFromHealth,
+  WeightUnit,
+} from '../utils/units';
 import {
   BOOTSTRAP_SLOW_THRESHOLD_MS,
   BOOTSTRAP_TIMEOUT_MS,
@@ -400,6 +407,22 @@ export function useSwonalState() {
   // Spotter or Burnout with a weight mode). The views poll it every 5 s and set this from each reply: true only when
   // that reply says so (an error status or an offline reply sets false); a poll that throws keeps the last value.
   const [daemonCompositeModes, setDaemonCompositeModes] = useState(false);
+  // The per-cable top the motor takes (units.ts machineMaxLb, 100 lb until a reply says otherwise), from the same
+  // /api/daemon/health poll: the views pass each reply to applyDaemonHealth. Kept here too so the views re-render
+  // their range label and inputs when it changes.
+  const [machineMaxLb, setMachineMaxLbState] = useState(currentMachineMaxLb);
+  /**
+   * Reads a /api/daemon/health reply (null: an error status) for the weight top (setMachineMaxFromHealth) and
+   * `composite_modes`. A poll that throws doesn't call it, so both keep their last value.
+   */
+  const applyDaemonHealth = useCallback((health: unknown) => {
+    setMachineMaxLbState(setMachineMaxFromHealth(health));
+    const h = health && typeof health === 'object' ? (health as { composite_modes?: unknown }) : null;
+    setDaemonCompositeModes(h?.composite_modes === true);
+  }, []);
+  // The asked/sent pair the lifter was last told was cut down (nextWeightClampNotice), so the same cut isn't told on
+  // every tap.
+  const weightClampNoticeKeyRef = useRef<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -665,6 +688,8 @@ export function useSwonalState() {
   );
 
   const activeUnit: WeightUnit = activeUser?.weightUnit === 'KG' ? 'KG' : 'LB';
+  const activeUnitRef = useRef<WeightUnit>(activeUnit);
+  activeUnitRef.current = activeUnit;
   const activeProviderId = activeUser?.preferredMusicProvider || 'spotify';
   const showDemoPip = activeUser ? (demoPipMap[activeUser.id] ?? true) : true;
 
@@ -1053,6 +1078,26 @@ export function useSwonalState() {
   );
 
   /**
+   * Tells the lifter, once per asked/sent pair (nextWeightClampNotice), when the weight about to go out for
+   * [weightLb] in [profile] at [modifierPct] is lower than asked: over the per-cable limit, or lowered so the
+   * mode's extra keeps the peak within it (setWeightCommand). A load that goes out as asked forgets the last pair.
+   */
+  const noteWeightClamp = useCallback(
+    (weightLb: number, profile: string, modifierPct: number) => {
+      const { key, notice } = nextWeightClampNotice(
+        weightClampNoticeKeyRef.current,
+        weightLb,
+        profile,
+        modifierPct,
+        activeUnitRef.current
+      );
+      weightClampNoticeKeyRef.current = key;
+      if (notice) showMotorNotice(notice);
+    },
+    [showMotorNotice]
+  );
+
+  /**
    * Sends a step's attachment and weight (either may be null) flagged require_disengaged on [ws], as server-app
    * (or an older kiosk) gets them: a step load, or the delivery of an owed one. Refused while the weight is on. A
    * delivery isn't counted as a new app load (appLoadSeqRef): a refusal of it keeps its step load's notice seq, so
@@ -1101,6 +1146,8 @@ export function useSwonalState() {
       if (serverModeRef.current === 'sync-hub') return true;
       if (!accessory && !load) return true;
       if (stepLoadsSupportedRef.current) {
+        // An AUTO step's kiosk loads the lifter's own AUTO weight, not this one, so only a set weight is checked.
+        if (load && !load.auto) noteWeightClamp(load.weightLb, load.mode, load.modifierPct);
         stepLoadCounterRef.current += 1;
         const id = `${STEP_LOAD_ID_PREFIX}-${stepLoadCounterRef.current}`;
         lastStepLoadIdRef.current = id;
@@ -1133,9 +1180,10 @@ export function useSwonalState() {
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
       sendFlaggedStepLoad(ws, { accessory, load: sentLoad });
+      if (sentLoad) noteWeightClamp(sentLoad.weightLb, sentLoad.mode, sentLoad.modifierPct);
       return true;
     },
-    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied]
+    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied, noteWeightClamp]
   );
 
   const refreshBootstrap = useCallback(async () => {
@@ -1831,9 +1879,11 @@ export function useSwonalState() {
       lastLoadWasAppRef.current.set_weight = false;
       // The lifter's own weight cancels a step weight owed since the weight was on.
       owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
-      return sendWs(setWeightMessage(weightLb, profile, modifierPct));
+      const sent = sendWs(setWeightMessage(weightLb, profile, modifierPct));
+      if (sent) noteWeightClamp(weightLb, profile, modifierPct);
+      return sent;
     },
-    [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, owedStepLoad, owedLoadEmptied, noteWeightClamp, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
@@ -1845,9 +1895,11 @@ export function useSwonalState() {
       modifierPct = telemetry.modifier_pct
     ): boolean => {
       lastLoadWasAppRef.current.set_weight = false;
-      return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
+      const sent = sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
+      if (sent) noteWeightClamp(weightLb, profile, modifierPct);
+      return sent;
     },
-    [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
+    [sendWs, noteWeightClamp, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
@@ -1965,7 +2017,10 @@ export function useSwonalState() {
           const prs = prsResp.ok ? ((await prsResp.json()) as PersonalRecord[]) : [];
           const matchedPr = prs.find((p) => p.exerciseId === activeExercise.id);
           if (matchedPr) {
-            const suggested = Math.max(5, Math.min(200, Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5));
+            const suggested = Math.max(
+              MIN_WEIGHT_LB,
+              Math.min(currentMachineMaxLb(), Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5)
+            );
             load = { weightLb: suggested, mode: telemetry.profile_mode, modifierPct: telemetry.modifier_pct };
           }
         }
@@ -2071,7 +2126,9 @@ export function useSwonalState() {
       setCurrentStepIdx(0);
       setSelectedExerciseId(exercise.id);
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
-      const suggested = pr ? Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5)) : null;
+      const suggested = pr
+        ? Math.max(MIN_WEIGHT_LB, Math.min(currentMachineMaxLb(), Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
+        : null;
       // A suggested load keeps Spotter or Burnout on (freeLiftMode); with none, no load or mode is sent (the
       // attachment still is).
       const mode = freeLiftMode(telemetry.profile_mode);
@@ -3016,6 +3073,8 @@ export function useSwonalState() {
     setWeightMode,
     tapModePill,
     setDaemonCompositeModes,
+    machineMaxLb,
+    applyDaemonHealth,
     setAccessory,
     activeAccessory,
     alignMockArmsToExercise,
