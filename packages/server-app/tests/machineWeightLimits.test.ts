@@ -411,6 +411,20 @@ describe("an AUTO step's step_load keeps the mode's % (the kiosk trims it at the
   });
 });
 
+describe('a capped base sized again stays where it was (idempotent at a fractional top)', () => {
+  it('keeps 60.2 at a 60.26 top, and every .1/.2/.6/.7 top, on a second pass', async () => {
+    const server = await import('../src/server/utils/units');
+    for (const top of [60.11, 60.26, 60.66, 60.71]) {
+      const once = safeBaseWeightLb(70, 'standard', 0, top);
+      expect(safeBaseWeightLb(once, 'standard', 0, top)).toBe(once);
+      expect(once).toBeLessThanOrEqual(top);
+      const sOnce = server.safeBaseWeightLb(70, 'standard', 0, top);
+      expect(server.safeBaseWeightLb(sOnce, 'standard', 0, top)).toBe(sOnce);
+    }
+    expect(safeBaseWeightLb(70, 'standard', 0, 60.26)).toBe(60.2);
+  });
+});
+
 describe("a capped base stays on the motor's 0.1 lb grid (the daemon rounds to 0.1 lb and refuses a peak over the top)", () => {
   /** The daemon's _profile_peak_lb: base rounded to 0.1 lb (half to even, as Python's round), extra in tenths. */
   const daemonPeakLb = (base: number, pct: number) => {

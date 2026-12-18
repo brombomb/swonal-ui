@@ -259,7 +259,10 @@ export function safeBaseWeightLb(
   _modifierPct?: number,
   maxLb: number = machineMaxLb()
 ): number {
-  return Math.min(motorTopLb(maxLb), Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+  const top = Math.max(motorTopLb(maxLb), MIN_WEIGHT_LB);
+  // At or above the top: the top itself, so a base already capped (60.2 under 60.26) stays 60.2 when sized again.
+  if (weightLb >= top - 1e-9) return top;
+  return Math.min(top, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
 }
 
 /**
