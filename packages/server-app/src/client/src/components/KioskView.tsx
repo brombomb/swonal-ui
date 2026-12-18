@@ -108,13 +108,21 @@ import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/mod
 import {
   formatDisplayWeight,
   getContrastTextColor,
-  KG_TO_LB,
-  stepDisplayWeight,
 } from '../utils/units';
+import {
+  isBarExerciseId,
+  isBarMove,
+  perArmFromShown,
+  shownWeight,
+  stepPerArm,
+  totalSuffix,
+  unitLabel,
+} from '../utils/barWeight';
 import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
   speakCoachAudio,
+  VOICE_BAR_CHANGED_REPLY,
   voiceReplySentNothing,
 } from '../utils/voiceCommands';
 
@@ -231,6 +239,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const weightDialogRef = useRef<HTMLDialogElement>(null);
   const [weightInputDraft, setWeightInputDraft] = useState<string>('');
   const [weightReplaceNext, setWeightReplaceNext] = useState(true);
+  // Smart Bar move (accessory BAR, both sides together): weights show and are typed as the bar total, sent per arm.
+  const activeBar = isBarMove(activeExercise);
+  // Whether the keypad was opened on a bar move: what is typed is read that way, or not sent (keypadMoveUnchanged).
+  const [weightKeypadBar, setWeightKeypadBar] = useState(false);
+  const [weightKeypadNotice, setWeightKeypadNotice] = useState<string | null>(null);
 
   // Friends & Nostr P2P Modal State
   const [friendsKioskTab, setFriendsKioskTab] = useState<'mycode' | 'feed' | 'add'>('mycode');
@@ -421,6 +434,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
+        bar: activeBar,
         exercises,
         setTargetWeight,
         setWeightEnabled,
@@ -438,6 +452,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     [
       telemetry.target_weight_lb,
       activeUnit,
+      activeBar,
       exercises,
       setTargetWeight,
       setWeightEnabled,
@@ -544,8 +559,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
 
+    // On a bar move spoken weights are bar totals; the coach is told so (barTotal) and its actions are marked with it.
+    const askedBar = activeBar;
     // Zero-latency client-side voice command detection & immediate auto-execution
-    const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
+    const fastAction = matchClientVoiceCommand(trimmed, activeUnit, askedBar);
     let executedClientSide = false;
     let spokenConfirmation = '';
     // Busy from the start: "complete set" waits for its log, and the Send button shows that.
@@ -572,14 +589,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           repCount: telemetry.rep_count,
           meanVelocity: vbtMetrics.currentVelocity,
           velocityDropPct: vbtMetrics.velocityDropPct,
+          ...(askedBar ? { barTotal: true } : {}),
         }),
       });
       if (res.ok) {
         const data = (await res.json()) as {
           reply: string;
           suggestedAction?: CoachSuggestedAction | null;
+          barTotal?: boolean;
         };
-        const rawServerAction = data.suggestedAction ?? null;
+        const serverAction = data.suggestedAction ?? null;
+        // A server that didn't read spoken weights as bar totals (no barTotal echo) would send the total per arm:
+        // drop its weight action. Otherwise mark the action with the move it was heard for.
+        const serverWeightUnconfirmed =
+          askedBar &&
+          data.barTotal !== true &&
+          (serverAction?.type === 'set_weight_delta' || serverAction?.type === 'set_weight_target');
+        const rawServerAction =
+          serverAction && !serverWeightUnconfirmed ? { ...serverAction, bar: askedBar } : null;
         const safeServerAction =
           rawServerAction &&
           rawServerAction.type !== 'toggle_weight' &&
@@ -1044,8 +1071,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const shownWeightLb = telemetry.weight_enabled
     ? telemetry.applied_resistance_lb
     : telemetry.target_weight_lb;
-  const displayWeight = formatDisplayWeight(shownWeightLb, activeUnit, telemetry.weight_enabled);
+  const displayWeight = shownWeight(shownWeightLb, activeUnit, activeBar, telemetry.weight_enabled);
   const displayTarget = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
+  // The keypad reads what is typed as a bar total or not, as when it opened. If the move changed that since, nothing
+  // is sent: the keypad shows the new move's weight and says so.
+  const keypadMoveUnchanged = (): boolean => {
+    if (activeBar === weightKeypadBar) return true;
+    setWeightKeypadBar(activeBar);
+    setWeightInputDraft(
+      activeUnit === 'KG' ? displayWeight.toFixed(1).replace(/\.0$/, '') : String(Math.round(displayWeight))
+    );
+    setWeightReplaceNext(true);
+    setWeightKeypadNotice(
+      activeBar
+        ? 'The exercise changed to a bar move: weights are now the bar total. Check the weight and set it again.'
+        : 'The exercise changed: weights are no longer the bar total. Check the weight and set it again.'
+    );
+    return false;
+  };
   const progress = Math.min(Math.max(shownWeightLb / 200, 0.025), 1);
   const strokeDashoffset = circumference - progress * circumference;
 
@@ -1865,6 +1908,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                         : String(Math.round(displayWeight));
                     setWeightInputDraft(currentShown);
                     setWeightReplaceNext(true);
+                    setWeightKeypadBar(activeBar);
+                    setWeightKeypadNotice(null);
                     weightDialogRef.current?.showModal();
                   }}
                   onKeyDown={(e) => {
@@ -1877,6 +1922,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                           : String(Math.round(displayWeight));
                       setWeightInputDraft(currentShown);
                       setWeightReplaceNext(true);
+                      setWeightKeypadBar(activeBar);
+                      setWeightKeypadNotice(null);
                       weightDialogRef.current?.showModal();
                     }
                   }}
@@ -1887,7 +1934,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : Math.round(displayWeight)}
                 </span>
                 <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
-                  {telemetry.weight_enabled ? `Applied ${activeUnit}` : `Target ${activeUnit}`}
+                  {telemetry.weight_enabled
+                    ? `Applied ${unitLabel(activeUnit, activeBar)}`
+                    : `Target ${unitLabel(activeUnit, activeBar)}`}
                 </span>
                 <div
                   className={`mt-6 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
@@ -1971,7 +2020,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <button
               type="button"
               onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepLarge, activeUnit))
+                setWeight(stepPerArm(telemetry.target_weight_lb, -stepLarge, activeUnit, activeBar))
               }
               className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
             >
@@ -1980,7 +2029,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <button
               type="button"
               onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))
+                setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))
               }
               className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
             >
@@ -1991,14 +2040,18 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
                   ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
-                  : activeUnit === 'KG'
-                    ? '2.5–90 KG'
-                    : '5–200 LB'}
+                  : activeBar
+                    ? activeUnit === 'KG'
+                      ? '4.5–181 KG TOTAL'
+                      : '10–400 LB TOTAL'
+                    : activeUnit === 'KG'
+                      ? '2.5–90 KG'
+                      : '5–200 LB'}
             </span>
             <button
               type="button"
               onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepSmall, activeUnit))
+                setWeight(stepPerArm(telemetry.target_weight_lb, stepSmall, activeUnit, activeBar))
               }
               className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
             >
@@ -2007,7 +2060,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <button
               type="button"
               onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepLarge, activeUnit))
+                setWeight(stepPerArm(telemetry.target_weight_lb, stepLarge, activeUnit, activeBar))
               }
               className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
             >
@@ -2026,7 +2079,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               <Trophy size={16} />
               <span>
                 {activeExercisePr
-                  ? `PR 1RM: ${formatDisplayWeight(activeExercisePr.oneRepMaxEst, activeUnit)} ${activeUnit} (Max ${formatDisplayWeight(activeExercisePr.maxWeightLb, activeUnit)} ${activeUnit})`
+                  ? `PR 1RM: ${shownWeight(activeExercisePr.oneRepMaxEst, activeUnit, activeBar)} ${activeUnit}${totalSuffix(activeBar)} (Max ${shownWeight(activeExercisePr.maxWeightLb, activeUnit, activeBar)} ${activeUnit}${totalSuffix(activeBar)})`
                   : 'PR 1RM: Baseline Pending'}
               </span>
             </a>
@@ -2092,8 +2145,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               >
                 <TrendingUp size={16} />
                 <span>
-                  +{formatDisplayWeight(overloadSuggestion.recommendedBumpLb, activeUnit, true)}{' '}
-                  {activeUnit} Ready
+                  {/* The bump is per arm (and so is what is sent); on a bar move it shows as the total. */}
+                  +{shownWeight(overloadSuggestion.recommendedBumpLb, activeUnit, activeBar, true)}{' '}
+                  {activeUnit}
+                  {totalSuffix(activeBar)} Ready
                 </span>
               </button>
             )}
@@ -2453,7 +2508,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <button
                     type="button"
                     onClick={() => {
-                      void executeVoiceAction(coachAction);
+                      void Promise.resolve(executeVoiceAction(coachAction)).then((reply) => {
+                        // Offered for another move (bar total vs per arm): nothing was sent, say why.
+                        if (reply === VOICE_BAR_CHANGED_REPLY) setCoachReply(reply);
+                      });
                       setCoachAction(null);
                     }}
                     className="px-3.5 py-3 rounded-xl bg-emerald-500/25 text-emerald-300 text-xs font-black shrink-0"
@@ -2798,8 +2856,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                                     className="font-mono font-bold"
                                     style={{ color: 'var(--accent-ink)' }}
                                   >
-                                    1RM {formatDisplayWeight(pr.oneRepMaxEst, activeUnit)}{' '}
+                                    1RM {shownWeight(pr.oneRepMaxEst, activeUnit, isBarMove(ex))}{' '}
                                     {activeUnit}
+                                    {totalSuffix(isBarMove(ex))}
                                   </span>
                                 )}
                               </div>
@@ -3245,7 +3304,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       >
         <div className="flex items-center justify-between mb-4">
           <h2 id="weight-keypad-title" className="text-xl font-black">
-            Set Target Weight ({activeUnit})
+            Set Target Weight ({unitLabel(activeUnit, weightKeypadBar)})
           </h2>
           <button
             type="button"
@@ -3261,8 +3320,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <span className="font-mono tabular-nums text-5xl font-black">
             {weightInputDraft || '0'}
           </span>
-          <span className="ml-2 text-lg font-bold opacity-65">{activeUnit}</span>
+          <span className="ml-2 text-lg font-bold opacity-65">{unitLabel(activeUnit, weightKeypadBar)}</span>
         </div>
+        {weightKeypadNotice && (
+          <p role="status" className="text-sm font-bold text-center mb-3">
+            {weightKeypadNotice}
+          </p>
+        )}
 
         <div className="grid grid-cols-3 gap-2 mb-3">
           {(activeUnit === 'KG' ? [10, 20, 30, 45, 60, 80] : [20, 45, 65, 95, 135, 185]).map(
@@ -3271,12 +3335,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 key={preset}
                 type="button"
                 onClick={() => {
-                  setWeight(activeUnit === 'KG' ? preset * KG_TO_LB : preset);
+                  if (!keypadMoveUnchanged()) return;
+                  setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));
                   weightDialogRef.current?.close();
                 }}
                 className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90"
               >
                 {preset} {activeUnit}
+                {totalSuffix(weightKeypadBar)}
               </button>
             )
           )}
@@ -3302,9 +3368,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         <button
           type="button"
           onClick={() => {
+            if (!keypadMoveUnchanged()) return;
             const val = Number(weightInputDraft);
             if (!Number.isNaN(val) && val > 0) {
-              setWeight(activeUnit === 'KG' ? val * KG_TO_LB : val);
+              // A bar total is halved (rounded down) to the per-arm weight; other moves as typed.
+              setWeight(perArmFromShown(val, activeUnit, weightKeypadBar));
             }
             weightDialogRef.current?.close();
           }}
@@ -3330,6 +3398,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         unit={activeUnit}
         accentColor={activeUser?.accentColor ?? '#00F0FF'}
         onClose={dismissWorkoutSummary}
+        isBarExercise={(exerciseId) => isBarExerciseId(exercises, exerciseId)}
       />
 
       {/* DIALOG: FRIENDS & P2P COMMUNITY */}

@@ -193,8 +193,9 @@ describe('Companion Voice: tap to apply', () => {
     );
     expect(fits).toBeGreaterThanOrEqual(0);
     const refused = apply.slice(fits, apply.indexOf('return;', fits)).replace(/\s+/g, ' ');
+    // The range in bar totals on a Smart Bar move.
     expect(refused).toContain(
-      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb );'
+      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb, activeBar );'
     );
     const take = body('takeHeardVoiceAction');
     expect(take).toContain('targetWeightLb,');
@@ -318,7 +319,9 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb));');
+    const offer = take.indexOf(
+      'setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb, bar));'
+    );
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');

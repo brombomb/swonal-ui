@@ -1,0 +1,366 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+import catalog from '../../catalog/exercises.json';
+import type { CoachSuggestedAction, Exercise } from '../src/client/src/types';
+import {
+  factor,
+  isBarExerciseId,
+  isBarMove,
+  perArmFromShown,
+  shownLb,
+  shownLimits,
+  shownWeight,
+  stepPerArm,
+  totalSuffix,
+  unitLabel,
+} from '../src/client/src/utils/barWeight';
+import { KG_TO_LB, stepDisplayWeight, type WeightUnit } from '../src/client/src/utils/units';
+import {
+  executeCoachSuggestedAction,
+  isDisengageVoiceCommand,
+  matchClientVoiceCommand,
+  offeredVoiceAction,
+  VOICE_BAR_CHANGED_REPLY,
+  voiceActionBarChanged,
+  voiceActionLabel,
+  voiceActionRangeReply,
+  voiceDialRangeReply,
+  voiceReplySentNothing,
+  type VoiceActionHandlers,
+} from '../src/client/src/utils/voiceCommands';
+
+const bar = { accessory: 'BAR', unilateral: false } as const;
+
+/** Values from [from] to [to] in steps of [by], without float drift. */
+function sweep(from: number, to: number, by: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; from + i * by <= to + 1e-9; i++) out.push(Math.round((from + i * by) * 1000) / 1000);
+  return out;
+}
+
+/** The keypad's conversion before bar moves: a kg value to lb, lb as typed (the send path rounds and clamps). */
+const oldKeypad = (value: number, unit: WeightUnit) => (unit === 'KG' ? value * KG_TO_LB : value);
+
+describe('Smart Bar weight helpers (web)', () => {
+  it('a bar move is accessory BAR with both sides together; anything else or unknown is not', () => {
+    expect(isBarMove(bar)).toBe(true);
+    expect(isBarMove({ ...bar, sides: 'together' })).toBe(true);
+    expect(isBarMove({ accessory: 'bar' as Exercise['accessory'], unilateral: false })).toBe(true);
+    expect(isBarMove({ ...bar, sides: 'one-side' })).toBe(false);
+    expect(isBarMove({ ...bar, sides: 'alternating' })).toBe(false);
+    expect(isBarMove({ accessory: 'BAR', unilateral: true })).toBe(false);
+    expect(isBarMove({ accessory: 'HANDLES', unilateral: false })).toBe(false);
+    expect(isBarMove({ accessory: 'ROPE', unilateral: false, sides: 'together' })).toBe(false);
+    expect(isBarMove({ accessory: null as unknown as Exercise['accessory'], unilateral: false })).toBe(false);
+    expect(isBarMove(null)).toBe(false);
+    expect(isBarMove(undefined)).toBe(false);
+  });
+
+  it('looks a move up by id; an id not in the library is not a bar move', () => {
+    const library = [
+      { id: 'a', ...bar },
+      { id: 'b', accessory: 'HANDLES' as const, unilateral: false },
+    ];
+    expect(isBarExerciseId(library, 'a')).toBe(true);
+    expect(isBarExerciseId(library, 'b')).toBe(false);
+    expect(isBarExerciseId(library, 'deleted')).toBe(false);
+    expect(isBarExerciseId(library, null)).toBe(false);
+    expect(isBarExerciseId([], 'a')).toBe(false);
+  });
+
+  it('finds the 22 catalog bar moves (BAR + together; the BAR one-side moves are not)', () => {
+    const rows = (Array.isArray(catalog) ? catalog : (catalog as { exercises: unknown[] }).exercises) as Exercise[];
+    expect(rows.filter((e) => isBarMove(e))).toHaveLength(22);
+    expect(rows.filter((e) => e.accessory === 'BAR' && !isBarMove(e)).length).toBeGreaterThan(0);
+  });
+
+  it('shows per arm x 2 labelled total on a bar move, unchanged otherwise', () => {
+    expect(factor(true)).toBe(2);
+    expect(factor(false)).toBe(1);
+    expect(shownLb(20, true)).toBe(40);
+    expect(shownLb(20, false)).toBe(20);
+    expect(shownWeight(20, 'LB', true)).toBe(40);
+    expect(shownWeight(22, 'KG', true)).toBe(20);
+    expect(shownWeight(20, 'KG', false)).toBe(9);
+    expect(unitLabel('LB', true)).toBe('LB TOTAL');
+    expect(unitLabel('KG', true)).toBe('KG TOTAL');
+    expect(unitLabel('LB', false)).toBe('LB');
+    expect(totalSuffix(true)).toBe(' total');
+    expect(totalSuffix(false)).toBe('');
+    expect(shownLimits({ minLb: 5, maxLb: 200 }, true)).toEqual({ minLb: 10, maxLb: 400 });
+    expect(shownLimits({ minLb: 5, maxLb: 100 }, false)).toEqual({ minLb: 5, maxLb: 100 });
+  });
+
+  it('halves a typed total, rounding down to the 0.5 lb grid', () => {
+    expect(perArmFromShown(80, 'LB', true)).toBe(40);
+    expect(perArmFromShown(81, 'LB', true)).toBe(40.5);
+    expect(perArmFromShown(81.9, 'LB', true)).toBe(40.5);
+    // 20 kg = 44.09 lb: 44 lb total, 22 per arm.
+    expect(perArmFromShown(20, 'KG', true)).toBe(22);
+    expect(perArmFromShown(9, 'LB', true)).toBe(5);
+    expect(perArmFromShown(500, 'LB', true)).toBe(200);
+    expect(perArmFromShown(150, 'LB', true, { minLb: 5, maxLb: 60 })).toBe(60);
+    expect(perArmFromShown(Number.NaN, 'LB', true)).toBeNaN();
+  });
+
+  it('SAFETY: a typed bar total never gives more than half of it per arm (lb 10-400, kg 4.5-180)', () => {
+    const check = (value: number, unit: WeightUnit) => {
+      const totalLb = unit === 'KG' ? value * KG_TO_LB : value;
+      const perArm = perArmFromShown(value, unit, true);
+      const where = `${value} ${unit}`;
+      // On the 0.5 lb grid and inside the per-arm range.
+      expect(Number.isInteger(perArm * 2), where).toBe(true);
+      expect(perArm, where).toBeGreaterThanOrEqual(5);
+      expect(perArm, where).toBeLessThanOrEqual(200);
+      if (totalLb < 10) {
+        // Below twice the minimum: up to the minimum, as any typed weight.
+        expect(perArm, where).toBe(5);
+      } else {
+        // Never more than shown; at most 1 lb total less (whole-lb totals).
+        expect(perArm * 2, where).toBeLessThanOrEqual(totalLb + 1e-9);
+        expect(perArm * 2, where).toBeGreaterThan(Math.min(totalLb, 400) - 1);
+        // Shown back, the dial never reads more than was typed.
+        expect(shownWeight(perArm, unit, true, unit === 'KG'), where).toBeLessThanOrEqual(value + 0.05);
+      }
+    };
+    for (const lb of sweep(1, 400, 0.5)) check(lb, 'LB');
+    for (const kg of sweep(0.5, 180, 0.5)) check(kg, 'KG');
+  });
+
+  it('SAFETY: a non-bar move converts exactly as before (keypad and steppers)', () => {
+    for (const unit of ['LB', 'KG'] as const) {
+      for (const value of sweep(0.5, 450, 0.5)) {
+        expect(perArmFromShown(value, unit, false), `${value} ${unit}`).toBe(oldKeypad(value, unit));
+      }
+      const deltas = unit === 'KG' ? [-2.5, -0.5, 0.5, 2.5] : [-5, -1, 1, 5];
+      for (const current of [...sweep(0, 210, 0.5), 22.3, 47.7, 99.9]) {
+        for (const delta of deltas) {
+          expect(stepPerArm(current, delta, unit, false), `${current} ${delta} ${unit}`).toBe(
+            stepDisplayWeight(current, delta, unit)
+          );
+        }
+      }
+    }
+  });
+
+  it('SAFETY: bar steps always move the way pressed (never stuck), in lb and kg, within 5-200 per arm', () => {
+    for (const unit of ['LB', 'KG'] as const) {
+      const deltas = unit === 'KG' ? [-2.5, -0.5, 0.5, 2.5] : [-5, -1, 1, 5];
+      for (const current of [...sweep(5, 200, 0.5), 22.3, 47.7, 99.9]) {
+        for (const delta of deltas) {
+          const next = stepPerArm(current, delta, unit, true);
+          const where = `${current} ${delta} ${unit}`;
+          expect(Number.isInteger(next * 2), where).toBe(true);
+          expect(next, where).toBeGreaterThanOrEqual(5);
+          expect(next, where).toBeLessThanOrEqual(200);
+          if (delta > 0) expect(next > current || next === 200, where).toBe(true);
+          else expect(next < current || next === 5, where).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('bar steps in lb move the total by the button (per arm by half)', () => {
+    expect(stepPerArm(20, 1, 'LB', true)).toBe(20.5);
+    expect(stepPerArm(20, -1, 'LB', true)).toBe(19.5);
+    expect(stepPerArm(20, 5, 'LB', true)).toBe(22.5);
+    expect(stepPerArm(20, -5, 'LB', true)).toBe(17.5);
+    expect(stepPerArm(200, 1, 'LB', true)).toBe(200);
+    expect(stepPerArm(5, -1, 'LB', true)).toBe(5);
+    // A stepped total is never more than the shown total plus the step.
+    for (const current of sweep(5, 199.5, 0.5)) {
+      for (const delta of [1, 5]) {
+        expect(stepPerArm(current, delta, 'LB', true) * 2).toBeLessThanOrEqual(current * 2 + delta);
+      }
+    }
+  });
+});
+
+describe('Smart Bar voice and coach (web)', () => {
+  const handlers = (sent: number[], barNow: boolean): VoiceActionHandlers => ({
+    currentWeightLb: 20,
+    activeUnit: 'LB',
+    bar: barNow,
+    exercises: [],
+    setTargetWeight: (lb) => {
+      sent.push(lb);
+    },
+    setWeightEnabled: () => {},
+    toggleWeight: () => {},
+    setWeightMode: (mode) => ({ mode, modifierPct: 0 }),
+    stepRoutine: () => {},
+    selectExercise: () => {},
+    skipRest: () => {},
+    completeSet: () => 'logged',
+  });
+
+  it('reads a spoken number as the bar total: step halved (rounded down), labelled in totals', () => {
+    expect(matchClientVoiceCommand('add 10 pounds', 'LB', true)).toEqual({
+      type: 'set_weight_delta',
+      deltaLb: 5,
+      label: 'Add +10 lb total',
+      bar: true,
+    });
+    expect(matchClientVoiceCommand('drop 5', 'LB', true)).toMatchObject({ deltaLb: -2.5, label: 'Drop -5 lb total' });
+    expect(matchClientVoiceCommand('add 3', 'LB', true)).toMatchObject({ deltaLb: 1.5, label: 'Add +3 lb total' });
+    expect(matchClientVoiceCommand('add 5.5', 'LB', true)).toMatchObject({ deltaLb: 2.5, label: 'Add +5 lb total' });
+    // The 20 lb cap is on the spoken total, before halving.
+    expect(matchClientVoiceCommand('add 50 pounds', 'LB', true)).toMatchObject({ deltaLb: 10, label: 'Add +20 lb total' });
+    expect(matchClientVoiceCommand('add 10 kg', 'KG', true)).toMatchObject({ deltaLb: 10, label: 'Add +9.1 kg total' });
+    expect(matchClientVoiceCommand('set weight to 80', 'LB', true)).toMatchObject({
+      targetLb: 40,
+      label: 'Set Weight to 80 lb total',
+      bar: true,
+    });
+    expect(matchClientVoiceCommand('set weight to 41', 'LB', true)).toMatchObject({ targetLb: 20.5 });
+    expect(matchClientVoiceCommand('set weight to 20 kg', 'KG', true)).toMatchObject({ targetLb: 22 });
+    expect(matchClientVoiceCommand('set weight to 900', 'LB', true)).toMatchObject({ targetLb: 200 });
+  });
+
+  it('SAFETY: a spoken bar weight never sends more per arm than half of what was said', () => {
+    for (const n of sweep(1, 400, 0.5)) {
+      const step = matchClientVoiceCommand(`add ${n}`, 'LB', true) as CoachSuggestedAction;
+      expect(step.deltaLb! * 2, `add ${n}`).toBeLessThanOrEqual(Math.max(Math.min(n, 20), 1));
+      const target = matchClientVoiceCommand(`set weight to ${n}`, 'LB', true) as CoachSuggestedAction;
+      expect(target.targetLb! * 2, `set ${n}`).toBeLessThanOrEqual(Math.max(n, 10));
+    }
+  });
+
+  it('is unchanged without the bar flag (the default)', () => {
+    for (const prompt of ['add 10 pounds', 'drop 5', 'set weight to 80', 'add 10 kg', 'eccentric mode']) {
+      for (const unit of ['LB', 'KG'] as const) {
+        expect(matchClientVoiceCommand(prompt, unit, false)).toEqual(matchClientVoiceCommand(prompt, unit));
+      }
+    }
+    expect(matchClientVoiceCommand('add 10 pounds', 'LB')).toEqual({
+      type: 'set_weight_delta',
+      deltaLb: 10,
+      label: 'Add +10 lb',
+    });
+  });
+
+  it('labels, offers and range replies in totals on a bar move', () => {
+    expect(voiceActionLabel({ type: 'set_weight_delta', deltaLb: 5, label: '' }, 'LB', true)).toBe('Add +10 lb total');
+    expect(voiceActionLabel({ type: 'set_weight_target', targetLb: 40, label: '' }, 'LB', true)).toBe(
+      'Set Weight to 80 lb total'
+    );
+    const target = matchClientVoiceCommand('set weight to 360', 'LB', true) as CoachSuggestedAction;
+    // 180 per arm, lowered to 160 by Eccentric 25%: offered as 320 lb total, still marked as a bar offer.
+    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45, true)).toMatchObject({
+      targetLb: 160,
+      label: 'Set Weight to 320 lb total',
+      bar: true,
+    });
+    const eccentric = matchClientVoiceCommand('eccentric mode', 'LB', true) as CoachSuggestedAction;
+    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 180, true)).toMatchObject({
+      offeredLb: 160,
+      label: 'Switch to Eccentric Mode, 320 lb total',
+      bar: true,
+    });
+    expect(voiceDialRangeReply('LB', 'eccentric', 25, undefined, true)).toBe(
+      'The dial allows 10–320 lb total now. Ask the Coach again.'
+    );
+    expect(voiceActionRangeReply(target, 'LB', 'standard', 0, 45, true)).toBe(
+      'The dial allows 10–400 lb total now. Ask the Coach again.'
+    );
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
+  });
+
+  it('speaks confirmations in totals and sends per arm', async () => {
+    const sent: number[] = [];
+    const step = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
+    expect(await executeCoachSuggestedAction(step, handlers(sent, true))).toBe(
+      'Adding 10 pounds total. Target is now 50 pounds total.'
+    );
+    const set = matchClientVoiceCommand('set weight to 80', 'LB', true) as CoachSuggestedAction;
+    expect(await executeCoachSuggestedAction(set, handlers(sent, true))).toBe('Target set to 80 pounds total.');
+    expect(sent).toEqual([25, 40]);
+  });
+
+  it('SAFETY: a weight offered for a bar move is not sent once the move is not one, nor the other way', async () => {
+    const sent: number[] = [];
+    // Heard as totals on a bar move, run after switching to a handle move: "80" must not go out as 80 per arm,
+    // nor as 40.
+    for (const prompt of ['set weight to 80', 'add 10 pounds', 'drop 10 pounds']) {
+      const onBar = matchClientVoiceCommand(prompt, 'LB', true) as CoachSuggestedAction;
+      expect(voiceActionBarChanged(onBar, false)).toBe(true);
+      expect(await executeCoachSuggestedAction(onBar, handlers(sent, false)), prompt).toBe(VOICE_BAR_CHANGED_REPLY);
+      // Heard per arm on a handle move, run on a bar move: would double what the lifter asked for.
+      const perArm = matchClientVoiceCommand(prompt, 'LB', false) as CoachSuggestedAction;
+      expect(voiceActionBarChanged(perArm, true)).toBe(true);
+      expect(await executeCoachSuggestedAction(perArm, handlers(sent, true)), prompt).toBe(VOICE_BAR_CHANGED_REPLY);
+    }
+    // A mode change naming a weight counts too.
+    const eccentric = matchClientVoiceCommand('eccentric mode', 'LB', true) as CoachSuggestedAction;
+    const named = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 180, true);
+    expect(await executeCoachSuggestedAction(named, handlers(sent, false))).toBe(VOICE_BAR_CHANGED_REPLY);
+    expect(sent).toEqual([]);
+    // Unchanged move: sent. Commands without a weight ignore it.
+    expect(voiceActionBarChanged(matchClientVoiceCommand('skip rest', 'LB', true) as CoachSuggestedAction, false)).toBe(
+      false
+    );
+    expect(voiceActionBarChanged(eccentric, false)).toBe(false);
+    // The reply is "nothing sent" (no chime), and not itself a command when heard back.
+    expect(voiceReplySentNothing(VOICE_BAR_CHANGED_REPLY)).toBe(true);
+    expect(matchClientVoiceCommand(VOICE_BAR_CHANGED_REPLY, 'LB', true)).toBeNull();
+    expect(isDisengageVoiceCommand(VOICE_BAR_CHANGED_REPLY)).toBe(false);
+  });
+
+  it('confirms bar commands in words a microphone does not read as a command', async () => {
+    for (const prompt of ['add 10 pounds', 'drop 4 pounds', 'set weight to 80']) {
+      const action = matchClientVoiceCommand(prompt, 'LB', true) as CoachSuggestedAction;
+      const reply = await executeCoachSuggestedAction(action, handlers([], true));
+      expect(matchClientVoiceCommand(reply, 'LB', true), `${prompt} -> ${reply}`).toBeNull();
+    }
+  });
+});
+
+// No React test harness: pin the views' wiring from source.
+describe('Smart Bar wiring in the web views', () => {
+  const source = (file: string) =>
+    fs.readFileSync(path.resolve(__dirname, '../src/client/src', file), 'utf8').replace(/\r\n/g, '\n');
+  const kiosk = source('components/KioskView.tsx');
+  const companion = source('components/CompanionView.tsx');
+
+  it('decides bar moves from the active exercise row, not the attachment', () => {
+    for (const view of [kiosk, companion]) {
+      expect(view).toContain('const activeBar = isBarMove(activeExercise);');
+      expect(view).not.toMatch(/isBarMove\([^)]*ccessory/);
+      expect(view).not.toContain('stepDisplayWeight');
+      expect(view.match(/setWeight\(stepPerArm\(telemetry\.target_weight_lb, -?step(Small|Large), activeUnit, activeBar\)\)/g)).toHaveLength(4);
+    }
+  });
+
+  it('the kiosk keypad reads a value as the move it was opened on, and sends nothing if that changed', () => {
+    // Every open records the move's bar status.
+    const opens = kiosk.split('weightDialogRef.current?.showModal()').length - 1;
+    expect(kiosk.split('setWeightKeypadBar(activeBar);\n').length - 1).toBeGreaterThanOrEqual(opens);
+    // Set Weight and the presets check it first, then convert with the status the keypad opened with.
+    const setWeight = kiosk.indexOf('const val = Number(weightInputDraft);');
+    expect(kiosk.lastIndexOf('if (!keypadMoveUnchanged()) return;', setWeight)).toBeGreaterThan(setWeight - 120);
+    expect(kiosk).toContain('setWeight(perArmFromShown(val, activeUnit, weightKeypadBar));');
+    expect(kiosk).toContain('setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));');
+    expect(kiosk.split('if (!keypadMoveUnchanged()) return;').length - 1).toBe(2);
+    expect(kiosk).toMatch(/const keypadMoveUnchanged = \(\): boolean => \{\s*if \(activeBar === weightKeypadBar\) return true;/);
+    expect(kiosk).not.toContain('KG_TO_LB');
+  });
+
+  it('tells the coach a bar move is active and drops server weights it did not read as totals', () => {
+    for (const view of [kiosk, companion]) {
+      expect(view).toContain('matchClientVoiceCommand(trimmed, activeUnit, askedBar)');
+      expect(view).toContain('...(askedBar ? { barTotal: true } : {}),');
+      expect(view).toMatch(/askedBar &&\s*data\.barTotal !== true &&/);
+      expect(view).toContain('serverAction && !serverWeightUnconfirmed ? { ...serverAction, bar: askedBar } : null;');
+      expect(view).toMatch(/executeCoachSuggestedAction\(action, \{\s*currentWeightLb: telemetry\.target_weight_lb,\s*activeUnit,\s*bar: activeBar,/);
+    }
+  });
+
+  it('the Companion refuses a voice offer or a builder weight typed for the other kind of move', () => {
+    expect(companion).toContain('if (voiceActionBarChanged(action, bar)) {');
+    expect(companion).toContain('if (voiceActionBarChanged(action, activeBar)) {');
+    expect(companion).toContain('if ((draft.bar ?? false) !== bar) {');
+    expect(companion).toContain('const bar = isBarExerciseId(exercises, blocks[blockIdx]?.items[itemIdx]?.exerciseId);');
+    expect(companion).toContain('? perArmFromShown(val, draft.unit, true)');
+  });
+});
