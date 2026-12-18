@@ -260,6 +260,29 @@ class ThemeContrastTest {
     }
 
     @Test
+    fun `a custom accent's idle spotlight is part of its advice`() {
+        // Neon review of the fix above: packs are checked with the swatches' spotlights, so a pack that
+        // passes with all of them can still lose the motor-status pill under a brighter custom accent.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val disk = 0x2FFFFFFF
+        val pack = ThemePack(
+            id = "t",
+            name = "T",
+            dark = mapOf(
+                ThemeColorKey.CANVAS_CENTER to canvas,
+                ThemeColorKey.DIAL_IDLE_CENTER to disk,
+                ThemeColorKey.DIAL_IDLE_MID to disk,
+                ThemeColorKey.DIAL_IDLE_EDGE to disk
+            )
+        )
+        assertEquals(emptyList<String>(), ThemePackValidator.failures(pack))
+        val white = ThemePackValidator.accentFailures(pack, true, "#FFFFFF")
+        assertTrue(white.any { it.startsWith("dark, #FFFFFF: motor status pill on the idle disk center is") }, white.toString())
+        // Classic's nearly opaque disk doesn't mind it.
+        assertEquals(emptyList<String>(), ThemePackValidator.accentFailures(ThemePacks.CLASSIC, true, "#FFFFFF").filter { "idle disk" in it })
+    }
+
+    @Test
     fun `the idle dial is measured over the center glow of the backdrop too`() {
         // Neon review 3 of #366: the dial sits between the canvas and the center glow. A see-through
         // idle disk passes over the dark canvas, but over a light center glow its text is too faint.

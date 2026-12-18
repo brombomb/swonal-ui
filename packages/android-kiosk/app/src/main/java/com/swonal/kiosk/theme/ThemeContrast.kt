@@ -93,11 +93,16 @@ object ThemePackValidator {
      * Why the accent [accentHex] (for example a custom hex that isn't a swatch) is hard to read with
      * [pack] in the dark ([isDark]) or light variant the profile sees; empty when it reads as well as
      * this check asks. Packs are only validated with the swatches, so this is advice, not a rejection.
+     * Besides the accent checks, the idle dial is measured over this accent's idle spotlight (the pack
+     * passed it with each swatch's).
      */
     fun accentFailures(pack: ThemePack, isDark: Boolean, accentHex: String): List<String> {
         val p = SwonalThemeTokens.resolveVariant(isDark, accentHex, pack)
         val classic = SwonalThemeTokens.resolveVariant(isDark, accentHex, ThemePacks.CLASSIC)
-        return accentFailures(if (isDark) "dark, $accentHex" else "light, $accentHex", p, classic)
+        val label = if (isDark) "dark, $accentHex" else "light, $accentHex"
+        return accentFailures(label, p, classic) +
+            idleDiskChecks(p, listOf(p.accentGlow)).filter { it.second < ThemeContrast.MIN_TEXT }
+                .map { (what, ratio) -> "$label: $what is ${fmt(ratio)}:1, needs ${fmt(ThemeContrast.MIN_TEXT)}:1" }
     }
 
     /**
@@ -156,32 +161,7 @@ object ThemePackValidator {
             need("textMuted on $name", textRatio(p.textMuted, color), ThemeContrast.MIN_TEXT)
         }
 
-        val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
-        val weightOffFill = DialLook.pillFill(p, engaged = false, statusUnknown = false, pulseAlpha = 1f)
-        val weightOffText = DialLook.pillText(p, engaged = false, statusUnknown = false)
-        val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
-        val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
-        // What LoadDialView draws beneath the idle disk: the backdrop (anywhere between the canvas and
-        // the center glow) and, over it, the idle accent spotlight. A translucent disk shows them through.
-        val spotlightAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA * 255f).toInt()
-        val underIdleDisk = listOf(bg.canvas, bg.canvasCenter).flatMap { backdrop ->
-            listOf(backdrop) + spotlights.map { ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop) }
-        }
-        listOf("center", "mid", "edge").zip(DialLook.idleDiskColors(p).toList()).forEach { (name, stop) ->
-            fun lowest(measure: (disk: Int) -> Double) = underIdleDisk.minOf { measure(ThemeContrast.composite(stop, it)) }
-            need("dial weight on the idle disk $name", lowest { textRatio(p.textPrimary, it) }, ThemeContrast.MIN_TEXT)
-            need("dial unit label on the idle disk $name", lowest { textRatio(unitLabel, it) }, ThemeContrast.MIN_TEXT)
-            need(
-                "WEIGHT OFF pill label on the idle disk $name",
-                lowest { textRatio(weightOffText, ThemeContrast.composite(weightOffFill, it)) },
-                ThemeContrast.MIN_TEXT
-            )
-            need(
-                "motor status pill on the idle disk $name",
-                lowest { textRatio(unknownText, ThemeContrast.composite(unknownFill, it)) },
-                ThemeContrast.MIN_TEXT
-            )
-        }
+        idleDiskChecks(p, spotlights).forEach { (what, ratio) -> need(what, ratio, ThemeContrast.MIN_TEXT) }
         // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
         fun tickRing(q: SwonalPalette, backdrop: Int) =
             textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), backdrop)
@@ -200,6 +180,36 @@ object ThemePackValidator {
         }
         need("award gold on a dialog", textRatio(AwardColors.goldInk(p.isDark), bg.dialog), ThemeContrast.MIN_LARGE)
         return out
+    }
+
+    /**
+     * The idle dial's text and pills at each idle disk stop, each by its lowest ratio over what
+     * LoadDialView draws beneath the disk: the backdrop (anywhere between the canvas and the center
+     * glow) alone and with the idle spotlight of each of [spotlights] (accentGlow colors). A translucent
+     * disk shows them through. All need [ThemeContrast.MIN_TEXT].
+     */
+    private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>): List<Pair<String, Double>> {
+        val bg = Backgrounds(p)
+        val unitLabel = ColorMath.withAlpha(p.textPrimary, DialLook.UNIT_LABEL_ALPHA)
+        val weightOffFill = DialLook.pillFill(p, engaged = false, statusUnknown = false, pulseAlpha = 1f)
+        val weightOffText = DialLook.pillText(p, engaged = false, statusUnknown = false)
+        val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
+        val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
+        val spotlightAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA * 255f).toInt()
+        val underIdleDisk = listOf(bg.canvas, bg.canvasCenter).flatMap { backdrop ->
+            listOf(backdrop) + spotlights.map { ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop) }
+        }
+        return listOf("center", "mid", "edge").zip(DialLook.idleDiskColors(p).toList()).flatMap { (name, stop) ->
+            fun lowest(measure: (disk: Int) -> Double) = underIdleDisk.minOf { measure(ThemeContrast.composite(stop, it)) }
+            listOf(
+                "dial weight on the idle disk $name" to lowest { textRatio(p.textPrimary, it) },
+                "dial unit label on the idle disk $name" to lowest { textRatio(unitLabel, it) },
+                "WEIGHT OFF pill label on the idle disk $name" to
+                    lowest { textRatio(weightOffText, ThemeContrast.composite(weightOffFill, it)) },
+                "motor status pill on the idle disk $name" to
+                    lowest { textRatio(unknownText, ThemeContrast.composite(unknownFill, it)) }
+            )
+        }
     }
 
     /**

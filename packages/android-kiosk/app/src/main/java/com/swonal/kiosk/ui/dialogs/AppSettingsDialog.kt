@@ -640,9 +640,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 contentDescription = "${pack.name} theme pack" + if (isSelected) ", selected" else ""
                 setOnClickListener {
                     // Saved for the profile this card shows; refused while locked or once another lifter is active
-                    if (cardUserId != null && pack.id == repo.uiStateFlow.value.themePackIdFor(cardUserId)) return@setOnClickListener
+                    // (a stale card's tap goes on to the refusal and its note, even on that lifter's own pack)
+                    val now = repo.uiStateFlow.value
+                    if (!now.authRequired && now.activeUser?.id == cardUserId && pack.id == now.themePackIdFor(cardUserId)) return@setOnClickListener
                     if (!repo.setThemePack(cardUserId, pack.id)) {
-                        val now = repo.uiStateFlow.value
                         val reason = when {
                             now.authRequired -> "Unlock Swonal before changing the theme pack"
                             now.activeUser == null -> "Not saved: no lifter is selected"
