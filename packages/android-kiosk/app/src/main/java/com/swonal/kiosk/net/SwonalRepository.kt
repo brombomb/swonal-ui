@@ -4729,10 +4729,21 @@ class SwonalRepository(
             (lifterWeightPairRevision == null || lifterWeightPairRevision == localEngine.workInRevision())
         ) return false
         owedWeight = null
-        weightIntentSeq.incrementAndGet()
+        // An AUTO step's hold that took that weight over waits for it no more, but stays at the new intent: the AUTO
+        // step's own weight is still unknown ([followRemoteStepLoad]).
+        val dropped = owed.seq
+        partnerWeightDiscarded = dropped to weightIntentSeq.incrementAndGet()
         lifterWeightUserId = null
         return true
     }
+
+    /**
+     * The intent of the last weight sent for one lifter alone that was dropped while owed
+     * ([dropOwedWeightForAnotherLifterLocked]), and the intent the drop moved on to: an AUTO step's hold
+     * ([RemoteStepLoad.weightUnknown]) at the first follows it to the second ([followRemoteStepLoad]). Guarded by
+     * [weightSendLock].
+     */
+    private var partnerWeightDiscarded: Pair<Long, Long>? = null
 
     /**
      * After a Work-In rotation to [userId] (switch [seq] committed): the partner's weight ([load],
@@ -5409,7 +5420,8 @@ class SwonalRepository(
     /**
      * Under [telemetryLock]: moves [step] past its own owed weight's delivery ([owedWeightDelivered]:
      * that send is still its weight, and went out just now, [RemoteStepLoad.weightOutAtMs]; its weight becomes what
-     * went out, [OwedWeightDelivery.command]), and returns whether it is still the newest weight intent.
+     * went out, [OwedWeightDelivery.command]), and an AUTO step's hold past the drop of an owed weight it took over
+     * ([partnerWeightDiscarded]), and returns whether it is still the newest weight intent.
      */
     private fun followRemoteStepLoad(step: RemoteStepLoad): Boolean = synchronized(weightSendLock) {
         owedWeightDelivered?.let {
@@ -5418,6 +5430,14 @@ class SwonalRepository(
                 step.weightOutAtMs = monotonicNowMs()
                 // What went out, which a frame must show to settle it (standard, if experimental modes were turned off).
                 if (step.weight != null) step.weight = it.command
+            }
+        }
+        // An AUTO step's hold whose carried weight was dropped while owed: no longer that weight's, but still the AUTO
+        // step's, whose weight isn't known.
+        partnerWeightDiscarded?.let { (from, to) ->
+            if (step.weightUnknown && step.seq == from) {
+                step.seq = to
+                step.weight = null
             }
         }
         weightIntentSeq.get() == step.seq

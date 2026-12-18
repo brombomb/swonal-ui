@@ -10071,4 +10071,31 @@ class StepChangeWeightOffTest {
             ws.close(1000, null)
         }
     }
+
+    // --- CodeRabbit on #381: a Work-In stop under an AUTO step's hold ---
+
+    @Test
+    fun `an AUTO step's hold stays when a Work-In stop drops the partner's owed weight it took over`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
+        partnerWeightOwedFromAPhone()
+        awaitButtonHolds(true)
+        withEmbeddedServer { port ->
+            // Bea's Companion shows an AUTO step that can't be worked out: its hold takes her owed 50 lb over.
+            val (ws, received) = companion(port)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != userId("Bea")) delay(20) }
+            autoStepRefusedUnknown(ws, received, "Bea")
+            // Work In stops with Bea still lifting: her owed 50 lb is dropped, but the AUTO step's weight is still
+            // unknown, so the button stays held, and nothing goes out.
+            repo.setPartnerMode(false)
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+            whileDaemonStreams(weightOn = false) { delay(1_000) }
+            awaitKioskSocketFlushed()
+            assertNull(repo.owedWeightForTest())
+            assertEquals(emptyList<JsonObject>(), commands("set_weight"), "${motorLog()}")
+            assertTrue(false !in buttonHolds(), "released while the AUTO step's weight is unknown: ${buttonHolds()}")
+            ws.close(1000, null)
+        }
+    }
 }
