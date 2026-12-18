@@ -63,6 +63,9 @@ MSG_BLE_BATT_LEVEL = 0x1037
 MSG_BLE_CONNECTION_V2 = 0x2000
 MSG_BLE_BUTTON_V2 = 0x2003
 MSG_BLE_BATT_V2 = 0x2007
+# A relayed button press this soon after the last accepted one is not a new toggle (see
+# _on_swolectl_frame(): it is still passed on, marked "debounced").
+MCB_BUTTON_DEBOUNCE_SEC = 0.40
 # Motor board thermal sample (swolectl's SLOW_STATUS): read only, see decode_thermal_sample().
 MSG_THERMAL_SAMPLE = 0x1018
 THERMAL_SAMPLE_LEN = 14
@@ -2018,6 +2021,9 @@ class MotorBridge:
         # Meanwhile, the WEIGHT OFF write waiting to follow the one in flight, which every WEIGHT
         # OFF arriving until it starts shares (see _held_press_off_to_join()).
         self._held_press_follow_up: Optional[asyncio.Future] = None
+        # The latest refused press's disengage (disengage_after_refused_press()), which presses
+        # refused before it is done wait for and, if a disengage write started after them, share.
+        self._refused_press_off: Optional[asyncio.Future] = None
         # True from the start of a bring-up that will send its own disengage to end an engagement
         # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
         # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
@@ -2163,9 +2169,15 @@ class MotorBridge:
             else:
                 if len(payload) >= 2 and payload[1] == 0:
                     return
-            if now - self._last_mcb_button_ts < 0.40:
-                return
-            self._last_mcb_button_ts = now
+            # A press within MCB_BUTTON_DEBOUNCE_SEC of the last accepted one is no new toggle.
+            # It is still passed on, marked "debounced", never dropped here: the board's firmware
+            # can latch its resistance on by itself for it, so while engages are held (a mode
+            # switch, Recover Motor) it must be answered with a disengage like any refused press
+            # (tonal-dsx.146; see main.handle_ble_event()). It never toggles, engages or counts
+            # as the last accepted press.
+            debounced = now - self._last_mcb_button_ts < MCB_BUTTON_DEBOUNCE_SEC
+            if not debounced:
+                self._last_mcb_button_ts = now
             event = {
                 "type": "handle_event",
                 "action": "toggle_weight",
@@ -2174,6 +2186,8 @@ class MotorBridge:
                 "payload_hex": payload.hex(),
                 "timestamp": time.time(),
             }
+            if debounced:
+                event["debounced"] = True
             for cb in list(self._ble_button_callbacks):
                 try:
                     cb(event)
@@ -5163,19 +5177,62 @@ class MotorBridge:
         first; it is not checked again later (a bring-up holding the lock sends and confirms its
         own disengage, and the release follows it).
 
-        Returns True if a disengage was sent.
+        Refused presses share writes (tonal-dsx.146): every refused press must be answered, however
+        close together they come, but a burst of them (or a button the board relays over and
+        over) must not queue a burst of writes ahead of a switch's own commands, and each new
+        disengage write moves the point a switch's commit needs a newer off sample after. A
+        press's latch is turned off by any disengage write that starts after the press came. So a
+        press that comes while an earlier refused press's disengage is not yet done waits for it;
+        if a disengage write (that one, or any other) started after this press and has returned
+        without failing, with none still in flight, the press is answered by it. Otherwise it
+        sends its own, which the presses arriving meanwhile share in turn. So at most one refused
+        press's write is in flight and one waits behind it, and each press is answered by a write
+        sent after it. (A press arriving while a write past a bring-up's lock is in flight waits
+        for that write to return before sending its own; it used to go out at once.)
+
+        Returns True if a disengage was sent (or one sent after the press answered it).
         """
+        if self._refused_press_off_skipped():
+            return False
+        press_gen = self._off_write_gen  # disengage writes started before this press
+        while True:
+            earlier = self._refused_press_off
+            if earlier is None or earlier.done():
+                break
+            # Waits without cancelling it if this press's handler is cancelled.
+            await asyncio.wait({earlier})
+            if (
+                self._off_write_gen != press_gen
+                and not self._off_writes_in_flight
+                and not self._off_write_failed
+            ):
+                return True
+        off = asyncio.ensure_future(self._send_refused_press_off())
+        self._refused_press_off = off
+        return await asyncio.shield(off)
+
+    def _refused_press_off_skipped(self) -> bool:
+        """Where a refused press's disengage can't help, log why and return True (see
+        disengage_after_refused_press())."""
         if self._link_lost and not self.mock_mode:
             logger.warning("Refused press: motor board link lost, no disengage sent")
-            return False
+            return True
         if self._read_only_link():
             logger.info("Refused press: read-only motor link, no disengage sent")
-            return False
+            return True
         if self._port_releases and not self._can_preempt_bring_up():
             logger.info(
                 "Refused press: the motor port is being released (it sends its own disengage), "
                 "no disengage queued behind it"
             )
+            return True
+        return False
+
+    async def _send_refused_press_off(self) -> bool:
+        """One refused press's disengage, shared by the presses that wait for it (see
+        disengage_after_refused_press()). Checked again here: the link or the port may have
+        changed while it waited for an earlier one. Never raises."""
+        if self._refused_press_off_skipped():
             return False
         try:
             await self.disable_resistance(hold_on=True)

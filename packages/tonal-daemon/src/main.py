@@ -158,8 +158,46 @@ async def _broadcast_payload(payload: str) -> None:
             active_websockets.remove(ws)
 
 
+async def _refuse_press_during_engage_hold(exc: ModeSwitchEngageRefused, note: str = "") -> None:
+    """A press while a mode switch (or Recover Motor) holds engages: the motor is being handed
+    over, so nothing may engage until it finishes. The board may have engaged by itself on the
+    press: turn it off first, then tell every client why the press did nothing. (Never queued
+    behind a release of the port to Stock mode, which sends its own disengage: see
+    disengage_after_refused_press().)"""
+    logger.warning("Button engage refused: %s%s", exc, note)
+    await motor.disengage_after_refused_press()
+    await _broadcast_payload(
+        json.dumps(
+            {
+                "type": "safety_event",
+                "reason": exc.code,
+                "source": "button",
+                "message": str(exc),
+                "timestamp": time.time(),
+            }
+        )
+    )
+
+
 async def handle_ble_event(event: dict) -> None:
     """Smart Handle / Bar button (or MCB BLE relay) event: act on the motor, then broadcast it."""
+    if event.get("debounced"):
+        # A press the board relayed within the debounce window of the last accepted one (see
+        # MotorBridge._on_swolectl_frame()): never a toggle. Ignored, as before, unless engages
+        # are held right now: then the board's firmware may have latched on for it, and it gets
+        # the same refusal and disengage as any press during a switch (build 18, 12-18: a press
+        # 0.32 s after a refused one was dropped, and the latch stood ~0.56 s at the lifter's
+        # weight until the uncommanded-engage guard). Decided here, on the event loop, so a hold
+        # that ended after the board relayed it can't make it engage.
+        event = {k: v for k, v in event.items() if k != "debounced"}  # the wire format stays
+        reason = getattr(motor, "engage_block_reason", None) if motor is not None else None
+        if reason is None or event.get("action") != "toggle_weight":
+            return
+        await _refuse_press_during_engage_hold(
+            ModeSwitchEngageRefused(reason), " (a press inside the debounce window)"
+        )
+        await _broadcast_payload(json.dumps(event))
+        return
     if motor is not None:
         action = event.get("action")
         try:
@@ -168,24 +206,7 @@ async def handle_ble_event(event: dict) -> None:
             elif action == "emergency_stop":
                 await motor.disable_resistance()
         except ModeSwitchEngageRefused as exc:
-            # A mode switch is under way (the motor is being handed over): engages are held until
-            # it finishes. The board may have engaged by itself on the press: turn it off first,
-            # then tell every client why the press did nothing. (Never queued behind a release of
-            # the port to Stock mode, which sends its own disengage: see
-            # disengage_after_refused_press().)
-            logger.warning("Button engage refused: %s", exc)
-            await motor.disengage_after_refused_press()
-            await _broadcast_payload(
-                json.dumps(
-                    {
-                        "type": "safety_event",
-                        "reason": exc.code,
-                        "source": "button",
-                        "message": str(exc),
-                        "timestamp": time.time(),
-                    }
-                )
-            )
+            await _refuse_press_during_engage_hold(exc)
         except ButtonEngageHeld as exc:
             # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
