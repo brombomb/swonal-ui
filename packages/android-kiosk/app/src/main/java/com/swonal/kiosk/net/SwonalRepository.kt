@@ -5565,9 +5565,9 @@ class SwonalRepository(
 
     /**
      * The server's daemon link changed since [lastWeightSend] went out on it ([retireTapBaseFrom]): the next live
-     * server frame while that socket is still the current one settles it, however soon ([settleTapBase]). Until then a tap still goes from the lighter of it
-     * and the load shown, which can be from before the change. Cleared by every send ([noteWeightSent]). Guarded
-     * by [weightSendLock].
+     * server frame while that socket is still the current one settles it, however soon ([settleTapBase]). Until
+     * then a tap still goes from the lighter of it and the load shown, which can be from before the change.
+     * Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
      */
     private var settleTapBaseOnNextFrame = false
 
@@ -6041,8 +6041,9 @@ class SwonalRepository(
     /**
      * [tapBaseLocked] and the dial for a tap, read without waiting on [telemetryLock]: the tap is worked out as the
      * lifter tapped, so a load sent under that lock (a launch restore) still goes out first. The send is read again
-     * after the dial, and both are read again if it changed, so a frame that settled the send after moving the dial
-     * gives the new dial with no send. One still settling it when the send is read again, or a load recorded as
+     * after the dial, and both are read again if it changed or any send went out in between ([weightIntentSeq]),
+     * even one already settled. So a frame that settled the send after moving the dial gives the new dial with no
+     * send. One still settling it when the send is read again, or a load recorded as
      * sent only after it moved the dial ([setWeight] outside the lock), pairs the new dial with the older send:
      * the tap takes the lighter of the two, never heavier than either. After [TAP_SNAPSHOT_TRIES] the last send
      * read goes with a dial read after it, which pairs the same way.
@@ -6056,8 +6057,8 @@ class SwonalRepository(
             val seqAgain: Long
             val again: WeightCommand?
             synchronized(weightSendLock) { seqAgain = weightIntentSeq.get(); again = tapBaseLocked() }
-            // The same send (each one is a new command, and a new intent) still unsettled, or none either time with
-            // nothing sent in between.
+            // The same recorded send still unsettled (each send is a new intent, with its own command), or none
+            // either time with nothing sent in between.
             if (seqAgain == seq && again === sent) return sent to dial
             seq = seqAgain
             sent = again
