@@ -1,0 +1,19 @@
+Fonts bundled in the kiosk APK (packages/android-kiosk/app/src/main/res/font/).
+All are licensed under the SIL Open Font License 1.1; each family's license text is in this folder.
+The build copies this folder into the APK at assets/licenses/fonts/ (syncFontLicenseAssets in
+app/build.gradle.kts), so every copy of the fonts carries their licenses.
+The files are unmodified upstream static TTFs, renamed to Android resource names.
+
+Inter 4.001 (inter_400/600/700/800/900.ttf)
+  https://github.com/rsms/inter                                  license: Inter-OFL.txt
+
+JetBrains Mono 2.211 (jetbrains_mono_500/700/800.ttf)
+  https://github.com/JetBrains/JetBrainsMono                     license: JetBrainsMono-OFL.txt
+
+Atkinson Hyperlegible Next 2.001 (atkinson_hyperlegible_next_400/600/700/800.ttf)
+  https://github.com/googlefonts/atkinson-hyperlegible-next      license: AtkinsonHyperlegibleNext-OFL.txt
+  fonts/ttf/AtkinsonHyperlegibleNext-{Regular,SemiBold,Bold,ExtraBold}.ttf at commit 7925f50f649b3813257faf2f4c0b381011f434f1
+
+Barlow 1.408 (barlow_400/600/700/800/900.ttf)
+  https://github.com/google/fonts/tree/main/ofl/barlow (upstream https://github.com/jpt/barlow)   license: Barlow-OFL.txt
+  ofl/barlow/Barlow-{Regular,SemiBold,Bold,ExtraBold,Black}.ttf at google/fonts commit 6d63f9ffb47704699f74fed2aa77f378bd908081

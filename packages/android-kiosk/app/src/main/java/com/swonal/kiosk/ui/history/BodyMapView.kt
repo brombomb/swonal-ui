@@ -121,13 +121,13 @@ internal class BodyMapView(context: Context, private val palette: SwonalPalette)
     private val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textMuted
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, CAPTION_SP, context.resources.displayMetrics)
-        typeface = SwonalFonts.interBold(context)
+        typeface = SwonalFonts.sansBold(context)
         textAlign = Paint.Align.CENTER
     }
     private val legendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textMuted
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, LEGEND_SP, context.resources.displayMetrics)
-        typeface = SwonalFonts.interSemiBold(context)
+        typeface = SwonalFonts.sansSemiBold(context)
     }
 
     // Font metrics are read once here: Paint.getFontMetrics() allocates, so never in onDraw.

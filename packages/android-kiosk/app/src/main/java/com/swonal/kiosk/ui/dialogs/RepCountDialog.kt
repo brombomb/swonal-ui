@@ -85,7 +85,7 @@ class RepCountDialog : BaseSwonalDialog() {
         displayBox.addView(TextView(requireContext()).apply {
             text = " REPS"
             textSize = 15f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textMuted)
         })
         root.addView(displayBox)

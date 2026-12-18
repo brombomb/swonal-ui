@@ -1,0 +1,866 @@
+{
+  "generatedBy": "see README.md (fixtures are hand-designed, written by a script, then committed)",
+  "fixtures": [
+    {
+      "file": "minimal.json",
+      "ok": true,
+      "warnings": [],
+      "note": "dark {} is Classic dark"
+    },
+    {
+      "file": "full.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "barlow-sharp-dark-only.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "no-author.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "author-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "light-empty.json",
+      "ok": true,
+      "warnings": [],
+      "note": "light {} means Classic light, and it is checked"
+    },
+    {
+      "file": "light-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "unknown-font.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "unknown-corners.json",
+      "ok": true,
+      "warnings": [
+        "shape.corners is not a corner style this app has, so standard corners are used"
+      ]
+    },
+    {
+      "file": "unknown-font-and-corners.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used",
+        "shape.corners is not a corner style this app has, so standard corners are used"
+      ],
+      "note": "font warning first whatever the key order"
+    },
+    {
+      "file": "font-uppercase-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "font-padded-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "font-empty-is-unknown.json",
+      "ok": true,
+      "warnings": [
+        "typography.family is not a font this app has, so Inter is used"
+      ]
+    },
+    {
+      "file": "typography-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "typography-empty.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "family-null.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "unknown-keys-ignored.json",
+      "ok": true,
+      "warnings": [],
+      "note": "safety and accent keys are not pack keys, so they are ignored like any unknown key"
+    },
+    {
+      "file": "proto-keys.json",
+      "ok": true,
+      "warnings": [],
+      "note": "__proto__ / constructor are plain keys and constructor is not a reserved id"
+    },
+    {
+      "file": "duplicate-keys-last-wins.json",
+      "ok": true,
+      "warnings": [],
+      "note": "a repeated key keeps its last value: id second, version 2, a readable textMuted"
+    },
+    {
+      "file": "name-trimmed.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "name-trim-kotlin-whitespace.json",
+      "ok": true,
+      "warnings": [],
+      "note": "Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)"
+    },
+    {
+      "file": "name-line-separator-at-edges.json",
+      "ok": true,
+      "warnings": [],
+      "note": "line and paragraph separators at the edges are trimmed like other whitespace (inside a name they are rejected)"
+    },
+    {
+      "file": "name-zwnj-persian.json",
+      "ok": true,
+      "warnings": [],
+      "note": "ZWNJ (U+200C) is allowed: Persian and other scripts need it"
+    },
+    {
+      "file": "name-emoji-zwj-sequence.json",
+      "ok": true,
+      "warnings": [],
+      "note": "ZWJ (U+200D) is allowed: emoji sequences need it"
+    },
+    {
+      "file": "name-lone-surrogate.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate"
+    },
+    {
+      "file": "lone-low-surrogate-in-unknown-key.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate",
+      "note": "anywhere in the file, not only in fields the codec reads"
+    },
+    {
+      "file": "lone-surrogate-in-a-key.json",
+      "ok": false,
+      "reason": "text must not contain a lone surrogate"
+    },
+    {
+      "file": "surrogate-pair-escaped-ok.json",
+      "ok": true,
+      "warnings": [],
+      "note": "an escaped pair is one character (an emoji)"
+    },
+    {
+      "file": "name-40-chars.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "name-emoji.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "hex-lowercase-and-alpha.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "version-large.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "compact-one-line.json",
+      "ok": true,
+      "warnings": [],
+      "note": "no newline at the end"
+    },
+    {
+      "file": "crlf-whitespace.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "escaped-slash.json",
+      "ok": false,
+      "reason": "format must be \"swonal-theme\""
+    },
+    {
+      "file": "escaped-format.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "not-json-trailing-comma.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-unquoted-value.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "kotlinx alone would read fast as a value"
+    },
+    {
+      "file": "not-json-raw-newline-in-string.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-comment.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-single-quotes.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-bad-escape.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-bom.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-trailing-text.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-nbsp-whitespace.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-leading-zero.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-nan.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-json-empty.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-an-object-array.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "not-an-object-string.json",
+      "ok": false,
+      "reason": "not a JSON object"
+    },
+    {
+      "file": "too-deep.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "nesting over 32 levels"
+    },
+    {
+      "file": "deep-31-ok.json",
+      "ok": true,
+      "warnings": [],
+      "note": "the root object is level 1, so 31 nested arrays make 32"
+    },
+    {
+      "file": "deep-32-too-deep.json",
+      "ok": false,
+      "reason": "not a JSON object",
+      "note": "33 levels, one over: with deep-31-ok it pins both readers to exactly 32"
+    },
+    {
+      "file": "format-wrong.json",
+      "ok": false,
+      "reason": "format must be \"swonal-theme\""
+    },
+    {
+      "file": "schema-version-2.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "schema-version-string.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "schema-version-float.json",
+      "ok": false,
+      "reason": "schemaVersion must be 1"
+    },
+    {
+      "file": "version-exponent.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-float.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-zero.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-too-big.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "version-bool.json",
+      "ok": false,
+      "reason": "version must be a whole number of at least 1"
+    },
+    {
+      "file": "id-uppercase.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-leading-dash.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-41-chars.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-trailing-newline.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-proto.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-missing.json",
+      "ok": false,
+      "reason": "id must be 1-40 lowercase letters"
+    },
+    {
+      "file": "id-reserved-classic.json",
+      "ok": false,
+      "reason": "id \"classic\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-graphite.json",
+      "ok": false,
+      "reason": "id \"graphite\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-midnight.json",
+      "ok": false,
+      "reason": "id \"midnight\" belongs to a built-in pack"
+    },
+    {
+      "file": "id-reserved-high-contrast.json",
+      "ok": false,
+      "reason": "id \"high-contrast\" belongs to a built-in pack"
+    },
+    {
+      "file": "name-blank.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-41-chars.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-number.json",
+      "ok": false,
+      "reason": "name must be 1-40 characters"
+    },
+    {
+      "file": "name-bidi-override.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bidi-isolate.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-arabic-letter-mark.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-c1-control.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-tab-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-zero-width-space-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bom-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-soft-hyphen-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-line-separator-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bom-at-edge.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters",
+      "note": "Kotlin's trim keeps U+FEFF (JavaScript's trim removes it), so it stays and is rejected as a hidden character"
+    },
+    {
+      "file": "name-zwj-only.json",
+      "ok": false,
+      "reason": "name must contain a visible character"
+    },
+    {
+      "file": "author-number.json",
+      "ok": false,
+      "reason": "author must be text"
+    },
+    {
+      "file": "author-61-chars.json",
+      "ok": false,
+      "reason": "author must be at most 60 characters"
+    },
+    {
+      "file": "author-rtl-mark.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-zero-width-space-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-bom-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-soft-hyphen-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-line-separator-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-zwj-only.json",
+      "ok": false,
+      "reason": "author must contain a visible character"
+    },
+    {
+      "file": "name-variation-selector-only.json",
+      "ok": false,
+      "reason": "name must contain a visible character"
+    },
+    {
+      "file": "name-variation-selectors-and-nbsp.json",
+      "ok": false,
+      "reason": "name must contain a visible character",
+      "note": "a no-break space between them is whitespace too, as Kotlin's isWhitespace() says"
+    },
+    {
+      "file": "author-supplementary-variation-selector-only.json",
+      "ok": false,
+      "reason": "author must contain a visible character",
+      "note": "U+E0100, a variation selector outside the BMP, sent as a surrogate pair"
+    },
+    {
+      "file": "name-emoji-with-variation-selector.json",
+      "ok": true,
+      "warnings": [],
+      "note": "after a visible character a variation selector is fine"
+    },
+    {
+      "file": "dark-missing.json",
+      "ok": false,
+      "reason": "dark is required"
+    },
+    {
+      "file": "dark-null.json",
+      "ok": false,
+      "reason": "dark is required"
+    },
+    {
+      "file": "dark-array.json",
+      "ok": false,
+      "reason": "dark must be an object of colors"
+    },
+    {
+      "file": "dark-string.json",
+      "ok": false,
+      "reason": "dark must be an object of colors"
+    },
+    {
+      "file": "dark-color-null.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-short.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-no-hash.json",
+      "ok": false,
+      "reason": "dark.textPrimary must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-number.json",
+      "ok": false,
+      "reason": "dark.textMuted must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-color-fullwidth-digit.json",
+      "ok": false,
+      "reason": "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "dark-first-bad-color-reported.json",
+      "ok": false,
+      "reason": "dark.textMuted must be"
+    },
+    {
+      "file": "light-array.json",
+      "ok": false,
+      "reason": "light must be an object of colors"
+    },
+    {
+      "file": "light-bad-color.json",
+      "ok": false,
+      "reason": "light.dialog must be a #RRGGBB or #AARRGGBB color"
+    },
+    {
+      "file": "typography-number.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "typography-array.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "typography-string.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "family-number.json",
+      "ok": false,
+      "reason": "typography.family must be text"
+    },
+    {
+      "file": "family-object.json",
+      "ok": false,
+      "reason": "typography.family must be text"
+    },
+    {
+      "file": "shape-string.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "shape-array.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "corners-bool.json",
+      "ok": false,
+      "reason": "shape.corners must be text"
+    },
+    {
+      "file": "order-color-before-shape.json",
+      "ok": false,
+      "reason": "dark.canvas must be",
+      "note": "colors are checked before typography and shape"
+    },
+    {
+      "file": "order-typography-before-shape.json",
+      "ok": false,
+      "reason": "typography must be an object"
+    },
+    {
+      "file": "order-shape-before-contrast.json",
+      "ok": false,
+      "reason": "shape must be an object"
+    },
+    {
+      "file": "contrast-unreadable-text.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textPrimary on canvas is",
+      "note": "many failures: the reason names three and counts the rest"
+    },
+    {
+      "file": "contrast-canvas-translucent.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: canvas must be opaque"
+    },
+    {
+      "file": "contrast-dark-canvas-too-light.json",
+      "ok": false,
+      "reason": "dark: canvas is too light for a dark variant"
+    },
+    {
+      "file": "contrast-light-canvas-too-dark.json",
+      "ok": false,
+      "reason": "light: canvas is too dark for a light variant"
+    },
+    {
+      "file": "contrast-light-variant-fails.json",
+      "ok": false,
+      "reason": "contrast check failed: light: textMuted on canvas is"
+    },
+    {
+      "file": "contrast-warning-on-surface-bottom.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: warning text on surface bottom is",
+      "note": "body text reads on this card bottom; the fixed warning, critical and success text don't"
+    },
+    {
+      "file": "contrast-translucent-text-composited.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textPrimary on canvas is",
+      "note": "#F8FAFC passes; at 25% alpha it is composited first and fails"
+    },
+    {
+      "file": "contrast-cards-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on surface top over the canvas center is",
+      "note": "see-through cards pass over the plain canvas but not over a bright center glow (no grid: textMuted directly on a line of Classic's grid over this grey glow fails on its own, 3.92:1)"
+    },
+    {
+      "file": "contrast-engaged-unit-label.json",
+      "ok": false,
+      "reason": "dial weight on the engaged disk center is",
+      "note": "the weight passes on the bare accent tint; it and the unit label at 80% fail over the accent spotlight and disk glow (the unit label in results.json)"
+    },
+    {
+      "file": "contrast-pill-over-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk edge is",
+      "note": "a see-through disk edge lets the accent glow through: the weight and unit label there fail, and the WEIGHT ON pill's white label with emerald (in results.json)"
+    },
+    {
+      "file": "contrast-dial-over-center-glow.json",
+      "ok": false,
+      "reason": "dark, Electric Cyan: dial weight on the engaged disk center is 2.88:1, needs 3.02:1",
+      "note": "passes over the canvas; the dial also sits over the brighter center glow (textMuted directly on a grid line over the glow fails first, 4.44:1)"
+    },
+    {
+      "file": "contrast-dialog-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on dialog over the canvas center is",
+      "note": "no grid: textMuted directly on a line of Classic's grid over this grey glow fails on its own"
+    },
+    {
+      "file": "contrast-pills-on-card-top.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on elevated on a card top is",
+      "note": "see-through pills on the see-through top of a card"
+    },
+    {
+      "file": "contrast-idle-disk-over-spotlight.json",
+      "ok": false,
+      "reason": "dark: motor status pill on the idle disk center is",
+      "note": "a see-through idle disk passes over the canvas alone; Volt Lime's idle spotlight under it takes the amber pill below 4.5:1 (the engaged glow fading out as weight goes off fails the weight and unit label there too)"
+    },
+    {
+      "file": "contrast-idle-dial-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: dial weight on the idle disk center is 1.63:1, needs 4.50:1",
+      "note": "a half-see-through white idle disk, lowest over the lit center glow with the engaged glow fading out beneath it"
+    },
+    {
+      "file": "contrast-tick-ring-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on canvas center is",
+      "note": "the idle tick ring is lost on a mid-grey center glow too (in results.json)"
+    },
+    {
+      "file": "contrast-accent-ink-over-center-glow.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Dark Blue: accent ink on canvas center is 2.29:1, needs 2.55:1",
+      "note": "everything else reads on a navy center glow; Dark Blue accent ink on it doesn't"
+    },
+    {
+      "file": "contrast-idle-disk-between-stops.json",
+      "ok": false,
+      "reason": "contrast check failed: light: motor status pill on the idle disk between center and mid is",
+      "note": "two opaque stops that each pass blend to a darker color between them; it is the only failure"
+    },
+    {
+      "file": "contrast-idle-disk-unpremultiplied.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: dial weight on the idle disk center is",
+      "note": "a transparent white stop shows the backdrop (and the engaged glow as weight goes off, so the center fails); Android 6 blends the disk unpremultiplied, so between the stops it is grey and reads worst (results.json)"
+    },
+    {
+      "file": "contrast-backdrop-between-ends.json",
+      "ok": false,
+      "reason": "contrast check failed: light: textMuted on canvas is",
+      "note": "magenta and green each give textPrimary about 4.8:1; blended between them, about 3:1 (textPrimary on canvas between center and edge, in results.json)"
+    },
+    {
+      "file": "contrast-card-between-ends.json",
+      "ok": false,
+      "reason": "light: textPrimary on surface between top and bottom is",
+      "note": "the same two colors as the card gradient's top and bottom"
+    },
+    {
+      "file": "contrast-engaged-disk-between.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "with Hyper Pink the engaged unit label passes at the disk's center and edge and fails between them (in results.json)"
+    },
+    {
+      "file": "contrast-backdrop-unpremultiplied.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textMuted on canvas between center and edge is",
+      "note": "a transparent white center glow shows as the canvas at both ends; Skia blends it unpremultiplied, grey between them"
+    },
+    {
+      "file": "card-premultiplied-passes.json",
+      "ok": true,
+      "warnings": [],
+      "note": "a transparent white card top over an opaque dark bottom: HWUI blends the card premultiplied, so it stays dark between them"
+    },
+    {
+      "file": "contrast-award-gold-over-glow.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "a see-through dialog over a mid-grey center glow: award gold fails there, not over the plain canvas (in results.json)"
+    },
+    {
+      "file": "contrast-grid-line-white.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: textPrimary on grid line on canvas is 1.00:1, needs 4.50:1",
+      "note": "High Contrast's dark colors with a white grid: its white text is invisible on a grid line (only text directly on a grid line fails, in results.json)"
+    },
+    {
+      "file": "contrast-card-over-grid-line.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, ",
+      "note": "a 20% white card over Classic's grid: textMuted reads 4.51:1 on it, 3.88:1 with a grid line under it, and isn't measured there; only accent ink on so light a card fails (results.json)"
+    },
+    {
+      "file": "contrast-idle-disk-as-weight-goes-off.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: dial weight on the idle disk center is 2.78:1, needs 4.50:1",
+      "note": "passes over each swatch's idle spotlight; the engaged spotlight and glow at the start of their fade show through it"
+    },
+    {
+      "file": "contrast-engaged-weight-across-disk.json",
+      "ok": false,
+      "reason": "contrast check failed",
+      "note": "before the glow comes up, Volt Lime's tint and the green edge each keep the weight above 4.5:1; the disk between them doesn't (in results.json)"
+    },
+    {
+      "file": "near-light-text-pass.json",
+      "ok": true,
+      "warnings": [],
+      "note": "textMuted on elevated is 4.506:1 (no grid: directly on a line of Classic's light grid it reads 4.39:1)"
+    },
+    {
+      "file": "near-light-text-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: light: textMuted on elevated is 4.50:1, needs 4.50:1",
+      "note": "4.4993:1, printed as 4.50"
+    },
+    {
+      "file": "near-alpha-pass.json",
+      "ok": true,
+      "warnings": [],
+      "note": "translucent text, composited before measuring"
+    },
+    {
+      "file": "near-alpha-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: dark, Electric Cyan: dial weight on the engaged disk center is 3.00:1, needs 3.02:1",
+      "note": "the weight over the cyan spotlight and disk glow, held to 90% of Classic's 3.36:1"
+    },
+    {
+      "file": "near-dial-pass.json",
+      "ok": true,
+      "warnings": []
+    },
+    {
+      "file": "near-dial-fail.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: motor status pill on the idle disk center is 4.49:1, needs 4.50:1"
+    },
+    {
+      "file": "size-at-cap.json",
+      "ok": true,
+      "warnings": [],
+      "note": "exactly 65536 UTF-8 bytes"
+    },
+    {
+      "file": "size-one-over.json",
+      "ok": false,
+      "reason": "larger than 64 KiB"
+    },
+    {
+      "file": "size-multibyte-over.json",
+      "ok": false,
+      "reason": "larger than 64 KiB",
+      "note": "65536 characters but 65537 UTF-8 bytes"
+    }
+  ]
+}

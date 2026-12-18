@@ -41,6 +41,7 @@ import { createSpotifyRouter } from './routes/spotify';
 import { createAuthRouter } from './routes/authRoutes';
 import { createFriendsRouter } from './routes/friendsRoutes';
 import { createSyncRouter } from './routes/syncRoutes';
+import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
@@ -1184,6 +1185,16 @@ export async function createSwonalServer(
     next();
   });
 
+  // The household theme library: every change tells browsers (the Companion) and kiosks, which
+  // fetch GET /api/themes when the revision differs from theirs.
+  app.use(
+    '/api/themes',
+    createThemeRouter(prisma, (revision) => {
+      broadcastToClients({ type: 'themes_updated', revision });
+      broadcastToSyncClients({ type: 'themes_updated', revision });
+    })
+  );
+  app.use('/api/themes', themeBodyErrorHandler);
   app.use(
     '/api/sync',
     createSyncRouter({

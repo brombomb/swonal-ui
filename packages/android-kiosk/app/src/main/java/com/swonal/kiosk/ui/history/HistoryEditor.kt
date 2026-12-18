@@ -135,17 +135,14 @@ internal suspend fun <R> runToCompletion(op: suspend () -> R, changed: (R) -> Bo
 internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private val dp: (Int) -> Int) {
     private val label = TextView(context).apply {
         textSize = 16f
-        typeface = SwonalFonts.interBold(context)
-        setTextColor(palette.textPrimary)
+        typeface = SwonalFonts.sansBold(context)
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     }
     private val undoButton = TextView(context).apply {
         text = "UNDO"
         textSize = 15f
         gravity = Gravity.CENTER
-        typeface = SwonalFonts.interExtraBold(context)
-        setTextColor(palette.accentTextColor)
-        background = palette.accentPillDrawable(context.resources.displayMetrics.density, 12f)
+        typeface = SwonalFonts.sansExtraBold(context)
         setPadding(dp(24), 0, dp(24), 0)
         isClickable = true
         isFocusable = true
@@ -157,11 +154,23 @@ internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private 
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         visibility = View.GONE
-        background = palette.surfaceCardDrawable(context.resources.displayMetrics.density)
         setPadding(dp(24), dp(10), dp(16), dp(10))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         addView(label)
         addView(undoButton)
+    }
+
+    init {
+        applyPalette(palette)
+    }
+
+    /** Colors the bar with [palette] (again when the theme changes while History is open). */
+    fun applyPalette(palette: SwonalPalette) {
+        val density = view.resources.displayMetrics.density
+        label.setTextColor(palette.textPrimary)
+        undoButton.setTextColor(palette.accentTextColor)
+        undoButton.background = palette.accentPillDrawable(density, 12f)
+        view.background = palette.surfaceCardDrawable(density)
     }
 
     /** Shows [text] with Undo for [HistoryEditRules.UNDO_MS]; a later change replaces it. */

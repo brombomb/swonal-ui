@@ -1,0 +1,13 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "sunrise",
+  "name": "Sunrise",
+  "version": 1,
+  "author": "Alex",
+  "dark": {},
+  "light": {
+    "textMuted": "#666687",
+    "gridLine": "#00000000"
+  }
+}

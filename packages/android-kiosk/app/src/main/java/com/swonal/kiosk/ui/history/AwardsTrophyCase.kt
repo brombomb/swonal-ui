@@ -65,7 +65,7 @@ internal class AwardsTrophyCase(
     private fun line(value: String, sizeSp: Float, color: Int, bold: Boolean): TextView = TextView(ctx).apply {
         text = value
         textSize = sizeSp
-        typeface = if (bold) SwonalFonts.interBold(ctx) else SwonalFonts.interSemiBold(ctx)
+        typeface = if (bold) SwonalFonts.sansBold(ctx) else SwonalFonts.sansSemiBold(ctx)
         setTextColor(color)
         gravity = Gravity.CENTER
         maxLines = 1

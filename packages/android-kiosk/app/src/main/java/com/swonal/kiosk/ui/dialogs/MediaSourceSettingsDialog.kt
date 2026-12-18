@@ -197,7 +197,7 @@ class MediaSourceSettingsDialog : BaseSwonalDialog() {
         val statusTv = TextView(requireContext()).apply {
             text = "No token saved"
             textSize = 11.5f
-            typeface = SwonalFonts.interRegular(requireContext())
+            typeface = SwonalFonts.sansRegular(requireContext())
             setTextColor(palette.textMuted)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
