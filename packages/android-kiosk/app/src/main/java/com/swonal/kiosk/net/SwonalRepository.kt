@@ -5607,10 +5607,15 @@ class SwonalRepository(
         // waits for it no more.
         val pairingEnded = followed && step.weight != null && !step.hasWeight && partnerPairingEndedLocked(step.seq)
         if (pairingEnded && !step.kioskWeight) step.weight = null
-        // The kiosk's own hold for a held AUTO weight dropped over reps waits for nothing: it ends as a superseded one.
-        val heldAutoDropped = followed && step.kioskWeight &&
-            synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq }
-        val current = followed && !(pairingEnded && step.kioskWeight) && !heldAutoDropped
+        // A held AUTO weight dropped over reps ([heldAutoDroppedSeq]) never goes out: one that took it on as the weight
+        // it waits for, with none of its own, waits for it no more (and never sends it again,
+        // [resendHeldStepWeightLocked]); the kiosk's own hold for it alone ends, as a superseded one. Not an AUTO
+        // step's whose weight isn't known, which stays owed while it is current.
+        val autoDropped = followed && synchronized(weightSendLock) { heldAutoDroppedSeq == step.seq }
+        if (autoDropped && !step.hasWeight && !step.weightUnknown) step.weight = null
+        val current = followed &&
+            !(pairingEnded && step.kioskWeight) &&
+            !(autoDropped && step.kioskWeight && step.switchSeq == null)
         // A weight an AUTO step whose weight isn't known carried on is owed, and goes out, as the one it replaced.
         val carries = step.hasWeight || step.kioskWeight || (step.weightUnknown && step.weight != null)
         val weightOwed = current && carries &&
@@ -5999,8 +6004,8 @@ class SwonalRepository(
 
     /**
      * The [weightIntentSeq] of the last held AUTO weight dropped over reps ([heldAutoOwedOverHandRepsLocked]): it
-     * stays the newest intent, but never goes out, so the kiosk's own hold for it ([RemoteStepLoad.kioskWeight]) ends
-     * on the next settle ([settleRemoteStepLoadAnswer]) instead of sending it again. Guarded by [weightSendLock].
+     * stays the newest intent, but never goes out, so a hold that waits for it stops waiting on the next settle
+     * ([settleRemoteStepLoadAnswer]) instead of sending it again. Guarded by [weightSendLock].
      */
     private var heldAutoDroppedSeq = -1L
 
