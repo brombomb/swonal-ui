@@ -45,6 +45,9 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** A local telemetry [frame] paired with its socket receipt time on [System.nanoTime]. */
+internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedNanoTime: Long)
+
 /** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
 private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
 
@@ -108,6 +111,9 @@ class LocalDaemonFailSafeClient(
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
+
+    private val _localTelemetryFrames = MutableSharedFlow<LocalTelemetryFrame>(extraBufferCapacity = 32)
+    internal val localTelemetryFrames: SharedFlow<LocalTelemetryFrame> = _localTelemetryFrames.asSharedFlow()
 
     private val _localSafety = MutableSharedFlow<SafetyEvent>(extraBufferCapacity = 8)
     val localSafety: SharedFlow<SafetyEvent> = _localSafety.asSharedFlow()
@@ -421,6 +427,7 @@ class LocalDaemonFailSafeClient(
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
+                    _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
                 }

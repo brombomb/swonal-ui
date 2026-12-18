@@ -125,6 +125,12 @@ internal class CoachRepoHarness(
         assertTrue(repo.isWeightCurrentlyEngaged(), "the kiosk never read the weight on")
     }
 
+    /** Sends a weight-off telemetry frame from the mock local daemon socket. */
+    fun sendLocalFrame(lb: Double, mode: String = "standard", pct: Int = 0) {
+        val payload = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"profile_mode":"$mode","modifier_pct":$pct}"""
+        synchronized(daemonSockets) { daemonSockets.forEach { it.send(payload) } }
+    }
+
     /** Has the daemon report its motor board link down, with the weight off, and waits until the kiosk reads it. */
     suspend fun reportBoardLinkLost() {
         synchronized(daemonSockets) {

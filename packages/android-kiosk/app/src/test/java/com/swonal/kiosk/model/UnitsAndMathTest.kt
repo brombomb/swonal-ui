@@ -301,4 +301,17 @@ class UnitsAndMathTest {
         assertEquals(60.1, Units.motorPeakLb(60.15, "standard", 0), 1e-9)
         assertEquals(60.5, Units.motorPeakLb(60.55, "standard", 0), 1e-9)
     }
+
+    @Test
+    fun `motorPeakLb matches daemon base-weight rounding at fractional limits and half-pound controls`() {
+        // Fractional endpoint 50.15 lb: Python's round(50.15, 1) rounds the binary float to 50.1 (501 tenths),
+        // not round(50.15 * 10) = 502.
+        assertEquals(50.1, Units.motorPeakLb(50.15, "standard", 0), 1e-9)
+        assertEquals(62.6, Units.motorPeakLb(50.15, "eccentric", 25), 1e-9)
+        assertEquals(50.0, Units.motorPeakLb(50.05, "standard", 0), 1e-9)
+        assertEquals(50.2, Units.motorPeakLb(50.25, "standard", 0), 1e-9)
+        // Half-pound control 50.5 lb: both roundings agree (505 tenths; 505 + floor(505 * 25 / 100 + 0.5) = 631).
+        assertEquals(50.5, Units.motorPeakLb(50.5, "standard", 0), 1e-9)
+        assertEquals(63.1, Units.motorPeakLb(50.5, "eccentric", 25), 1e-9)
+    }
 }

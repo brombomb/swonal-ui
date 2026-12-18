@@ -1,7 +1,16 @@
 package com.swonal.kiosk.ui.dialogs
 
+import android.os.Bundle
+import android.view.View
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 /**
  * Exact target weight keypad dialog matching `KioskView.tsx`:
@@ -49,6 +58,25 @@ class WeightKeypadDialog : NumericKeypadDialog() {
      * answers false), but only for a number typed, to set again in a moment. A preset, or the draft it opened on (the
      * dial then, which can be the previous lifter's load), closes it as before: left open, the next tap would send it.
      */
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                dismissWhenWeightEngages(
+                    telemetry = repo.telemetryFlow,
+                    localTelemetry = repo.localDaemon.localTelemetry,
+                    isEngaged = { repo.isWeightCurrentlyEngaged() },
+                    dismiss = ::dismissForWeight
+                )
+            }
+        }
+    }
+
+    private fun dismissForWeight() {
+        if (!isAdded || isRemoving) return
+        dismissAllowingStateLoss()
+    }
+
     override fun onValueChosen(value: Double): Boolean {
         if (value <= 0.0) return false
         val set = repo.enterWeight(
@@ -57,4 +85,23 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         )
         return closesOn(value, set, sameLifter = repo.uiStateFlow.value.activeUser?.id == openedFor)
     }
+}
+
+/**
+ * Observes both telemetry streams while a keypad dialog is open and calls [dismiss] as soon as
+ * either reports weight engaged (or [isEngaged] is already true), keeping the dialog and its draft
+ * open while weight remains off.
+ */
+internal suspend fun dismissWhenWeightEngages(
+    telemetry: Flow<TelemetryFrame>,
+    localTelemetry: Flow<TelemetryFrame>,
+    isEngaged: () -> Boolean,
+    dismiss: () -> Unit
+) = coroutineScope {
+    val check: (TelemetryFrame) -> Unit = { frame ->
+        if (frame.weightEnabled || isEngaged()) dismiss()
+    }
+    launch { telemetry.collect { check(it) } }
+    launch { localTelemetry.collect { check(it) } }
+    if (isEngaged()) dismiss()
 }

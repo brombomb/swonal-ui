@@ -214,16 +214,13 @@ object Units {
 
     /**
      * The peak load, in lb, the motor builds for [weightLb] in [mode] at [modifierPct], as the daemon works it out
-     * (`motor_bridge._profile_peak_lb`): in tenths of a pound, the base rounded to one decimal place (half to even,
-     * matching Python's `round(lb, 1)`) before converting to tenths and adding the modifier rounded half up. Finer
-     * than [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal whose peaks differ by 0.1 lb.
+     * (`motor_bridge._profile_peak_lb`): the original weight rounded to one decimal place (half-to-even, matching
+     * Python's `round(float, 1)`) before scaling to tenths, and the modifier added rounded half up. Finer than
+     * [calculateDynamicAddedWeightLb]'s half pounds, which can call two loads equal whose peaks differ by 0.1 lb.
      */
     fun motorPeakLb(weightLb: Double, mode: String, modifierPct: Int): Double {
-        val roundedLb = if (weightLb.isFinite()) {
-            BigDecimal(weightLb).setScale(1, RoundingMode.HALF_EVEN).toDouble()
-        } else {
-            weightLb
-        }
+        if (!weightLb.isFinite()) return weightLb
+        val roundedLb = BigDecimal(weightLb).setScale(1, RoundingMode.HALF_EVEN).toDouble()
         val baseTenths = round(roundedLb * 10.0)
         val eff = effectiveModifierPct(mode, modifierPct)
         val modifierTenths = if (eff <= 0) 0.0 else floor(baseTenths * eff / 100.0 + 0.5)

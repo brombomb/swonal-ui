@@ -13,6 +13,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The lifter's +/- weight taps ([SwonalRepository.stepWeight]): until a frame that came in long enough after the
@@ -350,6 +352,54 @@ class WeightTapTest {
             assertEquals(20.0, repo.latestTelemetryFrame().targetWeightLb)
             assertEquals("bell_eccentric", repo.latestTelemetryFrame().profileMode)
         }
+
+    @Test
+    fun `a pre-send local frame buffered before a tap and handled late never settles that tap`() = withCoachRepo {
+        repo.start()
+        try {
+            repo.tapBaseSettleMs = 250L
+            sendLocalFrame(50.0)
+            withTimeoutUntil { repo.latestTelemetryFrame().targetWeightLb == 50.0 }
+            clear()
+
+            val blockerArrived = CountDownLatch(1)
+            val releaseBlocker = CountDownLatch(1)
+            val bufferedHandled = CountDownLatch(1)
+            repo.afterFrameArrivedForTest = { f ->
+                when (f.targetWeightLb) {
+                    49.0 -> {
+                        blockerArrived.countDown()
+                        releaseBlocker.await(CoachRepoHarness.AWAIT_MS, TimeUnit.MILLISECONDS)
+                    }
+                    50.0 -> bufferedHandled.countDown()
+                }
+            }
+
+            // Hold the collector on 49 lb, then let the daemon deliver a 50 lb frame into the buffer before the tap.
+            sendLocalFrame(49.0)
+            assertTrue(blockerArrived.await(CoachRepoHarness.AWAIT_MS, TimeUnit.MILLISECONDS))
+            sendLocalFrame(50.0)
+            withTimeoutUntil { repo.localDaemon.lastLocalTelemetry.value?.targetWeightLb == 50.0 }
+
+            // -5 from the 50 lb dial sends 45 lb after the buffered 50 lb frame was already received.
+            repo.stepWeight(-5.0)
+            awaitSentWeights(45.0)
+
+            // Wait past tapBaseSettleMs so the collector's own clock would falsely settle the 45 lb send.
+            delay(350L)
+            releaseBlocker.countDown()
+            assertTrue(bufferedHandled.await(CoachRepoHarness.AWAIT_MS, TimeUnit.MILLISECONDS))
+            // Wait until handleTelemetryFrame finishes publishing the 50 lb frame.
+            withTimeoutUntil { repo.latestTelemetryFrame().targetWeightLb == 50.0 }
+
+            // The buffered pre-send 50 lb frame didn't settle the 45 lb send, so the second -5 sends 40 lb.
+            repo.stepWeight(-5.0)
+            awaitSentWeights(45.0, 40.0)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+            repo.stop()
+        }
+    }
 
     private companion object {
         /** Longer than any test step takes: no frame settles a tap by its arrival time alone. */

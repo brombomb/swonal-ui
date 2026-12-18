@@ -5,6 +5,7 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -470,6 +471,68 @@ class WeightControlsTest {
             settle()
             assertEquals(listOf(60.0), sentWeights())
             assertEquals(60.0, shown().first)
+        }
+
+    @Test
+    fun `a lowered range between pick and send reports and deduplicates the cap that actually went out`() =
+        withCoachRepo {
+            startAt(190.0)
+            // Under 200 lb, Eccentric +25% picks 160 lb. Before setWeightTracked builds the command,
+            // /health lowers the range to 150 lb, so the command goes out at 120 lb.
+            repo.beforeSetWeightForTest = {
+                repo.beforeSetWeightForTest = null
+                repo.setWeightLimitsForTest(WeightLimits(5.0, 150.0))
+            }
+            repo.setDynamicMode("eccentric")
+            awaitWeightSends(1)
+            val cappedAt120 = "This mode adds load on top, so the weight stops at 120 LB to keep the total within 150 LB."
+            assertEquals(listOf("120.0 eccentric 25"), sentLoads())
+            assertEquals(listOf(cappedAt120), messages())
+
+            // Another tap at that same 120 lb cap does not repeat the notice because 120 lb was recorded.
+            repo.stepWeight(5.0)
+            awaitWeightSends(2)
+            assertEquals(listOf("120.0 eccentric 25", "120.0 eccentric 25"), sentLoads())
+            assertEquals(listOf(cappedAt120), messages())
+        }
+
+    @Test
+    fun `the keypad skips sending when the entered load matches the load in effect, while keeping cap notices`() =
+        withCoachRepo {
+            repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+            startAt(50.0)
+            val changesBefore = repo.lifterWeightChangesForTest()
+
+            // Equal to the dial (with no unsettled send): nothing sent, launch restore / change count untouched.
+            assertTrue(repo.enterWeight(50.0))
+            settle()
+            assertEquals(emptyList<Double>(), sentWeights())
+            assertEquals(changesBefore, repo.lifterWeightChangesForTest())
+
+            // Equal to an unsettled -5 tap (45 lb sent while the frame still shows 50 lb): nothing sent again.
+            repo.stepWeight(-5.0)
+            awaitWeightSends(1)
+            frame(50.0)
+            assertEquals(changesBefore + 1, repo.lifterWeightChangesForTest())
+            assertTrue(repo.enterWeight(45.0))
+            settle()
+            assertEquals(listOf(45.0), sentWeights())
+            assertEquals(changesBefore + 1, repo.lifterWeightChangesForTest())
+
+            // Entering the shown 50 lb while 45 lb is still the unsettled send reverts back to 50 lb.
+            assertTrue(repo.enterWeight(50.0))
+            awaitWeightSends(2)
+            assertEquals(listOf(45.0, 50.0), sentWeights())
+
+            // Entering an uncapped value (190 lb) that Eccentric +25% caps to the already-shown 160 lb
+            // still runs the cap-notice path once sent.
+            repo.tapBaseSettleMs = 0L
+            startAt(160.0, mode = "eccentric", pct = 25)
+            assertTrue(repo.enterWeight(190.0))
+            awaitWeightSends(1)
+            assertEquals(listOf(160.0), sentWeights())
+            val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
+            assertEquals(listOf(cappedAt160), messages())
         }
 
     /** A tap on another thread whose step was worked out (or not, in time), held until [go] counts down. */

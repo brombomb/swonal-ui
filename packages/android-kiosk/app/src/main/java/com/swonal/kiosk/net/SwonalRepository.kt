@@ -1936,8 +1936,9 @@ class SwonalRepository(
             }
 
             managedJobs += scope.launch {
-                localDaemon.localTelemetry.collect { frame ->
+                localDaemon.localTelemetryFrames.collect { (frame, receivedNanoTime) ->
                     lastLocalTelemetryAtMs = monotonicNowMs()
+                    val receivedAtMs = nanoTimeToMonotonicMs(receivedNanoTime)
                     // Also while the server's frames are the ones shown (handleTelemetryFrame skips
                     // this one then): the daemon reading the weight on closes the rep prompt.
                     if (frame.weightEnabled) synchronized(telemetryLock) { dismissRepPromptLocked() }
@@ -1965,7 +1966,7 @@ class SwonalRepository(
                     val ui = _uiStateFlow.value
                     val serverStalled = (monotonicNowMs() - lastServerTelemetryAtMs) > 500L
                     if (ui.syncMode == SyncMode.STANDALONE || !ui.wsConnected || !ui.daemonConnected || serverStalled) {
-                        handleTelemetryFrame(frame, TelemetrySource.LOCAL)
+                        handleTelemetryFrame(frame, TelemetrySource.LOCAL, arrivedAtMs = receivedAtMs)
                     }
                     cloudSyncManager.forwardTelemetry(frame)
                 }
@@ -3084,10 +3085,9 @@ class SwonalRepository(
         frame: TelemetryFrame,
         source: TelemetrySource,
         live: Boolean = true,
+        arrivedAtMs: Long = monotonicNowMs(),
         beforeFlush: (() -> Unit)? = null
     ) {
-        // Read before the locks: a frame held up behind a long locked step still dates from when it came in.
-        val arrivedAtMs = monotonicNowMs()
         if (live) lastLiveFrameAtMs = arrivedAtMs
         afterFrameArrivedForTest?.invoke(frame)
         synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs) }
@@ -4139,7 +4139,7 @@ class SwonalRepository(
 
     /** When the local daemon client last received a telemetry frame, on [monotonicNowMs]'s clock, or 0 for none. */
     private fun localTelemetryReceivedAtMs(): Long =
-        localDaemon.lastTelemetryReceivedNanoTime()?.let { (it - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS } ?: 0L
+        localDaemon.lastTelemetryReceivedNanoTime()?.let(::nanoTimeToMonotonicMs) ?: 0L
 
     /**
      * Explicit idempotent engage/disengage:
@@ -6044,9 +6044,6 @@ class SwonalRepository(
         // The dial as it is now, put back below, still under the lock, if no link took the change.
         val shown = _telemetryFlow.value
         val intentBefore = weightIntentSeq.get()
-        val cappedLb = command.weightLb
-        // What the range alone makes of it (its half pounds, its ends): only less than that is the mode's cap.
-        val uncappedLb = Units.clampWeightForDynamicMode(weightLb, STANDARD_PROFILE, 0, limits)
         val tracked = setWeightTracked(
             command.weightLb,
             command.mode,
@@ -6067,12 +6064,20 @@ class SwonalRepository(
             MotorSend.SENT -> {
                 noteLifterTookOverLaunchRestore()
                 noteLifterWeightChange()
-                if (cappedLb >= uncappedLb) {
+                val sentCommand = tracked.command ?: command
+                val sentLimits = tracked.limits ?: limits
+                val cappedLb = sentCommand.weightLb
+                // What the range used for the send alone makes of it (its half pounds, its ends): only less
+                // than that, and actually capped at those limits, is the mode's cap.
+                val uncappedLb = Units.clampWeightForDynamicMode(weightLb, STANDARD_PROFILE, 0, sentLimits)
+                val modeCappedAtSentLimits = cappedLb < uncappedLb &&
+                    cappedLb >= Units.clampWeightForDynamicMode(weightLb, sentCommand.mode, sentCommand.modifierPct, sentLimits)
+                if (!modeCappedAtSentLimits) {
                     handCapNoticedLb = null
                 } else {
                     // Not again for a change at the same cap with nothing else sent or asked for since.
                     if (handCapNoticedLb != cappedLb || handCapNoticedSeq != intentBefore) {
-                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, limits)))
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(dynamicModeCapMessage(cappedLb, ui.activeUnit, sentLimits)))
                     }
                     handCapNoticedLb = cappedLb
                     // With no motor expected nothing went out, and the intent is still the one before.
@@ -6103,6 +6108,7 @@ class SwonalRepository(
     private inline fun lighterOfShownAndSent(
         shown: TelemetryFrame,
         sent: WeightCommand?,
+        limits: WeightLimits = _uiStateFlow.value.weightLimits,
         change: (WeightCommand) -> Pair<Double, WeightCommand>?
     ): Pair<Double, WeightCommand>? {
         val shownLoad = WeightCommand(shown.targetWeightLb, shown.profileMode, shown.modifierPct)
@@ -6112,7 +6118,7 @@ class SwonalRepository(
         val experimentalOn = prefs.experimentalModesEnabled
         // Never over a dial change in an experimental mode turned off since (or a dial in one, left as it is).
         if (Units.isExperimentalMode((fromShown?.second ?: shownLoad).mode) && !experimentalOn) return fromShown
-        val base = if (Units.isExperimentalMode(sent.mode) && !experimentalOn) deliverableCommand(sent, experimentalOn) else sent
+        val base = if (Units.isExperimentalMode(sent.mode) && !experimentalOn) deliverableCommand(sent, experimentalOn, limits) else sent
         val fromSent = change(base)
         val sentTotal = totalLoadLb(fromSent?.second ?: base)
         return if (sentTotal <= totalLoadLb(fromShown?.second ?: shownLoad)) fromSent else fromShown
@@ -6237,7 +6243,7 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         val (sent, tappedOn) = tapBaseAndDial()
         // The step before the mode's cap ([nextLb]) and what goes out ([command]).
-        val (nextLb, command) = lighterOfShownAndSent(tappedOn, sent) { base ->
+        val (nextLb, command) = lighterOfShownAndSent(tappedOn, sent, ui.weightLimits) { base ->
             val lb = Units.stepWeightLb(base.weightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
             lb to weightCommandFor(lb, base.mode, base.modifierPct, ui.weightLimits)
         } ?: return
@@ -6278,11 +6284,14 @@ class SwonalRepository(
                 return true
             }
             if (heldForSwitchLoadLocked()) return false
+            val limits = _uiStateFlow.value.weightLimits
             val sent = synchronized(weightSendLock) { tapBaseLocked() }
             val picked = lighterOfShownAndSent(_telemetryFlow.value, sent) { base ->
-                weightLb to weightCommandFor(weightLb, base.mode, base.modifierPct)
+                val cmd = weightCommandFor(weightLb, base.mode, base.modifierPct, limits)
+                val uncappedLb = Units.clampWeightForDynamicMode(weightLb, STANDARD_PROFILE, 0, limits)
+                if (cmd.isSameLoadAs(base) && cmd.weightLb >= uncappedLb) null else weightLb to cmd
             } ?: return true
-            sendHandChangeLocked(picked.first, picked.second)
+            sendHandChangeLocked(picked.first, picked.second, limits)
         }
         return true
     }
@@ -13117,7 +13126,10 @@ class SwonalRepository(
  * Milliseconds on a clock that never steps, for the accessory gate's timing (telemetry freshness,
  * engage settle). Not android.os.SystemClock, which is a throwing stub in JVM unit tests.
  */
-private fun monotonicNowMs(): Long = (System.nanoTime() - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS
+private fun monotonicNowMs(): Long = nanoTimeToMonotonicMs(System.nanoTime())
+
+private fun nanoTimeToMonotonicMs(nanoTime: Long): Long =
+    (nanoTime - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS
 
 // System.nanoTime's origin is arbitrary (it can be negative): count from class load instead, plus an
 // hour, so every reading is positive and a 0 ("never") always compares as long ago.
