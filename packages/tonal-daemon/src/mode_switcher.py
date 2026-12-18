@@ -258,10 +258,10 @@ class ModeSwitcher:
         self._unfinished = kept
         return [what for what, _fut in kept if what in whats]
 
-    @_one_transition_at_a_time
     async def clear_motor_fault(self) -> Dict[str, Any]:
         """Recover from motor FAULT while serialized against Stock/Custom transitions."""
-        return await self.motor_bridge.clear_fault()
+        async with self._transition_lock:
+            return await self.motor_bridge.clear_fault()
 
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Switch to the Stock Tonal app, with the weight off and engages held throughout."""
