@@ -5368,6 +5368,12 @@ class StepChangeWeightOffTest {
         return step.javaClass.getDeclaredField("weightAck").apply { isAccessible = true }.get(step) as LocalDaemonFailSafeClient.WeightAck?
     }
 
+    /** Whether the held step load has seen its weight on the motor ([RemoteStepLoad.weightShown]), if there is one. */
+    private fun Harness.heldStepWeightShown(): Boolean? {
+        val step = SwonalRepository::class.java.getDeclaredField("remoteStepLoad").apply { isAccessible = true }.get(repo) ?: return null
+        return step.javaClass.getDeclaredField("weightShown").apply { isAccessible = true }.get(step) as Boolean
+    }
+
     /** Whether the kiosk marked its last lift a cutout (CutoutAttribution: no Auto-Adjust from it). */
     private fun Harness.lastLiftMarkedCutout(): Boolean {
         fun field(name: String) = SwonalRepository::class.java.getDeclaredField(name).apply { isAccessible = true }.get(repo)
@@ -10032,8 +10038,12 @@ class StepChangeWeightOffTest {
             withEmbeddedServer { port ->
                 val (ws, received) = companion(port)
                 partnerWeightTakenOverByAnAutoHold(ws, received, port)
-                // Bea's 50 lb is on the motor, but the AUTO step's weight still isn't known: the button stays held.
-                whileDaemonStreams(weightOn = false, targetLb = 50.0) { delay(500) }
+                // Bea's 50 lb is on the motor, and the AUTO step's hold sees it there, but the AUTO step's weight
+                // still isn't known: the button stays held.
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) {
+                    withTimeoutOrNull(5_000) { while (heldStepWeightShown() != true) delay(20) }
+                }
+                assertEquals(true, heldStepWeightShown(), "the carried 50 lb never settled")
                 awaitKioskSocketFlushed()
                 assertTrue(false !in buttonHolds(), "${buttonHolds()}")
                 // Its weight known now, the Companion sends the step again with it: held until the motor has it.
