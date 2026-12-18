@@ -487,6 +487,29 @@ describe('theme tools over MCP', () => {
     expect(blendLine).not.toBeNull();
     const blendPreview = await call('preview_theme', { theme: blend });
     expect(blendPreview.text).toContain(`textPrimary #0F172A: lowest ${blendLine![1]}:1 (on the canvasCenter to canvas gradient)`);
+    // The same two colors as the card gradient's top and bottom, and as the idle disk's center and mid.
+    const card = pack({ light: { surfaceTop: '#F300CD', surfaceBottom: '#2D9A19' } });
+    const cardChecked = parseThemePack(JSON.stringify(card));
+    const cardLine = /^light: textPrimary on surface between top and bottom is ([\d.]+):1/m.exec(
+      cardChecked.ok ? '' : cardChecked.failures.join('\n')
+    );
+    expect(cardLine).not.toBeNull();
+    const cardPreview = await call('preview_theme', { theme: card });
+    expect(cardPreview.text).toContain(`textPrimary #0F172A: lowest ${cardLine![1]}:1 (on the surfaceTop to surfaceBottom gradient)`);
+    const disk = pack({ light: { dialIdleCenter: '#F300CD', dialIdleMid: '#2D9A19', dialIdleEdge: '#2D9A19' } });
+    const diskChecked = parseThemePack(JSON.stringify(disk));
+    const diskLine = /^light: dial weight on the idle disk between center and mid is ([\d.]+):1/m.exec(
+      diskChecked.ok ? '' : diskChecked.failures.join('\n')
+    );
+    expect(diskLine).not.toBeNull();
+    const diskPreview = await call('preview_theme', { theme: disk });
+    expect(diskPreview.text).toMatch(new RegExp(`Light mode:[\\s\\S]*weight number lowest ${diskLine![1].replace('.', '\\.')}:1`));
+    // A see-through card top over an opaque bottom: blended premultiplied (as the Tonal draws a card),
+    // the middle of the card is never the lowest; blended unpremultiplied it would be.
+    const seeThroughTop = await call('preview_theme', {
+      theme: pack({ dark: { ...MIDNIGHT_DARK, surfaceTop: '#00FFFFFF', surfaceBottom: '#091634' } }),
+    });
+    expect(seeThroughTop.text).not.toMatch(/lowest [\d.]+:1 \(on the surfaceTop to surfaceBottom gradient/);
 
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
