@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.4](https://github.com/brombomb/swonal-ui/compare/v2.41.3...v2.41.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **kiosk:** hold handle-button engages while the kiosk still owes the shown step's weight ([#376](https://github.com/brombomb/swonal-ui/issues/376)) ([83c43e8](https://github.com/brombomb/swonal-ui/commit/83c43e890ebed30374c6f132c7bbcd2d9c86624f))
+* **kiosk:** pills, modifier and keypad go from the last weight sent; a tap during a lifter switch is dropped ([#378](https://github.com/brombomb/swonal-ui/issues/378)) ([a210fff](https://github.com/brombomb/swonal-ui/commit/a210fff5be2a2cb7d596dd949b9bb4e1b0e72c0b))
+
 ## [2.41.3](https://github.com/brombomb/swonal-ui/compare/v2.41.2...v2.41.3) (2026-12-18)
 
 
