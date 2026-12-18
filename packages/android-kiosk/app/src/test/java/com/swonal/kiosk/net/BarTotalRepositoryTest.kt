@@ -1,10 +1,14 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WeightLimits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -12,18 +16,23 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Smart Bar moves through the repository: what the stepper and the coach send to the motor is per arm, half the
  * bar total the lifter sees; handle moves are unchanged; a suggestion made for one kind of move is never applied
- * to the other.
+ * to the other. The weight buttons go from the last weight sent ([SwonalRepository.stepWeight], `main`'s #375/#378),
+ * which is per cable: each check below fails if a bar move's step, keypad, pill or modifier doubles or halves it.
  */
 class BarTotalRepositoryTest {
 
     private val seed = """
         {
           "users": [
-            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" }
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-blake", "name": "Blake", "avatarColor": "#10B981", "weightUnit": "LB" }
           ],
           "exercises": [
             { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false },
@@ -190,5 +199,190 @@ class BarTotalRepositoryTest {
         awaitMessage(SwonalRepository.COACH_ACTION_MOVE_CHANGED)
         settle()
         assertEquals(emptyList<Double>(), sentWeights())
+    }
+
+    // --- the weight buttons, from the last weight sent (main's #375/#378) --------------------------------------
+
+    /** A live frame from the local daemon: [perArmLb] on each cable in [mode] at [pct], weight off. */
+    private fun CoachRepoHarness.frame(perArmLb: Double, mode: String = "standard", pct: Int = 0) =
+        repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = perArmLb, profileMode = mode, modifierPct = pct))
+
+    /** The bar move picked, the dial on [perArmLb] per cable (twice that shown), and nothing sent so far counts. */
+    private suspend fun CoachRepoHarness.barAt(perArmLb: Double, mode: String = "standard", pct: Int = 0) {
+        select("ex-deadlift")
+        assertTrue(repo.uiStateFlow.value.activeBarMove)
+        frame(perArmLb, mode, pct)
+        settle()
+        clear()
+        assertEquals(perArmLb, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    /** Each `set_weight` since the last [clear] as "weight mode pct". */
+    private fun CoachRepoHarness.sentLoads(): List<String> = commands()
+        .map { SwonalJson.parseToJsonElement(it).jsonObject }
+        .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+        .map { "${it["weight_lb"]!!.jsonPrimitive.double} ${it["profile"]?.jsonPrimitive?.content} ${it["modifier_pct"]?.jsonPrimitive?.int}" }
+
+    @Test
+    fun `SAFETY quick taps on a bar move step the bar total from the last weight sent, half of it per cable`() =
+        withCoachRepo(seed = seed) {
+            // However slow this runner is, the frame below counts as one built before the tap went out.
+            repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+            barAt(50.0) // 100 lb total
+            repo.stepWeight(-5.0)
+            awaitSetWeights(1)
+            // -5 on the bar: 95 total, 47.5 per cable (not 45: that is -5 per cable, -10 on the bar).
+            assertEquals(listOf(47.5), sentWeights())
+            // The daemon built this frame before it had the tap: the dial reads 50 per cable (100) again.
+            frame(50.0)
+            repo.stepWeight(-5.0)
+            awaitSetWeights(2)
+            // From the last weight sent (95 total), not the stale 100: 90 total, 45 per cable.
+            assertEquals(listOf(47.5, 45.0), sentWeights())
+            assertEquals(45.0 to 90.0, dial())
+            // +5 on the bar is +2.5 per cable: 95 total, never 100 (+5 per cable) or 92.5 (+2.5 on the bar).
+            repo.stepWeight(5.0)
+            awaitSetWeights(3)
+            assertEquals(listOf(47.5, 45.0, 47.5), sentWeights())
+            assertEquals(47.5 to 95.0, dial())
+        }
+
+    @Test
+    fun `SAFETY a +5 tap on a bar move at the top stops at 200 lb total, 100 per cable`() = withCoachRepo(seed = seed) {
+        // main's daemon range is 200 lb per cable; the bar is held to 200 lb total on a V1 (BarWeight.V1_MAX_TOTAL_LB).
+        assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
+        barAt(98.0) // 196 total
+        repo.stepWeight(5.0)
+        awaitSetWeights(1)
+        assertEquals(listOf(100.0), sentWeights())
+        assertEquals(100.0 to 200.0, dial())
+    }
+
+    @Test
+    fun `SAFETY the keypad on a bar move takes the bar total and sends half per cable`() = withCoachRepo(seed = seed) {
+        barAt(50.0)
+        // The keypad (WeightKeypadDialog) halves what was typed and says it was typed as a total.
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(120.0, "LB", bar = true), typedAsBarTotal = true))
+        awaitSetWeights(1)
+        assertEquals(listOf(60.0), sentWeights())
+        assertEquals(60.0 to 120.0, dial())
+        // Past the bar's top: 200 total, 100 per cable, never 150 (300 halved) or 200 per cable.
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(300.0, "LB", bar = true), typedAsBarTotal = true))
+        awaitSetWeights(2)
+        assertEquals(listOf(60.0, 100.0), sentWeights())
+        // kg: 40 kg total is 88.18 lb, 88 lb total on the whole-lb grid, 44 per cable.
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(40.0, "KG", bar = true), typedAsBarTotal = true))
+        awaitSetWeights(3)
+        assertEquals(listOf(60.0, 100.0, 44.0), sentWeights())
+    }
+
+    @Test
+    fun `SAFETY a keypad weight typed for one kind of move is never set on the other`() = withCoachRepo(seed = seed) {
+        // Typed as a bar total (120: 60 per cable), the move a handle move by Set Weight: 60 would be half of the 120
+        // the lifter meant on handles. Nothing is sent.
+        select("ex-bench")
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(120.0, "LB", bar = true), typedAsBarTotal = true))
+        awaitMessage(KEYPAD_MOVE_CHANGED)
+        settle()
+        assertEquals(emptyList<Double>(), sentWeights())
+        // Typed per cable on handles (80), the move a bar move by Set Weight: 80 per cable would be 160 on the bar,
+        // twice the 80 the lifter meant. Nothing is sent.
+        select("ex-deadlift")
+        assertTrue(repo.enterWeight(80.0, typedAsBarTotal = false))
+        awaitMessage(KEYPAD_MOVE_CHANGED)
+        settle()
+        assertEquals(emptyList<Double>(), sentWeights())
+        // Typed as a total on the bar move it is on: sent, halved.
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(80.0, "LB", bar = true), typedAsBarTotal = true))
+        awaitSetWeights(1)
+        assertEquals(listOf(40.0), sentWeights())
+    }
+
+    @Test
+    fun `SAFETY a mode pill and the modifier on a bar move keep the bar total shown, after a quick tap too`() =
+        withCoachRepo(seed = seed) {
+            repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
+            barAt(50.0, "chains", 20) // 100 total
+            repo.stepWeight(-5.0)
+            awaitSetWeights(1)
+            // A frame built before the tap shows 100 again; the modifier and the pill go from the 95 total sent.
+            frame(50.0, "chains", 20)
+            repo.stepModifierPct(5)
+            awaitSetWeights(2)
+            frame(50.0, "chains", 20)
+            repo.setDynamicMode("eccentric")
+            awaitSetWeights(3)
+            // Per cable throughout: never 95 (the total sent as per cable) nor 23.75 (halved again).
+            assertEquals(listOf("47.5 chains 20", "47.5 chains 25", "47.5 eccentric 25"), sentLoads())
+            assertEquals(47.5 to 95.0, dial())
+        }
+
+    @Test
+    fun `a mode's cap on a bar move is told in bar totals, as the dial shows them`() = withCoachRepo(seed = seed) {
+        barAt(90.0) // 180 total
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
+        // Eccentric's 25% on 90 per cable is over 100: 80 is the most each cable's base can be, 160 on the bar.
+        repo.setDynamicMode("eccentric")
+        awaitSetWeights(1)
+        assertEquals(listOf("80.0 eccentric 25"), sentLoads())
+        awaitMessage("This mode adds load on top, so the bar total stops at 160 LB to keep each arm within 100 LB.")
+        assertEquals(80.0 to 160.0, dial())
+    }
+
+    @Test
+    fun `SAFETY a +5 tap on a bar move made as a lifter switch's weight loads sends nothing, then steps the next lifter's total`() =
+        withCoachRepo(seed = seed) {
+            // No wait for the switch's load: only the load's own mark drops the tap.
+            repo.switchLoadWaitMs = 0L
+            repo.localEngine.saveExercisePref(ExercisePref("u-blake", "ex-deadlift", 30.0))
+            repo.refreshAppState()
+            barAt(50.0)
+            // Alex's 100 total shown, the lifter taps +5 just as the switch to Blake sends his remembered 30 per cable:
+            // the tap's step (from Alex's 50) is worked out before that send, and waits for it.
+            val tap = AtomicReference<TapThread>()
+            repo.beforeSetWeightForTest = {
+                repo.beforeSetWeightForTest = null
+                tap.set(tapOnAnotherThread())
+            }
+            repo.switchUser("u-blake")
+            awaitTapDone(tap)
+            awaitSetWeights(1)
+            awaitMessage(TAP_WEIGHT_CHANGED)
+            settle()
+            // Blake's per-cable 30 (60 on the bar), as remembered; never 52.5 (Alex's total + 5, halved).
+            assertEquals(listOf(30.0), sentWeights())
+            assertTrue(repo.uiStateFlow.value.activeBarMove)
+            assertEquals(30.0 to 60.0, dial())
+            // A tap now steps Blake's total: 65 on the bar, 32.5 per cable.
+            repo.stepWeight(5.0)
+            awaitSetWeights(2)
+            assertEquals(listOf(30.0, 32.5), sentWeights())
+        }
+
+    /** A +5 tap on another thread, and whether its step was worked out before the caller went on. */
+    private class TapThread(val thread: Thread, val workedOut: Boolean)
+
+    /** Starts a +5 tap on another thread, and returns once its step is worked out (as WeightControlsTest does). */
+    private fun CoachRepoHarness.tapOnAnotherThread(): TapThread {
+        val worked = CountDownLatch(1)
+        repo.afterTapReadForTest = {
+            repo.afterTapReadForTest = null
+            worked.countDown()
+        }
+        val thread = Thread { repo.stepWeight(5.0) }.also { it.start() }
+        return TapThread(thread, worked.await(CoachRepoHarness.AWAIT_MS, TimeUnit.MILLISECONDS))
+    }
+
+    private suspend fun CoachRepoHarness.awaitTapDone(tap: AtomicReference<TapThread>) {
+        withTimeout(CoachRepoHarness.AWAIT_MS) { while (tap.get() == null) delay(10) }
+        repo.afterTapReadForTest = null
+        assertTrue(tap.get().workedOut, "the tap's step wasn't worked out before the switch went on")
+        tap.get().thread.join(CoachRepoHarness.AWAIT_MS)
+        assertFalse(tap.get().thread.isAlive, "the tap never finished")
+    }
+
+    private companion object {
+        /** Longer than any test step takes: no frame settles a send by its arrival time alone. */
+        const val STALE_FOR_THIS_TEST_MS = 60_000L
     }
 }
