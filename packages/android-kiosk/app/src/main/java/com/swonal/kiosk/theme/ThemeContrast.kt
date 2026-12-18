@@ -54,8 +54,10 @@ object ThemeContrast {
  *   secondary bar and dialogs. The translucent cards, pills, bar and dialogs are measured over both
  *   ends of the backdrop's radial gradient: the plain canvas and the center glow.
  * - The dial, at each idle disk color: the weight number (textPrimary) and unit label, the WEIGHT OFF
- *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The idle tick ring
- *   against the canvas: at least 90% of Classic's ratio (it isn't text).
+ *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The disk is measured
+ *   over what LoadDialView draws beneath it: the backdrop (the canvas and the center glow) alone and
+ *   with the idle accent spotlight of each accent swatch, the lowest ratio counting. The idle tick ring
+ *   against the canvas and against the center glow: at least 90% of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
  *   is checked on: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
  *
@@ -69,8 +71,9 @@ object ThemeContrast {
  *   counting: the weight number, the unit label, and the WEIGHT ON pill label at the low point of its
  *   pulse, when the pill's fill is most translucent and the disk under it shows through most: 4.5:1
  *   vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
- * - Accent ink (icons and accent text) on the canvas, surface solid and elevated pills: 3:1 vs Classic.
- * - Accent ink on a selected chip (the accent tint on a card): 4.5:1 vs Classic.
+ * - Accent ink (icons and accent text) on every background textPrimary is checked on: 3:1 vs Classic.
+ * - Accent ink on a selected chip (the accent tint on a card: surface top, bottom and solid, over the
+ *   canvas and over the center glow): 4.5:1 vs Classic.
  */
 object ThemePackValidator {
     /** A dark variant's canvas must be at most this light, a light variant's at least (mid grey). */
@@ -127,7 +130,8 @@ object ThemePackValidator {
         out += surfaceFailures(
             variant,
             SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, pack),
-            SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, ThemePacks.CLASSIC)
+            SwonalThemeTokens.resolveVariant(isDark, swatches.first().hex, ThemePacks.CLASSIC),
+            swatches.map { SwonalThemeTokens.resolveVariant(isDark, it.hex, pack).accentGlow }
         )
         swatches.forEach { swatch ->
             val p = SwonalThemeTokens.resolveVariant(isDark, swatch.hex, pack)
@@ -137,8 +141,11 @@ object ThemePackValidator {
         return out
     }
 
-    /** The checks that don't depend on the accent. */
-    private fun surfaceFailures(variant: String, p: SwonalPalette, classic: SwonalPalette): List<String> {
+    /**
+     * The checks that don't name an accent. [spotlights] is each swatch's accentGlow: the idle disk is
+     * measured over each one's idle spotlight, and the lowest ratio counts.
+     */
+    private fun surfaceFailures(variant: String, p: SwonalPalette, classic: SwonalPalette, spotlights: List<Int>): List<String> {
         val out = mutableListOf<String>()
         fun need(what: String, ratio: Double, min: Double) {
             if (ratio < min) out += "$variant: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
@@ -154,23 +161,37 @@ object ThemePackValidator {
         val weightOffText = DialLook.pillText(p, engaged = false, statusUnknown = false)
         val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
         val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
+        // What LoadDialView draws beneath the idle disk: the backdrop (anywhere between the canvas and
+        // the center glow) and, over it, the idle accent spotlight. A translucent disk shows them through.
+        val spotlightAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA * 255f).toInt()
+        val underIdleDisk = listOf(bg.canvas, bg.canvasCenter).flatMap { backdrop ->
+            listOf(backdrop) + spotlights.map { ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop) }
+        }
         listOf("center", "mid", "edge").zip(DialLook.idleDiskColors(p).toList()).forEach { (name, stop) ->
-            val disk = ThemeContrast.composite(stop, bg.canvas)
-            need("dial weight on the idle disk $name", textRatio(p.textPrimary, disk), ThemeContrast.MIN_TEXT)
-            need("dial unit label on the idle disk $name", textRatio(unitLabel, disk), ThemeContrast.MIN_TEXT)
+            fun lowest(measure: (disk: Int) -> Double) = underIdleDisk.minOf { measure(ThemeContrast.composite(stop, it)) }
+            need("dial weight on the idle disk $name", lowest { textRatio(p.textPrimary, it) }, ThemeContrast.MIN_TEXT)
+            need("dial unit label on the idle disk $name", lowest { textRatio(unitLabel, it) }, ThemeContrast.MIN_TEXT)
             need(
                 "WEIGHT OFF pill label on the idle disk $name",
-                textRatio(weightOffText, ThemeContrast.composite(weightOffFill, disk)),
+                lowest { textRatio(weightOffText, ThemeContrast.composite(weightOffFill, it)) },
                 ThemeContrast.MIN_TEXT
             )
             need(
                 "motor status pill on the idle disk $name",
-                textRatio(unknownText, ThemeContrast.composite(unknownFill, disk)),
+                lowest { textRatio(unknownText, ThemeContrast.composite(unknownFill, it)) },
                 ThemeContrast.MIN_TEXT
             )
         }
-        fun tickRing(q: SwonalPalette) = textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), q.bgCanvas)
-        need("idle tick ring on canvas", tickRing(p), tickRing(classic) * CLASSIC_SHARE)
+        // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
+        fun tickRing(q: SwonalPalette, backdrop: Int) =
+            textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), backdrop)
+        val classicBg = Backgrounds(classic)
+        need("idle tick ring on canvas", tickRing(p, bg.canvas), tickRing(classic, classicBg.canvas) * CLASSIC_SHARE)
+        need(
+            "idle tick ring on canvas center",
+            tickRing(p, bg.canvasCenter),
+            tickRing(classic, classicBg.canvasCenter) * CLASSIC_SHARE
+        )
 
         bg.all().forEach { (name, color) ->
             need("warning text on $name", textRatio(p.warningText, ThemeContrast.composite(p.warningBg, color)), ThemeContrast.MIN_TEXT)
@@ -247,26 +268,26 @@ object ThemePackValidator {
             }
         }
 
-        listOf(
-            Triple("canvas", bg.canvas, classicBg.canvas),
-            Triple("surface solid", bg.surfaceSolid, classicBg.surfaceSolid),
-            Triple("elevated on a card", bg.elevatedOnCard, classicBg.elevatedOnCard)
-        ).forEach { (name, color, classicColor) ->
+        // Accent ink goes wherever text does: every background, over the canvas and the center glow.
+        bg.all().zip(classicBg.all()).forEach { (mine, theirs) ->
             out += AccentCheck(
-                "accent ink on $name",
-                textRatio(p.accentInk, color),
-                textRatio(classic.accentInk, classicColor),
+                "accent ink on ${mine.first}",
+                textRatio(p.accentInk, mine.second),
+                textRatio(classic.accentInk, theirs.second),
                 ThemeContrast.MIN_LARGE,
                 vsClassic = true
             )
         }
-        out += AccentCheck(
-            "accent ink on a selected chip",
-            textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, bg.surfaceSolid)),
-            textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, classicBg.surfaceSolid)),
-            ThemeContrast.MIN_TEXT,
-            vsClassic = true
-        )
+        // A selected chip is the accent tint on a card, so on each card background.
+        bg.cards().zip(classicBg.cards()).forEach { (mine, theirs) ->
+            out += AccentCheck(
+                if (mine.first == "surface solid") "accent ink on a selected chip" else "accent ink on a selected chip on ${mine.first}",
+                textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, mine.second)),
+                textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, theirs.second)),
+                ThemeContrast.MIN_TEXT,
+                vsClassic = true
+            )
+        }
         return out
     }
 
@@ -330,6 +351,16 @@ object ThemePackValidator {
             "elevated on a card bottom over the canvas center" to ThemeContrast.composite(p.bgElevated, bottomOnCenter),
             "secondary bar over the canvas center" to ThemeContrast.composite(p.bgSecondaryBar, canvasCenter),
             "dialog over the canvas center" to ThemeContrast.composite(p.bgDialog, canvasCenter)
+        )
+
+        /** The card backgrounds (a selected chip sits on one), by name, over the canvas and the center glow. */
+        fun cards(): List<Pair<String, Int>> = listOf(
+            "surface solid" to surfaceSolid,
+            "surface top" to surfaceTop,
+            "surface bottom" to surfaceBottom,
+            "surface top over the canvas center" to topOnCenter,
+            "surface bottom over the canvas center" to bottomOnCenter,
+            "surface solid over the canvas center" to solidOnCenter
         )
 
         /** Every background text can sit on, by name. */

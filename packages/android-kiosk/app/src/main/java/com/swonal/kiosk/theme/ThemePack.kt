@@ -172,7 +172,7 @@ object ThemePacks {
         author = "swonal",
         dark = mapOf(
             ThemeColorKey.CANVAS to c(0xFF050C22),
-            ThemeColorKey.CANVAS_CENTER to c(0xFF0C1C44),
+            ThemeColorKey.CANVAS_CENTER to c(0xFF0A193E),
             ThemeColorKey.SURFACE_TOP to c(0xE00E1E44),
             ThemeColorKey.SURFACE_BOTTOM to c(0xEB091634),
             ThemeColorKey.SURFACE_SOLID to c(0xF00B193B),

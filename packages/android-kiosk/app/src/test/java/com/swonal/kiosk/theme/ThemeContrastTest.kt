@@ -174,9 +174,10 @@ class ThemeContrastTest {
         // The fixed safety text is measured there too.
         assertTrue(failures.any { it.startsWith("dark: warning text on surface top over the canvas center") }, failures.toString())
         assertTrue(failures.any { it.startsWith("dark: critical text on surface bottom over the canvas center") }, failures.toString())
-        // Only the cards over the glow fail (each background alone passes), and the dial, which sits
-        // over the glow too and is measured there.
-        assertTrue(failures.all { it.contains("over the canvas center") || it.contains("on the engaged disk center") }, failures.toString())
+        // Of the checks that don't depend on the accent, only the cards over the glow fail (each
+        // background alone passes). Accent ink and the dial are measured per swatch, on the light
+        // see-through cards and over the glow too.
+        assertTrue(failures.filter { it.startsWith("dark:") }.all { it.contains("over the canvas center") }, failures.toString())
         // Classic (and every built-in, ThemePacksTest) still passes with these backgrounds.
         assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).isEmpty())
     }
@@ -222,6 +223,87 @@ class ThemeContrastTest {
             )
         )
         assertTrue(failures.any { it.startsWith("dark, Volt Lime: dial unit label on the engaged disk center") }, failures.toString())
+        // Control: the same text over Classic's own center glow passes that check, so the glow is what fails it.
+        val control = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.TEXT_PRIMARY to 0xFFF8F8F8.toInt()))
+        )
+        assertTrue(control.none { it.startsWith("dark, Volt Lime: dial unit label on the engaged disk center") }, control.toString())
+    }
+
+    @Test
+    fun `the idle disk is measured over the idle accent spotlight, with every accent`() {
+        // CodeRabbit on #367: LoadDialView draws the accent spotlight (accentGlow at paint alpha 0.25)
+        // under the idle disk, so a see-through disk shows it. All three stops at #3FFFFFFF over the
+        // canvas alone leave the amber motor-status pill just above 4.5:1; Volt Lime's spotlight under
+        // the disk takes it below. The center glow is set to the canvas here, so only the spotlight counts.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val pack = ThemePack(
+            id = "t",
+            name = "T",
+            dark = mapOf(
+                ThemeColorKey.CANVAS_CENTER to canvas,
+                ThemeColorKey.DIAL_IDLE_CENTER to 0x3FFFFFFF,
+                ThemeColorKey.DIAL_IDLE_MID to 0x3FFFFFFF,
+                ThemeColorKey.DIAL_IDLE_EDGE to 0x3FFFFFFF
+            )
+        )
+        val p = SwonalThemeTokens.resolveVariant(true, "#CCFF00", pack)
+        val diskOnCanvas = ThemeContrast.composite(0x3FFFFFFF, canvas)
+        val alone = ThemeContrast.textRatio(p.warningText, ThemeContrast.composite(p.warningBg, diskOnCanvas))
+        assertTrue(alone >= ThemeContrast.MIN_TEXT, "without the spotlight: $alone")
+        val failures = ThemePackValidator.failures(pack)
+        for (stop in listOf("center", "mid", "edge")) {
+            assertTrue(failures.any { it.startsWith("dark: motor status pill on the idle disk $stop is") }, failures.toString())
+        }
+        // Classic's idle disk is nearly opaque: it passes with every swatch's spotlight under it.
+        assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).isEmpty())
+    }
+
+    @Test
+    fun `the idle dial is measured over the center glow of the backdrop too`() {
+        // Neon review 3 of #366: the dial sits between the canvas and the center glow. A see-through
+        // idle disk passes over the dark canvas, but over a light center glow its text is too faint.
+        val disk = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(
+                    ThemeColorKey.CANVAS_CENTER to 0xFF8A8A8A.toInt(),
+                    ThemeColorKey.DIAL_IDLE_CENTER to 0x00000000,
+                    ThemeColorKey.DIAL_IDLE_MID to 0x00000000,
+                    ThemeColorKey.DIAL_IDLE_EDGE to 0x00000000
+                )
+            )
+        )
+        assertTrue(disk.any { it.startsWith("dark: dial unit label on the idle disk center is") }, disk.toString())
+        // The tick ring: fine on the canvas, lost on a mid-grey center glow.
+        val ticks = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0xFF4A5260.toInt()))
+        )
+        assertTrue(ticks.any { it.startsWith("dark: idle tick ring on canvas center is") }, ticks.toString())
+        assertTrue(ticks.none { it.startsWith("dark: idle tick ring on canvas is") }, ticks.toString())
+    }
+
+    @Test
+    fun `accent ink is checked on every background, and selected chips on every card`() {
+        // Neon review 3 of #366: a see-through card top over a grey center glow hides Dark Blue ink there
+        // (about 1.4:1), and on the glow itself.
+        val glow = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(ThemeColorKey.CANVAS_CENTER to 0xFF2E2E2E.toInt(), ThemeColorKey.SURFACE_TOP to 0x20FFFFFF)
+            )
+        )
+        assertTrue(glow.any { it.startsWith("dark, Dark Blue: accent ink on surface top over the canvas center is") }, glow.toString())
+        assertTrue(glow.any { it.startsWith("dark, Dark Blue: accent ink on canvas center is") }, glow.toString())
+        // A selected chip (the accent tint) on a light see-through card top: Hyper Pink ink is too faint
+        // there, while the chip on a solid card still passes.
+        val chips = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", dark = mapOf(ThemeColorKey.SURFACE_TOP to 0x32FFFFFF))
+        )
+        assertTrue(chips.any { it.startsWith("dark, Hyper Pink: accent ink on a selected chip on surface top is") }, chips.toString())
+        assertTrue(chips.none { it.startsWith("dark, Hyper Pink: accent ink on a selected chip is") }, chips.toString())
     }
 
     @Test
