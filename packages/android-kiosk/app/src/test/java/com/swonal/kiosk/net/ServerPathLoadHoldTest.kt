@@ -379,7 +379,7 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
-    fun `a tap never steps from a weight sent before the server's daemon link changed`() {
+    fun `a tap goes from the motor's load once a frame after the server's daemon link changed shows it`() {
         val fake = FakeServer()
         // No local daemon link: the lifter's weight goes through the server only.
         val noDaemon = MockWebServer().apply {
@@ -392,13 +392,15 @@ class ServerPathLoadHoldTest {
         cleanup += { runCatching { noDaemon.shutdown() } }
         val ticking = AtomicBoolean(true)
         val linking = AtomicBoolean(true)
-        // While set, the daemon sends no frames: the test sends its own.
+        // While set, the daemon sends no frames: the test sends its own. Each loop counts once it sent all it would.
         val quiet = AtomicBoolean(false)
+        val loops = java.util.concurrent.atomic.AtomicInteger(0)
         val ticker = Thread {
             while (ticking.get()) {
                 // The daemon's status until the link is up only: each one is a daemon link change.
                 if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
                 if (!quiet.get()) fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                loops.incrementAndGet()
                 Thread.sleep(40)
             }
         }.apply { isDaemon = true; start() }
@@ -454,18 +456,21 @@ class ServerPathLoadHoldTest {
         // A frame built before that tap (25 lb), then the server's daemon link drops and comes back, behind the same
         // socket, with no frame since: +5 still goes from the lighter of the 20 sent and the 25 shown (25, not 30).
         quiet.set(true)
-        Thread.sleep(200) // any frame the ticker had under way is in
+        // Two whole loops since: none sends a frame any more.
+        val loopsAtQuiet = loops.get()
+        waitUntil("the daemon's frames paused") { loops.get() >= loopsAtQuiet + 2 }
         fake.socket!!.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":25.0,"accessory":"${fake.accessory.get()}"}""")
         waitUntil("the earlier frame shown") { repo.latestTelemetryFrame().targetWeightLb == 25.0 }
         fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
         waitUntil("the daemon link shown down") { !repo.uiStateFlow.value.daemonConnected }
-        fake.weightLb.set(50.0)
         fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
         waitUntil("the daemon link shown up") { repo.uiStateFlow.value.daemonConnected }
         assertEquals(25.0, tapSends(5.0))
 
         // The link changes again after that tap, and the new daemon's first frame shows 50 lb: the next tap goes from
         // it, never from the 25 sent before the change.
+        // The fake takes the tap's weight just after it records it: then it becomes the new daemon, at 50 lb.
+        waitUntil("the fake took the tap") { fake.weightLb.get() == 25.0 }
         fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
         waitUntil("the daemon link shown down again") { !repo.uiStateFlow.value.daemonConnected }
         fake.weightLb.set(50.0)

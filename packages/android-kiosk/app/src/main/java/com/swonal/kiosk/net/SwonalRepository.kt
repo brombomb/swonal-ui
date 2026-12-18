@@ -3116,7 +3116,7 @@ class SwonalRepository(
             noteFrameForLaunchRestoreLocked(frame, live)
             // Not on a frame the server replays from its cache: it may predate a daemon restart.
             if (live) {
-                settleTapBase(arrivedAtMs)
+                settleTapBase(arrivedAtMs, source)
                 retireShownWeightSend(frame, source, arrivedAtMs)
                 resendPendingAttachment(frame, sourceSwitched)
                 // A Companion's step load: its attachment before its weight (owedWeight), as a step's.
@@ -5565,7 +5565,7 @@ class SwonalRepository(
 
     /**
      * The server's daemon link changed since [lastWeightSend] went out on it ([retireTapBaseFrom]): the next live
-     * frame settles it, however soon. Until then a tap still goes from the lighter of it and the load shown (which
+     * frame from that socket settles it, however soon ([settleTapBase]). Until then a tap still goes from the lighter of it and the load shown (which
      * can be from before the change). Cleared by every send ([noteWeightSent]). Guarded by [weightSendLock].
      */
     private var settleTapBaseOnNextFrame = false
@@ -5969,8 +5969,9 @@ class SwonalRepository(
     fun stepWeight(deltaDisplay: Double) {
         if (_uiStateFlow.value.authRequired) return
         val ui = _uiStateFlow.value
-        val tappedOn = _telemetryFlow.value
+        // The last send before the dial: a frame that settles it in between is then the dial read, never an older one.
         val sent = synchronized(weightSendLock) { tapBaseLocked() }
+        val tappedOn = _telemetryFlow.value
         val fromShownLb = Units.stepWeightLb(tappedOn.targetWeightLb, deltaDisplay, ui.activeUnit, ui.weightLimits)
         val fromShown = weightCommandFor(fromShownLb, tappedOn.profileMode, tappedOn.modifierPct)
         // Read once, for both below.
@@ -6043,7 +6044,8 @@ class SwonalRepository(
      * that went out ([lastWeightSend]) while it is still the newest weight asked for ([weightIntentSeq]:
      * no step change, owed weight, Finish or other intent since), went out on a link that can still
      * carry motor commands (one that dropped since may never have carried it), and nothing has settled
-     * it since ([lastWeightSendSettled]: a live frame, or the server's daemon link changing). Null
+     * it since ([lastWeightSendSettled]: a live frame late enough, or the first on the server socket since its
+     * daemon link changed). Null
      * otherwise: the tap steps from the load shown alone. A refusal the kiosk matched to it
      * ([takeUnflaggedWeightRefusal], [oweRefusedWeight]) clears [lastWeightSend] too.
      */
@@ -6064,8 +6066,8 @@ class SwonalRepository(
 
     /**
      * The server socket [via]'s daemon link changed ([WsInboundMessage.DaemonStatus]): a weight sent on it before
-     * is settled for [tapBaseLocked] by the next live frame, built after the change ([settleTapBaseOnNextFrame],
-     * [settleTapBase]), not by its age. Still matched to a refusal. Takes [weightSendLock].
+     * is settled for [tapBaseLocked] by the next live frame on that socket, relayed after the change
+     * ([settleTapBaseOnNextFrame], [settleTapBase]), not by its age. Still matched to a refusal. Takes [weightSendLock].
      */
     private fun retireTapBaseFrom(via: WebSocket?) {
         if (via == null) return
@@ -6082,13 +6084,16 @@ class SwonalRepository(
      * since, or a load the daemon kept) is the motor's. Not on a frame merely showing the send's load:
      * one built before an earlier send can show the same load (50, then 55, then 50 lb), with the motor
      * still to take that 55. A frame relayed slower than that only loses a tap's step from the send: the
-     * tap then steps from the load shown alone. Also the first live frame since the server's daemon link changed
-     * ([settleTapBaseOnNextFrame]), however soon. Takes [weightSendLock]; allocation-free, for the 30 Hz path.
+     * tap then steps from the load shown alone. Also, however soon, the first live frame from [source] the server
+     * socket the send went out on since its daemon link changed ([settleTapBaseOnNextFrame]): the server relays it
+     * after the change, in order. Not one from another link, which isn't ordered with it. Takes [weightSendLock];
+     * allocation-free, for the 30 Hz path.
      */
-    private fun settleTapBase(arrivedAtMs: Long) {
+    private fun settleTapBase(arrivedAtMs: Long, source: TelemetrySource) {
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
-            if (!lastWeightSendSettled && (settleTapBaseOnNextFrame || arrivedAtMs - sent.atMs >= tapBaseSettleMs)) {
+            val afterLinkChange = settleTapBaseOnNextFrame && source == TelemetrySource.SERVER && sent.via === serverWs
+            if (!lastWeightSendSettled && (afterLinkChange || arrivedAtMs - sent.atMs >= tapBaseSettleMs)) {
                 lastWeightSendSettled = true
             }
         }
