@@ -174,10 +174,14 @@ class ThemeContrastTest {
         // The fixed safety text is measured there too.
         assertTrue(failures.any { it.startsWith("dark: warning text on surface top over the canvas center") }, failures.toString())
         assertTrue(failures.any { it.startsWith("dark: critical text on surface bottom over the canvas center") }, failures.toString())
-        // Of the checks that don't depend on the accent, only the cards over the glow fail (each
-        // background alone passes). Accent ink and the dial are measured per swatch, on the light
-        // see-through cards and over the glow too.
-        assertTrue(failures.filter { it.startsWith("dark:") }.all { it.contains("over the canvas center") }, failures.toString())
+        // Of the checks that don't depend on the accent, only the cards over the glow fail, at its
+        // center or where it fades into the canvas (each background alone passes). Accent ink and the
+        // dial are measured per swatch, on the light see-through cards and over the glow too.
+        assertTrue(
+            failures.filter { it.startsWith("dark:") }
+                .all { it.contains("over the canvas center") || it.contains("over the canvas between center and edge") },
+            failures.toString()
+        )
         // Classic (and every built-in, ThemePacksTest) still passes with these backgrounds.
         assertTrue(ThemePackValidator.failures(ThemePacks.CLASSIC).isEmpty())
     }
@@ -305,6 +309,116 @@ class ThemeContrastTest {
         )
         assertTrue(ticks.any { it.startsWith("dark: idle tick ring on canvas center is") }, ticks.toString())
         assertTrue(ticks.none { it.startsWith("dark: idle tick ring on canvas is") }, ticks.toString())
+    }
+
+    @Test
+    fun `gradients are mixed the way Android 6 draws them`() {
+        // Unpremultiplied (Skia's software gradients, HWUI's gradient texture): a transparent white stop
+        // still pulls the color toward white, so halfway to opaque black, over black, it is #404040.
+        val mid = ThemeContrast.mixUnpremultiplied(0x00FFFFFF, black, 0.5)
+        assertEquals(0x80808080.toInt(), mid)
+        assertEquals(0xFF404040.toInt(), ThemeContrast.composite(mid, black))
+        // Premultiplied (HWUI's two-stop gradient): a transparent stop adds no color.
+        assertEquals(black, ThemeContrast.composite(ThemeContrast.mixPremultiplied(0x00FFFFFF, black, 0.5), black))
+        // Both give the stops themselves at the ends.
+        val a = 0xF21C273C.toInt()
+        val b = 0x80FFFFFF.toInt()
+        for (mix in listOf(ThemeContrast::mixUnpremultiplied, ThemeContrast::mixPremultiplied)) {
+            assertEquals(a, mix(a, b, 0.0))
+            assertEquals(b, mix(a, b, 1.0))
+        }
+    }
+
+    @Test
+    fun `the idle disk is measured between its stops, where it can read worse than at any stop`() {
+        // CodeRabbit on #367 (idleDiskChecks): the disk was measured only at its three stops. Two opaque
+        // stops that each pass, green-cyan and amber: halfway between them the color is darker than
+        // both (luminance is a curve), and the motor-status pill's brown text loses it there. Opaque
+        // stops mix the same premultiplied or not, so this holds whichever way the disk is drawn.
+        val failures = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                light = mapOf(
+                    ThemeColorKey.DIAL_IDLE_CENTER to 0xFF0BE083.toInt(),
+                    ThemeColorKey.DIAL_IDLE_MID to 0xFFFEA901.toInt(),
+                    ThemeColorKey.DIAL_IDLE_EDGE to 0xFFFEA901.toInt()
+                )
+            )
+        )
+        assertEquals(1, failures.size, failures.toString())
+        assertTrue(failures.single().startsWith("light: motor status pill on the idle disk between center and mid is"), failures.toString())
+    }
+
+    @Test
+    fun `a translucent idle disk stop is mixed unpremultiplied, as Android 6 draws the disk`() {
+        // A transparent white center and an opaque black mid both show as the dark backdrop, but HWUI's
+        // gradient texture mixes them unpremultiplied, so between them the disk is a mid grey and the
+        // motor-status pill's amber text on its amber tint loses contrast there.
+        val failures = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                dark = mapOf(
+                    ThemeColorKey.DIAL_IDLE_CENTER to 0x00FFFFFF,
+                    ThemeColorKey.DIAL_IDLE_MID to black,
+                    ThemeColorKey.DIAL_IDLE_EDGE to black
+                )
+            )
+        )
+        assertEquals(1, failures.size, failures.toString())
+        assertTrue(failures.single().startsWith("dark: motor status pill on the idle disk between center and mid is"), failures.toString())
+        // Mixed premultiplied, the disk would stay dark there: the mixing space is what fails it.
+        val canvas = ThemePacks.CLASSIC_DARK.getValue(ThemeColorKey.CANVAS)
+        val unpremultiplied = ThemeContrast.composite(ThemeContrast.mixUnpremultiplied(0x00FFFFFF, black, 0.5), canvas)
+        val premultiplied = ThemeContrast.composite(ThemeContrast.mixPremultiplied(0x00FFFFFF, black, 0.5), canvas)
+        assertTrue(ThemeContrast.relativeLuminance(unpremultiplied) > 0.04, Integer.toHexString(unpremultiplied))
+        assertTrue(ThemeContrast.relativeLuminance(premultiplied) < 0.01, Integer.toHexString(premultiplied))
+    }
+
+    @Test
+    fun `the backdrop and the card gradient are measured between their ends too`() {
+        // Magenta and green each give textPrimary about 4.8:1, but halfway between them the color is
+        // darker than both, about 3:1: as the backdrop's two ends, and as the card gradient's.
+        val magenta = 0xFFF300CD.toInt()
+        val green = 0xFF2D9A19.toInt()
+        val backdrop = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", light = mapOf(ThemeColorKey.CANVAS to magenta, ThemeColorKey.CANVAS_CENTER to green))
+        )
+        assertTrue(backdrop.any { it.startsWith("light: textPrimary on canvas between center and edge is") }, backdrop.toString())
+        assertTrue(backdrop.none { it.startsWith("light: textPrimary on canvas is") }, backdrop.toString())
+        assertTrue(backdrop.none { it.startsWith("light: textPrimary on canvas center is") }, backdrop.toString())
+        val card = ThemePackValidator.failures(
+            ThemePack(id = "t", name = "T", light = mapOf(ThemeColorKey.SURFACE_TOP to magenta, ThemeColorKey.SURFACE_BOTTOM to green))
+        )
+        assertTrue(card.any { it.startsWith("light: textPrimary on surface between top and bottom is") }, card.toString())
+        assertTrue(card.none { it.startsWith("light: textPrimary on surface top is") }, card.toString())
+        assertTrue(card.none { it.startsWith("light: textPrimary on surface bottom is") }, card.toString())
+        // Vs Classic, a point between the ends is held to Classic's lowest ratio over the whole
+        // gradient. Midnight's dark card with Dark Blue ink on a selected chip climbs steadily from top
+        // to bottom, just more slowly than Classic's; compared point for point it would fail between.
+        assertEquals(emptyList<String>(), ThemePackValidator.failures(ThemePacks.MIDNIGHT))
+    }
+
+    @Test
+    fun `the engaged disk is measured between its center and edge`() {
+        // The engaged disk runs from the accent tint (over an amber backdrop) to surface solid (green).
+        // With Hyper Pink the unit label passes at both ends and fails between them.
+        val amber = 0xFFFEA901.toInt()
+        val failures = ThemePackValidator.failures(
+            ThemePack(
+                id = "t",
+                name = "T",
+                light = mapOf(
+                    ThemeColorKey.CANVAS to amber,
+                    ThemeColorKey.CANVAS_CENTER to amber,
+                    ThemeColorKey.SURFACE_SOLID to 0xFF0BE083.toInt()
+                )
+            )
+        )
+        val pink = failures.filter { it.startsWith("light, Hyper Pink: dial unit label on the engaged disk") }
+        assertEquals(1, pink.size, failures.toString())
+        assertTrue(pink.single().startsWith("light, Hyper Pink: dial unit label on the engaged disk between center and edge is"), pink.toString())
     }
 
     @Test

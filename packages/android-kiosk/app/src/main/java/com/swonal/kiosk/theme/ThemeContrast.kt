@@ -42,38 +42,89 @@ object ThemeContrast {
 
     /** Contrast of [text] (composited over [background], as drawn) against the opaque [background]. */
     fun textRatio(text: Int, background: Int): Double = ratio(composite(text, background), background)
+
+    /**
+     * Steps per gradient segment the check measures at: a color between two stops can read worse
+     * than both stops (a gradient is a curve in luminance, and a translucent stop mixed unpremultiplied
+     * bulges toward the other stop's color), so each segment is measured at `k / GRADIENT_STEPS`.
+     */
+    const val GRADIENT_STEPS = 8
+
+    /**
+     * The color [t] (0 to 1) of the way from [from] to [to] as Android 6 draws most gradients: each
+     * channel and the alpha interpolated on their own (unpremultiplied). Skia's software gradients do
+     * this (the backdrop, drawn into a bitmap), and so does HWUI's gradient texture, used for three or
+     * more stops or stops not at 0 and 1 (the idle disk).
+     */
+    fun mixUnpremultiplied(from: Int, to: Int, t: Double): Int {
+        fun ch(shift: Int): Int {
+            val f = (from ushr shift) and 0xFF
+            val g = (to ushr shift) and 0xFF
+            return (f + (g - f) * t).roundToInt().coerceIn(0, 255)
+        }
+        return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /**
+     * The color [t] (0 to 1) of the way from [from] to [to] as HWUI draws a two-color gradient with
+     * stops at 0 and 1 (the engaged disk, the card gradient): its shader mixes the premultiplied
+     * colors. Returned unpremultiplied, like every color here.
+     */
+    fun mixPremultiplied(from: Int, to: Int, t: Double): Int {
+        val fa = ((from ushr 24) and 0xFF) / 255.0
+        val ta = ((to ushr 24) and 0xFF) / 255.0
+        val a = fa + (ta - fa) * t
+        fun ch(shift: Int): Int {
+            if (a <= 0.0) return 0
+            val f = fa * ((from shr shift) and 0xFF)
+            val g = ta * ((to shr shift) and 0xFF)
+            return ((f + (g - f) * t) / a).roundToInt().coerceIn(0, 255)
+        }
+        return ((a * 255).roundToInt().coerceIn(0, 255) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** The points strictly between two stops the check measures at: `k / GRADIENT_STEPS` for k = 1 until GRADIENT_STEPS. */
+    val BETWEEN_STOPS: List<Double> = (1 until GRADIENT_STEPS).map { it.toDouble() / GRADIENT_STEPS }
+
+    /** [BETWEEN_STOPS] and the two stops: a whole gradient segment. */
+    val WHOLE_SEGMENT: List<Double> = listOf(0.0) + BETWEEN_STOPS + 1.0
 }
 
 /**
  * The contrast check a theme pack must pass, on what the kiosk actually draws: every variant the pack
  * has, with every accent swatch. All backgrounds are composited onto the pack's canvas first, and the
- * dial is measured with [DialLook], the colors and alphas `LoadDialView` draws with.
+ * dial is measured with [DialLook], the colors and alphas `LoadDialView` draws with. Every gradient
+ * is measured at its stops and between them, mixed as Android 6 draws it, since a point between two
+ * stops can read worse than both: the backdrop (center glow to canvas), the card gradient, and the
+ * idle and engaged disks ([ThemeContrast.GRADIENT_STEPS]).
  *
  * - textPrimary and textMuted: 4.5:1 on the canvas (and its center glow), the card gradient, surface
  *   solid, elevated pills (on the canvas, on a solid card and on each end of the card gradient), the
- *   secondary bar and dialogs. The translucent cards, pills, bar and dialogs are measured over both
- *   ends of the backdrop's radial gradient: the plain canvas and the center glow.
- * - The dial, at each idle disk color: the weight number (textPrimary) and unit label, the WEIGHT OFF
- *   pill label on its pill, and the motor-status-unknown warning pill: 4.5:1. The disk is measured
- *   over what LoadDialView draws beneath it: the backdrop (the canvas and the center glow) alone and
- *   with the idle accent spotlight of each accent swatch, the lowest ratio counting. The idle tick ring
- *   against the canvas and against the center glow: at least 90% of Classic's ratio there (it isn't text).
+ *   secondary bar and dialogs. The translucent cards, pills, bar and dialogs are measured over all of
+ *   the backdrop's radial gradient: the plain canvas, the center glow and the gradient between them.
+ * - The dial, at each idle disk color and between them: the weight number (textPrimary) and unit
+ *   label, the WEIGHT OFF pill label on its pill, and the motor-status-unknown warning pill: 4.5:1.
+ *   The disk is measured over what LoadDialView draws beneath it: the backdrop (all of its gradient)
+ *   alone and with the idle accent spotlight of each accent swatch, the lowest ratio counting. The
+ *   idle tick ring against the canvas, the center glow and the gradient between them: at least 90%
+ *   of Classic's ratio there (it isn't text).
  * - The fixed warning / critical / success text on its own tint over every background textPrimary
  *   is checked on: 4.5:1. Award gold ink on a dialog: 3:1 (large text).
  *
  * With each accent ("vs Classic" = at least the target, or 90% of Classic's ratio with the same
- * accent when Classic itself is below the target, so a pack is never much worse than Classic):
+ * accent when Classic itself is below the target, so a pack is never much worse than Classic; a point
+ * between two gradient stops is held to Classic's lowest ratio over that whole gradient):
  * - The weight number on the engaged disk's accent-tinted center over the backdrop alone (the start of
- *   engagement, before the glow comes up; the canvas and the center glow): 4.5:1.
- * - On the engaged disk (center and edge), over what LoadDialView draws beneath it: the backdrop
- *   alone and with the accent spotlight and disk glow at full engagement, the backdrop taken at both
- *   ends of its gradient (the dial sits between the canvas and the center glow), the lowest ratio
- *   counting: the weight number, the unit label, and the WEIGHT ON pill label at the low point of its
- *   pulse, when the pill's fill is most translucent and the disk under it shows through most: 4.5:1
- *   vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
+ *   engagement, before the glow comes up; all of the backdrop's gradient): 4.5:1.
+ * - On the engaged disk (center, edge and between them), over what LoadDialView draws beneath it:
+ *   the backdrop alone and with the accent spotlight and disk glow at full engagement, the backdrop
+ *   taken across its whole gradient (the dial sits between the canvas and the center glow), the
+ *   lowest ratio counting: the weight number, the unit label, and the WEIGHT ON pill label at the low
+ *   point of its pulse, when the pill's fill is most translucent and the disk under it shows through
+ *   most: 4.5:1 vs Classic. The pill's colors are the accent's, but what shows through is the pack's.
  * - Accent ink (icons and accent text) on every background textPrimary is checked on: 3:1 vs Classic.
- * - Accent ink on a selected chip (the accent tint on a card: surface top, bottom and solid, over the
- *   canvas and over the center glow): 4.5:1 vs Classic.
+ * - Accent ink on a selected chip (the accent tint on a card: surface top, bottom, solid and the card
+ *   gradient between top and bottom, over all of the backdrop): 4.5:1 vs Classic.
  */
 object ThemePackValidator {
     /** A dark variant's canvas must be at most this light, a light variant's at least (mid grey). */
@@ -156,37 +207,38 @@ object ThemePackValidator {
             if (ratio < min) out += "$variant: $what is ${fmt(ratio)}:1, needs ${fmt(min)}:1"
         }
         val bg = Backgrounds(p)
-        bg.all().forEach { (name, color) ->
-            need("textPrimary on $name", textRatio(p.textPrimary, color), ThemeContrast.MIN_TEXT)
-            need("textMuted on $name", textRatio(p.textMuted, color), ThemeContrast.MIN_TEXT)
+        bg.all().forEach { b ->
+            need("textPrimary on ${b.name}", b.colors.minOf { textRatio(p.textPrimary, it) }, ThemeContrast.MIN_TEXT)
+            need("textMuted on ${b.name}", b.colors.minOf { textRatio(p.textMuted, it) }, ThemeContrast.MIN_TEXT)
         }
 
         idleDiskChecks(p, spotlights).forEach { (what, ratio) -> need(what, ratio, ThemeContrast.MIN_TEXT) }
-        // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it.
-        fun tickRing(q: SwonalPalette, backdrop: Int) =
-            textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), backdrop)
+        // The tick ring sits outside the spotlight's colored part, on the backdrop: both ends of it and
+        // the gradient between them.
+        fun tickRing(q: SwonalPalette, backdrop: List<Int>) =
+            backdrop.minOf { textRatio(ColorMath.withAlpha(q.textMuted, DialLook.IDLE_MAJOR_TICK_ALPHA), it) }
         val classicBg = Backgrounds(classic)
-        need("idle tick ring on canvas", tickRing(p, bg.canvas), tickRing(classic, classicBg.canvas) * CLASSIC_SHARE)
-        need(
-            "idle tick ring on canvas center",
-            tickRing(p, bg.canvasCenter),
-            tickRing(classic, classicBg.canvasCenter) * CLASSIC_SHARE
-        )
+        bg.backdropParts().zip(classicBg.backdropParts()).forEach { (mine, theirs) ->
+            need("idle tick ring on ${mine.name}", tickRing(p, mine.colors), tickRing(classic, theirs.span) * CLASSIC_SHARE)
+        }
 
-        bg.all().forEach { (name, color) ->
-            need("warning text on $name", textRatio(p.warningText, ThemeContrast.composite(p.warningBg, color)), ThemeContrast.MIN_TEXT)
-            need("critical text on $name", textRatio(p.criticalText, ThemeContrast.composite(p.criticalBg, color)), ThemeContrast.MIN_TEXT)
-            need("success text on $name", textRatio(p.successText, ThemeContrast.composite(p.successBg, color)), ThemeContrast.MIN_TEXT)
+        bg.all().forEach { b ->
+            fun onTint(text: Int, tint: Int) = b.colors.minOf { textRatio(text, ThemeContrast.composite(tint, it)) }
+            need("warning text on ${b.name}", onTint(p.warningText, p.warningBg), ThemeContrast.MIN_TEXT)
+            need("critical text on ${b.name}", onTint(p.criticalText, p.criticalBg), ThemeContrast.MIN_TEXT)
+            need("success text on ${b.name}", onTint(p.successText, p.successBg), ThemeContrast.MIN_TEXT)
         }
         need("award gold on a dialog", textRatio(AwardColors.goldInk(p.isDark), bg.dialog), ThemeContrast.MIN_LARGE)
         return out
     }
 
     /**
-     * The idle dial's text and pills at each idle disk stop, each by its lowest ratio over what
-     * LoadDialView draws beneath the disk: the backdrop (anywhere between the canvas and the center
-     * glow) alone and with the idle spotlight of each of [spotlights] (accentGlow colors). A translucent
-     * disk shows them through. All need [ThemeContrast.MIN_TEXT].
+     * The idle dial's text and pills at each idle disk stop and between them (LoadDialView draws the
+     * disk as one gradient, mixed unpremultiplied, so a point between two stops can read worse than
+     * both), each by its lowest ratio over what LoadDialView draws beneath the disk: the backdrop
+     * (anywhere between the canvas and the center glow) alone and with the idle spotlight of each of
+     * [spotlights] (accentGlow colors). A translucent disk shows them through. All need
+     * [ThemeContrast.MIN_TEXT].
      */
     private fun idleDiskChecks(p: SwonalPalette, spotlights: List<Int>): List<Pair<String, Double>> {
         val bg = Backgrounds(p)
@@ -196,11 +248,21 @@ object ThemePackValidator {
         val unknownFill = DialLook.pillFill(p, engaged = false, statusUnknown = true, pulseAlpha = 1f)
         val unknownText = DialLook.pillText(p, engaged = false, statusUnknown = true)
         val spotlightAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA * 255f).toInt()
-        val underIdleDisk = listOf(bg.canvas, bg.canvasCenter).flatMap { backdrop ->
+        val underIdleDisk = bg.backdrop.flatMap { backdrop ->
             listOf(backdrop) + spotlights.map { ThemeContrast.composite(withPaintAlpha(it, spotlightAlpha), backdrop) }
         }
-        return listOf("center", "mid", "edge").zip(DialLook.idleDiskColors(p).toList()).flatMap { (name, stop) ->
-            fun lowest(measure: (disk: Int) -> Double) = underIdleDisk.minOf { measure(ThemeContrast.composite(stop, it)) }
+        val (center, mid, edge) = DialLook.idleDiskColors(p).toList()
+        fun between(from: Int, to: Int) = ThemeContrast.BETWEEN_STOPS.map { ThemeContrast.mixUnpremultiplied(from, to, it) }
+        val disk = listOf(
+            "center" to listOf(center),
+            "between center and mid" to between(center, mid),
+            "mid" to listOf(mid),
+            "between mid and edge" to between(mid, edge),
+            "edge" to listOf(edge)
+        )
+        return disk.flatMap { (name, colors) ->
+            fun lowest(measure: (disk: Int) -> Double) =
+                colors.minOf { color -> underIdleDisk.minOf { measure(ThemeContrast.composite(color, it)) } }
             listOf(
                 "dial weight on the idle disk $name" to lowest { textRatio(p.textPrimary, it) },
                 "dial unit label on the idle disk $name" to lowest { textRatio(unitLabel, it) },
@@ -235,43 +297,51 @@ object ThemePackValidator {
         val out = mutableListOf<AccentCheck>()
         val bg = Backgrounds(p)
         val classicBg = Backgrounds(classic)
-        // The weight number on the bare accent tint (before the glow comes up), over both ends of the
-        // backdrop's gradient: 4.5:1 whatever Classic does (Classic is far above it).
-        fun engagedWeight(q: SwonalPalette) = Backgrounds(q).let { qBg ->
-            listOf(qBg.canvas, qBg.canvasCenter).minOf { textRatio(q.textPrimary, ThemeContrast.composite(q.accentMuted, it)) }
+        // The weight number on the bare accent tint (before the glow comes up), over the backdrop's
+        // gradient (its ends and between): 4.5:1 whatever Classic does (Classic is far above it).
+        fun engagedWeight(q: SwonalPalette) = Backgrounds(q).backdrop.minOf {
+            textRatio(q.textPrimary, ThemeContrast.composite(q.accentMuted, it))
         }
         out += AccentCheck("dial weight on the engaged disk", engagedWeight(p), engagedWeight(classic), ThemeContrast.MIN_TEXT, vsClassic = false)
 
-        // What sits on the engaged disk, measured at the disk's center and edge stops over what
-        // LoadDialView draws beneath the disk: the backdrop alone (as engagement starts) and with the
-        // accent spotlight and disk glow at full engagement. The backdrop under the dial lies between
-        // the canvas and the center glow, so both ends count. The lowest ratio is the one checked.
-        fun onEngagedDisk(q: SwonalPalette, stop: Int, measure: (disk: Int) -> Double): Double {
-            val qBg = Backgrounds(q)
-            return listOf(qBg.canvas, qBg.canvasCenter)
-                .flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q, backdrop)) }
-                .minOf { under -> measure(ThemeContrast.composite(stop, under)) }
+        // What sits on the engaged disk, measured at the disk's center and edge stops and between them
+        // (a two-stop gradient HWUI mixes premultiplied) over what LoadDialView draws beneath the disk:
+        // the backdrop alone (as engagement starts) and with the accent spotlight and disk glow at full
+        // engagement. The backdrop under the dial lies anywhere between the canvas and the center glow,
+        // so its whole gradient counts. The lowest ratio is the one checked.
+        fun onEngagedDisk(q: SwonalPalette, disk: List<Int>, measure: (disk: Int) -> Double): Double {
+            val unders = Backgrounds(q).backdrop.flatMap { backdrop -> listOf(backdrop, engagedUnderDisk(q, backdrop)) }
+            return disk.minOf { color -> unders.minOf { under -> measure(ThemeContrast.composite(color, under)) } }
         }
-        fun weightOnDisk(q: SwonalPalette, stop: Int) = onEngagedDisk(q, stop) { disk -> textRatio(q.textPrimary, disk) }
-        fun weightOnPill(q: SwonalPalette, stop: Int) = onEngagedDisk(q, stop) { disk ->
+        fun weightOnDisk(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) { textRatio(q.textPrimary, it) }
+        fun weightOnPill(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) {
             val fill = DialLook.pillFill(q, engaged = true, statusUnknown = false, pulseAlpha = DialLook.PILL_PULSE_MIN_ALPHA)
-            textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, disk))
+            textRatio(DialLook.pillText(q, engaged = true, statusUnknown = false), ThemeContrast.composite(fill, it))
         }
-        fun engagedUnitLabel(q: SwonalPalette, stop: Int) = onEngagedDisk(q, stop) { disk ->
-            textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), disk)
+        fun engagedUnitLabel(q: SwonalPalette, disk: List<Int>) = onEngagedDisk(q, disk) {
+            textRatio(ColorMath.withAlpha(q.textPrimary, DialLook.UNIT_LABEL_ALPHA), it)
         }
-        val stops = DialLook.engagedDiskColors(p)
-        val classicStops = DialLook.engagedDiskColors(classic)
+        fun engagedDisk(q: SwonalPalette): List<Bg> {
+            val (center, edge) = DialLook.engagedDiskColors(q).toList()
+            fun at(ts: List<Double>) = ts.map { ThemeContrast.mixPremultiplied(center, edge, it) }
+            return listOf(
+                Bg("center", listOf(center)),
+                Bg("between center and edge", at(ThemeContrast.BETWEEN_STOPS), at(ThemeContrast.WHOLE_SEGMENT)),
+                Bg("edge", listOf(edge))
+            )
+        }
+        val disk = engagedDisk(p)
+        val classicDisk = engagedDisk(classic)
         listOf(
             "dial weight on the engaged disk" to ::weightOnDisk,
             "WEIGHT ON pill label on the engaged disk" to ::weightOnPill,
             "dial unit label on the engaged disk" to ::engagedUnitLabel
         ).forEach { (what, measure) ->
-            listOf("center", "edge").forEachIndexed { i, name ->
+            disk.zip(classicDisk).forEach { (mine, theirs) ->
                 out += AccentCheck(
-                    "$what $name",
-                    measure(p, stops[i]),
-                    measure(classic, classicStops[i]),
+                    "$what ${mine.name}",
+                    measure(p, mine.colors),
+                    measure(classic, theirs.span),
                     ThemeContrast.MIN_TEXT,
                     vsClassic = true
                 )
@@ -281,9 +351,9 @@ object ThemePackValidator {
         // Accent ink goes wherever text does: every background, over the canvas and the center glow.
         bg.all().zip(classicBg.all()).forEach { (mine, theirs) ->
             out += AccentCheck(
-                "accent ink on ${mine.first}",
-                textRatio(p.accentInk, mine.second),
-                textRatio(classic.accentInk, theirs.second),
+                "accent ink on ${mine.name}",
+                mine.colors.minOf { textRatio(p.accentInk, it) },
+                theirs.span.minOf { textRatio(classic.accentInk, it) },
                 ThemeContrast.MIN_LARGE,
                 vsClassic = true
             )
@@ -291,9 +361,9 @@ object ThemePackValidator {
         // A selected chip is the accent tint on a card, so on each card background.
         bg.cards().zip(classicBg.cards()).forEach { (mine, theirs) ->
             out += AccentCheck(
-                if (mine.first == "surface solid") "accent ink on a selected chip" else "accent ink on a selected chip on ${mine.first}",
-                textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, mine.second)),
-                textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, theirs.second)),
+                if (mine.name == "surface solid") "accent ink on a selected chip" else "accent ink on a selected chip on ${mine.name}",
+                mine.colors.minOf { textRatio(p.accentInk, ThemeContrast.composite(p.accentMuted, it)) },
+                theirs.span.minOf { textRatio(classic.accentInk, ThemeContrast.composite(classic.accentMuted, it)) },
                 ThemeContrast.MIN_TEXT,
                 vsClassic = true
             )
@@ -319,7 +389,10 @@ object ThemePackValidator {
         return (a shl 24) or (color and 0x00FFFFFF)
     }
 
-    /** Per mode (dark = true), each accent check's lowest ratio over the swatches, with Classic. */
+    /**
+     * Per mode (dark = true), each accent check's lowest ratio over the swatches, with Classic (for a
+     * point between gradient stops, over Classic's whole gradient, as [Bg.span] says).
+     */
     private val swatchLows: Map<Boolean, Map<String, Double>> by lazy {
         listOf(true, false).associateWith { isDark ->
             SwonalThemeTokens.ACCENT_SWATCHES
@@ -328,65 +401,97 @@ object ThemePackValidator {
                     accentChecks(q, q)
                 }
                 .groupBy { it.what }
-                .mapValues { (_, checks) -> checks.minOf { it.ratio } }
+                .mapValues { (_, checks) -> checks.minOf { it.classicRatio } }
         }
     }
 
-    /** The palette's backgrounds as drawn: each composited onto the (opaque) canvas. */
-    private class Backgrounds(p: SwonalPalette) {
-        val canvas = p.bgCanvas
-        val canvasCenter = ThemeContrast.composite(p.bgCanvasCenter, canvas)
-        val surfaceTop = ThemeContrast.composite(p.bgSurfaceTop, canvas)
-        val surfaceBottom = ThemeContrast.composite(p.bgSurfaceBottom, canvas)
-        val surfaceSolid = ThemeContrast.composite(p.bgSurfaceSolid, canvas)
-        val elevated = ThemeContrast.composite(p.bgElevated, canvas)
-        val elevatedOnCard = ThemeContrast.composite(p.bgElevated, surfaceSolid)
-        private val elevatedOnCardTop = ThemeContrast.composite(p.bgElevated, surfaceTop)
-        private val elevatedOnCardBottom = ThemeContrast.composite(p.bgElevated, surfaceBottom)
-        val secondaryBar = ThemeContrast.composite(p.bgSecondaryBar, canvas)
+    /**
+     * One background (or disk position) by [name]: the [colors] its check measures, the lowest ratio
+     * counting, and the [span] of the gradient they lie in. A point between two gradient stops is
+     * checked vs Classic against Classic's lowest ratio over its whole [span], ends included: between
+     * the stops the check looks for a dip, not for a gradient that climbs more slowly than Classic's.
+     */
+    private class Bg(val name: String, val colors: List<Int>, val span: List<Int> = colors)
+
+    /**
+     * The palette's backgrounds as drawn, composited onto the (opaque) canvas. Two of them are
+     * gradients, measured at their ends and between them as Android 6 draws them: the backdrop, a
+     * radial gradient from the canvas center glow to the canvas (Skia, unpremultiplied), and a card, a
+     * gradient from surface top to surface bottom (HWUI, premultiplied). The translucent cards, pills,
+     * bar and dialogs are measured over all of the backdrop.
+     */
+    private class Backgrounds(private val p: SwonalPalette) {
+        private val canvas = p.bgCanvas
+        private val canvasCenter = ThemeContrast.composite(p.bgCanvasCenter, canvas)
+
+        private fun backdropAt(ts: List<Double>) =
+            ts.map { ThemeContrast.composite(ThemeContrast.mixUnpremultiplied(p.bgCanvasCenter, canvas, it), canvas) }
+
+        /** The backdrop strictly between the center glow and the canvas. */
+        private val canvasBetween = backdropAt(ThemeContrast.BETWEEN_STOPS)
+
+        /** The whole backdrop, from the center glow to the canvas. */
+        val backdrop: List<Int> = listOf(canvasCenter) + canvasBetween + canvas
+
         val dialog = ThemeContrast.composite(p.bgDialog, canvas)
 
-        // The backdrop is a radial gradient from the canvas center glow to the canvas, so the
-        // translucent cards, pills, bar and dialogs on it are also measured over the glow.
-        private val topOnCenter = ThemeContrast.composite(p.bgSurfaceTop, canvasCenter)
-        private val bottomOnCenter = ThemeContrast.composite(p.bgSurfaceBottom, canvasCenter)
-        private val solidOnCenter = ThemeContrast.composite(p.bgSurfaceSolid, canvasCenter)
-        private val onCanvasCenter = listOf(
-            "surface top over the canvas center" to topOnCenter,
-            "surface bottom over the canvas center" to bottomOnCenter,
-            "surface solid over the canvas center" to solidOnCenter,
-            "elevated over the canvas center" to ThemeContrast.composite(p.bgElevated, canvasCenter),
-            "elevated on a card over the canvas center" to ThemeContrast.composite(p.bgElevated, solidOnCenter),
-            "elevated on a card top over the canvas center" to ThemeContrast.composite(p.bgElevated, topOnCenter),
-            "elevated on a card bottom over the canvas center" to ThemeContrast.composite(p.bgElevated, bottomOnCenter),
-            "secondary bar over the canvas center" to ThemeContrast.composite(p.bgSecondaryBar, canvasCenter),
-            "dialog over the canvas center" to ThemeContrast.composite(p.bgDialog, canvasCenter)
-        )
+        /** The cards, pills, bar and dialogs drawn over [under] (part of the backdrop), named with [where]. */
+        private class Over(private val p: SwonalPalette, under: Bg, where: String) {
+            private fun on(color: Int, base: Bg, name: String) = Bg(
+                name,
+                base.colors.map { ThemeContrast.composite(color, it) },
+                base.span.map { ThemeContrast.composite(color, it) }
+            )
+            private fun card(ts: List<Double>, unders: List<Int>) = unders.flatMap { u ->
+                ts.map { ThemeContrast.composite(ThemeContrast.mixPremultiplied(p.bgSurfaceTop, p.bgSurfaceBottom, it), u) }
+            }
+            private val top = on(p.bgSurfaceTop, under, "surface top$where")
+            private val bottom = on(p.bgSurfaceBottom, under, "surface bottom$where")
+            private val solid = on(p.bgSurfaceSolid, under, "surface solid$where")
+            private val cardBetween = Bg(
+                "surface between top and bottom$where",
+                card(ThemeContrast.BETWEEN_STOPS, under.colors),
+                card(ThemeContrast.WHOLE_SEGMENT, under.span)
+            )
 
-        /** The card backgrounds (a selected chip sits on one), by name, over the canvas and the center glow. */
-        fun cards(): List<Pair<String, Int>> = listOf(
-            "surface solid" to surfaceSolid,
-            "surface top" to surfaceTop,
-            "surface bottom" to surfaceBottom,
-            "surface top over the canvas center" to topOnCenter,
-            "surface bottom over the canvas center" to bottomOnCenter,
-            "surface solid over the canvas center" to solidOnCenter
+            /** The card backgrounds: top, bottom and solid, then the card gradient between top and bottom. */
+            val cards = listOf(top, bottom, solid, cardBetween)
+
+            /** The same, solid first (the plain card, named first in the check's list). */
+            val cardsSolidFirst = listOf(solid, top, bottom, cardBetween)
+
+            val all = listOf(
+                top,
+                bottom,
+                solid,
+                on(p.bgElevated, under, "elevated$where"),
+                on(p.bgElevated, solid, "elevated on a card$where"),
+                on(p.bgElevated, top, "elevated on a card top$where"),
+                on(p.bgElevated, bottom, "elevated on a card bottom$where"),
+                on(p.bgSecondaryBar, under, "secondary bar$where"),
+                on(p.bgDialog, under, "dialog$where"),
+                cardBetween,
+                on(p.bgElevated, cardBetween, "elevated on a card between top and bottom$where")
+            )
+        }
+
+        private val parts = listOf(
+            Bg("canvas", listOf(canvas)),
+            Bg("canvas center", listOf(canvasCenter)),
+            Bg("canvas between center and edge", canvasBetween, backdrop)
         )
+        private val overCanvas = Over(p, parts[0], "")
+        private val overCenter = Over(p, parts[1], " over the canvas center")
+        private val overBetween = Over(p, parts[2], " over the canvas between center and edge")
+
+        /** The backdrop by name: the canvas, the center glow, and the gradient between them. */
+        fun backdropParts(): List<Bg> = parts
+
+        /** The card backgrounds (a selected chip sits on one), by name, over all of the backdrop. */
+        fun cards(): List<Bg> = overCanvas.cardsSolidFirst + overCenter.cards + overBetween.cards
 
         /** Every background text can sit on, by name. */
-        fun all(): List<Pair<String, Int>> = listOf(
-            "canvas" to canvas,
-            "canvas center" to canvasCenter,
-            "surface top" to surfaceTop,
-            "surface bottom" to surfaceBottom,
-            "surface solid" to surfaceSolid,
-            "elevated" to elevated,
-            "elevated on a card" to elevatedOnCard,
-            "elevated on a card top" to elevatedOnCardTop,
-            "elevated on a card bottom" to elevatedOnCardBottom,
-            "secondary bar" to secondaryBar,
-            "dialog" to dialog
-        ) + onCanvasCenter
+        fun all(): List<Bg> = listOf(parts[0], parts[1]) + overCanvas.all + overCenter.all + parts[2] + overBetween.all
     }
 
     private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.2f", v)
