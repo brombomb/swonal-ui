@@ -14910,15 +14910,23 @@ async def test_disengage_and_confirm_keeps_the_weight_possibly_on_until_its_comm
 ):
     """CodeRabbit round 4 on #315: the board confirms off, but another command holds the command
     lock, and a WEIGHT OFF queued for it ahead of the confirmation's commit runs first. Its write
-    returning is no latch reading, and no sample after it arrives: the confirmation reports
-    False, and the weight must still count as possibly on (FAULT, weight_enabled True), not off.
-    The WEIGHT OFF itself still goes out."""
+    returning is no latch reading, and no sample after it arrives: the weight must still count as
+    possibly on (FAULT, weight_enabled True), not off, both right after that WEIGHT OFF returns
+    (before the commit runs) and after the confirmation reports False. The WEIGHT OFF itself
+    still goes out."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
     bridge = _hw_bridge(ctrl, tmp_path)
     await bridge.initialize()
     weight_off = None
+    after_weight_off: list = []
+
+    async def weight_off_noting_the_record():
+        await bridge.disable_resistance()
+        # Its release of the lock only wakes the commit: this runs first.
+        after_weight_off.append((bridge.state, bridge.weight_enabled))
+
     try:
         await bridge.enable_resistance()
         real_wait = bridge._wait_for_board_resistance_off
@@ -14928,7 +14936,7 @@ async def test_disengage_and_confirm_keeps_the_weight_possibly_on_until_its_comm
             await real_wait(*args, **kwargs)  # the board confirmed off
             ctrl.sends_samples = False  # nothing confirms a newer write
             await bridge._cmd_lock.acquire()  # another command (e.g. a profile write) holds it
-            weight_off = asyncio.ensure_future(bridge.disable_resistance())
+            weight_off = asyncio.ensure_future(weight_off_noting_the_record())
             for _ in range(5):
                 await asyncio.sleep(0)  # the WEIGHT OFF takes its place in the lock's queue
             # The command ends once the confirmation has queued for the lock behind it.
@@ -14941,6 +14949,7 @@ async def test_disengage_and_confirm_keeps_the_weight_possibly_on_until_its_comm
         confirmed = await asyncio.wait_for(bridge.disengage_and_confirm(), 5.0)
         await asyncio.wait_for(weight_off, 2.0)
         assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"] * 2
+        assert after_weight_off == [("FAULT", True)]
         assert confirmed is False
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
