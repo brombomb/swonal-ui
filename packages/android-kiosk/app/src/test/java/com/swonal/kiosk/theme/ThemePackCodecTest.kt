@@ -180,6 +180,22 @@ class ThemePackCodecTest {
     }
 
     @Test
+    fun `a variation selector alone is not a visible character, but is fine after one`() {
+        // CodeRabbit on #366: U+FE0F only picks how the character before it is drawn.
+        rejected(with("name", "\"\\uFE0F\""), "name must contain a visible character")
+        rejected(with("name", "\"\\uFE00 \\uFE0F\""), "name must contain a visible character")
+        rejected(with("author", "\"\\uFE0F\""), "author must contain a visible character")
+        // The supplementary variation selectors (U+E0100 to U+E01EF) too, sent as a surrogate pair.
+        rejected(with("name", "\"\\uDB40\\uDD00\""), "name must contain a visible character")
+        rejected(with("author", "\"\\uDB40\\uDDEF\""), "author must contain a visible character")
+        // After a visible character they stay, as in an emoji name.
+        assertEquals("\u2764\uFE0F Night", ok(with("name", "\"\\u2764\\uFE0F Night\"")).name)
+        assertEquals("\u845B\uDB40\uDD00", ok(with("author", "\"\\u845B\\uDB40\\uDD00\"")).author)
+        // Whitespace still counts as Kotlin's isWhitespace() does: a no-break space between them is nothing visible.
+        rejected(with("name", "\"\\uFE0F\\u00A0\\uFE0F\""), "name must contain a visible character")
+    }
+
+    @Test
     fun `the name and author are trimmed, so a padded name round-trips as the trimmed one`() {
         val pack = ok(with("name", "\"  Slate Studio  \"").replace("\"author\": \"kudy\"", "\"author\": \" kudy \""))
         assertEquals("Slate Studio", pack.name)

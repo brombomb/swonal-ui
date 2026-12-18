@@ -164,9 +164,23 @@ object ThemePackCodec {
             c in '\u2066'..'\u206F' || c == '\uFEFF' || c in '\uFFF9'..'\uFFFB'
     }
 
-    /** At least one character that draws something: not whitespace and not a joiner on its own. */
-    private fun hasVisibleCharacter(text: String): Boolean =
-        text.any { c -> !c.isWhitespace() && c != '\u200C' && c != '\u200D' }
+    /**
+     * At least one character that draws something: not whitespace, not a joiner and not a variation
+     * selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF), which only picks how the character before it
+     * looks. All three are fine next to a visible character, as in an emoji name.
+     */
+    private fun hasVisibleCharacter(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            i += Character.charCount(cp)
+            // Kotlin's Char.isWhitespace(), as before: Java's whitespace or a space character (NBSP too).
+            val invisible = Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0x200C || cp == 0x200D ||
+                cp in 0xFE00..0xFE0F || cp in 0xE0100..0xE01EF
+            if (!invisible) return true
+        }
+        return false
+    }
 
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
