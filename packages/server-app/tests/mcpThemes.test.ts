@@ -473,6 +473,9 @@ describe('theme tools over MCP', () => {
     expect(weightLine).not.toBeNull();
     const idle = await call('preview_theme', { theme: seeThroughDisk });
     expect(idle.text).toContain(`weight number lowest ${weightLine![1]}:1`);
+    const unitLine = /^dark: dial unit label on the idle disk center is ([\d.]+):1/m.exec(checked.ok ? '' : checked.failures.join('\n'));
+    expect(unitLine).not.toBeNull();
+    expect(idle.text).toContain(`unit label ${unitLine![1]}:1`);
 
     const bad = await call('preview_theme', { theme: unreadable({ id: 'BAD' }) });
     expect(bad.text).toMatch(/Checks: it can't be saved yet/);
