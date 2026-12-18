@@ -9823,4 +9823,42 @@ class StepChangeWeightOffTest {
         whileDaemonStreams(weightOn = false, targetLb = sent) { awaitButtonHolds(true, false) }
         assertEquals(listOf("set_weight:$sent!"), motorLog().filter { it.startsWith("set_weight") })
     }
+
+    @Test
+    fun `a step load refused after an attachment-only step carried a partner's owed weight on keeps the button held`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            partnerWeightOwedFromAPhone()
+            awaitButtonHolds(true)
+            clearCommands()
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                whileDaemonStreams(weightOn = true) {
+                    // Under load, the Companion shows a step with an attachment alone, one the motor doesn't
+                    // have: it is owed, and carries on the hold for Bea's owed weight. Its next step load is then
+                    // refused.
+                    ws.send("""{"type":"step_load","id":"s3","accessory":"ROPE"}""")
+                    received.awaitStepLoad("s3", "owed")
+                    setLocked(true)
+                    ws.send(stepLoad("s4", "BAR", 45.0))
+                    assertEquals(StepLoadStatus.REASON_LOCKED, received.awaitStepLoad("s4", "refused").str("reason"))
+                    delay(300)
+                    awaitKioskSocketFlushed()
+                    assertEquals(emptyList<Boolean?>(), buttonHolds(), "released with Bea's weight still owed")
+                    setLocked(false)
+                }
+                assertEquals(50.0, repo.owedWeightForTest())
+                // Weight off: Bea's weight goes out, and the button stays held until a frame shows it on the motor.
+                whileDaemonStreams(weightOn = false) {
+                    withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                }
+                framesAtOldLoad()
+                awaitKioskSocketFlushed()
+                assertEquals(emptyList<Boolean?>(), buttonHolds(), "released before a frame showed Bea's weight")
+                whileDaemonStreams(weightOn = false, targetLb = 50.0) { awaitButtonHolds(false) }
+                assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+                ws.close(1000, null)
+            }
+        }
 }

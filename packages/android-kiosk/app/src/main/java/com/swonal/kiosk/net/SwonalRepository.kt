@@ -4791,7 +4791,7 @@ class SwonalRepository(
      * place of any step load before it, superseded ([supersedeRemoteStepLoadLocked]), as the newer weight would
      * supersede it on the next frame. Nothing new if [seq] is no longer the newest intent, or is neither owed nor the
      * last send (a frame already showed that send go in, [retireShownWeightSend]: the motor has it); the step load
-     * before it is still superseded then, and the hold follows what is left.
+     * before it is still superseded then, and the hold is released.
      */
     private fun holdButtonForPartnerWeightLocked(userId: String, seq: Long) {
         supersedeRemoteStepLoadLocked()
@@ -5073,10 +5073,13 @@ class SwonalRepository(
      * accepted one would supersede it. Except one that owes nothing and holds the button for a weight the motor isn't
      * known to have yet ([heldStepWeightShown]): that weight is still the newest asked for and may be on its way, so it
      * stays, holding, until the motor has it (a release now could reach the daemon first); the next step load
-     * supersedes it. So do the holds the kiosk keeps for itself: one for a Work-In partner's weight
-     * ([RemoteStepLoad.partnerWeight]) while it holds (that weight is still owed or on its way, whatever the Companion
-     * shows), and one for an AUTO step whose weight wasn't known ([RemoteStepLoad.weightUnknown]): the motor still has
-     * the load from before that step, and a refused step load moves nothing.
+     * supersedes it. One that still owes its attachment and holds the button for a weight it carried on with none of
+     * its own (a Work-In partner's, an earlier step's) is superseded, but that weight stays held by a silent step load
+     * that only waits for it ([heldWeightWaiterLocked]), as for a hand-picked attachment. So do the holds the kiosk
+     * keeps for itself: one for a Work-In partner's weight ([RemoteStepLoad.partnerWeight]) while it holds (that weight
+     * is still owed or on its way, whatever the Companion shows), and one for an AUTO step whose weight wasn't known
+     * ([RemoteStepLoad.weightUnknown]): the motor still has the load from before that step, and a refused step load
+     * moves nothing.
      *
      * Refused [StepLoadStatus.REASON_AUTO_UNKNOWN] (an AUTO step whose weight the kiosk couldn't work out yet), nothing
      * goes out and the motor keeps the previous step's load while the Companion shows the AUTO step: button engages are
@@ -5104,7 +5107,15 @@ class SwonalRepository(
                         (it.holdsButton && !it.owing && !it.weightShown && it.weight != null)
                     )
             } == true
-            if (!stillHolding) supersedeRemoteStepLoadLocked()
+            if (!stillHolding) {
+                val superseded = supersedeRemoteStepLoadLocked()
+                // One that held the button for a weight it carried on with none of its own (a Work-In partner's, an
+                // earlier step's) leaves that weight owed or on its way, still the newest asked for: it stays held, as
+                // for a hand-picked attachment.
+                if (!weightUnknown && superseded != null && !superseded.hasWeight) {
+                    remoteStepLoad = heldWeightWaiterLocked(superseded)
+                }
+            }
             if (weightUnknown) {
                 // For the lifter shown (applyRemoteAutoStepLoad refuses it only for them), at the newest weight intent
                 // now, read after the supersede (which moves it on if it dropped the replaced step load's own owed
