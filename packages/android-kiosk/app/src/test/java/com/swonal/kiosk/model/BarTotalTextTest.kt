@@ -100,6 +100,16 @@ class BarTotalTextTest {
     }
 
     @Test
+    fun `the embedded coach route reads barTotal and echoes it, as server-app does`() {
+        // The web client keeps a bar move's coach weight action only with the echo (a coach that ignored the flag
+        // would send the spoken total per arm). Pinned in the source: the route needs a running server.
+        val src = java.io.File("src/main/java/com/swonal/kiosk/server/EmbeddedApiRouter.kt").readText()
+        assertTrue(src.contains("val askedBar = b[\"barTotal\"]?.jsonPrimitive?.booleanOrNull == true"))
+        assertTrue(src.contains("barTotal = askedBar"))
+        assertTrue(src.contains("if (askedBar) put(\"barTotal\", true)"))
+    }
+
+    @Test
     fun `coach buttons on a bar move are labelled with the bar total`() {
         val step = SwonalRepository.sanitizeCoachAction(CoachSuggestedAction("set_weight_delta", deltaLb = 2.5), "LB", barTotal = true)!!
         assertEquals("Adjust +5 LB TOTAL", step.label)

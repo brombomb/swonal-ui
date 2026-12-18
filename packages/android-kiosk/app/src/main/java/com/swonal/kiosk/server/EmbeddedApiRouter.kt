@@ -1107,6 +1107,7 @@ class EmbeddedApiRouter(
                 val prompt = b["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 require(prompt.isNotBlank()) { "Prompt is required" }
                 val telemetry = repo.latestTelemetryFrame()
+                val askedBar = b["barTotal"]?.jsonPrimitive?.booleanOrNull == true
                 val res = repo.localAiCoach.askFullJson(
                     userId = uid,
                     prompt = prompt,
@@ -1119,7 +1120,7 @@ class EmbeddedApiRouter(
                     weightLimits = repo.coachWeightLimits(),
                     // The asking screen shows a Smart Bar move's weights as bar totals: spoken weights are totals.
                     // The returned deltaLb / targetLb stay per arm. Absent: per arm, as before.
-                    barTotal = b["barTotal"]?.jsonPrimitive?.booleanOrNull == true
+                    barTotal = askedBar
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject
@@ -1159,6 +1160,9 @@ class EmbeddedApiRouter(
                     for ((k, v) in res) {
                         if (k == "suggestedAction") put("suggestedAction", cleanAction) else put(k, v)
                     }
+                    // Echoed, as server-app does: the web client drops a bar move's weight action from a coach
+                    // that didn't read the spoken weight as a bar total (it would send the total per arm).
+                    if (askedBar) put("barTotal", true)
                 }
                 jsonOk(SwonalJson.encodeToString(sanitized))
             }
