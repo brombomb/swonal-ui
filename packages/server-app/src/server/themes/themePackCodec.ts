@@ -136,21 +136,45 @@ export function javaFixed2(v: number): string {
   return all.slice(0, all.length - 2) + '.' + all.slice(all.length - 2);
 }
 
-/** Control characters (as Java's Character.isISOControl) and the bidi marks, embeddings, overrides and isolates. */
+/**
+ * Control characters (as Java's Character.isISOControl), the line and paragraph separators, and the
+ * invisible format characters: zero-width space, byte-order mark, soft hyphen, word joiners, the bidi
+ * marks, embeddings, overrides and isolates, and the other format characters of the Basic Multilingual
+ * Plane. The kiosk's explicit list, per UTF-16 code unit. ZWNJ and ZWJ (U+200C, U+200D) are allowed.
+ */
 function hasHiddenCharacters(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (
       c <= 0x1f ||
       (c >= 0x7f && c <= 0x9f) ||
+      c === 0x00ad ||
+      (c >= 0x0600 && c <= 0x0605) ||
       c === 0x061c ||
-      c === 0x200e ||
-      c === 0x200f ||
-      (c >= 0x202a && c <= 0x202e) ||
-      (c >= 0x2066 && c <= 0x2069)
+      c === 0x06dd ||
+      c === 0x070f ||
+      (c >= 0x0890 && c <= 0x0891) ||
+      c === 0x08e2 ||
+      c === 0x180e ||
+      c === 0x200b ||
+      (c >= 0x200e && c <= 0x200f) ||
+      (c >= 0x2028 && c <= 0x202e) ||
+      (c >= 0x2060 && c <= 0x2064) ||
+      (c >= 0x2066 && c <= 0x206f) ||
+      c === 0xfeff ||
+      (c >= 0xfff9 && c <= 0xfffb)
     ) {
       return true;
     }
+  }
+  return false;
+}
+
+/** At least one character that draws something: not whitespace (as Kotlin's) and not a joiner on its own. */
+function hasVisibleCharacter(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (!KOTLIN_WS.test(text[i]) && c !== 0x200c && c !== 0x200d) return true;
   }
   return false;
 }
@@ -325,6 +349,21 @@ class Backgrounds {
     this.secondaryBar = composite(c('secondaryBar'), this.canvas);
     this.dialog = composite(c('dialog'), this.canvas);
   }
+
+  /** Every background text can sit on, by name. */
+  all(): Array<[string, Color]> {
+    return [
+      ['canvas', this.canvas],
+      ['canvas center', this.canvasCenter],
+      ['surface top', this.surfaceTop],
+      ['surface bottom', this.surfaceBottom],
+      ['surface solid', this.surfaceSolid],
+      ['elevated', this.elevated],
+      ['elevated on a card', this.elevatedOnCard],
+      ['secondary bar', this.secondaryBar],
+      ['dialog', this.dialog],
+    ];
+  }
 }
 
 function pillFill(p: Palette, engaged: boolean, statusUnknown: boolean, pulseAlpha: number): Color {
@@ -347,18 +386,7 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette): string[
   const bg = new Backgrounds(p);
   const textPrimary = p.c.get('textPrimary')!;
   const textMuted = p.c.get('textMuted')!;
-  const surfaces: Array<[string, Color]> = [
-    ['canvas', bg.canvas],
-    ['canvas center', bg.canvasCenter],
-    ['surface top', bg.surfaceTop],
-    ['surface bottom', bg.surfaceBottom],
-    ['surface solid', bg.surfaceSolid],
-    ['elevated', bg.elevated],
-    ['elevated on a card', bg.elevatedOnCard],
-    ['secondary bar', bg.secondaryBar],
-    ['dialog', bg.dialog],
-  ];
-  for (const [name, color] of surfaces) {
+  for (const [name, color] of bg.all()) {
     need(`textPrimary on ${name}`, textRatio(textPrimary, color), CONTRAST.minText);
     need(`textMuted on ${name}`, textRatio(textMuted, color), CONTRAST.minText);
   }
@@ -392,14 +420,7 @@ function surfaceFailures(variant: string, p: Palette, classic: Palette): string[
     textRatio(withAlpha(q.c.get('textMuted')!, DIAL.idleMajorTickAlpha), q.c.get('canvas')!);
   need('idle tick ring on canvas', tickRing(p), tickRing(classic) * CONTRAST.classicShare);
 
-  const safetySurfaces: Array<[string, Color]> = [
-    ['canvas', bg.canvas],
-    ['surface top', bg.surfaceTop],
-    ['surface solid', bg.surfaceSolid],
-    ['elevated on a card', bg.elevatedOnCard],
-    ['dialog', bg.dialog],
-  ];
-  for (const [name, color] of safetySurfaces) {
+  for (const [name, color] of bg.all()) {
     need(`warning text on ${name}`, textRatio(p.warningText, composite(p.warningBg, color)), CONTRAST.minText);
     need(`critical text on ${name}`, textRatio(p.criticalText, composite(p.criticalBg, color)), CONTRAST.minText);
     need(`success text on ${name}`, textRatio(p.successText, composite(p.successBg, color)), CONTRAST.minText);
@@ -572,6 +593,7 @@ export function parseThemePack(text: string): ThemePackParseResult {
     return rejected(`name must be 1-${MAX_NAME_LENGTH} characters`);
   }
   if (hasHiddenCharacters(name)) return rejected('name must not contain control or text-direction characters');
+  if (!hasVisibleCharacter(name)) return rejected('name must contain a visible character');
   const version = intField(root, 'version');
   if (version === null || version < 1) return rejected('version must be a whole number of at least 1');
   let author = '';
@@ -582,6 +604,7 @@ export function parseThemePack(text: string): ThemePackParseResult {
   }
   if (author.length > MAX_AUTHOR_LENGTH) return rejected(`author must be at most ${MAX_AUTHOR_LENGTH} characters`);
   if (hasHiddenCharacters(author)) return rejected('author must not contain control or text-direction characters');
+  if (author.length > 0 && !hasVisibleCharacter(author)) return rejected('author must contain a visible character');
 
   const darkResult = parseVariant(root.get('dark'), 'dark');
   if (!darkResult.ok) return rejected(darkResult.reason);

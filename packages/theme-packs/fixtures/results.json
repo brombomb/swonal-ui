@@ -6,6 +6,18 @@
         "failures": []
     },
     {
+        "file": "author-bom-inside.json",
+        "ok": false,
+        "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "author-line-separator-inside.json",
+        "ok": false,
+        "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
         "file": "author-null.json",
         "ok": true,
         "warnings": [],
@@ -21,6 +33,24 @@
         "file": "author-rtl-mark.json",
         "ok": false,
         "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "author-soft-hyphen-inside.json",
+        "ok": false,
+        "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "author-zero-width-space-inside.json",
+        "ok": false,
+        "reason": "author must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "author-zwj-only.json",
+        "ok": false,
+        "reason": "author must contain a visible character",
         "failures": []
     },
     {
@@ -46,7 +76,7 @@
     {
         "file": "contrast-dark-canvas-too-light.json",
         "ok": false,
-        "reason": "contrast check failed: dark: canvas is too light for a dark variant; dark: textPrimary on canvas is 1.60:1, needs 4.50:1; dark: textMuted on canvas is 1.53:1, needs 4.50:1 (and 33 more)",
+        "reason": "contrast check failed: dark: canvas is too light for a dark variant; dark: textPrimary on canvas is 1.60:1, needs 4.50:1; dark: textMuted on canvas is 1.53:1, needs 4.50:1 (and 36 more)",
         "failures": [
             "dark: canvas is too light for a dark variant",
             "dark: textPrimary on canvas is 1.60:1, needs 4.50:1",
@@ -57,6 +87,9 @@
             "dark: warning text on canvas is 1.05:1, needs 4.50:1",
             "dark: critical text on canvas is 1.02:1, needs 4.50:1",
             "dark: success text on canvas is 1.26:1, needs 4.50:1",
+            "dark: warning text on elevated is 3.91:1, needs 4.50:1",
+            "dark: critical text on elevated is 3.91:1, needs 4.50:1",
+            "dark: success text on elevated is 3.90:1, needs 4.50:1",
             "dark, Electric Cyan: dial weight on the engaged disk is 1.61:1, needs 4.50:1",
             "dark, Electric Cyan: accent ink on canvas is 1.19:1, needs 3.00:1",
             "dark, Hyper Pink: dial weight on the engaged disk is 1.98:1, needs 4.50:1",
@@ -89,7 +122,7 @@
     {
         "file": "contrast-light-canvas-too-dark.json",
         "ok": false,
-        "reason": "contrast check failed: light: canvas is too dark for a light variant; light: textPrimary on canvas is 1.10:1, needs 4.50:1; light: textMuted on canvas is 2.15:1, needs 4.50:1 (and 18 more)",
+        "reason": "contrast check failed: light: canvas is too dark for a light variant; light: textPrimary on canvas is 1.10:1, needs 4.50:1; light: textMuted on canvas is 2.15:1, needs 4.50:1 (and 20 more)",
         "failures": [
             "light: canvas is too dark for a light variant",
             "light: textPrimary on canvas is 1.10:1, needs 4.50:1",
@@ -98,6 +131,8 @@
             "light: warning text on canvas is 1.27:1, needs 4.50:1",
             "light: critical text on canvas is 1.70:1, needs 4.50:1",
             "light: success text on canvas is 1.51:1, needs 4.50:1",
+            "light: critical text on elevated is 4.37:1, needs 4.50:1",
+            "light: success text on elevated is 4.19:1, needs 4.50:1",
             "light, Electric Cyan: dial weight on the engaged disk is 1.56:1, needs 4.50:1",
             "light, Hyper Pink: dial weight on the engaged disk is 1.21:1, needs 4.50:1",
             "light, Hyper Pink: accent ink on canvas is 1.78:1, needs 3.00:1",
@@ -196,6 +231,16 @@
             "dark, Emerald Green: dial weight on the engaged disk is 1.02:1, needs 4.50:1",
             "dark, Crimson Red: dial weight on the engaged disk is 1.08:1, needs 4.50:1",
             "dark, Dark Blue: dial weight on the engaged disk is 1.13:1, needs 4.50:1"
+        ]
+    },
+    {
+        "file": "contrast-warning-on-surface-bottom.json",
+        "ok": false,
+        "reason": "contrast check failed: dark: warning text on surface bottom is 3.42:1, needs 4.50:1; dark: critical text on surface bottom is 3.40:1, needs 4.50:1; dark: success text on surface bottom is 3.77:1, needs 4.50:1",
+        "failures": [
+            "dark: warning text on surface bottom is 3.42:1, needs 4.50:1",
+            "dark: critical text on surface bottom is 3.40:1, needs 4.50:1",
+            "dark: success text on surface bottom is 3.77:1, needs 4.50:1"
         ]
     },
     {
@@ -493,10 +538,16 @@
         "failures": []
     },
     {
-        "file": "name-bom-kept.json",
-        "ok": true,
-        "warnings": [],
-        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"bom-test\",\n    \"name\": \"﻿Sunrise\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+        "file": "name-bom-at-edge.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-bom-inside.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
     },
     {
         "file": "name-c1-control.json",
@@ -505,10 +556,28 @@
         "failures": []
     },
     {
+        "file": "name-emoji-zwj-sequence.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"zwj\",\n    \"name\": \"👩‍💻 Night\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
         "file": "name-emoji.json",
         "ok": true,
         "warnings": [],
         "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise 🌅\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-line-separator-at-edges.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sep-test\",\n    \"name\": \"Slate\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-line-separator-inside.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
     },
     {
         "file": "name-lone-surrogate.json",
@@ -520,6 +589,12 @@
         "file": "name-number.json",
         "ok": false,
         "reason": "name must be 1-40 characters",
+        "failures": []
+    },
+    {
+        "file": "name-soft-hyphen-inside.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
         "failures": []
     },
     {
@@ -539,6 +614,24 @@
         "ok": true,
         "warnings": [],
         "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"sunrise\",\n    \"name\": \"Sunrise\",\n    \"version\": 1,\n    \"author\": \"Alex\",\n    \"dark\": {}\n}"
+    },
+    {
+        "file": "name-zero-width-space-inside.json",
+        "ok": false,
+        "reason": "name must not contain control or text-direction characters",
+        "failures": []
+    },
+    {
+        "file": "name-zwj-only.json",
+        "ok": false,
+        "reason": "name must contain a visible character",
+        "failures": []
+    },
+    {
+        "file": "name-zwnj-persian.json",
+        "ok": true,
+        "warnings": [],
+        "serialized": "{\n    \"format\": \"swonal-theme\",\n    \"schemaVersion\": 1,\n    \"id\": \"zwnj\",\n    \"name\": \"می‌خواهم\",\n    \"version\": 1,\n    \"author\": \"\",\n    \"dark\": {}\n}"
     },
     {
         "file": "near-alpha-fail.json",

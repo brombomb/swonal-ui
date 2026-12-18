@@ -127,10 +127,22 @@
       "note": "Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)"
     },
     {
-      "file": "name-bom-kept.json",
+      "file": "name-line-separator-at-edges.json",
       "ok": true,
       "warnings": [],
-      "note": "Kotlin's trim keeps U+FEFF (JavaScript's trim removes it); it isn't a hidden character the codec rejects"
+      "note": "line and paragraph separators at the edges are trimmed like other whitespace (inside a name they are rejected)"
+    },
+    {
+      "file": "name-zwnj-persian.json",
+      "ok": true,
+      "warnings": [],
+      "note": "ZWNJ (U+200C) is allowed: Persian and other scripts need it"
+    },
+    {
+      "file": "name-emoji-zwj-sequence.json",
+      "ok": true,
+      "warnings": [],
+      "note": "ZWJ (U+200D) is allowed: emoji sequences need it"
     },
     {
       "file": "name-lone-surrogate.json",
@@ -414,6 +426,37 @@
       "reason": "name must not contain control or text-direction characters"
     },
     {
+      "file": "name-zero-width-space-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bom-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-soft-hyphen-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-line-separator-inside.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters"
+    },
+    {
+      "file": "name-bom-at-edge.json",
+      "ok": false,
+      "reason": "name must not contain control or text-direction characters",
+      "note": "Kotlin's trim keeps U+FEFF (JavaScript's trim removes it), so it stays and is rejected as a hidden character"
+    },
+    {
+      "file": "name-zwj-only.json",
+      "ok": false,
+      "reason": "name must contain a visible character"
+    },
+    {
       "file": "author-number.json",
       "ok": false,
       "reason": "author must be text"
@@ -427,6 +470,31 @@
       "file": "author-rtl-mark.json",
       "ok": false,
       "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-zero-width-space-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-bom-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-soft-hyphen-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-line-separator-inside.json",
+      "ok": false,
+      "reason": "author must not contain control or text-direction characters"
+    },
+    {
+      "file": "author-zwj-only.json",
+      "ok": false,
+      "reason": "author must contain a visible character"
     },
     {
       "file": "dark-missing.json",
@@ -569,6 +637,12 @@
       "file": "contrast-light-variant-fails.json",
       "ok": false,
       "reason": "contrast check failed: light: textMuted on canvas is"
+    },
+    {
+      "file": "contrast-warning-on-surface-bottom.json",
+      "ok": false,
+      "reason": "contrast check failed: dark: warning text on surface bottom is",
+      "note": "body text reads on this card bottom; the fixed warning, critical and success text don't"
     },
     {
       "file": "contrast-translucent-text-composited.json",

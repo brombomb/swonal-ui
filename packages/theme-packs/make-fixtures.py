@@ -57,8 +57,12 @@ add("duplicate-keys-last-wins", '{"format": "swonal-theme", "schemaVersion": 1, 
 add("name-trimmed", dump(base(name="  Sunrise  ", author="  Alex ")), True)
 add("name-trim-kotlin-whitespace", '{"format":"swonal-theme","schemaVersion":1,"id":"trim-test","name":"' + B + 'u001cSunrise' + B + 'u3000","version":1,"dark":{}}\n', True,
     note="Kotlin's trim removes U+001C and U+3000 (JavaScript's trim keeps U+001C)")
-add("name-bom-kept", '{"format":"swonal-theme","schemaVersion":1,"id":"bom-test","name":"' + B + 'ufeffSunrise","version":1,"dark":{}}\n', True,
-    note="Kotlin's trim keeps U+FEFF (JavaScript's trim removes it); it isn't a hidden character the codec rejects")
+add("name-line-separator-at-edges", '{"format":"swonal-theme","schemaVersion":1,"id":"sep-test","name":"' + B + 'u2028Slate' + B + 'u2029","version":1,"dark":{}}\n', True,
+    note="line and paragraph separators at the edges are trimmed like other whitespace (inside a name they are rejected)")
+add("name-zwnj-persian", '{"format":"swonal-theme","schemaVersion":1,"id":"zwnj","name":"\u0645\u06cc' + B + 'u200c\u062e\u0648\u0627\u0647\u0645","version":1,"dark":{}}\n', True,
+    note="ZWNJ (U+200C) is allowed: Persian and other scripts need it")
+add("name-emoji-zwj-sequence", '{"format":"swonal-theme","schemaVersion":1,"id":"zwj","name":"\U0001F469' + B + 'u200d\U0001F4BB Night","version":1,"dark":{}}\n', True,
+    note="ZWJ (U+200D) is allowed: emoji sequences need it")
 LONE = "text must not contain a lone surrogate"
 add("name-lone-surrogate", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A' + B + 'ud800","version":1,"dark":{}}\n', False, reason=LONE)
 add("lone-low-surrogate-in-unknown-key", '{"format":"swonal-theme","schemaVersion":1,"id":"surrogate","name":"A","version":1,"dark":{},"notes":"x' + B + 'udc00"}\n', False, reason=LONE,
@@ -122,9 +126,18 @@ add("name-bidi-isolate", '{"format":"swonal-theme","schemaVersion":1,"id":"a","n
 add("name-arabic-letter-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u061crise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
 add("name-c1-control", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'u0085rise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
 add("name-tab-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + 'trise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+HIDDEN = [("zero-width-space", "u200b"), ("bom", "ufeff"), ("soft-hyphen", "u00ad"), ("line-separator", "u2028")]
+for label, esc in HIDDEN:
+    add("name-" + label + "-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"Sun' + B + esc + 'rise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters")
+add("name-bom-at-edge", '{"format":"swonal-theme","schemaVersion":1,"id":"bom-test","name":"' + B + 'ufeffSunrise","version":1,"dark":{}}\n', False, reason="name must not contain control or text-direction characters",
+    note="Kotlin's trim keeps U+FEFF (JavaScript's trim removes it), so it stays and is rejected as a hidden character")
+add("name-zwj-only", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"' + B + 'u200d","version":1,"dark":{}}\n', False, reason="name must contain a visible character")
 add("author-number", dump(base(author=7)), False, reason="author must be text")
 add("author-61-chars", dump(base(author="a" * 61)), False, reason="author must be at most 60 characters")
 add("author-rtl-mark", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Al' + B + 'u200fex","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
+for label, esc in HIDDEN:
+    add("author-" + label + "-inside", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"Al' + B + esc + 'ex","version":1,"dark":{}}\n', False, reason="author must not contain control or text-direction characters")
+add("author-zwj-only", '{"format":"swonal-theme","schemaVersion":1,"id":"a","name":"A","author":"' + B + 'u200d","version":1,"dark":{}}\n', False, reason="author must contain a visible character")
 add("dark-missing", dump({k: v for k, v in base().items() if k != "dark"}), False, reason="dark is required")
 add("dark-null", dump(base(dark=None)), False, reason="dark is required")
 add("dark-array", dump(base(dark=[])), False, reason="dark must be an object of colors")
@@ -156,6 +169,9 @@ add("contrast-canvas-translucent", dump(base(dark={"canvas": "#8006090E"})), Fal
 add("contrast-dark-canvas-too-light", dump(base(dark={"canvas": "#C8C8C8"})), False, reason="dark: canvas is too light for a dark variant")
 add("contrast-light-canvas-too-dark", dump(base(light={"canvas": "#202020"})), False, reason="light: canvas is too dark for a light variant")
 add("contrast-light-variant-fails", dump(base(light={"textMuted": "#C0C0C0"})), False, reason="contrast check failed: light: textMuted on canvas is")
+add("contrast-warning-on-surface-bottom", dump(base(dark={"surfaceBottom": "#7A5200", "textPrimary": "#FFFFFF", "textMuted": "#E0E6EE"})), False,
+    reason="contrast check failed: dark: warning text on surface bottom is",
+    note="body text reads on this card bottom; the fixed warning, critical and success text don't")
 add("contrast-translucent-text-composited", dump(base(dark={"textPrimary": "#40F8FAFC"})), False,
     reason="contrast check failed: dark: textPrimary on canvas is", note="#F8FAFC passes; at 25% alpha it is composited first and fails")
 
