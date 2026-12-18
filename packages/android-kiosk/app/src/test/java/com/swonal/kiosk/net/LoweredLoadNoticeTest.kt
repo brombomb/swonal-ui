@@ -57,6 +57,22 @@ class LoweredLoadNoticeTest {
     }
 
     @Test
+    fun `the lifter's own dial change in between means the next lowered load is said again`() = withCoachRepo(legacyWeightRange = false) {
+        start()
+        val over = "185 LB is over the 100 LB per cable limit. Set to 100 LB."
+        repo.setWeight(185.0, allowWhileEngaged = false)
+        awaitSent(1)
+        assertEquals(listOf(over), messages())
+        // The lifter taps - (their own change, which says nothing here): 95 goes out.
+        repo.stepWeight(-5.0)
+        awaitSent(2)
+        assertEquals(95.0, sent().last().first)
+        repo.setWeight(185.0, allowWhileEngaged = false)
+        awaitSent(3)
+        assertEquals(listOf(over, over), messages())
+    }
+
+    @Test
     fun `eccentric at 60 percent and 100 lb goes out at 62_5 and says why`() = withCoachRepo(legacyWeightRange = false) {
         start()
         repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
@@ -70,10 +86,14 @@ class LoweredLoadNoticeTest {
 
     @Test
     fun `a Tonal 2's daemon lets 125 lb per cable through without a message`() = withCoachRepo(legacyWeightRange = false) {
+        assertEquals(WeightLimits(5.0, 100.0), repo.uiStateFlow.value.weightLimits)
         healthJson.set(
             """{"status":"ok","minimum_resistance_lb":5,"maximum_resistance_lb":125,"machine_model":"tonal2","model_max_per_cable_lb":125}"""
         )
-        repo.setWeightLimitsForTest(WeightLimits.fromDaemon(5.0, 125.0, 125.0))
+        // The kiosk reads it from the daemon's /health
+        repo.refreshDiagnostics()
+        withTimeoutOrNull(CoachRepoHarness.AWAIT_MS) { while (repo.uiStateFlow.value.weightLimits.maxLb != 125.0) delay(10) }
+        assertEquals(WeightLimits(5.0, 125.0), repo.uiStateFlow.value.weightLimits)
         start()
         repo.setWeight(125.0, allowWhileEngaged = false)
         awaitSent(1)

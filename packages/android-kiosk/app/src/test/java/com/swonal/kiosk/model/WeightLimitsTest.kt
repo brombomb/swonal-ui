@@ -193,5 +193,7 @@ class WeightLimitsTest {
         assertNull(tonal1.loweredLoadMessage(50.2, 50.0, "standard", 0, "LB"))
         assertNull(tonal1.loweredLoadMessage(2.0, 5.0, "standard", 0, "LB"))
         assertNull(tonal1.loweredLoadMessage(Double.NaN, 5.0, "standard", 0, "LB"))
+        // Lowered, but not so the lifter could see it: 45.5 KG stored as 100.5 lb goes out at 100 lb, also 45.5 KG
+        assertNull(tonal1.loweredLoadMessage(100.5, 100.0, "standard", 0, "KG"))
     }
 }

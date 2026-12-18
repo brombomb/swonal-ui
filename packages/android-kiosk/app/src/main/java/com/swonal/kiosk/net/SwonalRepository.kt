@@ -6157,15 +6157,14 @@ class SwonalRepository(
         if (maxPeakLb != null && totalLoadLb(command) > maxPeakLb) {
             return WeightSendResult(MotorSend.REFUSED, null)
         }
-        // A load lowered by the range or the mode is said, not done silently (the lifter's own dial changes say it
-        // themselves: sendHandChangeLocked).
-        if (!handChange) noteLoweredLoad(weightLb, command, limits)
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
         if (requireDisengaged && motorBoardLinkLost()) {
             val owedSeq = if (owedIfLinkLost) oweWeightUntilLinkBack(command) else null
             if (owedSeq != null && !handChange) weightLoadSeq.incrementAndGet()
+            // Owed: it goes out as it is once the link is back, so it is said now.
+            if (owedSeq != null) noteLoweredLoad(weightLb, command, limits, handChange)
             return WeightSendResult(
                 MotorSend.NO_LINK,
                 owedSeq,
@@ -6207,6 +6206,8 @@ class SwonalRepository(
                 dialLoadSeq.incrementAndGet()
             }
         }
+        // Said only once a socket took it (or it is owed, above): a load that went nowhere changed nothing.
+        if (seq != null) noteLoweredLoad(weightLb, command, limits, handChange)
         return WeightSendResult(carried(seq != null), seq, command = command, limits = limits)
     }
 
@@ -6674,9 +6675,15 @@ class SwonalRepository(
     /**
      * Tells the lifter, once, when a load that isn't their own dial change goes out lighter than [askedLb] because of
      * [limits] ([WeightLimits.loweredLoadMessage]: over the machine's per-cable limit, or a mode's extra load): a
-     * step, a remembered weight, a template, a coach or remote weight.
+     * step, a remembered weight, a template, a coach or remote weight. Called once a socket took it or it is owed.
+     * The lifter's own dial changes ([handChange]) say it themselves ([sendHandChangeLocked]); they only end the
+     * "already told", as any other weight that went out does, so the next lowered load is said again.
      */
-    private fun noteLoweredLoad(askedLb: Double, command: WeightCommand, limits: WeightLimits) {
+    private fun noteLoweredLoad(askedLb: Double, command: WeightCommand, limits: WeightLimits, handChange: Boolean) {
+        if (handChange) {
+            loweredLoadNoticed = null
+            return
+        }
         val message = limits.loweredLoadMessage(
             askedLb, command.weightLb, command.mode, command.modifierPct, _uiStateFlow.value.activeUnit
         )

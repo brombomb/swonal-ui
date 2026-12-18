@@ -59,7 +59,8 @@ data class WeightLimits(
     /**
      * What the lifter is told when a load they or the kiosk asked for ([askedLb]) goes out lighter ([sentLb], in
      * [mode] at [modifierPct]) because of this range: over the top per cable, or a mode whose extra load would take the
-     * peak over it. Null when nothing was lowered (the dial's half pounds, or a weight raised to the minimum, aren't).
+     * peak over it. Null when nothing was lowered (the dial's half pounds, or a weight raised to the minimum, aren't),
+     * or the lowering doesn't show in [unit].
      */
     fun loweredLoadMessage(askedLb: Double, sentLb: Double, mode: String, modifierPct: Int, unit: String): String? {
         if (!askedLb.isFinite() || !sentLb.isFinite()) return null
@@ -68,6 +69,8 @@ data class WeightLimits(
         val suffix = if (Units.isKg(unit)) "KG" else "LB"
         val top = "${Units.formatCompactWeight(maxLb, unit)} $suffix per cable"
         val sent = "${Units.formatCompactWeight(sentLb, unit)} $suffix"
+        // Nothing the lifter could see changed (kg's half-kilo steps: 100.5 lb and 100 lb both read 45.5 KG).
+        if (Units.formatCompactWeight(askedLb, unit) == Units.formatCompactWeight(sentLb, unit)) return null
         // What the range alone makes of it: lower still is the mode's extra load.
         val rangeOnly = Units.clampWeightForDynamicMode(askedLb, "standard", 0, this)
         val pct = Units.effectiveModifierPct(mode, modifierPct)
