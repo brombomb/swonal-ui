@@ -51,6 +51,7 @@ import {
   nextWeightClampNotice,
   sentWeightLoad,
   setMachineMaxFromHealth,
+  rememberSentLoad,
   type SentWeightLoad,
   WeightUnit,
 } from '../utils/units';
@@ -428,7 +429,8 @@ export function useSwonalState() {
   const weightClampNoticeKeyRef = useRef<string | null>(null);
   // The last weight load this client set the dial to, with the % asked before the trim (sentWeightLoad), so a
   // weight change of the lifter's own on that load starts from the asked % (askedPctForShown), as stock does.
-  const lastSentLoadRef = useRef<SentWeightLoad | null>(null);
+  // The last two loads sent, newest first (rememberSentLoad), for askedPctForShown.
+  const lastSentLoadRef = useRef<[SentWeightLoad | null, SentWeightLoad | null]>([null, null]);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -1091,7 +1093,7 @@ export function useSwonalState() {
    */
   const noteWeightClamp = useCallback(
     (weightLb: number, profile: string, modifierPct: number) => {
-      lastSentLoadRef.current = sentWeightLoad(weightLb, profile, modifierPct);
+      lastSentLoadRef.current = rememberSentLoad(lastSentLoadRef.current, sentWeightLoad(weightLb, profile, modifierPct));
       const { key, notice } = nextWeightClampNotice(
         weightClampNoticeKeyRef.current,
         weightLb,
@@ -1123,7 +1125,7 @@ export function useSwonalState() {
       // The attachment, then the weight, each flagged: never an enable (flaggedStepLoadMessages).
       for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));
       // An owed load's delivery too: the last load sent, with its asked % (askedPctForShown).
-      if (load) lastSentLoadRef.current = sentWeightLoad(load.weightLb, load.mode, load.modifierPct);
+      if (load) lastSentLoadRef.current = rememberSentLoad(lastSentLoadRef.current, sentWeightLoad(load.weightLb, load.mode, load.modifierPct));
     },
     [accessoryDeclaration]
   );

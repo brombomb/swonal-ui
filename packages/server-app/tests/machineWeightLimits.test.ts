@@ -10,6 +10,7 @@ import {
   nextWeightClampNotice,
   safeBaseWeightLb,
   sentWeightLoad,
+  rememberSentLoad,
   setMachineMaxFromHealth,
   setWeightCommand,
   stepDisplayWeight,
@@ -223,6 +224,39 @@ describe('cappedModifierPct (the mode extra trimmed to the top, as the daemon ch
   });
 });
 
+describe('the last two loads sent (a refused or not yet echoed send leaves the dial on the one before)', () => {
+  it('still finds the % asked for a load shown again after a newer send', () => {
+    setMachineMaxFromHealth({});
+    const first = sentWeightLoad(100, 'eccentric', 60);
+    expect([first.weightLb, first.sentPct, first.askedPct]).toEqual([100, 0, 60]);
+    let loads = rememberSentLoad([null, null], first);
+    const second = sentWeightLoad(95, 'eccentric', askedPctForShown(loads, { target_weight_lb: 100, profile_mode: 'eccentric', modifier_pct: 0 }));
+    expect([second.weightLb, second.sentPct]).toEqual([95, 5]);
+    loads = rememberSentLoad(loads, second);
+    // A frame built before the second send still shows 100 lb at 0%: its 60% is still known.
+    expect(askedPctForShown(loads, { target_weight_lb: 100, profile_mode: 'eccentric', modifier_pct: 0 })).toBe(60);
+    expect(askedPctForShown(loads, { target_weight_lb: 95, profile_mode: 'eccentric', modifier_pct: 5 })).toBe(60);
+    // Anything else: the % shown
+    expect(askedPctForShown(loads, { target_weight_lb: 90, profile_mode: 'eccentric', modifier_pct: 0 })).toBe(0);
+    // The same load sent again doesn't push the one before out
+    loads = rememberSentLoad(loads, second);
+    expect(askedPctForShown(loads, { target_weight_lb: 100, profile_mode: 'eccentric', modifier_pct: 0 })).toBe(60);
+  });
+
+  it("tells a trim again when only the mode or the top changes it (the key holds both)", () => {
+    setMachineMaxFromHealth({});
+    const ecc = nextWeightClampNotice(null, 80, 'eccentric', 60, 'LB');
+    expect(ecc.notice).toBe('Eccentric trimmed to 25% to keep the peak within 100 LB per cable.');
+    const flex = nextWeightClampNotice(ecc.key, 80, 'smart_flex', 60, 'LB');
+    expect(flex.notice).toBe('Smart Flex trimmed to 25% to keep the peak within 100 LB per cable.');
+    // Same base and asked %, a Tonal 2's top: 56% now, told again
+    setMachineMaxFromHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125 });
+    const t2 = nextWeightClampNotice(ecc.key, 80, 'eccentric', 60, 'LB');
+    expect(t2.notice).toBe('Eccentric trimmed to 56% to keep the peak within 125 LB per cable.');
+    setMachineMaxFromHealth({});
+  });
+});
+
 describe('askedPctForShown (a weight change starts from the % asked, as stock reuses the asked extras)', () => {
   const frame = (target_weight_lb: number, profile_mode: string, modifier_pct: number) => ({
     target_weight_lb,
@@ -266,8 +300,8 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     const read = (file: string) => fs.readFileSync(path.resolve(__dirname, file), 'utf8').replace(/\r\n/g, '\n');
     const hook = read('../src/client/src/hooks/useSwonalState.ts');
     // Every load sent is noted with its asked %: the lifter's own, a step load, an owed load's delivery.
-    expect(hook).toContain('lastSentLoadRef.current = sentWeightLoad(weightLb, profile, modifierPct);');
-    expect(hook).toContain('if (load) lastSentLoadRef.current = sentWeightLoad(load.weightLb, load.mode, load.modifierPct);');
+    expect(hook).toContain('lastSentLoadRef.current = rememberSentLoad(lastSentLoadRef.current, sentWeightLoad(weightLb, profile, modifierPct));');
+    expect(hook).toContain('if (load) lastSentLoadRef.current = rememberSentLoad(lastSentLoadRef.current, sentWeightLoad(load.weightLb, load.mode, load.modifierPct));');
     // setWeight and setCoachWeight start from it when the caller names no % in the shown mode.
     expect(hook).toContain('? askedPctForShown(lastSentLoadRef.current, telemetry)');
     expect(hook.match(/const modifierPct = weightChangePct\(profile, pct\);/g)?.length).toBe(2);

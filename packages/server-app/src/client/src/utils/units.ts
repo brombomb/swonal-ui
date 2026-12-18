@@ -318,15 +318,39 @@ export function sentWeightLoad(
  * As the kiosk does with WeightCommand.askedModifierPct.
  */
 export function askedPctForShown(
-  last: SentWeightLoad | null,
+  last: SentWeightLoad | null | ReadonlyArray<SentWeightLoad | null>,
   shown: { target_weight_lb: number; profile_mode: string; modifier_pct: number }
 ): number {
-  return last !== null &&
-    shown.target_weight_lb === last.weightLb &&
-    String(shown.profile_mode).toLowerCase() === last.profile &&
-    shown.modifier_pct === last.sentPct
-    ? last.askedPct
-    : shown.modifier_pct;
+  // The last load sent and the one before it: a send refused or not yet echoed leaves the dial on the one before.
+  const loads: ReadonlyArray<SentWeightLoad | null> = Array.isArray(last) ? last : [last as SentWeightLoad | null];
+  for (const l of loads) {
+    if (
+      l &&
+      shown.target_weight_lb === l.weightLb &&
+      String(shown.profile_mode).toLowerCase() === l.profile &&
+      shown.modifier_pct === l.sentPct
+    ) {
+      return l.askedPct;
+    }
+  }
+  return shown.modifier_pct;
+}
+
+/**
+ * The last two loads sent, newest first, after [next] went out: the one before stays matchable for a dial that still
+ * shows it (a send refused, or one telemetry hasn't echoed yet).
+ */
+export function rememberSentLoad(
+  loads: ReadonlyArray<SentWeightLoad | null>,
+  next: SentWeightLoad
+): [SentWeightLoad, SentWeightLoad | null] {
+  const [newest] = loads;
+  const same =
+    newest &&
+    newest.weightLb === next.weightLb &&
+    newest.profile === next.profile &&
+    newest.sentPct === next.sentPct;
+  return same ? [next, loads[1] ?? null] : [next, newest ?? null];
 }
 
 /** The mode's name as the lifter reads it (modePicks' liveModeLabel, which imports this file). */
@@ -383,7 +407,7 @@ export function nextWeightClampNotice(
   if (notice === null) return { key: null, notice: null };
   const eff = effectiveModifierPct(profile, modifierPct);
   const sent = setWeightCommand(askedLb, profile, modifierPct, maxLb);
-  const key = `${Math.round(askedLb * 2) / 2}@${eff}>${sent.weight_lb}@${sent.modifier_pct}`;
+  const key = `${String(profile).toLowerCase()}:${Math.round(askedLb * 2) / 2}@${eff}>${sent.weight_lb}@${sent.modifier_pct}`;
   return { key, notice: key === lastKey ? null : notice };
 }
 
