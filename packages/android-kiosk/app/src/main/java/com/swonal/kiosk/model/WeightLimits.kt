@@ -57,28 +57,40 @@ data class WeightLimits(
     fun maxDisplay(unit: String): Double = Units.formatDisplayWeight(maxLb, unit)
 
     /**
-     * What the lifter is told when a load they or the kiosk asked for ([askedLb]) goes out lighter ([sentLb], in
-     * [mode] at [modifierPct]) because of this range: over the top per cable, or a mode whose extra load would take the
-     * peak over it. Null when nothing was lowered (the dial's half pounds, or a weight raised to the minimum, aren't),
-     * or the lowering doesn't show in [unit].
+     * What the lifter is told when a load they or the kiosk asked for ([askedLb] in [mode] at [askedPct]) goes out as
+     * [sentLb] at [sentPct] because of this range, or null when nothing they could see changed. The base over the top
+     * per cable: "185 LB is over the 100 LB per cable limit. Set to 100 LB." (not with [includeBase] false: the
+     * dial's own steps stop at the range). The mode's extra trimmed so the peak fits ([Units.capModifierPct], Tonal's
+     * own rule: the base is kept): "Eccentric trimmed to 25% to keep the peak within 100 LB per cable." Both, when
+     * both happened. The dial's half pounds, a weight raised to the minimum, or a lowering that doesn't show in
+     * [unit] (100.5 lb and 100 lb both read 45.5 KG) say nothing.
      */
-    fun loweredLoadMessage(askedLb: Double, sentLb: Double, mode: String, modifierPct: Int, unit: String): String? {
-        if (!askedLb.isFinite() || !sentLb.isFinite()) return null
-        val askedOnDial = kotlin.math.round(askedLb * 2.0) / 2.0
-        if (sentLb >= askedOnDial - 1e-9) return null
+    fun loweredLoadMessage(
+        askedLb: Double,
+        sentLb: Double,
+        mode: String,
+        askedPct: Int,
+        sentPct: Int,
+        unit: String,
+        includeBase: Boolean = true
+    ): String? {
         val suffix = if (Units.isKg(unit)) "KG" else "LB"
         val top = "${Units.formatCompactWeight(maxLb, unit)} $suffix per cable"
-        val sent = "${Units.formatCompactWeight(sentLb, unit)} $suffix"
-        // Nothing the lifter could see changed (kg's half-kilo steps: 100.5 lb and 100 lb both read 45.5 KG).
-        if (Units.formatCompactWeight(askedLb, unit) == Units.formatCompactWeight(sentLb, unit)) return null
-        // What the range alone makes of it: lower still is the mode's extra load.
-        val rangeOnly = Units.clampWeightForDynamicMode(askedLb, "standard", 0, this)
-        val pct = Units.effectiveModifierPct(mode, modifierPct)
-        return if (pct > 0 && sentLb < rangeOnly - 1e-9) {
-            "${ModeCombos.label(mode)} adds $pct%, so the weight is $sent to keep the peak within $top."
-        } else {
-            "${Units.formatCompactWeight(askedLb, unit)} $suffix is over the $top limit. Set to $sent."
+        val parts = mutableListOf<String>()
+        if (includeBase && askedLb.isFinite() && sentLb.isFinite()) {
+            val askedOnDial = kotlin.math.round(askedLb * 2.0) / 2.0
+            if (sentLb < askedOnDial - 1e-9 &&
+                Units.formatCompactWeight(askedLb, unit) != Units.formatCompactWeight(sentLb, unit)
+            ) {
+                parts += "${Units.formatCompactWeight(askedLb, unit)} $suffix is over the $top limit. " +
+                    "Set to ${Units.formatCompactWeight(sentLb, unit)} $suffix."
+            }
         }
+        val asked = Units.effectiveModifierPct(mode, askedPct)
+        if (sentPct < asked) {
+            parts += "${ModeCombos.label(mode)} trimmed to $sentPct% to keep the peak within $top."
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 
     private fun format(value: Double): String =

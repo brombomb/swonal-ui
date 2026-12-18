@@ -102,33 +102,51 @@ class WeightLimitsTest {
     }
 
     @Test
-    fun `set_weight never sends a total load above the daemon's cap`() {
-        // Standard: the base is the load
+    fun `set_weight keeps the base and trims the mode's extra so the peak stays within the cap`() {
+        // Standard: the base is the load, within the range
         assertEquals(60.0, Units.clampWeightForDynamicMode(80.0, "standard", 0, cap60), 0.001)
-        // Eccentric +25%: 50 x 1.25 = 62.5 > 60, so the base drops to 48 (48 x 1.25 = 60)
-        val base = Units.clampWeightForDynamicMode(50.0, "eccentric", 25, cap60)
-        assertEquals(48.0, base, 0.001)
-        assertEquals(true, base * 1.25 <= 60.0)
-        // Chains +100% at the cap
-        assertEquals(30.0, Units.clampWeightForDynamicMode(45.0, "chains", 100, cap60), 0.001)
+        // A mode never lowers the base (Tonal's own rule): its extra is trimmed instead
+        assertEquals(50.0, Units.clampWeightForDynamicMode(50.0, "eccentric", 25, cap60), 0.001)
+        // Eccentric +25% at 50 lb = 62.5 > 60: trimmed to 20% (50 x 1.2 = 60)
+        assertEquals(20, Units.capModifierPct(50.0, "eccentric", 25, cap60))
+        // Chains +100% at 45: 45 x (1 + p) <= 60 -> 33%
+        assertEquals(33, Units.capModifierPct(45.0, "chains", 100, cap60))
         // Inside the cap nothing changes
-        assertEquals(40.0, Units.clampWeightForDynamicMode(40.0, "eccentric", 25, cap60), 0.001)
+        assertEquals(25, Units.capModifierPct(40.0, "eccentric", 25, cap60))
+        // At the cap: no extra fits
+        assertEquals(0, Units.capModifierPct(60.0, "eccentric", 25, cap60))
+        // A mode without a modifier keeps its 0
+        assertEquals(0, Units.capModifierPct(60.0, "standard", 40, cap60))
+        // Above a mode's own maximum the effective % is the starting point (Eccentric: 60)
+        assertEquals(60, Units.capModifierPct(30.0, "eccentric", 90, cap60))
     }
 
     @Test
-    fun `dynamic-mode clamp never goes below the daemon's minimum`() {
-        // 7-12 lb, eccentric +60%: 12 / 1.6 = 7.5 is the top base, still above the minimum
-        val narrow = WeightLimits(7.0, 12.0)
-        assertEquals(7.5, Units.clampWeightForDynamicMode(10.0, "eccentric", 60, narrow), 0.001)
-        // 7-10 lb, chains +100%: no base fits (7 x 2 = 14 > 10). Without the floor it was 5.0, under
-        // the minimum; now it's the minimum, which the daemon refuses with its own message
-        assertEquals(7.0, Units.clampWeightForDynamicMode(10.0, "chains", 100, WeightLimits(7.0, 10.0)), 0.001)
-        // One-value range with a dynamic mode: the minimum
-        assertEquals(5.0, Units.clampWeightForDynamicMode(5.0, "eccentric", 25, WeightLimits(5.0, 5.0)), 0.001)
-        // Minimum off the 0.5 grid that still fits: 7.2 x 1.5 = 10.8 <= 11, floor(11 / 1.5) = 7.0
-        // would be under it
-        assertEquals(7.2, Units.clampWeightForDynamicMode(10.0, "chains", 50, WeightLimits(7.2, 11.0)), 0.001)
+    fun `the trimmed percent never peaks over the cap in the motor's 0_1 lb steps`() {
+        // Whole-% totals just under the cap can still round over it in tenths: never sent
+        for (maxLb in listOf(60.0, 100.0, 125.0, 60.3)) {
+            val limits = WeightLimits(5.0, maxLb)
+            for (mode in listOf("eccentric", "chains", "smart_flex", "chains+burnout")) {
+                var lb = 5.0
+                while (lb <= maxLb) {
+                    val pct = Units.capModifierPct(lb, mode, 100, limits)
+                    assertTrue(lb * (1.0 + pct / 100.0) <= maxLb, "$mode $lb at $pct over $maxLb")
+                    assertTrue(Units.motorPeakLb(lb, mode, pct) <= maxLb, "$mode $lb at $pct peaks over $maxLb")
+                    // ...and it is the most that fits
+                    val max = Units.effectiveModifierPct(mode, 100)
+                    if (pct < max) {
+                        val next = pct + 1
+                        assertTrue(
+                            lb * (1.0 + next / 100.0) > maxLb || Units.motorPeakLb(lb, mode, next) > maxLb,
+                            "$mode $lb: ${pct + 1}% would also fit"
+                        )
+                    }
+                    lb += 0.5
+                }
+            }
+        }
     }
+
     @Test
     fun `the model's limit from the daemon caps the range, never above 125 per cable`() {
         fun health(json: String) = WeightLimits.fromDaemon(SwonalJson.decodeFromString(DaemonHealth.serializer(), json))
@@ -154,13 +172,21 @@ class WeightLimitsTest {
     }
 
     @Test
-    fun `eccentric at 60 percent and 100 lb sends 62_5 on a Tonal 1 and 78 on a Tonal 2`() {
+    fun `eccentric at 60 percent keeps the base and trims the extra, as Tonal's app does`() {
         val tonal1 = WeightLimits.MACHINE_DEFAULT
-        assertEquals(62.5, Units.clampWeightForDynamicMode(100.0, "eccentric", 60, tonal1), 0.001)
-        assertEquals(78.0, Units.clampWeightForDynamicMode(100.0, "eccentric", 60, WeightLimits(5.0, 125.0)), 0.001)
-        // A V1 report: 185 lb asked at +60 % went out as 125 with a 200 lb cap; now 62.5
-        assertEquals(125.0, Units.clampWeightForDynamicMode(185.0, "eccentric", 60, WeightLimits.DEFAULT), 0.001)
-        assertEquals(62.5, Units.clampWeightForDynamicMode(185.0, "eccentric", 60, tonal1), 0.001)
+        val tonal2 = WeightLimits(5.0, 125.0)
+        // 100 at +60% on a Tonal 1: base 100, no extra fits
+        assertEquals(100.0, Units.clampWeightForDynamicMode(100.0, "eccentric", 60, tonal1), 0.001)
+        assertEquals(0, Units.capModifierPct(100.0, "eccentric", 60, tonal1))
+        // 80 at +60%: 80, trimmed to 25%
+        assertEquals(25, Units.capModifierPct(80.0, "eccentric", 60, tonal1))
+        // 70 at +60%: 42% (70 x 1.42 = 99.4)
+        assertEquals(42, Units.capModifierPct(70.0, "eccentric", 60, tonal1))
+        // A Tonal 2: 100 at +60% -> 25%
+        assertEquals(25, Units.capModifierPct(100.0, "eccentric", 60, tonal2))
+        // A V1 report: 185 lb asked at +60% went out as a 125 lb base with a 200 lb cap; now 100 with no extra
+        assertEquals(100.0, Units.clampWeightForDynamicMode(185.0, "eccentric", 60, tonal1), 0.001)
+        assertEquals(0, Units.capModifierPct(100.0, "eccentric", 60, tonal1))
     }
 
     @Test
@@ -168,32 +194,40 @@ class WeightLimitsTest {
         val tonal1 = WeightLimits.MACHINE_DEFAULT
         assertEquals(
             "185 LB is over the 100 LB per cable limit. Set to 100 LB.",
-            tonal1.loweredLoadMessage(185.0, 100.0, "standard", 0, "LB")
+            tonal1.loweredLoadMessage(185.0, 100.0, "standard", 0, 0, "LB")
         )
         assertEquals(
-            "Eccentric adds 60%, so the weight is 62.5 LB to keep the peak within 100 LB per cable.",
-            tonal1.loweredLoadMessage(100.0, 62.5, "eccentric", 60, "LB")
+            "Eccentric trimmed to 25% to keep the peak within 100 LB per cable.",
+            tonal1.loweredLoadMessage(80.0, 80.0, "eccentric", 60, 25, "LB")
         )
-        // Over the limit and the mode both: the mode's message, which says the limit too
+        // Over the limit and the mode both: both said
         assertEquals(
-            "Eccentric adds 60%, so the weight is 62.5 LB to keep the peak within 100 LB per cable.",
-            tonal1.loweredLoadMessage(185.0, 62.5, "eccentric", 60, "LB")
+            "185 LB is over the 100 LB per cable limit. Set to 100 LB. " +
+                "Eccentric trimmed to 0% to keep the peak within 100 LB per cable.",
+            tonal1.loweredLoadMessage(185.0, 100.0, "eccentric", 60, 0, "LB")
+        )
+        // The lifter's own dial change: only the trim
+        assertEquals(
+            "Eccentric trimmed to 0% to keep the peak within 100 LB per cable.",
+            tonal1.loweredLoadMessage(185.0, 100.0, "eccentric", 60, 0, "LB", includeBase = false)
         )
         assertEquals(
-            "Chains adds 100%, so the weight is 62.5 LB to keep the peak within 125 LB per cable.",
-            WeightLimits(5.0, 125.0).loweredLoadMessage(80.0, 62.5, "chains", 100, "LB")
+            "Chains trimmed to 56% to keep the peak within 125 LB per cable.",
+            WeightLimits(5.0, 125.0).loweredLoadMessage(80.0, 80.0, "chains", 100, 56, "LB")
         )
         // In kg
         assertEquals(
             "68 KG is over the 45.5 KG per cable limit. Set to 45.5 KG.",
-            tonal1.loweredLoadMessage(150.0, 100.0, "standard", 0, "KG")
+            tonal1.loweredLoadMessage(150.0, 100.0, "standard", 0, 0, "KG")
         )
+        // A % above the mode's own maximum isn't a trim: Eccentric's 90 is 60, sent as 60
+        assertNull(tonal1.loweredLoadMessage(30.0, 30.0, "eccentric", 90, 60, "LB"))
         // Nothing lowered: nothing said (as asked, the dial's half pounds, or raised to the minimum)
-        assertNull(tonal1.loweredLoadMessage(80.0, 80.0, "eccentric", 25, "LB"))
-        assertNull(tonal1.loweredLoadMessage(50.2, 50.0, "standard", 0, "LB"))
-        assertNull(tonal1.loweredLoadMessage(2.0, 5.0, "standard", 0, "LB"))
-        assertNull(tonal1.loweredLoadMessage(Double.NaN, 5.0, "standard", 0, "LB"))
+        assertNull(tonal1.loweredLoadMessage(80.0, 80.0, "eccentric", 25, 25, "LB"))
+        assertNull(tonal1.loweredLoadMessage(50.2, 50.0, "standard", 0, 0, "LB"))
+        assertNull(tonal1.loweredLoadMessage(2.0, 5.0, "standard", 0, 0, "LB"))
+        assertNull(tonal1.loweredLoadMessage(Double.NaN, 5.0, "standard", 0, 0, "LB"))
         // Lowered, but not so the lifter could see it: 45.5 KG stored as 100.5 lb goes out at 100 lb, also 45.5 KG
-        assertNull(tonal1.loweredLoadMessage(100.5, 100.0, "standard", 0, "KG"))
+        assertNull(tonal1.loweredLoadMessage(100.5, 100.0, "standard", 0, 0, "KG"))
     }
 }

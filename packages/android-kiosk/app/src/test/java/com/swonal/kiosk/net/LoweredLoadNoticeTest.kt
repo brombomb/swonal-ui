@@ -14,8 +14,8 @@ import org.junit.jupiter.api.Test
 
 /**
  * A load that isn't the lifter's own dial change (a step, a remembered weight, a template, a coach or remote weight)
- * and goes out lighter than asked, over the machine's per-cable limit or for a mode's extra load, is said once, not
- * done silently (tonal-dsx.178: a 185 lb setpoint went out as 125 at Eccentric +60 % with nothing on screen).
+ * and goes out lighter than asked, over the machine's per-cable limit (the base) or with a mode's extra trimmed so the
+ * peak fits (the base is kept, as Tonal's own app does), is said once, not done silently (tonal-dsx.178: a 185 lb setpoint went out as 125 at Eccentric +60 % with nothing on screen).
  */
 class LoweredLoadNoticeTest {
 
@@ -73,13 +73,58 @@ class LoweredLoadNoticeTest {
     }
 
     @Test
-    fun `eccentric at 60 percent and 100 lb goes out at 62_5 and says why`() = withCoachRepo(legacyWeightRange = false) {
+    fun `eccentric at 60 percent keeps the lifter's base and trims the extra, and says so`() = withCoachRepo(legacyWeightRange = false) {
+        start()
+        // 100 at +60% on a Tonal 1: the base stays 100, no extra fits
+        repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+        awaitSent(1)
+        assertEquals(Triple(100.0, "eccentric", 0), sent().last())
+        // 80 at +60%: 80, the extra trimmed to 25%
+        repo.setWeight(80.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+        awaitSent(2)
+        assertEquals(Triple(80.0, "eccentric", 25), sent().last())
+        assertEquals(
+            listOf(
+                "Eccentric trimmed to 0% to keep the peak within 100 LB per cable.",
+                "Eccentric trimmed to 25% to keep the peak within 100 LB per cable."
+            ),
+            messages()
+        )
+        // The dial shows the lifter's base and the % sent
+        assertEquals(80.0, repo.latestTelemetryFrame().targetWeightLb)
+        assertEquals(25, repo.latestTelemetryFrame().modifierPct)
+    }
+
+    @Test
+    fun `dialing the base down after a trim gives the mode's extra back, as Tonal's app does`() = withCoachRepo(legacyWeightRange = false) {
         start()
         repo.setWeight(100.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
         awaitSent(1)
-        assertEquals(Triple(62.5, "eccentric", 60), sent().last())
+        assertEquals(Triple(100.0, "eccentric", 0), sent().last())
+        // The lifter taps -5: from the 60% asked, not the 0% the trim made of it: 95 x 1.05 = 99.75
+        repo.stepWeight(-5.0)
+        awaitSent(2)
+        assertEquals(Triple(95.0, "eccentric", 5), sent().last())
         assertEquals(
-            listOf("Eccentric adds 60%, so the weight is 62.5 LB to keep the peak within 100 LB per cable."),
+            listOf(
+                "Eccentric trimmed to 0% to keep the peak within 100 LB per cable.",
+                "Eccentric trimmed to 5% to keep the peak within 100 LB per cable."
+            ),
+            messages()
+        )
+    }
+
+    @Test
+    fun `a weight over the limit in a mode says both`() = withCoachRepo(legacyWeightRange = false) {
+        start()
+        repo.setWeight(185.0, profileMode = "eccentric", modifierPct = 60, allowWhileEngaged = false)
+        awaitSent(1)
+        assertEquals(Triple(100.0, "eccentric", 0), sent().last())
+        assertEquals(
+            listOf(
+                "185 LB is over the 100 LB per cable limit. Set to 100 LB. " +
+                    "Eccentric trimmed to 0% to keep the peak within 100 LB per cable."
+            ),
             messages()
         )
     }

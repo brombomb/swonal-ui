@@ -240,26 +240,33 @@ object Units {
     }
 
     /**
-     * Base weight to send for [profileMode]: within [limits], and lowered when the mode's added
-     * percentage would take the total (base x (1 + pct)) over [limits]'s max, which the daemon
-     * refuses. It never goes below [limits]'s min. When even the min is too heavy for the mode
-     * (min x (1 + pct) > max) it returns the min: the daemon refuses that, and its refusal tells
-     * the lifter why, which a silently changed mode or percentage would not.
+     * Base weight to send for [profileMode]: the lifter's weight on the dial's half pounds, within [limits]. A mode that
+     * adds load never lowers it (Tonal's own app keeps the base: DECISIONS section 14); its extra is trimmed instead,
+     * so the peak stays within [limits]'s top ([capModifierPct]). [profileMode] and [modifierPct] no longer change the
+     * result; they are kept so callers read as before.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun clampWeightForDynamicMode(
         weightLb: Double,
         profileMode: String,
         modifierPct: Int,
         limits: WeightLimits = WeightLimits.DEFAULT
-    ): Double {
-        val clamped = limits.clamp(round(weightLb * 2.0) / 2.0)
-        val effMod = effectiveModifierPct(profileMode, modifierPct)
-        val multiplier = 1.0 + effMod / 100.0
-        return if (clamped * multiplier > limits.maxLb) {
-            max(floor((limits.maxLb / multiplier) * 2.0) / 2.0, limits.minLb)
-        } else {
-            clamped
+    ): Double = limits.clamp(round(weightLb * 2.0) / 2.0)
+
+    /**
+     * The modifier % to send with [baseLb] in [mode]: its effective % ([effectiveModifierPct] of [modifierPct]), or
+     * less, so the peak stays within [limits]'s top, as Tonal's own app scales a mode's extra down (`yl5.q`; DECISIONS
+     * section 14). The largest whole % for which both the total the daemon checks (base x (1 + % / 100)) and the
+     * peak the motor builds in its 0.1 lb steps ([motorPeakLb]) stay within the top; 0 when no extra fits (the base
+     * is at the top). A mode with no modifier keeps its 0.
+     */
+    fun capModifierPct(baseLb: Double, mode: String, modifierPct: Int, limits: WeightLimits = WeightLimits.DEFAULT): Int {
+        var pct = effectiveModifierPct(mode, modifierPct)
+        if (!baseLb.isFinite()) return pct
+        while (pct > 0 && (baseLb * (1.0 + pct / 100.0) > limits.maxLb || motorPeakLb(baseLb, mode, pct) > limits.maxLb)) {
+            pct--
         }
+        return pct
     }
 
     fun convertVelocity(cmPerSec: Double, unit: String): Double {

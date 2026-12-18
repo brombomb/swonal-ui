@@ -41,8 +41,9 @@ class UnitsAndMathTest {
         assertEquals(5.0, Units.stepWeightLb(5.5, -2.5, "KG"), 0.001)
         assertEquals(200.0, Units.stepWeightLb(198.0, 2.5, "KG"), 0.001)
 
-        // Eccentric +25% multiplier = 1.25 -> max base load is 160.0 lb
-        assertEquals(160.0, Units.clampWeightForDynamicMode(180.0, "eccentric", 25), 0.001)
+        // Eccentric +25% at 180 within 200 lb: the base stays 180 and the extra is trimmed to 11% (Tonal's own rule)
+        assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "eccentric", 25), 0.001)
+        assertEquals(11, Units.capModifierPct(180.0, "eccentric", 25))
         assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "spotter", 25), 0.001)
         assertEquals(0, Units.effectiveModifierPct("spotter", 25))
         assertEquals(25, Units.effectiveModifierPct("chains", 25))
@@ -279,7 +280,8 @@ class UnitsAndMathTest {
             assertEquals(60, Units.effectiveModifierPct(mode, 90))
             assertEquals(5, Units.clampModifierPctForMode(mode, 1))
             assertEquals(60, Units.clampModifierPctForMode(mode, 90))
-            assertEquals(125.0, Units.clampWeightForDynamicMode(180.0, mode, 60), 0.001)
+            assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, mode, 60), 0.001)
+            assertEquals(11, Units.capModifierPct(180.0, mode, 60))
         }
         assertFalse(Units.isExperimentalMode("standard"))
         assertFalse(Units.isExperimentalMode("smart_flex"))

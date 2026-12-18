@@ -1458,9 +1458,9 @@ class LocalWorkoutEngineTest {
         assertEquals(listOf(benchLoad), sent)
         assertEquals(listOf(taylor.id), asked)
 
-        // A load-adding next step caps the weight for its own mode and %: 190 lb with chains 50% peaks
-        // over 200 lb, so 133 lb
-        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
+        // A load-adding next step keeps its weight (Tonal's own rule): 190 lb with chains 50% would peak over
+        // 200 lb, so the send trims the % instead (Units.capModifierPct), never the base
+        assertEquals(190.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
 
         // The same exercise in another mode: the same 85% of the bench PR, for that step's mode
         asked.clear()

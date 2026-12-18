@@ -198,7 +198,7 @@ object ExerciseSettingsPolicy {
         if (!safetyCutout) {
             val result = AutoAdjust.nextWeightLb(weightLb, reps, routineTargetReps, unit)
             if (result.adjusted) {
-                // What the motor will actually accept at the next set (dynamic modes like chains lower the ceiling)
+                // The base the next set sends (its range only: a mode's extra is trimmed at the send, the base kept)
                 val nextMode = stepMode ?: mode
                 val nextPct = if (stepMode != null) stepModifierPct ?: 0 else modifierPct
                 val applied = Units.clampWeightForDynamicMode(result.weightLb, nextMode, Units.effectiveModifierPct(nextMode, nextPct))

@@ -6928,10 +6928,11 @@ class StepChangeWeightOffTest {
 
     @Test
 
-    fun `a Companion's AUTO weight in a load-adding mode is lowered to the mode's ceiling, as any step load's`() = withRepo {
+    fun `a Companion's AUTO weight in a load-adding mode keeps its base and trims the mode's extra, as any step load's`() = withRepo {
         startRepo()
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
-        // Remembered at 150 lb: with chains at 50% that is 225 lb in all, so the base goes down to 133 lb.
+        // Remembered at 150 lb: with chains at 50% that is 225 lb in all, so the base stays 150 and chains is
+        // trimmed to 33% (150 x 1.33 = 199.5), Tonal's own rule.
         repo.localEngine.setAutoAdjustWeights(userId("Bea"), true)
         repo.localEngine.saveExercisePref(
             ExercisePref(userId("Bea"), bench.id, 150.0, mode = "chains", modifierPct = 50, lastReps = 8, lastTargetReps = 8, scope = ExercisePref.routineScope(8))
@@ -6945,9 +6946,9 @@ class StepChangeWeightOffTest {
                 val sent = stepLoadWeight(
                     ws, received, "c1", autoStepLoad("c1", 45.0, bench.id, 8, userId("Bea"), profile = "chains", modifierPct = 50)
                 )
-                assertEquals(133.0, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
+                assertEquals(150.0, sent["weight_lb"]!!.jsonPrimitive.double, "${motorLog()}")
                 assertEquals("chains", sent["profile"]!!.jsonPrimitive.content)
-                assertEquals(50, sent["modifier_pct"]!!.jsonPrimitive.double.toInt())
+                assertEquals(33, sent["modifier_pct"]!!.jsonPrimitive.double.toInt())
             }
             ws.close(1000, null)
         }

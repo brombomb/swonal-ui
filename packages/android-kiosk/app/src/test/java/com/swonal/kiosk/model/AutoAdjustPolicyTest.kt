@@ -131,26 +131,23 @@ class AutoAdjustPolicyTest {
     }
 
     @Test
-    fun `chains ceiling is the maximum, and a partial step up to it still counts as a change`() {
-        val capped = afterSet(160.0, reps = 12, mode = "chains", pct = 25)
-        assertEquals(160.0, capped.pref.weightLb)
-        assertEquals("Maximum weight reached (160 lb)", msg(capped.change))
-        val partial = afterSet(150.0, reps = 12, mode = "chains", pct = 25)
-        assertEquals(160.0, partial.pref.weightLb)
-        assertEquals("Next set: 160 lb (↑10%, beat rep goal by 2 reps)", msg(partial.change))
+    fun `a load-adding mode doesn't cap the next base, its extra is trimmed when it loads`() {
+        // Tonal's own rule (DECISIONS section 14): the base keeps progressing; the mode's % is trimmed at the send.
+        val up = afterSet(160.0, reps = 12, mode = "chains", pct = 25)
+        assertEquals(176.0, up.pref.weightLb)
+        val partial = afterSet(190.0, reps = 12, mode = "chains", pct = 25)
+        assertEquals(200.0, partial.pref.weightLb)
     }
 
     @Test
-    fun `the ceiling is the routine step's mode, not the one the set was lifted at`() {
+    fun `neither the set's mode nor the routine step's caps the next base`() {
         val up = afterSet(100.0, reps = 12, mode = "chains", pct = 100, stepMode = "chains", stepPct = 25)
         assertEquals(110.0, up.pref.weightLb)
-        val capped = afterSet(100.0, reps = 12, mode = "chains", pct = 25, stepMode = "chains", stepPct = 100)
-        assertEquals(100.0, capped.pref.weightLb)
-        assertEquals("Maximum weight reached (100 lb)", msg(capped.change))
-        // Lifted above the step's ceiling (switched to standard on a chains +100% step): the ceiling is saved
+        val stepChains100 = afterSet(100.0, reps = 12, mode = "chains", pct = 25, stepMode = "chains", stepPct = 100)
+        assertEquals(110.0, stepChains100.pref.weightLb)
+        // Lifted in standard on a chains +100% step: still the base that progresses
         val above = afterSet(120.0, reps = 12, stepMode = "chains", stepPct = 100)
-        assertEquals(100.0, above.pref.weightLb)
-        assertEquals(WeightChange.AtMaximum(100.0), above.change)
+        assertEquals(132.0, above.pref.weightLb)
     }
 
     @Test
