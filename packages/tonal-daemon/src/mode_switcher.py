@@ -7,7 +7,6 @@ import logging
 import os
 import shlex
 import subprocess
-import time
 from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -365,7 +364,10 @@ class ModeSwitcher:
             # the switch is refused until a re-init or reconnect confirms the board off.
             nonlocal off_failed, off_confirmed
             confirm = getattr(self.motor_bridge, "disengage_and_confirm", None)
-            needs_confirm = not off_confirmed and _writable_live_controller_with_sample()
+            # On a live writable link every zero is confirmed by the board (settle window), the
+            # opening confirmation included: a later WEIGHT OFF's write is only proven by samples
+            # sent after it, and if they don't come the bridge counts the weight possibly on.
+            needs_confirm = _writable_live_controller_with_sample()
             try:
                 if needs_confirm and callable(confirm):
                     off_confirmed = await confirm()
@@ -396,7 +398,6 @@ class ModeSwitcher:
                 )
             else:
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
-                board_confirmed = getattr(self.motor_bridge, "_board_disengage_confirmed", None)
                 if (
                     self._weight_possibly_on()
                     and callable(confirm)
@@ -412,28 +413,6 @@ class ModeSwitcher:
                         logger.warning(
                             "Switch to Stock: the board did not confirm resistance off after "
                             "the weight off"
-                        )
-                elif (
-                    not needs_confirm
-                    and _writable_live_controller_with_sample()
-                    and callable(board_confirmed)
-                ):
-                    # disable_resistance() sent a new disengage write: wait for a sample sent after
-                    # that write to confirm it instead of relying on the opening confirmation.
-                    from src import motor_bridge as _motor_bridge_mod
-
-                    deadline = time.monotonic() + float(
-                        getattr(_motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
-                    )
-                    while not board_confirmed() and time.monotonic() < deadline:
-                        await asyncio.sleep(0.02)
-                    off_confirmed = bool(board_confirmed())
-                    if not off_confirmed:
-                        raise RuntimeError(
-                            "the motor board did not confirm resistance off after the weight off: "
-                            "not handing the motor to Stock. Turn the weight off and try again; "
-                            "if it stays on, Switch to Custom Mode re-checks the board, or use "
-                            "the power switch"
                         )
             # Releasing the port hands the motor to Stock and stops the daemon's guard,
             # watchdog and cutoffs: not while the weight may still be on (the board's latch

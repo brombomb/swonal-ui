@@ -1613,7 +1613,7 @@ async def test_a_switch_to_stock_whose_wait_ends_with_the_latch_on_does_not_rele
 
         monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 3.0)
         loop = asyncio.get_running_loop()
-        real_off = bridge.disable_resistance
+        real_off = bridge.disengage_and_confirm
         zeros: list = []
 
         def latch_on_by_itself():  # e.g. a handle button the firmware handles
@@ -1628,18 +1628,20 @@ async def test_a_switch_to_stock_whose_wait_ends_with_the_latch_on_does_not_rele
             hung.stderr.feed_eof()
 
         async def zero():
-            await real_off()
-            zeros.append(bridge.state)
-            if len(zeros) == 1:  # the first zero: the wait for the teardown follows
+            confirmed = await real_off()
+            zeros.append(confirmed)
+            if len(zeros) == 2:  # the first zero (after the switch's own disengage): the wait follows
                 loop.call_later(0.05, latch_on_by_itself)
                 loop.call_later(0.3, teardown_finishes)
+            return confirmed
 
-        monkeypatch.setattr(bridge, "disable_resistance", zero)
+        monkeypatch.setattr(bridge, "disengage_and_confirm", zero)
         with patch(
             "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
         ) as stock_launch:
             res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
-        assert zeros == ["IDLE_WEIGHT_OFF", "IDLE_WEIGHT_OFF"]  # both writes returned, no FAULT
+        # the opening disengage, then the two zeros, each confirmed by the board (or not)
+        assert zeros == [True, True, board != "latch_stays_on"]
         if board == "latch_stays_on":
             assert res["status"] == "error"
             assert "not handing the motor to Stock" in res["message"]
@@ -14789,6 +14791,8 @@ async def test_switch_to_stock_does_not_release_port_on_stale_off_sample(monkeyp
         )
         assert res["status"] == "error"
         assert ("ctrl", "close") not in log
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
     finally:
         await _stop_loop_if_running(bridge)
 
@@ -14856,6 +14860,7 @@ async def test_switch_to_stock_does_not_release_port_if_telemetry_stops_after_op
         )
         assert res["status"] == "error"
         assert ("ctrl", "close") not in log
+        assert bridge.state == "FAULT" and bridge.weight_possibly_on() is True
     finally:
         await _stop_loop_if_running(bridge)
 
@@ -14957,4 +14962,89 @@ async def test_retired_link_disengage_confirm_timeout_does_not_overwrite_recover
         assert bridge.weight_enabled is False
     finally:
         ctrl2.close()
+        await _stop_loop_if_running(bridge)
+
+
+async def test_initialize_with_disable_first_counts_the_weight_possibly_on_even_when_idle(monkeypatch):
+    """Deploy 12 review: the `disable_first or` term of possibly_on on its own. From
+    IDLE_WEIGHT_OFF with the weight recorded off and the latch reading off, a re-init with
+    disable_first shows FAULT until its disengage is confirmed; without it, it stays idle. Since
+    #240 both send their own disengage (every bring-up on a writable link does)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl)
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and ctrl.telemetry.device_enabled is False
+        states_at_bring_up: list = []
+        real_bring_up = ctrl.bring_up
+
+        def bring_up_noting_the_state():
+            states_at_bring_up.append(bridge.state)
+            return real_bring_up()
+
+        monkeypatch.setattr(ctrl, "bring_up", bring_up_noting_the_state)
+        mark = len(log)
+        await bridge.initialize()
+        assert [w for n, w in log[mark:] if n == "ctrl"] == ["bring_up", "disable_resistance"]
+        mark = len(log)
+        await bridge.initialize(disable_first=True)
+        assert [w for n, w in log[mark:] if n == "ctrl"] == ["bring_up", "disable_resistance"]
+        assert states_at_bring_up == ["IDLE_WEIGHT_OFF", "FAULT"]
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop_if_running(bridge)
+
+
+async def test_refused_press_disengage_keeps_a_possibly_on_weight_in_fault(monkeypatch, tmp_path):
+    """Merge with #240: the telemetry fail-safe can end a press's enable in FAULT with the weight
+    counted as possibly on (weight_enabled True). The refused press's disengage still goes out,
+    but changes nothing the daemon has recorded: the weight stays possibly on in FAULT until a
+    confirmed disengage (or a client's own WEIGHT OFF) clears it."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "fault", tmp_path)
+    try:
+        bridge.weight_enabled = True  # possibly on, as the fail-safe leaves it
+        mark = len(log)
+        assert await bridge.disengage_after_refused_press() is True
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        assert bridge.weight_possibly_on() is True
+    finally:
+        await _stop_loop_if_running(bridge)
+
+
+async def test_switch_to_custom_bring_up_after_a_confirmed_disengage_shows_no_fault(monkeypatch):
+    """The switch's own disengage at its start was confirmed, so its bring-up doesn't count the
+    weight as possibly on (no FAULT shown while it runs). Since #240 every bring-up on a writable
+    link sends its own disengage, so that one still goes out."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _hw_bridge(ctrl)
+    await bridge.initialize()
+    switcher = ModeSwitcher(bridge, _fake_ble(), "http://127.0.0.1:3000")
+    create, _calls = _fake_su()
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", create)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", create)
+    try:
+        await bridge.enable_resistance()
+        states_at_bring_up: list = []
+        real_bring_up = ctrl.bring_up
+
+        def bring_up_noting_the_state():
+            states_at_bring_up.append(bridge.state)
+            return real_bring_up()
+
+        monkeypatch.setattr(ctrl, "bring_up", bring_up_noting_the_state)
+        mark = len(log)
+        res = await switcher.switch_to_custom()
+        assert res == {"status": "success", "mode": "CUSTOM"}
+        writes = [what for name, what in log[mark:] if name == "ctrl"]
+        assert writes == ["disable_resistance", "bring_up", "disable_resistance"]
+        assert states_at_bring_up == ["IDLE_WEIGHT_OFF"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
         await _stop_loop_if_running(bridge)
