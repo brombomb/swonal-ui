@@ -408,6 +408,10 @@ export function cornersLabel(id: string): string {
 const SURFACES: Record<string, string> = {
   canvas: 'the background (canvas)',
   'canvas center': 'the background glow (canvasCenter)',
+  'grid line on canvas': 'a line of the background grid (gridLine over canvas)',
+  'grid line on canvas center': 'a line of the background grid over its glow (gridLine over canvasCenter)',
+  'grid line on canvas between center and edge':
+    'a line of the background grid where the glow fades out (gridLine over the canvasCenter to canvas gradient)',
   'surface top': 'the top of cards (surfaceTop)',
   'surface bottom': 'the bottom of cards (surfaceBottom)',
   'surface solid': 'solid panels (surfaceSolid)',
@@ -463,15 +467,15 @@ const SURFACES: Record<string, string> = {
   'elevated on a card between top and bottom over the canvas between center and edge':
     'raised buttons on the middle of cards where the background glow fades out (elevated over the card gradient over the canvasCenter to canvas gradient)',
   'the idle disk center':
-    "the idle dial's center (dialIdleCenter over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+    "the idle dial's center (dialIdleCenter over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk mid':
-    "the idle dial's middle (dialIdleMid over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+    "the idle dial's middle (dialIdleMid over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk edge':
-    "the idle dial's edge (dialIdleEdge over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+    "the idle dial's edge (dialIdleEdge over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk between center and mid':
-    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+    "the idle dial between its center and middle (dialIdleCenter blending into dialIdleMid, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the idle disk between mid and edge':
-    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it)",
+    "the idle dial between its middle and edge (dialIdleMid blending into dialIdleEdge, over the background (canvas, canvasCenter and between them), with and without each accent's faint glow behind it, and with its full glow fading out as the weight goes off)",
   'the engaged disk':
     'the accent-tinted dial before its glow comes up (the accent tint blending into surfaceSolid, over the background: canvas, canvasCenter and between them)',
   'the engaged disk center':
@@ -510,6 +514,7 @@ const SUBJECTS: Array<[string, string]> = [
   ['dial unit label', "The dial's unit label (textPrimary at 80%)"],
   ['WEIGHT OFF pill label', 'The fixed WEIGHT OFF pill'],
   ['WEIGHT ON pill label', 'The WEIGHT ON pill label'],
+  ['WEIGHT ON pill label across its pulse', 'The WEIGHT ON pill label as it pulses'],
   ['motor status pill', 'The fixed amber motor-status pill'],
   ['warning text', 'The fixed amber warning text'],
   ['critical text', 'The fixed red error text'],
