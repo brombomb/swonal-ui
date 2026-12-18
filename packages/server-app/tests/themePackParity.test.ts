@@ -5,6 +5,7 @@ import { canonicalJson, MAX_DEPTH, parseStrictJson, plainInt } from '../src/serv
 import * as C from '../src/server/themes/themePackConstants';
 import {
   accentAdvice,
+  PULSE_ALPHAS,
   accentColors,
   formatHexColor,
   javaFixed2,
@@ -129,6 +130,19 @@ describe('shared theme pack fixtures', () => {
       const own = parseThemePack(original);
       expect(own.ok ? '' : own.reason).toBe(`id "${id}" belongs to a built-in pack`);
     }
+  });
+});
+
+describe('the WEIGHT ON pulse', () => {
+  it('measures the same nine frames as the kiosk, in Kotlin Float steps from the low point to opaque', () => {
+    // No pack or accent was found whose verdict turns on a frame between the ends, so the frames
+    // themselves are pinned, as the kiosk's ThemeContrastTest does (0.64 + 0.36 * k / 8, each a Float).
+    const f = Math.fround;
+    const min = f(C.DIAL.pillPulseMinAlpha);
+    const expected = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((k) => f(min + f(f(1 - min) * f(k / 8))));
+    expect(PULSE_ALPHAS).toEqual(expected);
+    expect(PULSE_ALPHAS[0]).toBe(f(0.64));
+    expect(PULSE_ALPHAS[8]).toBeCloseTo(1, 6);
   });
 });
 

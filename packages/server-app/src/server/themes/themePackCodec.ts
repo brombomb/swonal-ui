@@ -376,7 +376,7 @@ function resolveVariant(isDark: boolean, accentHex: string, pack: ThemePack | nu
 
 const PILL_PULSE_MIN_ALPHA = Math.fround(DIAL.pillPulseMinAlpha);
 /** The WEIGHT ON pill's fill alphas the check measures: k/8 of the way from its low point to opaque (Kotlin Floats). */
-const PULSE_ALPHAS: number[] = WHOLE_SEGMENT.map((t) =>
+export const PULSE_ALPHAS: readonly number[] = WHOLE_SEGMENT.map((t) =>
   Math.fround(PILL_PULSE_MIN_ALPHA + Math.fround(Math.fround(1 - PILL_PULSE_MIN_ALPHA) * Math.fround(t)))
 );
 
