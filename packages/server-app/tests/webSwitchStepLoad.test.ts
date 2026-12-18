@@ -151,15 +151,16 @@ describe('a lifter switch during a routine', () => {
     const sendIf = body.indexOf('if (\n          load &&');
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
     expect(condition).toContain('manualWeightSeq === manualWeightSeqRef.current &&');
-    // Counted where the lifter's own weight goes out: setWeight, and setCoachWeight (a coach weight the lifter tapped),
-    // send it through sendWs, and nothing else sends a set_weight there (the app's own loads go out through
-    // sendStepIntent).
+    // Counted where the lifter's own weight goes out: setWeight (twice: an off-Tonal move's lowest weight, then any
+    // other), and setCoachWeight (a coach weight the lifter tapped), send it through sendWs, and nothing else sends a
+    // set_weight there (the app's own loads go out through sendStepIntent).
     const sendWsAt = hook.indexOf('const sendWs = useCallback(');
     const sendWs = hook.slice(sendWsAt, hook.indexOf('}, []);', sendWsAt));
     expect(sendWs).toContain("if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;");
     expect(callback('setWeight')).toContain('sendWs(setWeightMessage(weightLb, profile, modifierPct));');
     expect(callback('setCoachWeight')).toContain('sendWs(setWeightMessage(weightLb, profile, modifierPct, true));');
-    expect(hook.match(/sendWs\(setWeightMessage\(/g)).toHaveLength(2);
+    expect(callback('setWeight')).toContain("sendWs(setWeightMessage(OFF_TONAL_WEIGHT_LB, 'standard', 0, true));");
+    expect(hook.match(/sendWs\(setWeightMessage\(/g)).toHaveLength(3);
     expect(callback('sendStepIntent')).not.toContain('sendWs(');
   });
 

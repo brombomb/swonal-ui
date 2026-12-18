@@ -233,6 +233,45 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  it("loads only the motor's lowest weight for an off-Tonal next step even when the partner's best can't be read", async () => {
+    await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: 'off-tonal' } });
+    failingLookups.add(nextExerciseId);
+    try {
+      const { body } = await logSet({
+        nextStep: { exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 },
+      });
+      // Never the logged set's 60 lb under the off-Tonal step: its best isn't needed, so it isn't looked up.
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+    } finally {
+      failingLookups.clear();
+      await prisma.exercise.update({ where: { id: nextExerciseId }, data: { place: null } });
+    }
+  });
+
+  it("loads only the motor's lowest weight for a next step whose place can't be read (it may be done off the Tonal)", async () => {
+    const findUnique = prisma.exercise.findUnique.bind(prisma.exercise);
+    const spy = vi.spyOn(prisma.exercise, 'findUnique').mockImplementation(((args: { where: { id?: string } }) => {
+      if (args.where.id === nextExerciseId) throw new Error('place lookup failed');
+      return findUnique(args as Parameters<typeof findUnique>[0]);
+    }) as unknown as typeof prisma.exercise.findUnique);
+    try {
+      const { body } = await logSet({
+        nextStep: { exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 },
+      });
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("sizes the next step's weight for its mode, so base plus added load stays within 200 lb", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'chains', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },

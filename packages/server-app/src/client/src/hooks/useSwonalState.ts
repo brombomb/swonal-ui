@@ -1834,15 +1834,15 @@ export function useSwonalState() {
       modifierPct = telemetry.modifier_pct
     ): boolean => {
       lastLoadWasAppRef.current.set_weight = false;
-      // The lifter's own weight cancels a step weight owed since the weight was on.
-      owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
-      // A move done off the Tonal: only the motor's lowest weight, in standard.
+      // A move done off the Tonal: only the motor's lowest weight, in standard, flagged. A step weight owed since the
+      // weight was on is that lowest weight too, so it stays owed (it goes out once the weight is off): cancelling it
+      // here, with this send refused under load, would leave the previous step's weight as the motor's.
       if (isOffTonal(activeExercise)) {
         showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
-        weightLb = OFF_TONAL_WEIGHT_LB;
-        profile = 'standard';
-        modifierPct = 0;
+        return sendWs(setWeightMessage(OFF_TONAL_WEIGHT_LB, 'standard', 0, true));
       }
+      // The lifter's own weight cancels a step weight owed since the weight was on.
+      owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));
       return sendWs(setWeightMessage(weightLb, profile, modifierPct));
     },
     [sendWs, owedStepLoad, owedLoadEmptied, telemetry.profile_mode, telemetry.modifier_pct, activeExercise, showMotorNotice]

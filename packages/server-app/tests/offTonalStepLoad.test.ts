@@ -101,8 +101,12 @@ describe("the web client's own weight controls off the Tonal", () => {
 
   it('sends only the lowest weight for a dial or mode change, and refuses a coach load', () => {
     expect(body('setWeight')).toMatch(
-      /if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*weightLb = OFF_TONAL_WEIGHT_LB;\s*profile = 'standard';\s*modifierPct = 0;\s*\}\s*return sendWs\(setWeightMessage\(weightLb, profile, modifierPct\)\);/
+      /if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*return sendWs\(setWeightMessage\(OFF_TONAL_WEIGHT_LB, 'standard', 0, true\)\);\s*\}/
     );
+    // Before the lifter's pick cancels a step weight owed since the weight was on: that one is the lowest weight too,
+    // and stays owed, so a send refused under load never leaves the previous step's weight on the motor.
+    expect(body('setWeight').indexOf('isOffTonal(activeExercise)')).toBeGreaterThanOrEqual(0);
+    expect(body('setWeight').indexOf('isOffTonal(activeExercise)')).toBeLessThan(body('setWeight').indexOf("lifterPicked('set_weight')"));
     expect(body('setCoachWeight')).toMatch(/if \(isOffTonal\(activeExercise\)\) \{\s*showMotorNotice\(OFF_TONAL_MOTOR_LOWEST\);\s*return false;/);
   });
 

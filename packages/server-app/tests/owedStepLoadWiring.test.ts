@@ -257,7 +257,9 @@ describe('the web client owes a step load refused while the weight is on (server
     const weight = callback('setWeight');
     const pickedWeight = weight.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));");
     expect(pickedWeight).toBeGreaterThanOrEqual(0);
-    expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage('));
+    // Before the lifter's own weight goes out (an off-Tonal move's lowest weight, sent before it, cancels nothing:
+    // a step weight owed there is that lowest weight too).
+    expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage(weightLb, profile, modifierPct));'));
     const accessory = callback('setAccessory');
     const picked = accessory.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_accessory'));");
     expect(picked).toBeGreaterThanOrEqual(0);

@@ -1222,15 +1222,26 @@ const PUBLIC_USER_SELECT = {
         const failedLookups = new Set<string>();
         // The looked-up exercises done off the Tonal: their rotation load is the motor's lowest weight (rotationLoad).
         const offTonalExercises = new Set<string>();
+        // The exercises whose place couldn't be read (so not known to be done on the Tonal).
+        const placeUnknown = new Set<string>();
         const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
+          let placeRead = false;
           try {
             const exercise = await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { place: true } });
-            if (exercise?.place === 'off-tonal') offTonalExercises.add(exerciseId);
+            placeRead = true;
+            // Done off the Tonal: its load is the lowest weight whatever the partner's best, which isn't looked up, so a
+            // failed best-weight lookup can't make it give way to the logged set's weight.
+            if (exercise?.place === 'off-tonal') {
+              offTonalExercises.add(exerciseId);
+              partnerMaxLbs.set(exerciseId, null);
+              return;
+            }
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
             failedLookups.add(exerciseId);
+            if (!placeRead) placeUnknown.add(exerciseId);
           }
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
@@ -1244,6 +1255,13 @@ const PUBLIC_USER_SELECT = {
         if (next && isExperimentalSetMode(next.mode)) {
           await lookUpPartnerMax(next.exerciseId);
           await lookUpPartnerMax(loggedStep.exerciseId);
+        }
+        // A next step of another exercise whose place couldn't be read may be done off the Tonal: it gets the motor's
+        // lowest weight, as one done off the Tonal does (errs light), never the logged set's weight under it.
+        if (next && next.exerciseId !== loggedStep.exerciseId && placeUnknown.has(next.exerciseId)) {
+          failedLookups.delete(next.exerciseId);
+          partnerMaxLbs.set(next.exerciseId, null);
+          offTonalExercises.add(next.exerciseId);
         }
         // A next step whose lookup failed gives way to the logged set, looked up only then.
         if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
