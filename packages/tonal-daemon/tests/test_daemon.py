@@ -8061,6 +8061,8 @@ async def test_a_fault_a_held_press_did_not_cause_is_never_marked_as_its_confirm
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
     await _stop_loop(bridge)  # drive the fail-safe by hand
     writing, release = _slow_first_disable(first)
+    writing2 = threading.Event()
+    release2 = threading.Event()  # set in finally too, so a failed check never leaves a write blocked
     press = None
     try:
         bridge.state = "FAULT"
@@ -8077,8 +8079,6 @@ async def test_a_fault_a_held_press_did_not_cause_is_never_marked_as_its_confirm
 
         # From IDLE_WEIGHT_OFF: the press's own FAULT, until the fail-safe decides one.
         bridge.state = "IDLE_WEIGHT_OFF"
-        writing2 = threading.Event()
-        release2 = threading.Event()
         real_disable = first.disable_resistance
         calls: list = []
 
@@ -8106,6 +8106,7 @@ async def test_a_fault_a_held_press_did_not_cause_is_never_marked_as_its_confirm
         assert bridge._build_frame_from_swolectl().held_press_confirming is False
     finally:
         release.set()
+        release2.set()
         bridge._loop_errors_since = None
         await _finish_task(press)
         await asyncio.gather(bridge._settle_loop_stop(), return_exceptions=True)

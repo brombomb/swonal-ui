@@ -3273,8 +3273,10 @@ class SwonalRepository(
             if (live) {
                 prevWeightEnabled = frame.weightEnabled
                 prevRepCount = frame.repCount
-                // Quiet only from a quiet engage to its own weight off, never past a frame reading off or a source switch.
-                if (!frame.weightEnabled || sourceSwitched) heldPressLatchQuiet = false
+                // Quiet only from a quiet engage to its own weight off within the daemon's confirmation: never past a frame
+                // reading off, a source switch, or a frame the daemon no longer marks (a confirmation that ended with the
+                // latch on is a cutout, and the weight off that later ends it is no longer the press's).
+                if (!frame.weightEnabled || !frame.heldPressConfirming || sourceSwitched) heldPressLatchQuiet = false
             }
         }
         if (!live) return

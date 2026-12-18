@@ -868,6 +868,23 @@ class OffTonalStepTest {
         assertEquals(emptyList<com.swonal.kiosk.audio.SwonalSoundEngine.Cue>(), weightCues())
         assertNull(repo.uiStateFlow.value.safetyEvent, "no cutout banner")
 
+        // A quiet engage whose confirmation then ends with the latch still on (not confirmed off: a cutout follows): the
+        // weight off that ends it later is no longer the press's, and plays its cue (Neon, round 3).
+        effects.clear()
+        motor.motorState = "FAULT"
+        motor.heldPressConfirming = true
+        motor.enabled = true
+        awaitTrue("the latch frame landed") { repo.latestTelemetryFrame().weightEnabled }
+        motor.heldPressConfirming = false
+        awaitTrue("the confirmation is over, the latch still on") {
+            repo.latestTelemetryFrame().let { it.weightEnabled && !it.heldPressConfirming }
+        }
+        motor.enabled = false
+        motor.motorState = "IDLE_WEIGHT_OFF"
+        awaitTrue("the weight-off cue plays: ${weightCues()}") {
+            weightCues() == listOf(com.swonal.kiosk.audio.SwonalSoundEngine.Cue.WEIGHT_DISENGAGE)
+        }
+
         // The same latch with no such mark (an engage the daemon didn't refuse, or an older daemon): both cues, as before.
         effects.clear()
         motor.enabled = true
