@@ -43,8 +43,8 @@ class WeightTapTest {
         assertEquals(lb, repo.latestTelemetryFrame().targetWeightLb)
     }
 
-    private suspend fun withTimeoutUntil(condition: () -> Boolean) {
-        withTimeout(CoachRepoHarness.AWAIT_MS) { while (!condition()) delay(10) }
+    private suspend fun withTimeoutUntil(timeoutMs: Long = CoachRepoHarness.AWAIT_MS, condition: () -> Boolean) {
+        withTimeout(timeoutMs) { while (!condition()) delay(10) }
     }
 
     @Test
@@ -64,7 +64,7 @@ class WeightTapTest {
         }
 
     @Test
-    fun `a tap steps from the motor's load once a frame settles the last tap, and never from a heavier one than shown`() =
+    fun `a tap never steps up from the last weight sent past a lighter load shown, and steps from the load shown once a frame settles it`() =
         withCoachRepo {
             repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
             startAt(50.0)
@@ -73,26 +73,25 @@ class WeightTapTest {
             frame(50.0)
             repo.stepWeight(-5.0)
             awaitSentWeights(45.0, 40.0)
-            // A frame shows the last tap gone in, then another client's 80 lb: the next tap steps from 80.
-            frame(40.0)
-            frame(80.0)
-            repo.stepWeight(5.0)
-            awaitSentWeights(45.0, 40.0, 85.0)
-            // Another client's lighter 30 lb right after that tap, in a frame that never showed its 85: the next
-            // tap steps from 30, never from the heavier 85 the kiosk sent.
+            // Another client's lighter 30 lb right after that tap: the next tap steps from 30, never from the 40 sent.
             frame(30.0)
             repo.stepWeight(5.0)
-            awaitSentWeights(45.0, 40.0, 85.0, 35.0)
-            // A frame that came in long enough after the tap (here: any) was built after the daemon had it: another
-            // client's heavier 60 lb is the motor's load then, and the next tap steps from it.
+            awaitSentWeights(45.0, 40.0, 35.0)
+            // A quick + tap after a frame built before the last tap went out: lighter than tapped (35 again, not 40),
+            // never heavier.
+            frame(30.0)
+            repo.stepWeight(5.0)
+            awaitSentWeights(45.0, 40.0, 35.0, 35.0)
+            // A frame late enough after the tap (here: any) was built after the daemon had it: another client's
+            // heavier 60 lb is the motor's load then, and the next tap steps from it.
             repo.tapBaseSettleMs = 0L
             frame(60.0)
             repo.stepWeight(5.0)
-            awaitSentWeights(45.0, 40.0, 85.0, 35.0, 65.0)
+            awaitSentWeights(45.0, 40.0, 35.0, 35.0, 65.0)
         }
 
     @Test
-    fun `a tap no link takes puts the dial back on the motor's load, says so, and is not sent later`() = withCoachRepo {
+    fun `a tap no link takes puts the dial back and says so, and a dropped link's last send is never stepped from`() = withCoachRepo {
         startAt(50.0)
         val changesBefore = repo.lifterWeightChangesForTest()
         repo.localDaemon.stop()
@@ -108,16 +107,29 @@ class WeightTapTest {
 
         // Back, with a frame reading the weight off: the tap isn't owed, and the next one steps from the motor's load.
         repo.localDaemon.start()
-        withTimeoutUntil { repo.localDaemon.connected.value }
+        // As long as the harness gives a first connect: a loaded runner can take seconds to open the socket.
+        withTimeoutUntil(RECONNECT_MS) { repo.localDaemon.connected.value }
         frame(50.0)
         settle()
         assertEquals(emptyList<Double>(), sentWeights())
         repo.stepWeight(5.0)
         awaitSentWeights(55.0)
+        assertEquals(changesBefore + 1, repo.lifterWeightChangesForTest())
+
+        // That send's link drops for longer than the no-motor grace: the dial moves with each tap, as with no Tonal,
+        // from the load shown (60, then 65), never again from the 55 the dropped link took.
+        repo.localDaemon.stop()
+        withTimeoutUntil { !repo.localDaemon.connected.value }
+        repo.motorLinkGraceMs = 0L
+        repo.stepWeight(5.0)
+        assertEquals(60.0, repo.latestTelemetryFrame().targetWeightLb)
+        repo.stepWeight(5.0)
+        assertEquals(65.0, repo.latestTelemetryFrame().targetWeightLb)
+        assertEquals(listOf(55.0), sentWeights())
     }
 
     @Test
-    fun `a tap a load-adding mode lowers says so once, and again only after a tap it didn't lower`() = withCoachRepo {
+    fun `a tap a load-adding mode lowers says so once, and again after a tap it didn't lower or another weight`() = withCoachRepo {
         // Eccentric +25%: 160 lb is the most the base can be within 200 lb.
         startAt(155.0, mode = "eccentric", pct = 25)
         val capped = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
@@ -144,5 +156,8 @@ class WeightTapTest {
     private companion object {
         /** Longer than any test step takes: no frame settles a tap by its arrival time alone. */
         const val STALE_FOR_THIS_TEST_MS = 60_000L
+
+        /** The harness's own wait for the first connect ([withCoachRepo]). */
+        const val RECONNECT_MS = 15_000L
     }
 }
