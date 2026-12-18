@@ -7,7 +7,9 @@ import {
   liveModifierPctStep,
   machineMaxFromHealth,
   machineMaxLb,
+  motorTopLb,
   nextWeightClampNotice,
+  routineStepWeightLb,
   safeBaseWeightLb,
   sentWeightLoad,
   rememberSentLoad,
@@ -16,6 +18,8 @@ import {
   stepDisplayWeight,
   weightClampNotice,
 } from '../src/client/src/utils/units';
+import { routineStepLoad, setWeightMessage, stepLoadMessage } from '../src/client/src/utils/motorCommands';
+import { flaggedStepLoadMessages } from '../src/client/src/utils/owedStepLoad';
 import { executeCoachSuggestedAction, voiceDialRangeReply, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 // The motor's weight is per cable: a Tonal 1 takes at most 100 lb per cable, a Tonal 2 125 (stock's own ranges).
@@ -257,6 +261,38 @@ describe('the last two loads sent (a refused or not yet echoed send leaves the d
   });
 });
 
+describe('the last few loads sent (several quick sends before telemetry echoes the first)', () => {
+  it('still finds the % asked for a load shown two distinct sends back', () => {
+    setMachineMaxFromHealth({});
+    const shown = { target_weight_lb: 100, profile_mode: 'eccentric', modifier_pct: 0 };
+    // 100 lb at Eccentric 60% goes out at 0% on a Tonal 1.
+    let loads = rememberSentLoad([], sentWeightLoad(100, 'eccentric', 60));
+    // 95 and 90 go out before telemetry echoes the first: the dial still shows 100 lb at 0%.
+    loads = rememberSentLoad(loads, sentWeightLoad(95, 'eccentric', 60));
+    loads = rememberSentLoad(loads, sentWeightLoad(90, 'eccentric', 60));
+    expect(askedPctForShown(loads, shown)).toBe(60);
+    // A dial step to 80 from that frame asks 60% and goes out at 25%, not at the 0% shown.
+    expect(setWeightCommand(80, 'eccentric', askedPctForShown(loads, shown))).toEqual({ weight_lb: 80, modifier_pct: 25 });
+  });
+
+  it('keeps the last four distinct loads, newest first; a load sent again moves to the front', () => {
+    setMachineMaxFromHealth({});
+    let loads = rememberSentLoad([], sentWeightLoad(100, 'eccentric', 60));
+    for (const lb of [95, 90, 85]) loads = rememberSentLoad(loads, sentWeightLoad(lb, 'eccentric', 60));
+    expect(loads.map((l) => l.weightLb)).toEqual([85, 90, 95, 100]);
+    loads = rememberSentLoad(loads, sentWeightLoad(95, 'eccentric', 60));
+    expect(loads.map((l) => l.weightLb)).toEqual([95, 85, 90, 100]);
+    loads = rememberSentLoad(loads, sentWeightLoad(80, 'eccentric', 60));
+    expect(loads.map((l) => l.weightLb)).toEqual([80, 95, 85, 90]);
+    expect(askedPctForShown(loads, { target_weight_lb: 100, profile_mode: 'eccentric', modifier_pct: 0 })).toBe(0);
+  });
+
+  it('is what the web client keeps', () => {
+    const hook = fs.readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8');
+    expect(hook).toContain('const lastSentLoadRef = useRef<SentWeightLoad[]>([]);');
+  });
+});
+
 describe('askedPctForShown (a weight change starts from the % asked, as stock reuses the asked extras)', () => {
   const frame = (target_weight_lb: number, profile_mode: string, modifier_pct: number) => ({
     target_weight_lb,
@@ -317,6 +353,131 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     const kiosk = read('../src/client/src/components/KioskView.tsx');
     expect(kiosk).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
     expect(kiosk).toContain('onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}');
+  });
+});
+
+describe('a routine step stores what was entered (5-200 lb), not the machine top', () => {
+  it('keeps a 120 lb target on a 100 lb machine; only what goes to the motor is capped', () => {
+    setMachineMaxFromHealth({});
+    expect(machineMaxLb()).toBe(100);
+    expect(routineStepWeightLb(120, 'LB')).toBe(120);
+    expect(routineStepWeightLb(250, 'LB')).toBe(200);
+    expect(routineStepWeightLb(2, 'LB')).toBe(5);
+    expect(routineStepWeightLb(60, 'KG')).toBe(132.5);
+    expect(routineStepWeightLb(100, 'KG')).toBe(200);
+    // Sent: the base is capped at the top.
+    expect(setWeightCommand(routineStepWeightLb(120, 'LB'), 'standard', 0)).toEqual({ weight_lb: 100, modifier_pct: 0 });
+  });
+
+  it("is what the routine builder's weight entry commits, with the 5-200 lb input range", () => {
+    const companion = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8');
+    expect(companion).toContain('const lb = routineStepWeightLb(val, draft.unit);');
+    expect(companion).toContain("max={fieldUnit === 'KG' ? 91 : 200}");
+    expect(companion).not.toMatch(/Math\.min\(machineMaxLb,/);
+  });
+});
+
+describe("an AUTO step's step_load keeps the mode's % (the kiosk trims it at the lifter's AUTO weight)", () => {
+  const step = (autoWeight: boolean) =>
+    routineStepLoad({
+      targetWeightLb: 100,
+      mode: 'eccentric',
+      modifierPct: 60,
+      autoWeight,
+      exerciseId: 'ex-bench',
+      targetReps: 8,
+    });
+
+  it("sends an AUTO step's effective % untrimmed against its placeholder weight", () => {
+    setMachineMaxFromHealth({});
+    // At 100 lb on a Tonal 1, Eccentric 60% would trim to 0%; the kiosk may load the lifter's 60 lb AUTO weight.
+    expect(stepLoadMessage('id-1', 'u-alex', null, step(true))).toMatchObject({
+      weight_lb: 100,
+      profile: 'eccentric',
+      modifier_pct: 60,
+      auto: true,
+    });
+    // More than the mode uses still goes as its effective % (Eccentric at most 60).
+    expect(stepLoadMessage('id-2', 'u-alex', null, { ...step(true), modifierPct: 80 }).modifier_pct).toBe(60);
+  });
+
+  it('trims every final motor command: a fixed step_load, set_weight, and the flagged loads server-app gets', () => {
+    setMachineMaxFromHealth({});
+    expect(stepLoadMessage('id-3', 'u-alex', null, step(false)).modifier_pct).toBe(0);
+    const auto = step(true);
+    expect(setWeightMessage(auto.weightLb, auto.mode, auto.modifierPct, true).modifier_pct).toBe(0);
+    const [weight] = flaggedStepLoadMessages({ accessory: null, load: auto });
+    expect(weight).toMatchObject({ type: 'set_weight', weight_lb: 100, modifier_pct: 0 });
+  });
+});
+
+describe("a capped base stays on the motor's 0.1 lb grid (the daemon rounds to 0.1 lb and refuses a peak over the top)", () => {
+  /** The daemon's _profile_peak_lb: base rounded to 0.1 lb (half to even, as Python's round), extra in tenths. */
+  const daemonPeakLb = (base: number, pct: number) => {
+    const scaled = base * 10;
+    const floor = Math.floor(scaled);
+    const diff = scaled - floor;
+    const t = Math.abs(diff - 0.5) < 1e-9 ? (floor % 2 === 0 ? floor : floor + 1) : Math.round(scaled);
+    return (t + (pct > 0 ? Math.floor((t * pct) / 100 + 0.5) : 0)) / 10;
+  };
+
+  it('clamps a base to the largest 0.1 lb value not above an off-grid top', () => {
+    expect(motorTopLb(60.06)).toBe(60);
+    expect(motorTopLb(60.26)).toBe(60.2);
+    for (const top of [60, 60.3, 100, 125]) expect(motorTopLb(top)).toBe(top);
+    const sent = setWeightCommand(70, 'standard', 0, 60.06);
+    expect(sent).toEqual({ weight_lb: 60, modifier_pct: 0 });
+    expect(daemonPeakLb(sent.weight_lb, sent.modifier_pct)).toBeLessThanOrEqual(60.06);
+    expect(setWeightCommand(70, 'standard', 0, 60.26).weight_lb).toBe(60.2);
+    // A mode's extra on the capped base: still within the top.
+    const ecc = setWeightCommand(70, 'eccentric', 60, 60.06);
+    expect(ecc.weight_lb).toBe(60);
+    expect(daemonPeakLb(ecc.weight_lb, ecc.modifier_pct)).toBeLessThanOrEqual(60.06);
+    // Tops on the grid send themselves, as before.
+    expect(setWeightCommand(70, 'standard', 0, 60.3).weight_lb).toBe(60.3);
+    expect(setWeightCommand(70, 'standard', 0, 60).weight_lb).toBe(60);
+    expect(setWeightCommand(150, 'standard', 0, 100).weight_lb).toBe(100);
+    expect(setWeightCommand(150, 'standard', 0, 125).weight_lb).toBe(125);
+  });
+
+  it('the dial steps, voice targets and range reply stop at that grid top', () => {
+    setMachineMaxFromHealth({ ...TONAL2_HEALTH, maximum_resistance_lb: 60.06 });
+    expect(machineMaxLb()).toBe(60.06);
+    expect(stepDisplayWeight(59, 5, 'LB')).toBe(60);
+    expect(stepDisplayWeight(59, 5, 'KG')).toBe(60);
+    expect(safeBaseWeightLb(70)).toBe(60);
+    const sent: number[] = [];
+    const h = {
+      currentWeightLb: 55,
+      activeUnit: 'LB',
+      exercises: [],
+      setTargetWeight: (lb: number) => {
+        sent.push(lb);
+      },
+    } as unknown as VoiceActionHandlers;
+    executeCoachSuggestedAction({ type: 'set_weight_target', targetLb: 70, label: '' }, h);
+    executeCoachSuggestedAction({ type: 'set_weight_delta', deltaLb: 10, label: '' }, h);
+    expect(sent).toEqual([60, 60]);
+    expect(voiceDialRangeReply('LB', 'standard', 0)).toBe('The dial allows 5–60 lb now. Ask the Coach again.');
+    // The notice names the top the base was set to.
+    expect(weightClampNotice(70, 'standard', 0, 'LB')).toBe('70 LB is over the 60 LB per cable limit. Set to 60 LB.');
+  });
+
+  it('server: its own loads (Work-In rotation) too', async () => {
+    const server = await import('../src/server/utils/units');
+    expect(server.motorTopLb(60.06)).toBe(60);
+    expect(server.motorTopLb(60.26)).toBe(60.2);
+    for (const top of [60, 60.3, 100, 125]) expect(server.motorTopLb(top)).toBe(top);
+    expect(server.safeBaseWeightLb(70, 'standard', 0, 60.06)).toBe(60);
+    expect(server.safeBaseWeightLb(70, 'standard', 0, 60.26)).toBe(60.2);
+    expect(server.safeBaseWeightLb(70, 'standard', 0, 60.3)).toBe(60.3);
+    expect(server.cappedModifierPct(60, 'eccentric', 60, 60.06)).toBe(0);
+    try {
+      server.noteDaemonHealth({ maximum_resistance_lb: 60.06, model_max_per_cable_lb: 125 });
+      expect(server.safeBaseWeightLb(70, 'standard', 0)).toBe(60);
+    } finally {
+      server.noteDaemonHealth({});
+    }
   });
 });
 

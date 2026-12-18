@@ -429,8 +429,8 @@ export function useSwonalState() {
   const weightClampNoticeKeyRef = useRef<string | null>(null);
   // The last weight load this client set the dial to, with the % asked before the trim (sentWeightLoad), so a
   // weight change of the lifter's own on that load starts from the asked % (askedPctForShown), as stock does.
-  // The last two loads sent, newest first (rememberSentLoad), for askedPctForShown.
-  const lastSentLoadRef = useRef<[SentWeightLoad | null, SentWeightLoad | null]>([null, null]);
+  // The last few distinct loads sent, newest first (rememberSentLoad: SENT_LOADS_KEPT), for askedPctForShown.
+  const lastSentLoadRef = useRef<SentWeightLoad[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);

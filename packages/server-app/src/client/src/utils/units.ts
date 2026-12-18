@@ -15,6 +15,22 @@ export const MIN_WEIGHT_LB = 5;
 export const MACHINE_MAX_FALLBACK_LB = 100;
 /** No per-cable top above this (a Tonal 2's), whatever a daemon reports. */
 export const ABSOLUTE_MAX_PER_CABLE_LB = 125;
+/**
+ * The heaviest weight a routine step, template or logged set holds. Stored data, not the motor's top
+ * ([machineMaxLb]): a step above the top is loaded at the top when it goes to the motor, and keeps its weight for a
+ * machine with a higher one. Same as the server's MAX_WEIGHT_LB.
+ */
+export const STORED_MAX_WEIGHT_LB = 200;
+
+/**
+ * A routine builder's weight entry [value] in [unit] as the step stores it, in lb: within 5 lb and
+ * [STORED_MAX_WEIGHT_LB], a kg entry on the 0.5 lb grid. Not capped at the machine's top: that applies only to what
+ * is sent to the motor ([safeBaseWeightLb]), so a 120 lb target saved on a 100 lb machine stays 120.
+ */
+export function routineStepWeightLb(value: number, unit: WeightUnit): number {
+  const lb = unit === 'KG' ? Math.round(value * KG_TO_LB * 2) / 2 : value;
+  return Math.min(STORED_MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, lb));
+}
 
 /** A reported pound value worth reading: a finite number above 0. */
 function reportedLb(value: unknown): number | null {
@@ -43,6 +59,16 @@ let currentMachineMaxLb = MACHINE_MAX_FALLBACK_LB;
 /** The per-cable top this client sends to the motor: the last /health reply's ([setMachineMaxFromHealth]). */
 export function machineMaxLb(): number {
   return currentMachineMaxLb;
+}
+
+/**
+ * The heaviest base the motor takes under the per-cable top [maxLb]: the largest 0.1 lb value not above it. The
+ * daemon sends the base rounded to 0.1 lb and refuses a peak above its maximum, so a base clamped to an owner's
+ * 60.06 lb top goes out as 60.0, not 60.06 (which it would round to 60.1 and refuse). A top already on the 0.1 lb
+ * grid (60.3, 100, 125) is itself. Same as the server's motorTopLb.
+ */
+export function motorTopLb(maxLb: number = machineMaxLb()): number {
+  return Math.floor(maxLb * 10 + 1e-9) / 10;
 }
 
 /** A /health reply with nothing to read: an error status (null), or the server's `offline` stand-in. */
@@ -79,10 +105,10 @@ export function stepDisplayWeight(
     const nextKg = currentKg + deltaInUnit;
     const rawLb = nextKg * KG_TO_LB;
     const roundedLb = Math.round(rawLb * 2) / 2;
-    return Math.min(machineMaxLb(), Math.max(MIN_WEIGHT_LB, roundedLb));
+    return Math.min(motorTopLb(), Math.max(MIN_WEIGHT_LB, roundedLb));
   }
   const nextLb = Math.round((currentWeightLb + deltaInUnit) * 2) / 2;
-  return Math.min(machineMaxLb(), Math.max(MIN_WEIGHT_LB, nextLb));
+  return Math.min(motorTopLb(), Math.max(MIN_WEIGHT_LB, nextLb));
 }
 
 /**
@@ -223,7 +249,7 @@ export function routineModifierPctForModeChange(nextMode: string, currentPct: nu
 
 /**
  * Base weight to send: on the 0.5 lb grid, within 5 lb and the machine's per-cable top ([maxLb], machineMaxLb: 100
- * on a Tonal 1, 125 on a Tonal 2). A mode's extra doesn't lower it: the extra % is trimmed instead
+ * on a Tonal 1, 125 on a Tonal 2; a top off the motor's 0.1 lb grid as [motorTopLb] gives it). A mode's extra doesn't lower it: the extra % is trimmed instead
  * ([cappedModifierPct]), as the stock app does. [profile] and [modifierPct] are kept for callers that pass them.
  * Matches the kiosk's Units.clampWeightForDynamicMode (base only; its % trim is Units.capModifierPct).
  */
@@ -233,7 +259,7 @@ export function safeBaseWeightLb(
   _modifierPct?: number,
   maxLb: number = machineMaxLb()
 ): number {
-  return Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+  return Math.min(motorTopLb(maxLb), Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
 }
 
 /**
@@ -321,7 +347,8 @@ export function askedPctForShown(
   last: SentWeightLoad | null | ReadonlyArray<SentWeightLoad | null>,
   shown: { target_weight_lb: number; profile_mode: string; modifier_pct: number }
 ): number {
-  // The last load sent and the one before it: a send refused or not yet echoed leaves the dial on the one before.
+  // The last loads sent, newest first ([rememberSentLoad]): a send refused or not yet echoed leaves the dial on an
+  // earlier one.
   const loads: ReadonlyArray<SentWeightLoad | null> = Array.isArray(last) ? last : [last as SentWeightLoad | null];
   for (const l of loads) {
     if (
@@ -336,21 +363,22 @@ export function askedPctForShown(
   return shown.modifier_pct;
 }
 
+/** How many distinct loads [rememberSentLoad] keeps. */
+export const SENT_LOADS_KEPT = 4;
+
 /**
- * The last two loads sent, newest first, after [next] went out: the one before stays matchable for a dial that still
- * shows it (a send refused, or one telemetry hasn't echoed yet).
+ * The last [SENT_LOADS_KEPT] distinct loads sent (base, mode and % sent), newest first, after [next] went out: the
+ * earlier ones stay matchable for a dial that still shows one of them (a send refused, or several quick sends
+ * telemetry hasn't echoed yet). The same load sent again moves to the front with [next]'s asked %.
  */
 export function rememberSentLoad(
   loads: ReadonlyArray<SentWeightLoad | null>,
   next: SentWeightLoad
-): [SentWeightLoad, SentWeightLoad | null] {
-  const [newest] = loads;
-  const same =
-    newest &&
-    newest.weightLb === next.weightLb &&
-    newest.profile === next.profile &&
-    newest.sentPct === next.sentPct;
-  return same ? [next, loads[1] ?? null] : [next, newest ?? null];
+): SentWeightLoad[] {
+  const same = (l: SentWeightLoad) =>
+    l.weightLb === next.weightLb && l.profile === next.profile && l.sentPct === next.sentPct;
+  const earlier = loads.filter((l): l is SentWeightLoad => l !== null && !same(l));
+  return [next, ...earlier].slice(0, SENT_LOADS_KEPT);
 }
 
 /** The mode's name as the lifter reads it (modePicks' liveModeLabel, which imports this file). */
@@ -378,13 +406,15 @@ export function weightClampNotice(
   const eff = effectiveModifierPct(profile, modifierPct);
   const sent = setWeightCommand(askedLb, profile, modifierPct, maxLb);
   const w = (lb: number) => `${formatDisplayWeight(lb, unit)} ${unit}`;
+  // The top as the motor takes it (on its 0.1 lb grid: an owner's 60.06 lb reads 60, as the base it sets).
+  const top = motorTopLb(maxLb);
   const parts: string[] = [];
   // Nothing the lifter could see changed (kg's half-kilo steps: 100.5 lb and 100 lb both read 45.5 KG).
   if (sent.weight_lb < asked && w(sent.weight_lb) !== w(asked)) {
-    parts.push(`${w(asked)} is over the ${w(maxLb)} per cable limit. Set to ${w(sent.weight_lb)}.`);
+    parts.push(`${w(asked)} is over the ${w(top)} per cable limit. Set to ${w(sent.weight_lb)}.`);
   }
   if (sent.modifier_pct < eff) {
-    parts.push(`${modeName(profile)} trimmed to ${sent.modifier_pct}% to keep the peak within ${w(maxLb)} per cable.`);
+    parts.push(`${modeName(profile)} trimmed to ${sent.modifier_pct}% to keep the peak within ${w(top)} per cable.`);
   }
   return parts.length > 0 ? parts.join(' ') : null;
 }

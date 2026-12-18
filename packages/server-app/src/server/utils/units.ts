@@ -37,6 +37,16 @@ export function motorMaxPerCableLb(): number {
 }
 
 /**
+ * The heaviest base the motor takes under the per-cable top `maxLb` (default motorMaxPerCableLb()): the largest
+ * 0.1 lb value not above it. The daemon sends the base rounded to 0.1 lb and refuses a peak above its maximum, so a
+ * base clamped to an owner's 60.06 lb top goes out as 60.0, not 60.06 (which it would round to 60.1 and refuse). A
+ * top already on the 0.1 lb grid (60.3, 100, 125) is itself. Same as the web client's motorTopLb.
+ */
+export function motorTopLb(maxLb: number = motorMaxPerCableLb()): number {
+  return Math.floor(maxLb * 10 + 1e-9) / 10;
+}
+
+/**
  * Tests only: sets the top directly, without motorMaxFromHealth's 125 lb ceiling, for tests written for the 200 lb
  * range before per-model limits (their scenarios are about other things). Reset with noteDaemonHealth(null).
  */
@@ -169,7 +179,7 @@ export function effectiveModifierPct(mode: string, modifierPct: number): number 
 
 /**
  * The base weight to send: rounded to 0.5 lb within 5 lb and the motor's per-cable top (`maxLb`, default
- * motorMaxPerCableLb()). A mode's extra doesn't lower it: its % is trimmed instead ([cappedModifierPct]), as the
+ * motorMaxPerCableLb(); a top off the motor's 0.1 lb grid as motorTopLb gives it). A mode's extra doesn't lower it: its % is trimmed instead ([cappedModifierPct]), as the
  * stock app does. `mode` and `modifierPct` are kept for callers that pass them. Same as the web client's
  * safeBaseWeightLb and the kiosk's Units.clampWeightForDynamicMode (base only; its % trim is Units.capModifierPct).
  */
@@ -179,7 +189,7 @@ export function safeBaseWeightLb(
   _modifierPct?: number,
   maxLb: number = motorMaxPerCableLb()
 ): number {
-  return Math.min(maxLb, Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
+  return Math.min(motorTopLb(maxLb), Math.max(MIN_WEIGHT_LB, Math.round(weightLb * 2) / 2));
 }
 
 /**

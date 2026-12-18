@@ -110,6 +110,7 @@ import {
   getContrastTextColor,
   KG_TO_LB,
   MIN_WEIGHT_LB,
+  motorTopLb,
   stepDisplayWeight,
 } from '../utils/units';
 import {
@@ -1994,7 +1995,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
                   ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
-                  : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(machineMaxLb, activeUnit)} ${activeUnit}`}
+                  : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(motorTopLb(machineMaxLb), activeUnit)} ${activeUnit}`}
             </span>
             <button
               type="button"
