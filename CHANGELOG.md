@@ -2,6 +2,15 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.8](https://github.com/brombomb/swonal-ui/compare/v2.41.7...v2.41.8) (2026-12-19)
+
+
+### Bug Fixes
+
+* **daemon,kiosk,server-app:** the weight is per cable; the LEFT/RIGHT panels stop showing half of it ([#389](https://github.com/brombomb/swonal-ui/issues/389)) ([44d0218](https://github.com/brombomb/swonal-ui/commit/44d02184ab4704ff67a6e356a3fb9e02d38a2fb4))
+* **kiosk:** check a daemon bundle can start before swapping it in, and keep the previous one ([#250](https://github.com/brombomb/swonal-ui/issues/250)) ([ef67e48](https://github.com/brombomb/swonal-ui/commit/ef67e482700bc4eae370094175fba5736c0913a0))
+* **kiosk:** hold handle-button engages for a switch's, a coach's and a refused weight ([#381](https://github.com/brombomb/swonal-ui/issues/381)) ([421537f](https://github.com/brombomb/swonal-ui/commit/421537f866264d98533b22ba1ebc828c0813e3f7))
+
 ## [2.41.7](https://github.com/brombomb/swonal-ui/compare/v2.41.6...v2.41.7) (2026-12-19)
 
 
