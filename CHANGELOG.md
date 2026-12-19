@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.6](https://github.com/brombomb/swonal-ui/compare/v2.41.5...v2.41.6) (2026-12-19)
+
+
+### Bug Fixes
+
+* **daemon:** answer every handle press during a mode switch, and write the minimum profile at the switch's start ([#390](https://github.com/brombomb/swonal-ui/issues/390)) ([d45d5ef](https://github.com/brombomb/swonal-ui/commit/d45d5ef155ce172c8fd3f68793d8f333d6ed707e))
+
 ## [2.41.5](https://github.com/brombomb/swonal-ui/compare/v2.41.4...v2.41.5) (2026-12-19)
 
 
