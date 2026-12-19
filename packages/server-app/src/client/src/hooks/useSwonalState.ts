@@ -1,3 +1,4 @@
+import { programWeight } from '../../../programModes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryType,
@@ -192,7 +193,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
               restSeconds: block.restSeconds,
               setNumber: round,
               totalSetsInItem: item.sets,
-              targetReps: item.targetReps,
+              sourceSet:item.sourceSet, programLoadPct: item.programLoadPct, targetSeconds: item.targetSeconds, targetReps: item.targetReps,
               targetWeightLb: item.targetWeightLb,
               mode: item.mode,
               modifierPct: item.modifierPct,
@@ -213,7 +214,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
             restSeconds: block.restSeconds,
             setNumber: setNum,
             totalSetsInItem: item.sets,
-            targetReps: item.targetReps,
+            sourceSet:item.sourceSet, programLoadPct: item.programLoadPct, targetSeconds: item.targetSeconds, targetReps: item.targetReps,
             targetWeightLb: item.targetWeightLb,
             mode: item.mode,
             modifierPct: item.modifierPct,
@@ -334,6 +335,8 @@ export function useSwonalState() {
   const bootstrapTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
+  const recordsRef = useRef(personalRecords);
+  recordsRef.current = personalRecords;
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
 
   const [sessionState, setSessionState] = useState<SharedSessionState>({
@@ -965,9 +968,11 @@ export function useSwonalState() {
   }, [activeUser]);
 
   /** Sends [payload] on the socket if it is open; whether it did (nothing is queued while it isn't). */
+  const [pausedRest, setPausedRest] = useState(0);
   const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+      if (payload.type === 'skip_rest_timer' || payload.type === 'start_rest_timer') setPausedRest(0);
       // The lifter's own weight (setWeight, or a coach weight they tapped, setCoachWeight: the only set_weights sent
       // here): a lifter switch's pending load gives way.
       if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
@@ -1129,6 +1134,12 @@ export function useSwonalState() {
       const lifter = userId || chosenLifterRef.current;
       const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;
       const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;
+      const pct = sentLoad?.auto?.programLoadPct;
+      if (lifter && sentLoad?.auto && pct != null) {
+        const { exerciseId, targetReps } = sentLoad.auto;
+        const pr = recordsRef.current.find(r => r.userId === lifter && r.exerciseId === exerciseId);
+        sentLoad.weightLb = programWeight(pct, targetReps, pr?.maxWeightLb, pr?.oneRepMaxEst);
+      }
       owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
@@ -1339,6 +1350,8 @@ export function useSwonalState() {
     }
   }, [activeUser?.id, activeProviderId, refreshUserHistory, refreshMusic]);
 
+  const restContext=sessionState.activeSessionId+'-'+activeUser?.id;
+  useEffect(()=>{setPausedRest(0);},[restContext,telemetry.weight_enabled]);
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
     const updateTimer = () => {
@@ -2806,7 +2819,7 @@ export function useSwonalState() {
 
   useEffect(() => {
     autoLogCallbackRef.current = (setReps: number) => {
-      if (!activeTemplateName || !currentStep) return;
+      if (!activeTemplateName || !currentStep || (currentStep.targetSeconds && currentStep.targetReps === 1)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
@@ -2993,7 +3006,12 @@ export function useSwonalState() {
     routineSteps,
     currentStep,
     currentStepIdx,
-    restSecondsRemaining,
+    restSecondsRemaining:pausedRest||restSecondsRemaining,
+    pausedRest,
+    toggleRestPause:()=>{
+      if (pausedRest) sendWs({ type: 'start_rest_timer', seconds: pausedRest });
+      else if (restSecondsRemaining && sendWs({ type: 'skip_rest_timer' })) setPausedRest(restSecondsRemaining);
+    },
     musicProviders,
     musicConfigured:
       musicProviders.some((p) => p.configured) || Boolean(musicState.isConnected),
@@ -3047,7 +3065,7 @@ export function useSwonalState() {
     skipRestTimer: () => sendWs({ type: 'skip_rest_timer' }),
     skipRest: () => sendWs({ type: 'skip_rest_timer' }),
     extendRestTimer: (sec = 15) =>
-      sendWs({ type: 'start_rest_timer', seconds: restSecondsRemaining + sec }),
+      pausedRest ? setPausedRest(Math.min(3600,pausedRest+sec)) : sendWs({ type: 'start_rest_timer', seconds: restSecondsRemaining + sec }),
     toggleMusicPlay,
     nextTrack,
     previousTrack,

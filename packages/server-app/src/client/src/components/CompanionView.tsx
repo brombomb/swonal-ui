@@ -1,3 +1,4 @@
+import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +10,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -46,6 +48,7 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
+import { TrainingPrograms } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
@@ -188,7 +191,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     routineModes,
     activeExercise,
     activeAccessory,
-    currentStep,
+    currentStep, currentStepIdx,
     restSecondsRemaining,
     vbtMetrics,
     symmetryMetrics,
@@ -228,7 +231,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setGeneration,
     skipRestTimer,
     skipRest,
-    extendRestTimer,
+    extendRestTimer, pausedRest, toggleRestPause,
     toggleMusicPlay,
     nextTrack,
     previousTrack,
@@ -1264,7 +1267,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       draft.unit === 'KG'
         ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
         : Math.min(200, Math.max(5, val));
-    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
+    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false, programLoadPct: undefined });
   };
 
   const removeBlockItem = (blockIdx: number, itemIdx: number) => {
@@ -1432,6 +1435,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             />
           )}
 
+          {activeUser && <button type="button" aria-label="Training calendar" title="Training calendar"
+            className="elevated-pill shrink-0 rounded-full p-2" onClick={() => selectTab('builder')}>
+            <CalendarDays size={16}/>
+          </button>}
           {/* Desktop Navigation Tabs (replaces bottom bar on >= 1024px screens) */}
           <nav aria-label="Desktop navigation" className="hidden lg:flex items-center gap-1 p-1 rounded-2xl elevated-pill">
             {!isSyncHub && (
@@ -1892,16 +1899,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     </h2>
                     <p className="text-xs font-semibold opacity-80 mt-0.5">
                       {currentStep
-                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps${sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}`
+                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetSeconds && currentStep.targetReps === 1 ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}${currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}`
                         : 'Free Lift Mode'}
                     </p>
-                  </div>
+                  {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
+                  {!!currentStep?.targetSeconds&&<ProgramInterval key={[sessionState.activeSessionId,activeUser?.id,currentStepIdx,currentStep.exerciseId].join(':')} seconds={currentStep.targetSeconds}
+                    engaged={telemetry.weight_enabled} cable={activeExercise?.accessory!=='BODYWEIGHT'} resting={restSecondsRemaining>0}/>}
+                </div>
                   <div className="text-right font-mono tabular-nums shrink-0">
                     <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                     <p className="text-4xl font-black leading-none mt-0.5">
                       {setRepCount}
                       {currentStep ? (
-                        <span className="text-lg opacity-55"> / {currentStep.targetReps}</span>
+                        <span className="text-lg opacity-55"> / {currentStep.targetSeconds && currentStep.targetReps === 1 ? currentStep.targetSeconds + 's' : currentStep.targetReps}</span>
                       ) : null}
                     </p>
                   </div>
@@ -2244,7 +2254,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       </p>
                     </div>
                     <div className="flex gap-2">
-                      <button
+                      <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
+                    <button
                         type="button"
                         onClick={() => extendRestTimer(15)}
                         className="surface-card px-3 py-2 rounded-xl text-xs font-bold"
@@ -2566,6 +2577,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'builder' && (
           <div className="space-y-4">
+            {activeUser && <TrainingPrograms server={isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+              busy={swonal.busy !== null} onStart={tpl => {
+                void startWorkoutTemplate(tpl).then(result => {
+                  if (result !== 'started') return;
+                  if (!isSyncHub) selectTab('remote');
+                  return queueTemplateToTonal(tpl.id, tpl.name);
+                });
+              }}/>}
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
