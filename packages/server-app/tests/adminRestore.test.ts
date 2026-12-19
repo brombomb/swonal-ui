@@ -6,6 +6,7 @@ import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { getDemoPipEnabled, setDemoPipEnabled } from '../src/server/services/runtimeSettings';
 
 const RUN_ID = `ar-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -426,30 +427,46 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
 describe('Admin JSON & SQLite Restore Endpoints', () => {
   let srv: SwonalServerHandle;
   let baseUrl: string;
+  let previousSettingsFile: string | undefined;
+  let tempSettingsDir: string;
   const createdUserIds: string[] = [];
   const createdExerciseIds: string[] = [];
 
   beforeAll(async () => {
+    previousSettingsFile = process.env.SWONAL_SETTINGS_FILE;
+    tempSettingsDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'swonal-restore-test-settings-'));
+    process.env.SWONAL_SETTINGS_FILE = path.join(tempSettingsDir, 'settings.json');
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
   });
 
   afterAll(async () => {
-    if (createdUserIds.length > 0) {
-      await prisma.friend.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.personalRecord.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.setLog.deleteMany({
-        where: { session: { userId: { in: createdUserIds } } },
-      });
-      await prisma.workoutSession.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.workoutTemplate.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+    try {
+      if (createdUserIds.length > 0) {
+        await prisma.friend.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.personalRecord.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.setLog.deleteMany({
+          where: { session: { userId: { in: createdUserIds } } },
+        });
+        await prisma.workoutSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.workoutTemplate.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+      }
+      if (createdExerciseIds.length > 0) {
+        await prisma.exercise.deleteMany({ where: { id: { in: createdExerciseIds } } });
+      }
+      await srv?.close();
+      await prisma.$disconnect();
+    } finally {
+      if (previousSettingsFile === undefined) {
+        delete process.env.SWONAL_SETTINGS_FILE;
+      } else {
+        process.env.SWONAL_SETTINGS_FILE = previousSettingsFile;
+      }
+      if (tempSettingsDir) {
+        await fs.promises.rm(tempSettingsDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
-    if (createdExerciseIds.length > 0) {
-      await prisma.exercise.deleteMany({ where: { id: { in: createdExerciseIds } } });
-    }
-    await srv.close();
-    await prisma.$disconnect();
   });
 
   it('exports swonal-restore-bundle.json via GET /api/admin/restore/json and supports GET /api/admin/backup alias', async () => {
@@ -803,5 +820,61 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
       body: Buffer.from('not a sqlite database'),
     });
     expect(badRes.status).toBe(400);
+  });
+
+  it('preserves source LWW versions across sequential restores, rejects malformed template blocks, and keeps Demo PiP on Prisma DB import', async () => {
+    const userId = `lww-user-${RUN_ID}`;
+    const badTplId = `bad-tpl-${RUN_ID}`;
+    createdUserIds.push(userId);
+
+    const t1 = Date.now() - 60_000;
+    const t2 = Date.now() - 30_000;
+
+    // 1. Restore older snapshot (t1) with malformed template blocksJson
+    const r1 = await fetch(`${baseUrl}/API/admin/restore/json/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        users: [{ id: userId, name: 'Older Name', updatedAtMs: t1, demoPipEnabled: false }],
+        templates: [{ id: badTplId, userId, name: 'Broken JSON', blocksJson: '{not-json', updatedAtMs: t1 }],
+      }),
+    });
+    expect(r1.status).toBe(200);
+    const b1 = (await r1.json()) as {
+      restoredUsers: number;
+      restoredTemplates: number;
+      rejectedTemplates: Array<{ id: string }>;
+    };
+    expect(b1.restoredUsers).toBe(1);
+    expect(b1.restoredTemplates).toBe(0);
+    expect(b1.rejectedTemplates.map((t) => t.id)).toContain(badTplId);
+    expect(await prisma.workoutTemplate.findUnique({ where: { id: badTplId } })).toBeNull();
+    expect(getDemoPipEnabled(userId)).toBe(false);
+
+    // 2. Restore newer snapshot (t2) — must win over t1 even though t1 was imported at Date.now()
+    const r2 = await fetch(`${baseUrl}/api/admin/restore/json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        users: [{ id: userId, name: 'Newer Name', updatedAtMs: t2, demoPipEnabled: false }],
+      }),
+    });
+    expect(r2.status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: userId } }))?.name).toBe('Newer Name');
+
+    // 3. Import Prisma SQLite snapshot — must NOT reset user's Demo PiP from false to true
+    setDemoPipEnabled(userId, false);
+    const snapRes = await fetch(`${baseUrl}/api/admin/backup/db`);
+    expect(snapRes.status).toBe(200);
+    const snapBuf = Buffer.from(await snapRes.arrayBuffer());
+    const dbImportRes = await fetch(`${baseUrl}/api/admin/restore/db/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: new Uint8Array(snapBuf),
+    });
+    expect(dbImportRes.status).toBe(200);
+    expect(getDemoPipEnabled(userId)).toBe(false);
   });
 });

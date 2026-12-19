@@ -61,7 +61,7 @@ const SyncUserSchema = z.object({
   nostrNpub: z.string().nullable().optional(),
   nostrRelays: z.string().nullable().optional(),
   shareWorkouts: z.boolean().default(true),
-  demoPipEnabled: z.boolean().default(true),
+  demoPipEnabled: z.boolean().optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
   updatedAtMs: z.number().nonnegative().default(0),
@@ -376,6 +376,10 @@ export async function applySyncBundle(
     friends: 0,
   };
   const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
+  const pendingDemoPip: Array<[string, boolean]> = [];
+  const deletedUserIds = new Set<string>();
+  const restoreUpdatedAt = (updatedAtMs: number): { updatedAt?: Date } =>
+    isRestore && updatedAtMs > 0 ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
   const referencedUserIds = isRestore
     ? new Set<string>([
         ...bundle.templates.map((t) => t.userId),
@@ -396,7 +400,9 @@ export async function applySyncBundle(
           data: {
             // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
             // set a future version that later real edits and deletions lose to.
-            ...(keepVersion ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) } : {}),
+            ...(keepVersion
+              ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) }
+              : restoreUpdatedAt(u.updatedAtMs)),
             id: u.id,
             name: u.name,
             avatarColor: u.avatarColor,
@@ -413,10 +419,16 @@ export async function applySyncBundle(
             deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
           },
         });
-        // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
-        // the write fails, the push rolls back and the kiosk's retry creates the profile and its
-        // setting together (after a commit, a retry would find the profile and skip it).
-        setDemoPipEnabled(u.id, u.demoPipEnabled);
+        if (u.deletedAtMs) deletedUserIds.add(u.id);
+        const demoPipVal = u.demoPipEnabled ?? true;
+        if (isRestore) {
+          pendingDemoPip.push([u.id, demoPipVal]);
+        } else {
+          // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
+          // the write fails, the push rolls back and the kiosk's retry creates the profile and its
+          // setting together (after a commit, a retry would find the profile and skip it).
+          setDemoPipEnabled(u.id, demoPipVal);
+        }
         acceptedCounts.users += 1;
       };
       for (const u of bundle.users) {
@@ -429,6 +441,7 @@ export async function applySyncBundle(
           await tx.user.update({
             where: { id: u.id },
             data: {
+              ...restoreUpdatedAt(u.updatedAtMs),
               name: u.name,
               avatarColor: u.avatarColor,
               preferredMusicProvider: u.preferredMusicProvider,
@@ -443,7 +456,14 @@ export async function applySyncBundle(
               deletedAt,
             },
           });
-          setDemoPipEnabled(u.id, u.demoPipEnabled);
+          if (deletedAt) deletedUserIds.add(u.id);
+          if (u.demoPipEnabled !== undefined) {
+            if (isRestore) {
+              pendingDemoPip.push([u.id, u.demoPipEnabled]);
+            } else {
+              setDemoPipEnabled(u.id, u.demoPipEnabled);
+            }
+          }
           acceptedCounts.users += 1;
         }
       }
@@ -480,6 +500,7 @@ export async function applySyncBundle(
         if (!existing) {
           await tx.exercise.create({
             data: {
+              ...restoreUpdatedAt(ex.updatedAtMs),
               id: ex.id,
               name: ex.name,
               accessory: ex.accessory,
@@ -502,6 +523,7 @@ export async function applySyncBundle(
           await tx.exercise.update({
             where: { id: existing.id },
             data: {
+              ...restoreUpdatedAt(ex.updatedAtMs),
               ...(nameConflict ? {} : { name: ex.name }),
               accessory: ex.accessory,
               recommendedHeight: ex.recommendedHeight,
@@ -546,6 +568,10 @@ export async function applySyncBundle(
           tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
         const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
         const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
+        if (isRestore && wouldWrite && !tpl.deletedAtMs && !Array.isArray(parseJsonOrNull(cleanBlocks))) {
+          rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
+          continue;
+        }
         if (wouldWrite && missing.length > 0) {
           rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: missing });
           continue;
@@ -557,6 +583,7 @@ export async function applySyncBundle(
           }
           await tx.workoutTemplate.create({
             data: {
+              ...restoreUpdatedAt(tpl.updatedAtMs),
               id: tpl.id,
               userId: tpl.userId,
               name: tpl.name,
@@ -573,6 +600,7 @@ export async function applySyncBundle(
           await tx.workoutTemplate.update({
             where: { id: tpl.id },
             data: {
+              ...restoreUpdatedAt(tpl.updatedAtMs),
               userId: tpl.userId,
               name: tpl.name,
               description: tpl.description ?? null,
@@ -823,6 +851,7 @@ export async function applySyncBundle(
           }
           await tx.friend.create({
             data: {
+              ...restoreUpdatedAt(fr.updatedAtMs),
               id: fr.id,
               userId: fr.userId,
               npub: fr.npub,
@@ -840,6 +869,7 @@ export async function applySyncBundle(
           await tx.friend.update({
             where: { id: existing.id },
             data: {
+              ...restoreUpdatedAt(fr.updatedAtMs),
               npub: fr.npub,
               displayName: fr.displayName,
               avatarUrl: fr.avatarUrl ?? null,
@@ -872,6 +902,12 @@ export async function applySyncBundle(
   }
 
   if (isRestore) {
+    for (const [uid, enabled] of pendingDemoPip) {
+      setDemoPipEnabled(uid, enabled);
+    }
+    for (const uid of deletedUserIds) {
+      sessionCoordinator.removeWorkInParticipant(uid);
+    }
     await sessionCoordinator.selectFallbackIfMissing(prisma);
   }
 
@@ -892,61 +928,67 @@ export async function applySyncBundle(
   };
 }
 
-export async function buildPullPayload(sinceMs: number, includeParentTombstones: boolean) {
+export async function buildPullPayload(
+  sinceMs: number,
+  includeParentTombstones: boolean,
+  includeReferencedSeedUsers = false
+) {
   const sinceDate = sinceMs > 0 ? new Date(sinceMs) : null;
   const serverTimeMs = Date.now();
   // Always include parent tombstones on full pulls/restore bundles so foreign-key integrity
   // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
   const includeDeleted = includeParentTombstones || sinceMs === 0;
 
-  const [users, exercises, templates, sessions, setLogs, prs, friends, pendingQueuedWorkout] =
+  const [[users, exercises, templates, sessions, setLogs, prs, friends], pendingQueuedWorkout] =
     await Promise.all([
-      prisma.user.findMany({
-        where: {
-          ...(includeDeleted ? {} : { deletedAt: null }),
-          ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
-        },
-        orderBy: { createdAt: 'asc' },
-      }),
-      prisma.exercise.findMany({
-        where: {
-          ...(includeDeleted ? {} : { deletedAt: null }),
-          // Catalog reconcile writes keep last-writer-wins stamps (often far in the past), so
-          // catalogAppliedAt brings them into delta pulls.
-          ...(sinceDate
-            ? { OR: [{ updatedAt: { gte: sinceDate } }, { catalogAppliedAt: { gte: sinceDate } }] }
-            : {}),
-        },
-        orderBy: { name: 'asc' },
-      }),
-      prisma.workoutTemplate.findMany({
-        where: {
-          ...(includeDeleted ? {} : { deletedAt: null }),
-          ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.workoutSession.findMany({
-        where: sinceDate ? { updatedAt: { gte: sinceDate } } : undefined,
-        orderBy: { startedAt: 'desc' },
-      }),
-      prisma.setLog.findMany({
-        where: sinceDate ? { updatedAt: { gte: sinceDate } } : undefined,
-        orderBy: { timestamp: 'asc' },
-      }),
-      // Never hand out a PR with no estimated 1RM (a 0-rep set's leftover), on pull or restore.
-      prisma.personalRecord.findMany({
-        where: {
-          oneRepMaxEst: { gt: 0 },
-          ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
-        },
-      }),
-      prisma.friend.findMany({
-        where: {
-          ...(includeDeleted ? {} : { deletedAt: null }),
-          ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
-        },
-      }),
+      prisma.$transaction([
+        prisma.user.findMany({
+          where: {
+            ...(includeDeleted ? {} : { deletedAt: null }),
+            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+        prisma.exercise.findMany({
+          where: {
+            ...(includeDeleted ? {} : { deletedAt: null }),
+            // Catalog reconcile writes keep last-writer-wins stamps (often far in the past), so
+            // catalogAppliedAt brings them into delta pulls.
+            ...(sinceDate
+              ? { OR: [{ updatedAt: { gte: sinceDate } }, { catalogAppliedAt: { gte: sinceDate } }] }
+              : {}),
+          },
+          orderBy: { name: 'asc' },
+        }),
+        prisma.workoutTemplate.findMany({
+          where: {
+            ...(includeDeleted ? {} : { deletedAt: null }),
+            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.workoutSession.findMany({
+          where: sinceDate ? { updatedAt: { gte: sinceDate } } : undefined,
+          orderBy: { startedAt: 'desc' },
+        }),
+        prisma.setLog.findMany({
+          where: sinceDate ? { updatedAt: { gte: sinceDate } } : undefined,
+          orderBy: { timestamp: 'asc' },
+        }),
+        // Never hand out a PR with no estimated 1RM (a 0-rep set's leftover), on pull or restore.
+        prisma.personalRecord.findMany({
+          where: {
+            oneRepMaxEst: { gt: 0 },
+            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+          },
+        }),
+        prisma.friend.findMany({
+          where: {
+            ...(includeDeleted ? {} : { deletedAt: null }),
+            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+          },
+        }),
+      ]),
       getPendingQueuedWorkout(),
     ]);
   // A profile created from a set push or epoch-0 demo seed can have updatedAt older than this
@@ -965,12 +1007,21 @@ export async function buildPullPayload(sinceMs: number, includeParentTombstones:
   const lifterUsers = missingLifterIds.length > 0
     ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
     : [];
+  const referencedSeedUserIds = includeReferencedSeedUsers
+    ? new Set<string>([
+        ...templates.map((t) => t.userId),
+        ...sessions.map((s) => s.userId),
+        ...setLogs.map((l) => l.userId).filter((id): id is string => Boolean(id)),
+        ...prs.map((p) => p.userId),
+        ...friends.map((f) => f.userId),
+      ])
+    : null;
 
   return {
     syncProtocolVersion: SYNC_PROTOCOL_VERSION,
     serverTimeMs,
     users: [...users, ...lifterUsers]
-      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()))
+      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || !!referencedSeedUserIds?.has(u.id))
       .map((u) => ({
       id: u.id,
       name: u.name,
@@ -1091,7 +1142,7 @@ export async function buildPullPayload(sinceMs: number, includeParentTombstones:
 }
 
 export async function buildRestoreBundle() {
-  const bundle = await buildPullPayload(0, true);
+  const bundle = await buildPullPayload(0, true, true);
   return {
     version: 1,
     exportedAt: new Date().toISOString(),

@@ -189,7 +189,8 @@ export async function createSwonalServer(
   const jsonParserDefault = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
     // /api/admin/restore/* uses route-specific larger body parsers mounted after /api auth.
-    if (req.path === '/api/admin/restore/json' || req.path === '/api/admin/restore/db') {
+    const restorePath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (restorePath === '/api/admin/restore/json' || restorePath === '/api/admin/restore/db') {
       next();
       return;
     }

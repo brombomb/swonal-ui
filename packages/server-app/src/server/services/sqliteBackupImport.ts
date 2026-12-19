@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -458,7 +457,6 @@ async function readServerPrismaDb(
         nostrNpub: toNullableStr(r.nostrNpub),
         nostrRelays: toNullableStr(r.nostrRelays),
         shareWorkouts: toBool(r.shareWorkouts, true),
-        demoPipEnabled: true,
         createdAt: toIsoString(r.createdAt),
         updatedAt: toIsoString(r.updatedAt),
         updatedAtMs: toEpochMs(r.updatedAt),
@@ -553,7 +551,7 @@ async function readServerPrismaDb(
         ...(cols.has('deletedAtMs')
           ? {
               deletedAtMs: toNullableEpochMs(r.deletedAtMs),
-              revisionMs: revisionMs ?? updatedAtMs,
+              revisionMs: revisionMs ?? toEpochMs(r.startedAt),
             }
           : {}),
         heartRateSummaryJson: toNullableStr(r.heartRateSummaryJson),
@@ -596,7 +594,7 @@ async function readServerPrismaDb(
         ...(cols.has('deletedAtMs')
           ? {
               deletedAtMs: toNullableEpochMs(r.deletedAtMs),
-              revisionMs: revisionMs ?? updatedAtMs,
+              revisionMs: revisionMs ?? toEpochMs(r.timestamp),
             }
           : {}),
       });
@@ -671,23 +669,28 @@ async function readServerPrismaDb(
  * and Swonal Server Prisma backups (PascalCase tables: User, WorkoutSession, SetLog, ...).
  */
 export async function extractRestoreBundleFromSqlite(
-  dbBuffer: Buffer
+  dbBuffer: unknown
 ): Promise<ExtractedSqliteBackup> {
-  if (!Buffer.isBuffer(dbBuffer) || dbBuffer.length < SQLITE_HEADER.length) {
+  if (!Buffer.isBuffer(dbBuffer)) {
     throw new SqliteBackupImportError('Uploaded file is empty or not a valid SQLite database.');
   }
-  if (!dbBuffer.subarray(0, SQLITE_HEADER.length).equals(SQLITE_HEADER)) {
+  if (dbBuffer.byteLength < SQLITE_HEADER.byteLength) {
+    throw new SqliteBackupImportError('Uploaded file is empty or not a valid SQLite database.');
+  }
+  if (!dbBuffer.subarray(0, SQLITE_HEADER.byteLength).equals(SQLITE_HEADER)) {
     throw new SqliteBackupImportError('Uploaded file does not have a valid SQLite 3 header.');
   }
 
-  const tmpPath = path.join(os.tmpdir(), `swonal-import-${crypto.randomUUID()}.db`);
-  await fs.promises.writeFile(tmpPath, dbBuffer);
-
-  const sourcePrisma = new PrismaClient({
-    datasources: { db: { url: `file:${tmpPath}` } },
-  });
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'swonal-import-'));
+  const tmpPath = path.join(tmpDir, 'backup.db');
+  let sourcePrisma: PrismaClient | null = null;
 
   try {
+    await fs.promises.writeFile(tmpPath, dbBuffer, { mode: 0o600, flag: 'wx' });
+    sourcePrisma = new PrismaClient({
+      datasources: { db: { url: `file:${tmpPath}` } },
+    });
+
     const tables = await listTables(sourcePrisma);
     const isAndroidKiosk =
       tables.has('users') &&
@@ -718,9 +721,7 @@ export async function extractRestoreBundleFromSqlite(
       `Failed to read SQLite backup: ${err instanceof Error ? err.message : String(err)}`
     );
   } finally {
-    await sourcePrisma.$disconnect().catch(() => {});
-    for (const suffix of ['', '-wal', '-shm']) {
-      await fs.promises.unlink(`${tmpPath}${suffix}`).catch(() => {});
-    }
+    await sourcePrisma?.$disconnect().catch(() => {});
+    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
 }
