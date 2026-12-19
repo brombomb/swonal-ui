@@ -1,5 +1,6 @@
-import { Response, Router } from 'express';
-import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
+import express, { Response, Router } from 'express';
+import { applySyncBundle, buildRestoreBundle, SYNC_PROTOCOL_VERSION } from './syncRoutes';
+import { extractRestoreBundleFromSqlite } from '../services/sqliteBackupImport';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -70,6 +71,7 @@ import {
 export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
+  notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isDaemonConnected: () => boolean;
   isTonalSyncConnected?: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
@@ -1510,8 +1512,8 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  // SQLite Database Snapshot Backup
-  router.get('/admin/backup/db', async (_req, res, next) => {
+  // SQLite Database Snapshot Backup (supports both /admin/backup and /admin/backup/db for APK parity)
+  const handleBackupDb = async (_req: express.Request, res: Response, next: express.NextFunction) => {
     const tmpPath = path.join(os.tmpdir(), `swonal-backup-${crypto.randomUUID()}.db`);
     const cleanup = () => {
       fs.promises.unlink(tmpPath).catch(() => {});
@@ -1535,7 +1537,110 @@ const PUBLIC_USER_SELECT = {
       cleanup();
       next(err);
     }
+  };
+  router.get('/admin/backup', handleBackupDb);
+  router.get('/admin/backup/db', handleBackupDb);
+
+  // Portable JSON Restore Bundle Export & Import (parity with Android Kiosk /api/admin/restore/json)
+  const RESTORE_BUNDLE_KEYS = [
+    'version',
+    'exportedAt',
+    'users',
+    'lifterProfiles',
+    'exercises',
+    'templates',
+    'sessions',
+    'setLogs',
+    'personalRecords',
+    'friends',
+  ];
+
+  router.get('/admin/restore/json', async (_req, res, next) => {
+    try {
+      const bundle = await buildRestoreBundle();
+      res.setHeader('Content-Disposition', 'attachment; filename="swonal-restore-bundle.json"');
+      res.json(bundle);
+    } catch (err) {
+      next(err);
+    }
   });
+
+  router.post(
+    '/admin/restore/json',
+    express.json({ limit: '10mb', type: ['application/json', 'application/*+json', 'text/plain'] }),
+    async (req, res, next) => {
+      try {
+        const body = req.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return res.status(400).json({ error: 'Invalid JSON restore bundle: expected a JSON object' });
+        }
+        const record = body as Record<string, unknown>;
+        const hasBundleKey = RESTORE_BUNDLE_KEYS.some((k) => k in record);
+        if (!hasBundleKey) {
+          return res.status(400).json({
+            error:
+              'Invalid JSON restore bundle: expected swonal-restore-bundle.json fields (users, exercises, templates, sessions, setLogs, personalRecords, friends)',
+          });
+        }
+
+        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(record, {
+          mode: 'restore',
+          broadcastToClients: bridge.broadcastToClients,
+          notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
+          disableResistance: bridge.disableResistance,
+        });
+
+        res.json({
+          ok: true,
+          restoredUsers: acceptedCounts.users,
+          restoredExercises: acceptedCounts.exercises,
+          restoredTemplates: acceptedCounts.templates,
+          restoredSessions: acceptedCounts.sessions,
+          restoredSetLogs: acceptedCounts.setLogs,
+          restoredPersonalRecords: acceptedCounts.personalRecords,
+          restoredFriends: acceptedCounts.friends,
+          acceptedCounts,
+          rejectedTemplates,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // SQLite Backup Import (supports both Android Kiosk snake_case swonal-backup.db and Prisma swonal.db)
+  router.post(
+    '/admin/restore/db',
+    express.raw({ limit: '50mb', type: '*/*' }),
+    async (req, res, next) => {
+      try {
+        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const { sourceSchema, bundle } = await extractRestoreBundleFromSqlite(buf);
+        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(bundle, {
+          mode: 'restore',
+          broadcastToClients: bridge.broadcastToClients,
+          notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
+          disableResistance: bridge.disableResistance,
+        });
+
+        res.json({
+          ok: true,
+          sourceSchema,
+          restoredUsers: acceptedCounts.users,
+          restoredExercises: acceptedCounts.exercises,
+          restoredTemplates: acceptedCounts.templates,
+          restoredSessions: acceptedCounts.sessions,
+          restoredSetLogs: acceptedCounts.setLogs,
+          restoredPersonalRecords: acceptedCounts.personalRecords,
+          restoredFriends: acceptedCounts.friends,
+          acceptedCounts,
+          rejectedTemplates,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   // BYOK AI Voice Coach
   router.get('/coach/config', (_req, res) => {

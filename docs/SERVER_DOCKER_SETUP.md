@@ -72,6 +72,32 @@ The `swonal-data` volume is mounted at `/data` inside the container and stores:
 
 If you prefer a host directory instead of a Docker named volume, replace `swonal-data:/data` in `docker-compose.server.yml` with a bind mount such as `./swonal-data:/data`.
 
+### Migrating / Restoring a Backup from the Android Kiosk APK
+
+> **Important (SQLite schema difference):** Do **not** replace `/data/swonal.db` directly with a `swonal-backup.db` downloaded from the Android APK (`:53013`). The Android APK stores data in `snake_case` tables (`users`, `workout_sessions`, `set_logs`, etc.), whereas `server-app` uses Prisma `PascalCase` tables (`User`, `WorkoutSession`, `SetLog`, etc.), so dropping an APK `.db` file into `/data/swonal.db` causes `prisma db push` on startup to abort with a data-loss warning.
+
+Instead, restore into a running `server-app` instance using either of the built-in admin restore endpoints (if `SWONAL_AUTH_PASSCODE` / `SWONAL_API_TOKEN` is enabled, include `-H "Authorization: Bearer <YOUR_SWONAL_API_TOKEN>"`):
+
+1. **Recommended — Portable JSON Restore Bundle (`POST /api/admin/restore/json`, up to 10 MB):**
+   ```bash
+   # Export swonal-restore-bundle.json from the Android Kiosk (:53013)
+   curl -fsSL http://<TONAL_IP>:53013/api/admin/restore/json -o swonal-restore-bundle.json
+
+   # Upsert users, exercises, templates, sessions, setLogs, personalRecords, and friends into server-app
+   curl -fsSL -X POST http://<SERVER_IP>:3000/api/admin/restore/json \
+     -H "Content-Type: application/json" \
+     --data-binary @swonal-restore-bundle.json
+   ```
+   `server-app` also exposes `GET /api/admin/restore/json` to export a matching `swonal-restore-bundle.json` (which can be restored back to an Android Kiosk via `POST http://<TONAL_IP>:53013/api/admin/restore/json`).
+
+2. **Direct SQLite Backup Import (`POST /api/admin/restore/db`, up to 50 MB):**
+   If you already have an Android APK `swonal-backup.db` (from `GET /api/admin/backup`) or a Prisma `swonal-backup-*.db` snapshot (from `GET /api/admin/backup/db`), upload it directly to `server-app` to auto-detect the schema and merge all rows into Prisma:
+   ```bash
+   curl -fsSL -X POST http://<SERVER_IP>:3000/api/admin/restore/db \
+     -H "Content-Type: application/octet-stream" \
+     --data-binary @swonal-backup.db
+   ```
+
 ### Building from Local Source (Optional)
 
 By default, `docker-compose.server.yml` pulls `ghcr.io/brombomb/swonal-ui:latest`. To build locally from a git checkout instead, comment out `image:` and uncomment the `build:` block in `docker-compose.server.yml` (requires Docker Compose v2.17+ for `additional_contexts`), then run:
