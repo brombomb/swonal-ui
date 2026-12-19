@@ -8,10 +8,15 @@ import com.swonal.kiosk.audio.AndroidStreamVolumes
 import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.LibrespotAudioBridge
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.audio.followSilentMode
+import com.swonal.kiosk.audio.undoVolumeRaisesWhileHeld
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.net.SwonalTlsFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -40,6 +45,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
         private set
+
+    /**
+     * Process-lifetime side effects on the main thread (main process only). Not bound to an activity's
+     * lifecycle on purpose: see [followSilentMode].
+     */
+    private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
 
     override fun onCreate() {
         super.onCreate()
@@ -90,6 +101,12 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
+        // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
+        // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
+        appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }
+        // ...and keep it there: a raise by a volume key in a window that doesn't consume it, or by another app,
+        // is undone as soon as Android reports it.
+        undoVolumeRaisesWhileHeld(deviceVolume)
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
             onSample = { bpm, elapsedMs, sensorName, ownerUserId ->

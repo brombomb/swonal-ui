@@ -144,6 +144,8 @@ class MainActivity : AppCompatActivity() {
     private var seekingDeviceVolume: Boolean = false
     /** The speaker icon's last drawn state (null = not drawn yet), so a render only swaps the image on change. */
     private var deviceVolumeIconSilent: Boolean? = null
+    /** Whether the DEVICE row last drew Silent Mode's lock (null = not drawn yet). */
+    private var deviceVolumeHeldShown: Boolean? = null
     /** The speaker icon's current 48dp touch area in [deviceMuteTouchHost] coordinates, so a layout pass only rebuilds it on change. */
     private var deviceMuteTouchBounds: HitBounds? = null
     /** The view holding the speaker icon's widened touch area: musicDock, or the speaker-button popup while the row is in it. */
@@ -362,8 +364,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
-        // Put the lifter's DEVICE volume (and mute) back: something outside Swonal (stock Tonal, the
-        // system) may have changed it while the kiosk was away.
+        // Put the lifter's DEVICE volume (and mute, or Silent Mode's 0) back: something outside Swonal
+        // (stock Tonal, the system) may have changed it while the kiosk was away.
         app.deviceVolume.restore()
         renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
@@ -443,6 +445,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && app.deviceVolume.state.value.silentHold) {
+            // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+            // Still counts as activity, as super.dispatchKeyEvent would have (screen-sleep idle timer).
+            onUserInteraction()
+            // A press that began before the hold mustn't keep its old level and later adopt the hold's 0.
+            volumeKeys.cancelPress()
+            SilentModeNotice.showForKey(this, event)
+            return true
+        }
         if (volumeKey) volumeKeys.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
         val handled = super.dispatchKeyEvent(event)
         if (volumeKey) {
@@ -1251,6 +1262,10 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnDeviceMute.setOnClickListener {
             if (repo.uiStateFlow.value.authRequired) return@setOnClickListener
+            if (app.deviceVolume.state.value.silentHold) {
+                SilentModeNotice.show(this)
+                return@setOnClickListener
+            }
             app.deviceVolume.toggleMute()
         }
         // The DEVICE volume bar goes through the controller, which saves the level and unmutes. A drag is
@@ -1361,22 +1376,45 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** Draws the DEVICE volume bar, percent and speaker icon from the controller's state. */
+    /**
+     * Draws the DEVICE volume bar, percent and speaker icon from the controller's state. While Silent Mode
+     * holds the Tonal silent, the label reads SILENT and the bar is locked (dimmed, not draggable).
+     */
     private fun renderDeviceVolume(state: DeviceVolumeState) {
+        if (state.silentHold && seekingDeviceVolume) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            seekingDeviceVolume = false
+            binding.deviceVolumeSeek.isPressed = false
+        }
         if (!seekingDeviceVolume) {
             val pct = state.effectivePercent
             binding.deviceVolumeSeek.progress = pct
             binding.tvDeviceVolumePct.text = "$pct%"
         }
-        renderDeviceVolumeIcon(state.isSilent, currentPalette)
+        if (deviceVolumeHeldShown != state.silentHold) {
+            deviceVolumeHeldShown = state.silentHold
+            binding.tvDeviceVolLabel.text = if (state.silentHold) "SILENT" else "DEVICE"
+            binding.deviceVolumeSeek.isEnabled = !state.silentHold
+            binding.deviceVolumeSeek.alpha = if (state.silentHold) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
+            // The icon's description changes with the hold too, so redraw it.
+            deviceVolumeIconSilent = null
+        }
+        renderDeviceVolumeIcon(state.isSilent, state.silentHold, currentPalette)
     }
 
-    /** Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. */
-    private fun renderDeviceVolumeIcon(silent: Boolean, p: SwonalPalette) {
+    /**
+     * Crossed-out, muted-colour speaker while the Tonal is silent; the accent speaker otherwise. [held]:
+     * Silent Mode holds it silent (the tap then explains where to turn it off).
+     */
+    private fun renderDeviceVolumeIcon(silent: Boolean, held: Boolean, p: SwonalPalette) {
         if (deviceVolumeIconSilent != silent) {
             deviceVolumeIconSilent = silent
             binding.ivDeviceVolume.setImageResource(if (silent) R.drawable.ic_volume_x else R.drawable.ic_volume)
-            binding.btnDeviceMute.contentDescription = if (silent) "Unmute" else "Mute"
+            binding.btnDeviceMute.contentDescription = when {
+                held -> "Silent Mode is on"
+                silent -> "Unmute"
+                else -> "Mute"
+            }
         }
         binding.ivDeviceVolume.setColorFilter(if (silent) p.textMuted else p.accentInk)
     }
@@ -3107,7 +3145,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvSpeakerChevron.setTextColor(p.accentInk)
 
         binding.deviceVolumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
-        renderDeviceVolumeIcon(app.deviceVolume.state.value.isSilent, p)
+        val volumeState = app.deviceVolume.state.value
+        renderDeviceVolumeIcon(volumeState.isSilent, volumeState.silentHold, p)
         binding.tvDeviceVolLabel.setTextColor(p.textMuted)
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
