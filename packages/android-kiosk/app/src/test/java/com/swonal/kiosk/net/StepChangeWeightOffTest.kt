@@ -10413,7 +10413,7 @@ class StepChangeWeightOffTest {
             clearCommands()
             repo.toggleWeight()
             withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
-            delay(300)
+            awaitOwedWeight(30.0)
             awaitKioskSocketFlushed()
             assertEquals(30.0, repo.owedWeightForTest(), "the step's weight was dropped")
             assertTrue("superseded" !in received.stepLoadStates("s0"), "${received.stepLoadStates("s0")}")
