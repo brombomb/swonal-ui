@@ -177,6 +177,9 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
 
+    // The readiness dashboard needs a modern renderer on Android 6.0.
+    implementation(libs.geckoview.arm64)
+
     // Networking & Serialization
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
@@ -229,13 +232,15 @@ configurations.matching { it.name.contains("UnitTest") }.configureEach {
 val syncWebAssets by tasks.registering {
     val distClientDir = file("../../server-app/dist/client")
     val webAssetsDir = file("src/main/assets/web")
-    inputs.files(fileTree(distClientDir))
+    val readinessFonts = fileTree("src/main/res/font") { include("inter_*.ttf") }
+    inputs.files(fileTree(distClientDir), readinessFonts)
     outputs.dir(webAssetsDir)
     doLast {
         val builtIndex = file("../../server-app/dist/client/index.html")
         if (builtIndex.exists()) {
             webAssetsDir.deleteRecursively()
             distClientDir.copyRecursively(webAssetsDir, overwrite = true)
+            readinessFonts.files.forEach { font -> font.copyTo(webAssetsDir.resolve("fonts/${font.name}")) }
         } else if (!file("${webAssetsDir.path}/index.html").exists()) {
             logger.warn("syncWebAssets: packages/server-app/dist/client/index.html not found; writing fallback stub index.html. Run `npm run build` in packages/server-app first for full web SPA.")
             webAssetsDir.mkdirs()

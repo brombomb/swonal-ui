@@ -13,6 +13,15 @@ interface Muscle {
   inferredSets: number;
 }
 
+export interface MuscleReadinessResult {
+  muscles: Muscle[];
+  volumeLb: number;
+}
+
+type ReadinessSource =
+  | { userId: string; history: WorkoutSession[]; loadReadiness?: never }
+  | { loadReadiness: (signal: AbortSignal) => Promise<MuscleReadinessResult>; userId?: never; history?: never };
+
 // Each path is one visible anatomical surface or muscle head. Training data
 // colors the named region as a unit when it only identifies a broad group.
 const anatomy: Record<'Front' | 'Back', Record<string, string[]>> = {
@@ -103,12 +112,16 @@ function exposure(muscle?: Muscle) {
 const REFRESH_INTERVAL_MS = 60_000;
 const dateLabel = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 
-export function MuscleRecoveryMap({ userId, history, unit }: {
-  userId: string;
-  history: WorkoutSession[];
+async function fetchReadiness(userId: string, signal: AbortSignal): Promise<MuscleReadinessResult> {
+  const response = await fetch(`/api/readiness/${encodeURIComponent(userId)}`, { signal });
+  if (!response.ok) throw new Error('Readiness request failed');
+  return response.json();
+}
+
+export function MuscleRecoveryMap({ userId, history, unit, loadReadiness }: ReadinessSource & {
   unit: Parameters<typeof formatDisplayWeight>[1];
 }) {
-  const [result, setResult] = useState<{ muscles: Muscle[]; volumeLb: number } | null>(null);
+  const [result, setResult] = useState<MuscleReadinessResult | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
@@ -120,9 +133,9 @@ export function MuscleRecoveryMap({ userId, history, unit }: {
       if (loading) return;
       loading = true;
       try {
-        const response = await fetch(`/api/readiness/${encodeURIComponent(userId)}`, { signal: request.signal });
-        if (!response.ok) throw new Error('Readiness request failed');
-        const data: { muscles: Muscle[]; volumeLb: number } = await response.json();
+        const data = loadReadiness
+          ? await loadReadiness(request.signal)
+          : await fetchReadiness(userId, request.signal);
         if (!request.signal.aborted) {
           setResult(data);
           setError(false);
@@ -145,7 +158,7 @@ export function MuscleRecoveryMap({ userId, history, unit }: {
       document.removeEventListener('visibilitychange', refreshWhenVisible);
       window.clearInterval(interval);
     };
-  }, [userId, history, attempt]);
+  }, [userId, history, attempt, loadReadiness]);
 
   const current = result;
   const ranked = (current?.muscles ?? [])
