@@ -3182,7 +3182,15 @@ class MainActivity : AppCompatActivity() {
                 return "file:///android_asset/media/$fileName"
             }
         }
-        // 3. Fallback to active web host (:3000)
+        // 3. Fallback to paired Sync Server (if configured), else active web host
+        val remoteSyncBase = if (app.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC) {
+            app.prefs.syncServerUrl.trim().trimEnd('/')
+        } else {
+            ""
+        }
+        if (remoteSyncBase.isNotEmpty()) {
+            return "$remoteSyncBase/$rel"
+        }
         return "${serverUrl.trimEnd('/')}/$rel"
     }
 
