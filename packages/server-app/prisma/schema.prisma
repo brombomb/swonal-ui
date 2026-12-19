@@ -26,6 +26,7 @@ model User {
   deletedAt              DateTime?
   musicIntegrations      MusicIntegration[]
   templates              WorkoutTemplate[]
+  programs               TrainingProgram[]
   sessions               WorkoutSession[]
   personalRecords        PersonalRecord[]
   friends                Friend[]
@@ -112,6 +113,7 @@ model Exercise {
 }
 
 model WorkoutTemplate {
+  programDays  TrainingProgramDay[]
   id           String           @id @default(uuid())
   userId       String
   user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -198,4 +200,32 @@ model AppSetting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model TrainingProgram {
+  id         String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  description String?
+  level      String?
+  cadence    String?
+  runJson    String?
+  days       TrainingProgramDay[]
+  createdAt  DateTime
+  receivedAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model TrainingProgramDay {
+  programId  String
+  week       Int
+  day        Int
+  templateId String
+  program    TrainingProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+  template   WorkoutTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@id([programId, week, day])
+  @@index([templateId])
 }

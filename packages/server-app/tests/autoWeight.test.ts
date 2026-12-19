@@ -16,6 +16,13 @@ describe('Kiosk AUTO starting weight on routine items', () => {
     expect(block.items[0].autoWeight).toBe(true);
   });
 
+  it('preserves imported warm-up percentages and source labels on a routine edit', () => {
+    const warmup = { ...item, autoWeight: true, programLoadPct: 60, sourceSet: 'Round 1', targetSeconds: 30 };
+    const block = WorkoutBlockSchema.parse({ blockType: 'WARMUP', items: [warmup] });
+    expect(block.items[0]).toMatchObject(warmup);
+    expect(WorkoutItemSchema.safeParse({ ...warmup, programLoadPct: 101 }).success).toBe(false);
+  });
+
   it('treats a missing or invalid autoWeight as a fixed weight', () => {
     expect(WorkoutItemSchema.parse(item).autoWeight).toBeUndefined();
     expect(WorkoutItemSchema.parse({ ...item, autoWeight: 'yes' }).autoWeight).toBeUndefined();

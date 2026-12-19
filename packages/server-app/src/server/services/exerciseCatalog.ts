@@ -419,6 +419,9 @@ export interface ReconcileResult {
 }
 
 export interface ReconcileOptions {
+  insertOnly?: boolean;
+  /** Abort the movement transaction if the staged library cannot be published. */
+  beforeCommit?: () => void;
   entries?: readonly CatalogExercise[];
   legacy?: readonly LegacyEntry[];
   now?: Date;
@@ -528,6 +531,12 @@ export async function reconcileExerciseCatalog(
           byName.set(created.name, created);
           result.inserted += 1;
         };
+
+        if (options.insertOnly) {
+          if (!byId.has(entry.id) && !byKey(entry.key) &&
+              !rows.some((row) => row.name.toLowerCase() === entry.name.toLowerCase())) await insert();
+          continue;
+        }
 
         // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.
         let row: ExerciseRow | undefined =
@@ -695,6 +704,7 @@ export async function reconcileExerciseCatalog(
               : `${b.key}: name already taken by ${holder}`
         );
       }
+      options.beforeCommit?.();
     },
     { timeout: 60_000 }
   );

@@ -1,3 +1,5 @@
+import { exportCatalog, programCatalogFingerprint, programIds, receiveCatalog } from '../services/catalogSync';
+import { insertProgram, programRecord, unpackProgram, withDays } from '../services/programs';
 import { Router } from 'express';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import { z } from 'zod';
@@ -264,6 +266,7 @@ const SyncPushSchema = z.object({
   // Unchanged profiles of lifters the pushed sets record: created when missing, never merged.
   lifterProfiles: z.array(SyncUserSchema).default([]),
   exercises: z.array(SyncExerciseSchema).default([]),
+  programs: z.array(programRecord).default([]),
   templates: z.array(SyncTemplateSchema).default([]),
   sessions: z.array(SyncSessionSchema).default([]),
   setLogs: z.array(SyncSetLogSchema).default([]),
@@ -340,6 +343,10 @@ export interface SyncRouterDeps {
 export function createSyncRouter(deps: SyncRouterDeps): Router {
   const router = Router();
 
+  router.get('/program-catalog', (_req, res) => { res.json(programIds()); });
+  router.post('/program-catalog', receiveCatalog);
+  router.post('/program-catalog/export', exportCatalog);
+
   router.get('/status', async (_req, res, next) => {
     try {
       const pending = await getPendingQueuedWorkout();
@@ -362,6 +369,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       const acceptedCounts: Record<string, number> = {
         users: 0,
         exercises: 0,
+        programs: 0,
         templates: 0,
         sessions: 0,
         setLogs: 0,
@@ -563,6 +571,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             });
             acceptedCounts.templates += 1;
           }
+        }
+
+        for (const plan of bundle.programs) {
+          await insertProgram(tx, plan, true);
+          acceptedCounts.programs++;
         }
 
         // 4. Sessions (idempotent upsert, preserve completedAt; the deletion mark is update-if-newer)
@@ -829,7 +842,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       if (acceptedCounts.exercises > 0) deps.broadcastToClients({ type: 'exercises_updated' });
       if (acceptedCounts.templates > 0) deps.broadcastToClients({ type: 'templates_updated' });
       if (
-        acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions >
+        acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.programs + acceptedCounts.sessions >
         0
       ) {
         deps.notifyTonalSyncPoke?.(bundle.deviceId);
@@ -857,8 +870,12 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
     const includeDeleted = includeParentTombstones || sinceMs === 0;
 
-    const [users, exercises, templates, sessions, setLogs, prs, friends, pendingQueuedWorkout] =
+    const [programs, users, exercises, templates, sessions, setLogs, prs, friends, pendingQueuedWorkout] =
       await Promise.all([
+        prisma.trainingProgram.findMany({
+          include: withDays,
+          where: sinceDate ? { receivedAt: { gte: sinceDate } } : {},
+        }),
         prisma.user.findMany({
           where: {
             ...(includeDeleted ? {} : { deletedAt: null }),
@@ -916,6 +933,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         [
           ...setLogs.map((l) => l.userId),
           ...templates.map((t) => t.userId),
+          ...programs.map((p) => p.userId),
           ...sessions.map((s) => s.userId),
         ].filter((id): id is string => !!id && !pulledUserIds.has(id))
       ),
@@ -973,6 +991,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         updatedAtMs: e.updatedAt.getTime(),
         deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
       })),
+      programs: programs.map(unpackProgram),
       templates: templates.map((t) => ({
         id: t.id,
         userId: t.userId,
@@ -1053,7 +1072,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
       const payload = await buildPullPayload(sinceMs, sinceMs > 0);
-      res.json(payload);
+      res.json({ ...payload, programCatalogSha256: programCatalogFingerprint() });
     } catch (err) {
       next(err);
     }

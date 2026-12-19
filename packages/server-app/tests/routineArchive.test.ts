@@ -205,6 +205,32 @@ describe('Routine archive: REST, sync and MCP', () => {
     await prisma.$disconnect();
   });
 
+  it('keeps the imported warm-up prescription after a companion edit and reload', async () => {
+    const warmup = {
+      ...block(exerciseId).items[0], autoWeight: true, programLoadPct: 60, sourceSet: 'Round 1',
+      targetSeconds: 30, targetWeightLb: 5,
+    };
+    const blocks = [{ blockType: 'WARMUP', restSeconds: 0, items: [warmup] }];
+    const tpl = await prisma.workoutTemplate.create({
+      data: { userId: USER_ID, name: 'Imported', archivedAt: new Date(), blocksJson: JSON.stringify(blocks) },
+    });
+    try {
+      const response = await fetch(`${baseUrl}/api/templates/${tpl.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Renamed', unit: 'LB', blocks }),
+      });
+      expect(response.ok).toBe(true);
+      expect(await list()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: tpl.id, name: 'Renamed', blocks: [expect.objectContaining({
+          items: [expect.objectContaining(warmup)],
+        })] }),
+      ]));
+    } finally {
+      await prisma.workoutTemplate.delete({ where: { id: tpl.id } });
+    }
+  });
+
   it('lists every live routine by default with archivedAt and lastCompletedAt, newest first', async () => {
     const all = await list();
     expect(all.map((t) => t.id)).toEqual([ids.newer, ids.zulu, ids.older]);
@@ -343,6 +369,60 @@ describe('Routine archive: REST, sync and MCP', () => {
 
     afterAll(async () => {
       await client.close();
+    });
+
+    it('creates an ordered program via MCP, syncs it and counts each finished workout once', async () => {
+      const input = { userId: USER_ID, name: 'Two weeks', weeks: [[ids.older], [ids.older, ids.newer]] };
+      const plan = textOf(await client.callTool({ name: 'create_training_program', arguments: input }));
+      expect(plan).toMatchObject({ ...input, completed: 0 });
+      const pull = await (await fetch(`${baseUrl}/api/sync/pull`)).json();
+      expect(pull.programs).toContainEqual(expect.objectContaining({ ...input, id: plan.id }));
+      const copy = { ...plan, id: randomUUID() };
+      for (let i = 0; i < 2; i++) {
+        const pushed = await post('/api/sync/push', { deviceId: 'program-test', pushedAtMs: Date.now(), programs: [copy] });
+        expect(pushed.status).toBe(200);
+      }
+      const listed = textOf(await client.callTool({ name: 'list_training_programs', arguments: { userId: USER_ID } }));
+      expect(listed).toHaveLength(2);
+      const session = await prisma.workoutSession.create({ data: {
+        userId: USER_ID, templateId: ids.older, startedAt: new Date(), completedAt: new Date(),
+        setLogs: { create: [{ exerciseId, setNumber: 1, weightLb: 25, repsCompleted: 8, volumeLb: 200 }] },
+      } });
+      const read = async () => (await fetch(`${baseUrl}/api/programs?userId=${USER_ID}`)).json();
+      // Both offline runs started at the same instant. Only the deterministic winner gets credit.
+      expect(await read()).toMatchObject([
+        { completed: 1, run: { status: 'active' } },
+        { completed: 0, run: { status: 'paused' } },
+      ]);
+      await prisma.workoutSession.update({ where: { id: session.id }, data: { deletedAtMs: Date.now() } });
+      expect((await read())[0].completed).toBe(0);
+      expect((await post('/api/programs', { ...input, weeks: [[]] })).ok).toBe(false);
+      const bad = await client.callTool({ name: 'create_training_program', arguments: { ...input, userId: randomUUID() } });
+      expect(bad.isError).toBe(true);
+    });
+
+    it('manages a run by MCP, rejects stale writes and keeps its repeat independent', async () => {
+      const plan=textOf(await client.callTool({ name:'create_training_program',arguments:{
+        userId:USER_ID,name:'Rotation',weeks:[[ids.older,ids.newer]] } }));
+      const change=async (action:string, fields={})=>textOf(await client.callTool({name:'manage_training_program',
+        arguments:{userId:USER_ID,programId:plan.id,action,...fields}}));
+      const paused=await change('pause');
+      expect(paused.run.status).toBe('paused');
+      expect((await post('/api/programs',{userId:USER_ID,programId:plan.id,action:'resume',revision:plan.run.revision})).ok).toBe(false);
+      await change('resume');
+      expect((await change('schedule',{weekdays:[1,3,5]})).run.weekdays).toEqual([1,3,5]);
+      expect((await change('move',{day:25000,index:1})).run.moves[1]).toBe(25000);
+      const extra=(await change('extra',{day:25001,templateId:ids.newer})).run.extraTemplates[0];
+      expect(extra).not.toBe(ids.newer);
+      expect((await prisma.workoutTemplate.findUniqueOrThrow({where:{id:extra}})).archivedAt).not.toBeNull();
+      expect((await change('skip')).history[0].skipped).toBe(true);
+      const fresh=await change('repeat');
+      expect(fresh.id).not.toBe(plan.id);
+      expect(fresh.run.root).toBe(plan.id);
+      expect(fresh.completed).toBe(0);
+      // This fixture shares a lifter with the archive count tests.
+      await prisma.trainingProgram.deleteMany({where:{id:{in:[fresh.id,plan.id]}}});
+      await prisma.workoutTemplate.delete({where:{id:extra}});
     });
 
     it('archive_workout hides a routine from list_workout_templates and the workouts resource', async () => {

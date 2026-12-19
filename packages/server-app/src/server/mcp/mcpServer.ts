@@ -1,3 +1,8 @@
+import { changeSchema } from '../services/programRun';
+import { changeProgram } from '../services/programs';
+import { enrollLibraryProgram, libraryInput } from '../services/libraryEnrollment';
+import { readProgramLibrary } from '../services/programLibrary';
+import { createProgram, listPrograms, programInput } from '../services/programs';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
@@ -56,6 +61,9 @@ export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
   targetReps: z.number().int().min(1).max(100).describe(TARGET_REPS_DESCRIPTION),
+  targetSeconds: z.number().int().min(1).max(3600).nullish(),
+  sourceSet: z.string().max(160).nullish(),
+  programLoadPct: z.number().min(1).max(100).nullish(),
   mode: z.enum([...RESISTANCE_MODES, ...COMPOSITE_MODES]).default('standard').describe(MODE_FIELD_DESCRIPTION),
   modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
   targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
@@ -555,6 +563,7 @@ export async function notifyRunningServerExercisesUpdated(): Promise<void> {
 
 export interface SwonalMcpServerOptions {
   /** Called after a tool adds or changes an exercise (the HTTP server tells web clients and the Tonal to refresh). */
+  onProgramsChanged?: () => void;
   onExercisesChanged?: () => void | Promise<void>;
 }
 
@@ -782,6 +791,66 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
       content: [{ type: 'text', text: JSON.stringify(await getWorkoutHistory(args)) }],
     })
   );
+
+  registerZodTool(server, 'browse_program_library', {
+    title: 'Browse Program Library',
+    description: 'Search V1 programs, use id for days or workoutId for sets. maxMinutes limits the longest workout. Pass the program id to enroll_library_program.',
+    schema: z.object({
+      id: z.string().min(1).max(128).optional(), workoutId: z.string().min(1).max(128).optional(),
+      search: z.string().optional(), offset: z.number().int().min(0).default(0),
+      level: programInput.shape.level, weeks: z.number().int().positive().optional(),
+      daysPerWeek: z.number().int().min(1).max(7).optional(), maxMinutes: z.number().positive().optional(),
+      goal: z.string().optional(), trainingType: z.string().optional(), bodyArea: z.string().optional(),
+      excludeEquipment: z.enum(['StraightBar','Rope','Bench','Roller','AnkleStraps']).optional(),
+    }),
+  }, async ({ id, workoutId, search, offset, level, weeks, daysPerWeek, maxMinutes, goal, trainingType, bodyArea, excludeEquipment }) => {
+    const rows = await readProgramLibrary(id, workoutId);
+    const matches = id || workoutId ? rows : rows.filter(p =>
+      (!search || String(p.name).toLowerCase().includes(search.toLowerCase())) &&
+      (!level || p.level === level) && (!weeks || p.weeks === weeks) &&
+      (!daysPerWeek || p.workoutsPerWeek === daysPerWeek) &&
+      (!maxMinutes || (p.maxSeconds != null && Number(p.maxSeconds) <= maxMinutes * 60)) &&
+      (!goal || String(p.goals).split(',').includes(goal)) && (!trainingType || p.trainingType === trainingType) &&
+      (!bodyArea || String(p.regions).split(',').includes(bodyArea.toUpperCase())) &&
+      (!excludeEquipment || !String(p.equipment).split(',').includes(excludeEquipment)));
+    return { content: [{ type: 'text', text: JSON.stringify({ total: matches.length, results: matches.slice(offset, offset + 25) }) }] };
+  });
+
+  registerZodTool(server, 'enroll_library_program', {
+    title: 'Prepare a library program',
+    description: 'Prepare the imported program for a lifter, or resume an existing enrollment. Returns progress and saved template IDs. Queue the next template separately to start.',
+    schema: libraryInput,
+  }, async args => {
+    const program = await enrollLibraryProgram(args);
+    options.onProgramsChanged?.();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'create_training_program', {
+    title: 'Create Training Program',
+    description: 'Save a multi-week program for one lifter. Use list_workout_templates or create_custom_workout for IDs. Saving does not queue or start a workout.',
+    schema: programInput,
+  }, async args => {
+    const program = await createProgram(args);
+    options.onProgramsChanged?.();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'manage_training_program', {
+    title: 'Manage a training program run',
+    description: 'Pause, resume, leave, repeat, skip next, move, schedule weekdays, add an extra routine, replace an exercise, toggle favorite or reminder. Use zero-based index and current revision from list_training_programs. Repeat preserves history. Never starts resistance.',
+    schema: changeSchema,
+  }, async args => {
+    const program = await changeProgram(args);
+    options.onProgramsChanged?.();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'list_training_programs', {
+    title: 'List Training Programs',
+    description: 'List plans and completed day counts. The next template is weeks.flat()[completed].',
+    schema: programInput.pick({ userId: true }),
+  }, async ({ userId }) => ({ content: [{ type: 'text', text: JSON.stringify(await listPrograms(userId)) }] }));
 
   // Tool 3: create_custom_workout
   registerZodTool(

@@ -169,6 +169,40 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "TrainingProgram" (
+      "id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "name" TEXT NOT NULL, "description" TEXT, "level" TEXT,
+      "createdAt" DATETIME NOT NULL, "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE
+    )`;
+  const hasCadence = async () => (await client.$queryRawUnsafe<Array<{ name: string }>>(
+    'PRAGMA table_info("TrainingProgram")'
+  )).some(c => c.name === 'cadence');
+  if (!await hasCadence()) {
+    try {
+      await client.$executeRaw`ALTER TABLE "TrainingProgram" ADD COLUMN "cadence" TEXT`;
+    } catch (err) {
+      if (!await hasCadence()) throw err;
+    }
+  }
+  const hasRun = async () => (await client.$queryRawUnsafe<Array<{ name: string }>>(
+    'PRAGMA table_info("TrainingProgram")'
+  )).some(c => c.name === 'runJson');
+  if (!await hasRun()) {
+    try {
+      await client.$executeRaw`ALTER TABLE "TrainingProgram" ADD COLUMN "runJson" TEXT`;
+    } catch (err) {
+      if (!await hasRun()) throw err;
+    }
+  }
+  await client.$executeRaw`CREATE INDEX IF NOT EXISTS "TrainingProgram_userId_createdAt_idx"
+      ON "TrainingProgram"("userId", "createdAt")`;
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "TrainingProgramDay" (
+    "programId" TEXT NOT NULL, "week" INTEGER NOT NULL, "day" INTEGER NOT NULL, "templateId" TEXT NOT NULL,
+    PRIMARY KEY ("programId","week","day"),
+    FOREIGN KEY ("programId") REFERENCES "TrainingProgram"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY ("templateId") REFERENCES "WorkoutTemplate"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+  )`;
+  await client.$executeRaw`CREATE INDEX IF NOT EXISTS "TrainingProgramDay_templateId_idx" ON "TrainingProgramDay"("templateId")`;
 }
 
 /** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */

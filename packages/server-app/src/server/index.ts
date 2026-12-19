@@ -1,3 +1,5 @@
+import { addInstalledProgramMovements } from './services/programImport';
+import { upgradeLibrarySlots } from './services/libraryEnrollment';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
@@ -129,6 +131,18 @@ export async function createSwonalServer(
     await reconcileExerciseCatalog(prisma);
   } catch (err) {
     console.error('[catalog] exercise catalog reconcile failed:', err);
+  }
+
+  try {
+    await addInstalledProgramMovements();
+  } catch {
+    console.warn('[programs] Could not restore installed program movements.');
+  }
+
+  try {
+    await upgradeLibrarySlots();
+  } catch {
+    console.warn('[programs] Could not refresh legacy library workouts. Keeping saved templates.');
   }
 
   // Never auto-seed dummy profiles (Alex & Taylor) on startup. Built-in exercises are already
@@ -1213,7 +1227,10 @@ export async function createSwonalServer(
   app.use('/api/friends', createFriendsRouter());
 
   // A tool that adds or changes an exercise refreshes web clients and pokes the Tonal to sync, as REST does.
-  const mcpOptions = { onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }) };
+  const mcpOptions = {
+    onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }),
+    onProgramsChanged: () => broadcastToClients({ type: 'templates_updated' }),
+  };
 
   // Built-in MCP SSE Transport
   const sseTransports = new Map<

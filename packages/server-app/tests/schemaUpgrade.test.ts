@@ -72,6 +72,14 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     expect(await ensureWorkoutSessionColumns(db)).toEqual([]);
   });
 
+  it('creates the program table and index on upgrade and can run twice', async () => {
+    await db.$executeRaw`DROP TABLE "TrainingProgramDay"`;
+    await db.$executeRaw`DROP TABLE "TrainingProgram"`;
+    await runStartupSchemaUpgrades(db);
+    await runStartupSchemaUpgrades(db);
+    expect(await db.trainingProgram.count()).toBe(0);
+  });
+
   it('leaves nothing for `prisma db push` to change', () => {
     // --exit-code: 0 = no difference, 2 = a difference.
     expect(() =>
@@ -112,6 +120,7 @@ describe('ensureSetLogColumns when another process adds the columns first', () =
     const addedByOther: string[] = [];
     return {
       $queryRawUnsafe: async () => [{ name: 'id' }, ...addedByOther.map((name) => ({ name }))],
+      $executeRaw: async () => 0,
       $executeRawUnsafe: async (sql: string) => {
         const name = /ADD COLUMN "(\w+)"/.exec(sql)![1];
         if (columnAfterFailure) addedByOther.push(name);
@@ -137,6 +146,7 @@ describe('runStartupSchemaUpgrades', () => {
         if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
         return [{ name: 'id' }];
       },
+      $executeRaw: async () => 0,
       $executeRawUnsafe: async () => 0,
     }) as unknown as PrismaClient;
   const quiet = () => {};
@@ -160,6 +170,7 @@ describe('runStartupSchemaUpgrades', () => {
         // First look: missing. After the failed ALTER: the other process has added it.
         return pragmaCalls === 1 ? [{ name: 'id' }] : [{ name: 'id' }, { name: 'weekStart' }];
       },
+      $executeRaw: async () => 0,
       $executeRawUnsafe: async (sql: string) => {
         if (sql.includes('"User"')) throw new Error('duplicate column name: weekStart');
         return 0;
@@ -171,6 +182,7 @@ describe('runStartupSchemaUpgrades', () => {
   it('still stops when the User ALTER fails and the column is still missing', async () => {
     const broken = {
       $queryRawUnsafe: async () => [{ name: 'id' }],
+      $executeRaw: async () => 0,
       $executeRawUnsafe: async (sql: string) => {
         if (sql.includes('"User"')) throw new Error('disk I/O error');
         return 0;
@@ -185,6 +197,7 @@ describe('runStartupSchemaUpgrades', () => {
         sql.includes('"SetLog"')
           ? [{ name: 'id' }, { name: 'userId' }, { name: 'deletedAtMs' }, { name: 'revisionMs' }]
           : [{ name: 'id' }],
+      $executeRaw: async () => 0,
       $executeRawUnsafe: async (sql: string) => {
         if (sql.includes('"SetLog"')) throw new Error('database is locked');
         return 0;

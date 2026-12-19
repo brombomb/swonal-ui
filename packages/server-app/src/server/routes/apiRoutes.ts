@@ -1,4 +1,9 @@
 import { Response, Router } from 'express';
+import { programWeight } from '../../programModes';
+import { importCatalog, programWorkouts } from '../services/programImport';
+import { enrollLibraryProgram, standaloneWorkout } from '../services/libraryEnrollment';
+import { readProgramLibrary } from '../services/programLibrary';
+import { changeProgram, createProgram, InvalidProgram, listPrograms, programInput } from '../services/programs';
 import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import fs from 'fs';
 import os from 'os';
@@ -156,9 +161,8 @@ const SET_MODES = [
 
 /**
  * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
- * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
- * server-app has none and loads an AUTO step's own weight, as for any lifter, so an odd value of either is dropped
- * on its own rather than the whole step.
+ * load for the step they lift next. Program steps use the incoming lifter’s live records and rep goal.
+ * Ordinary AUTO steps retain their existing kiosk-specific behavior.
  */
 const NextStepSchema = z.object({
   exerciseId: z.string().uuid(),
@@ -167,6 +171,8 @@ const NextStepSchema = z.object({
   targetWeightLb: z.number(),
   targetReps: z.number().int().min(1).optional().catch(undefined),
   autoWeight: z.boolean().optional().catch(undefined),
+  sourceSet: z.string().max(160).nullish(),
+  programLoadPct: z.number().min(1).max(100).optional(),
 });
 
 const LogSetSchema = z.object({
@@ -209,16 +215,25 @@ function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
   mode: (typeof SET_MODES)[number];
   modifierPct: number;
   fallbackLb: number;
+  programLoadPct?: number;
+  targetReps?: number;
 } {
   const next = set.nextStep;
   if (
     next &&
     (!isExperimentalSetMode(next.mode) || getExperimentalModesEnabled()) &&
-    (next.exerciseId !== set.exerciseId ||
+    (next.programLoadPct != null || next.exerciseId !== set.exerciseId ||
       next.mode !== set.mode ||
       effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
   ) {
-    return { exerciseId: next.exerciseId, mode: next.mode, modifierPct: next.modifierPct, fallbackLb: next.targetWeightLb };
+    return {
+      exerciseId: next.exerciseId,
+      mode: next.mode,
+      modifierPct: next.modifierPct,
+      fallbackLb: next.targetWeightLb,
+      programLoadPct: next.programLoadPct,
+      targetReps: next.targetReps,
+    };
   }
   return loggedLoadStep(set);
 }
@@ -229,13 +244,16 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
 }
 
 /**
- * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
- * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
+ * Program steps use the same personalized estimate as the web client. Other steps use 85% of
+ * the partner’s best or the step’s weight, sized for the mode (a base whose added load would take
  * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
  */
-function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
-  const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, oneRepMax?: number) {
+  // A missing rep goal cannot justify a one-rep working load.
+  const rawTarget = step.programLoadPct != null
+    ? step.targetReps == null ? 5 : programWeight(step.programLoadPct, step.targetReps, maxLb, oneRepMax)
+    : maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
   const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
   return {
     type: 'set_weight',
@@ -695,6 +713,41 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  router.post('/program-library/import', (req, res) => importCatalog(req, res));
+  router.get('/program-library/workouts', (_req, res) => { res.json(programWorkouts()); });
+  router.post('/program-library/workouts', async (req, res, next) => {
+    try {
+      res.json(await standaloneWorkout(req.body));
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
+  router.get('/program-library', async (req, res, next) => {
+    try {
+      const key = z.string().min(1).max(128).optional();
+      res.json(await readProgramLibrary(key.parse(req.query.id), key.parse(req.query.workoutId)));
+    } catch (err) { next(err); }
+  });
+
+  router.get('/programs', async (req, res, next) => {
+    try {
+      res.json(await listPrograms(programInput.shape.userId.parse(req.query.userId)));
+    } catch (err) { next(err); }
+  });
+
+  router.post('/programs', async (req, res, next) => {
+    try {
+      const program = req.body?.action ? await changeProgram(req.body) : req.body?.libraryId != null ? await enrollLibraryProgram(req.body) : await createProgram(req.body);
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      res.status(201).json(program);
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
   // Templates
   // ?archived=exclude|only|include (default include, as before archiving existed: older clients
   // still list every routine) and ?sort=newest|recent|name (default newest = created, newest first).
@@ -1038,12 +1091,20 @@ const PUBLIC_USER_SELECT = {
         // raise it. Each exercise is looked up once. A lookup that fails is logged and noted, never thrown: the set is
         // saved and the partner rotated by then, so failing the log would leave the client unadvanced, and a retry
         // would save the set twice.
+        const next = parsed.nextStep;
+        let partnerOneRepMax: number | undefined;
         const partnerMaxLbs = new Map<string, number | null>();
         const failedLookups = new Set<string>();
         const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
           try {
-            partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+            if (next?.programLoadPct != null && next.exerciseId === exerciseId) {
+              const [record] = await liveRecords(prisma, nextUserId, [exerciseId]);
+              partnerMaxLbs.set(exerciseId, record?.maxWeightLb ?? null);
+              partnerOneRepMax = record?.oneRepMaxEst;
+            } else {
+              partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+            }
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
             failedLookups.add(exerciseId);
@@ -1055,7 +1116,6 @@ const PUBLIC_USER_SELECT = {
         // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
         // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
         // are in, with nothing awaited between that choice and the send below.
-        const next = parsed.nextStep;
         await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
         if (next && isExperimentalSetMode(next.mode)) {
           await lookUpPartnerMax(next.exerciseId);
@@ -1079,7 +1139,7 @@ const PUBLIC_USER_SELECT = {
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
-        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, partnerOneRepMax);
         const partnerTargetLb = rotationWeight.weight_lb;
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
