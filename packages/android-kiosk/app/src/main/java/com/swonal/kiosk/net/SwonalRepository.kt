@@ -2216,6 +2216,7 @@ class SwonalRepository(
 
         refreshAppState()
         refreshDaemonHealth()
+        beforeLockCheckDoneForTest?.invoke()
 
         if (localAuth.enabled && !localAuth.authenticated) {
             _uiStateFlow.update { it.copy(authChecking = false, authRequired = true, authError = null) }
@@ -2352,6 +2353,10 @@ class SwonalRepository(
     /** Unit tests only: runs in [refreshAppState] after its reads, before it updates the screen state. */
     @Volatile
     internal var afterRefreshSnapshotForTest: (suspend () -> Unit)? = null
+
+    /** Unit tests only: runs in [bootstrapAndConnect] while [KioskUiState.authChecking] is true, before it finishes. */
+    @Volatile
+    internal var beforeLockCheckDoneForTest: (suspend () -> Unit)? = null
 
     private suspend fun refreshDaemonHealth() {
         val ws = localDaemon.currentSocket()

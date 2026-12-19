@@ -4,8 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.PlaintextTestCipher
-import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +17,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -28,30 +27,22 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * "Complete & Log Set" and the "No reps counted" prompt's confirm while the kiosk is still checking
  * its lock ([KioskUiState.authChecking]: the startup check, run again after a sync settings change).
  * The kiosk is in use then, so neither tap is dropped.
  *
- * The mock daemon holds its `/health` answer until [healthGate] opens, which keeps the startup check
- * ([SwonalRepository.start]) running for as long as the test needs.
+ * [lockCheckGate] pauses [SwonalRepository.bootstrapAndConnect] via
+ * [SwonalRepository.beforeLockCheckDoneForTest] while [KioskUiState.authChecking] is true, keeping the
+ * startup lock check deterministic without relying on socket read timeouts.
  */
 class LogSetDuringLockCheckTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val effects = CopyOnWriteArrayList<KioskEffect>()
     private val loggedReps = CopyOnWriteArrayList<Int>()
-    private val healthGate = CountDownLatch(1)
-
-    // How many `/health` requests reached the mock daemon, when the first came in and when the first answer went
-    // out (0 until then).
-    private val healthRequests = AtomicInteger(0)
-    @Volatile private var healthArrivedAtMs = 0L
-    @Volatile private var healthReleasedAtMs = 0L
+    private val lockCheckGate = CompletableDeferred<Unit>()
     private lateinit var tempDir: File
     private lateinit var mockDaemon: NanoWSD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
@@ -60,16 +51,8 @@ class LogSetDuringLockCheckTest {
     @BeforeEach
     fun setUp() {
         mockDaemon = object : NanoWSD("127.0.0.1", 0) {
-            override fun serveHttp(session: IHTTPSession): Response {
-                if (session.uri == "/health") {
-                    if (healthRequests.getAndIncrement() == 0) healthArrivedAtMs = System.currentTimeMillis()
-                    // Held until the test (or tearDown) opens the gate: a 10 s bound ended the check while a
-                    // slow run was still tapping. The client's 30 s read timeout (below) outlasts the test's waits.
-                    healthGate.await(60, TimeUnit.SECONDS)
-                    if (healthReleasedAtMs == 0L) healthReleasedAtMs = System.currentTimeMillis()
-                }
-                return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
-            }
+            override fun serveHttp(session: IHTTPSession): Response =
+                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
 
             // Live weight-off telemetry: the "No reps counted" prompt opens only once live telemetry
             // shows the weight off. The keepalive ping is answered with it, so the socket stays up.
@@ -93,14 +76,12 @@ class LogSetDuringLockCheckTest {
                 override fun onException(exception: IOException?) = Unit
             }
         }
-        mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        mockDaemon.start(0, false)
         val daemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         localDaemon = LocalDaemonFailSafeClient(
             daemonBaseUrlProvider = { daemonUrl },
             scope = scope,
-            uiAliveCheck = { true },
-            // The default client gives up on /health after 500 ms, which would end the check early.
-            client = OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS).build()
+            uiAliveCheck = { true }
         )
         tempDir = Files.createTempDirectory("swonal-lock-check-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
@@ -113,6 +94,7 @@ class LogSetDuringLockCheckTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.beforeLockCheckDoneForTest = { lockCheckGate.await() }
         runBlocking {
             repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
             repo.refreshAppState()
@@ -130,7 +112,7 @@ class LogSetDuringLockCheckTest {
 
     @AfterEach
     fun tearDown() {
-        healthGate.countDown()
+        lockCheckGate.complete(Unit)
         localDaemon.stop()
         scope.cancel()
         mockDaemon.stop()
@@ -139,7 +121,6 @@ class LogSetDuringLockCheckTest {
 
     @Test
     fun `a tap while the lock is being checked opens the prompt, and its confirm logs the set`() {
-        val startedAtMs = System.currentTimeMillis()
         repo.start()
         awaitTrue("startup lock check running") { repo.uiStateFlow.value.authChecking }
         awaitTrue("live weight-off telemetry") { localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null }
@@ -149,21 +130,15 @@ class LogSetDuringLockCheckTest {
         repo.confirmRepCount(8)
         awaitTrue("set logged") { loggedReps.isNotEmpty() }
         assertEquals(listOf(8), loggedReps)
-        val sinceStart = { at: Long -> if (at == 0L) "never" else "+${at - startedAtMs} ms" }
-        assertTrue(
-            repo.uiStateFlow.value.authChecking,
-            "the lock check ended before the taps ran (now ${sinceStart(System.currentTimeMillis())}; " +
-                "${healthRequests.get()} /health request(s), the first arrived ${sinceStart(healthArrivedAtMs)} and was " +
-                "answered ${sinceStart(healthReleasedAtMs)})"
-        )
+        assertTrue(repo.uiStateFlow.value.authChecking, "the lock check ended before the taps ran")
 
-        healthGate.countDown()
+        lockCheckGate.complete(Unit)
         awaitTrue("startup lock check done") { !repo.uiStateFlow.value.authChecking }
         assertFalse(repo.uiStateFlow.value.authRequired)
     }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000L
+        val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)
@@ -173,14 +148,14 @@ class LogSetDuringLockCheckTest {
 
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
-        override fun getAll(): MutableMap<String, *> = HashMap(data)
-        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getAll(): MutableMap<String, *> = synchronized(data) { HashMap(data) }
+        override fun getString(key: String?, defValue: String?): String? = synchronized(data) { data[key] as? String ?: defValue }
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
-        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
-        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun getInt(key: String?, defValue: Int): Int = synchronized(data) { data[key] as? Int ?: defValue }
+        override fun getLong(key: String?, defValue: Long): Long = synchronized(data) { data[key] as? Long ?: defValue }
+        override fun getFloat(key: String?, defValue: Float): Float = synchronized(data) { data[key] as? Float ?: defValue }
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = synchronized(data) { data[key] as? Boolean ?: defValue }
+        override fun contains(key: String?): Boolean = synchronized(data) { data.containsKey(key) }
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
@@ -196,8 +171,10 @@ class LogSetDuringLockCheckTest {
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean { apply(); return true }
             override fun apply() {
-                if (clearAll) data.clear()
-                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+                synchronized(data) {
+                    if (clearAll) data.clear()
+                    pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+                }
             }
         }
     }
