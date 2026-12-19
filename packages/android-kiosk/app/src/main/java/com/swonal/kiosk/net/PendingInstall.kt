@@ -644,9 +644,12 @@ internal object PendingInstall {
      * `unknown` if none is found. The module name is split in two shell words, so this command's
      * own arguments never match.
      */
-    fun buildDaemonTreeCommand(daemonDir: String = DaemonBundleInstaller.DAEMON_DIR): String =
+    fun buildDaemonTreeCommand(
+        daemonDir: String = DaemonBundleInstaller.DAEMON_DIR,
+        procDir: String = "/proc"
+    ): String =
         "a=src; b=.main; n=0; other=0; " +
-            "for c in /proc/[0-9]*/cmdline; do " +
+            "for c in $procDir/[0-9]*/cmdline; do " +
             "grep -qF \"\$a\$b\" \"\$c\" 2>/dev/null || continue; grep -qF python \"\$c\" 2>/dev/null || continue; " +
             "w=\$(readlink \"\${c%/cmdline}/cwd\" 2>/dev/null) || continue; [ -n \"\$w\" ] || continue; " +
             "n=\$((n + 1)); [ \"\$w\" = \"$daemonDir\" ] || other=1; done; " +

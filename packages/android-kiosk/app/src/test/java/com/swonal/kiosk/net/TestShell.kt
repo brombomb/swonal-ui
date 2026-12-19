@@ -22,9 +22,11 @@ internal object TestShell {
      * and the kill is still killed with the group where `$1` leads one (Git Bash).
      */
     private const val KILL_TREE =
-        // A shell that leads its own process group (Git Bash's, started from Java) has that group
-        // killed with the rest. On Linux the shell is in Java's group.
-        "root=\$1; grp=; st=; { read -r st < \"/proc/\$root/stat\"; } 2>/dev/null; set -- \${st##*) }; " +
+        // Without /proc/<pid>/stat, descendants cannot be discovered or confirmed gone.
+        "root=\$1; [ -r \"/proc/\$\$/stat\" ] || { echo \"no /proc to confirm descendant cleanup\" >&2; exit 1; }; " +
+            // A shell that leads its own process group (Git Bash's, started from Java) has that group
+            // killed with the rest. On Linux the shell is in Java's group.
+            "grp=; st=; { read -r st < \"/proc/\$root/stat\"; } 2>/dev/null; set -- \${st##*) }; " +
             "[ \"\${3:-}\" = \"\$root\" ] && grp=1; " +
             "all=\" \$root \"; changed=1; while [ \"\$changed\" = 1 ]; do changed=0; " +
             "for d in /proc/[0-9]*; do p=\${d#/proc/}; case \"\$all\" in *\" \$p \"*) continue;; esac; " +

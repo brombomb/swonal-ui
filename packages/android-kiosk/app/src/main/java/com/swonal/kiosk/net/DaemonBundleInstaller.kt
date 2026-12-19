@@ -95,6 +95,13 @@ object DaemonBundleInstaller {
     internal const val START_CHECK_STOP_TIMEOUT_MS = 30_000L
 
     /**
+     * How long the kiosk waits for [ROLLBACK_COMMAND] to restore the previous daemon tree. A rollback
+     * that times out is treated as an unconfirmed restore (not proof the shell stopped), leaving the
+     * backups and pending-install record intact for manual recovery.
+     */
+    internal const val ROLLBACK_TIMEOUT_MS = 30_000L
+
+    /**
      * Root-only directory with the start checks' state:
      * - `attempt.<token>`: written by [buildPrepareCheckCommand] for each deploy (holds the boot id).
      *   A check may start only if its attempt is recorded, not stopped, and no newer attempt is.
@@ -261,7 +268,9 @@ object DaemonBundleInstaller {
         "S=\"$START_CHECK_STATE_DIR\"; boot=\$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); " + START_CHECK_NEWER +
             "stop_session() { rec=\$1; own=\${2:-}; g=\${rec##*/session.}; " +
             "case \$g in ''|0*|1|*[!0-9]*) rm -f \"\$rec\"; return 0;; esac; " +
-            "rs=; rb=; read -r rs rb rt < \"\$rec\"; " +
+            "rs=; rb=; rt=; if ! read -r rs rb rt < \"\$rec\" 2>/dev/null; then " +
+            "[ -e \"\$rec\" ] || return 0; " +
+            "if [ -z \"\$rs\" ]; then echo \"start check: could not read session record \$rec\" >&2; return 1; fi; fi; " +
             "if [ -z \"\$rs\" ] || { [ -n \"\$rb\" ] && [ -n \"\$boot\" ] && [ \"\$rb\" != \"\$boot\" ]; }; then rm -f \"\$rec\"; return 0; fi; " +
             "st=; { read -r st < \"/proc/\$g/stat\"; } 2>/dev/null; " +
             "if [ -n \"\$st\" ]; then set -- \${st##*) }; " +
@@ -274,7 +283,9 @@ object DaemonBundleInstaller {
             "echo \"start check session \$g is still running after SIGKILL\" >&2; return 1; fi; " +
             "rm -f \"\$rec\"; return 0; }; " +
             "stop_sessions() { which=\$1; tok=\$2; ok=0; for f in \"\$S\"/session.*; do [ -f \"\$f\" ] || continue; " +
-            "fb=; ft=; { read -r _ fb ft < \"\$f\"; } 2>/dev/null; " +
+            "fb=; ft=; if ! read -r _ fb ft < \"\$f\" 2>/dev/null; then " +
+            "[ -e \"\$f\" ] || continue; " +
+            "if [ -z \"\$fb\" ] && [ -z \"\$ft\" ]; then echo \"start check: could not read session record \$f\" >&2; ok=1; continue; fi; fi; " +
             "if [ \"\$which\" = only ]; then [ \"\$ft\" = \"\$tok\" ] || continue; " +
             // Tokens are only compared within one boot; stop_session judges other boots' records.
             "elif [ \"\$fb\" = \"\$boot\" ]; then [ \"\$ft\" != \"\$tok\" ] || continue; ! newer \"\$ft\" \"\$tok\" || continue; fi; " +
@@ -841,13 +852,23 @@ object DaemonBundleInstaller {
      */
     suspend fun rollbackBackup(): Boolean = rollbackBackup(DeviceDeployHost)
 
-    internal suspend fun rollbackBackup(host: DeployHost): Boolean =
-        // Runs to the end even if the caller is being cancelled: a half-done rollback is worse than none.
+    internal suspend fun rollbackBackup(
+        host: DeployHost,
+        timeoutMs: Long = ROLLBACK_TIMEOUT_MS
+    ): Boolean =
+        // Runs with a bounded timeout even if the caller is being cancelled: a half-done rollback is
+        // worse than none, and a hung `su` must not hold update ownership forever. A timeout is
+        // treated as an unconfirmed restore (not proof the shell stopped).
         withContext(NonCancellable) {
             try {
-                val res = host.run(ROLLBACK_COMMAND)
-                if (!res.isSuccess) host.logError("Rollback of tonal-daemon failed: ${describeFailure(res)}")
-                res.isSuccess
+                val res = host.runWithTimeout(ROLLBACK_COMMAND, timeoutMs)
+                if (res == null) {
+                    host.logError("Rollback of tonal-daemon timed out after ${timeoutMs / 1000}s; restore is unconfirmed")
+                    false
+                } else {
+                    if (!res.isSuccess) host.logError("Rollback of tonal-daemon failed: ${describeFailure(res)}")
+                    res.isSuccess
+                }
             } catch (e: Exception) {
                 host.logError("Rollback of tonal-daemon failed", e)
                 false

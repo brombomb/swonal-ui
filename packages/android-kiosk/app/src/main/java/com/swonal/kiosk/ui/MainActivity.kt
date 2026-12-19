@@ -3243,9 +3243,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (stockHandoffInProgress) return
-        // Not during a Restart / Shut Down attempt (switchToStockMode() enforces it too).
+        // Not during a Restart / Shut Down attempt or post-update daemon handoff (switchToStockMode() enforces it too).
         if (com.swonal.kiosk.util.DevicePower.actionInProgress.get()) {
             Toast.makeText(this, com.swonal.kiosk.util.StockTonalControl.POWER_ATTEMPT_RUNNING_MESSAGE, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() ||
+            com.swonal.kiosk.net.AppUpdateManager.pendingInstallRecoveryRunning()
+        ) {
+            Toast.makeText(this, com.swonal.kiosk.net.AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE, Toast.LENGTH_LONG).show()
             return
         }
         stockHandoffInProgress = true

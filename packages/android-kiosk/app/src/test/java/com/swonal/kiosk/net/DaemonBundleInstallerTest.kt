@@ -652,6 +652,18 @@ class DaemonBundleInstallerTest {
     }
 
     @Test
+    fun `rollbackBackup times out via runWithTimeout and reports unconfirmed restore`() = runBlocking {
+        val host = RecordingDeployHost(rollbackResult = null)
+
+        val restored = DaemonBundleInstaller.rollbackBackup(host, timeoutMs = 12_000L)
+
+        assertFalse(restored)
+        assertEquals(listOf(DaemonBundleInstaller.ROLLBACK_COMMAND), host.commands)
+        assertEquals(listOf(12_000L), host.timeouts)
+        assertTrue(host.errors.any { it.contains("timed out") && it.contains("unconfirmed") }, host.errors.toString())
+    }
+
+    @Test
     fun `a failed swap is reported and the staged tree removed`(@TempDir tmpDir: Path) = runBlocking {
         val host = RecordingDeployHost(swapResult = RootShell.CommandResult(1, "", "mv: Permission denied"))
 
@@ -1308,6 +1320,7 @@ class DaemonBundleInstallerTest {
      * this machine has none (Git Bash on Windows), else empty.
      */
     private fun sessionTools(tmpDir: Path): File {
+        assumeTrue(shellSucceeds("[ -r \"/proc/\$\$/stat\" ]"), "no /proc/<pid>/stat on this host")
         val bin = tmpDir.resolve("session-bin").toFile().apply { mkdirs() }
         if (shellSucceeds("command -v setsid")) return bin
         assumeTrue(shellSucceeds("command -v perl"), "no setsid, and no perl to make one")
@@ -1431,7 +1444,7 @@ class DaemonBundleInstallerTest {
         private val swapResult: RootShell.CommandResult = ok(),
         private val onCheck: () -> Unit = {},
         private val onSwap: () -> Unit = {},
-        private val rollbackResult: RootShell.CommandResult = ok(),
+        private val rollbackResult: RootShell.CommandResult? = ok(),
         private val stopResult: (Int) -> RootShell.CommandResult? = { ok() }
     ) : DaemonBundleInstaller.DeployHost {
         private var stops = 0
@@ -1449,7 +1462,7 @@ class DaemonBundleInstallerTest {
                     onSwap()
                     swapResult
                 }
-                command == DaemonBundleInstaller.ROLLBACK_COMMAND -> rollbackResult
+                command == DaemonBundleInstaller.ROLLBACK_COMMAND -> rollbackResult ?: ok()
                 else -> ok()
             }
         }
@@ -1457,11 +1470,13 @@ class DaemonBundleInstallerTest {
         override suspend fun runWithTimeout(command: String, timeoutMs: Long): RootShell.CommandResult? = likeRootShell {
             commands += command
             timeouts += timeoutMs
-            if (command.contains("command -v setsid ")) {
-                onCheck()
-                checkResult
-            } else {
-                stopResult(++stops)
+            when {
+                command == DaemonBundleInstaller.ROLLBACK_COMMAND -> rollbackResult
+                command.contains("command -v setsid ") -> {
+                    onCheck()
+                    checkResult
+                }
+                else -> stopResult(++stops)
             }
         }
 

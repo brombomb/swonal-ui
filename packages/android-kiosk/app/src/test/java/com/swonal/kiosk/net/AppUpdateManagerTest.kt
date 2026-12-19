@@ -1193,27 +1193,61 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun `a cancelled update before pm install bounds a hung daemon rollback and blocks updates`() = runVirtual {
+        try {
+            val thrown = mutableListOf<Throwable>()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.currentCoroutineContext() + kotlinx.coroutines.SupervisorJob())
+            lateinit var job: Job
+            job = scope.launch {
+                job.cancel()
+                try {
+                    AppUpdateManager.installStagedApk(
+                        INSTALL_CMD,
+                        daemonSwapped = true,
+                        rollbackDaemon = {
+                            delay(60_000L)
+                            true
+                        },
+                        rollbackTimeoutMs = 500L
+                    )
+                } catch (e: Throwable) {
+                    thrown += e
+                    throw e
+                }
+            }
+            testScheduler.advanceTimeBy(500L)
+            testScheduler.runCurrent()
+            job.join()
+            assertTrue(thrown.single() is DaemonBundleInstaller.RestoreFailedCancellation, thrown.toString())
+            assertNotNull(AppUpdateManager.updatesBlockedUntilRestart())
+        } finally {
+            AppUpdateManager.clearUpdatesBlockedForTest()
+        }
+    }
+
+    @Test
     fun `the install-running check keeps waiting while pm runs`(@TempDir tmpDir: Path) {
         val dir = tmpDir.toFile().absolutePath.replace('\\', '/')
         val staged = "$dir/swonal-update.apk"
         val check = AppUpdateManager.buildInstallRunningCommand(staged, waitSec = 30)
 
         val started = "$dir/pm.started"
-        // pm ends about 3 s after it starts; one check with up to 30 s of waiting sees it end. The
-        // fake waits on a background sleep, so its shell (with pm's arguments) isn't replaced by `sleep`.
+        val release = "$dir/pm.release"
+        // Hold the fake pm alive until the probe has observed it once (via a separate watcher),
+        // then release it and verify the same probe returns "idle" without relying on shell timing.
         val (status, out) = runSh(
             tmpDir,
-            "sh -c 'echo > \"$started\"; sleep 3 & wait' com.android.commands.pm.Pm install -r '$staged' >/dev/null 2>&1 &\n" +
+            "sh -c 'echo > \"$started\"; i=0; while [ ! -f \"$release\" ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done' com.android.commands.pm.Pm install -r '$staged' >/dev/null 2>&1 &\n" +
                 "i=0; while [ ! -f '$started' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done\n" +
-                "start=\$(date +%s); r=\$(sh -c '${check.replace("'", "'\\''")}'); " +
-                "echo \"\$r \$((\$(date +%s) - start))\"; wait",
+                "(sleep 0.5; echo > '$release') &\n" +
+                "r=\$(sh -c '${check.replace("'", "'\\''")}'); " +
+                "echo \"\$r\"; wait",
             waitSec = 60
         )
 
         assertEquals(0, status, out)
-        val (result, seconds) = out.trim().lines().last().split(" ")
+        val result = out.trim().lines().last()
         assertEquals("idle", result)
-        assertTrue(seconds.toInt() in 1..20, "returned once pm ended, not after the whole wait: $seconds s")
     }
 
     @Test

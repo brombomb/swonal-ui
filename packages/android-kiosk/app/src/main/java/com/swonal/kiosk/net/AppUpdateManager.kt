@@ -1206,6 +1206,7 @@ object AppUpdateManager {
         daemonSwapped: Boolean,
         runRoot: suspend (String) -> RootShell.CommandResult? = { RootShell.runWithTimeout(it, INSTALL_TIMEOUT_MS) },
         rollbackDaemon: suspend () -> Boolean = DaemonBundleInstaller::rollbackBackup,
+        rollbackTimeoutMs: Long = DaemonBundleInstaller.ROLLBACK_TIMEOUT_MS,
         installedApk: () -> InstalledApk = { InstalledApk.OLD },
         installRunning: suspend () -> Boolean? = { null },
         relaunchCmd: String? = null,
@@ -1217,8 +1218,15 @@ object AppUpdateManager {
         goneGraceMs: Long = INSTALL_GONE_GRACE_MS
     ): StagedInstallOutcome {
         if (!currentCoroutineContext().isActive) {
-            // The APK won't be installed, so the new daemon mustn't stay either.
-            if (daemonSwapped && !withContext(NonCancellable) { runCatching { rollbackDaemon() }.getOrDefault(false) }) {
+            // The APK won't be installed, so the new daemon mustn't stay either. Bound the wait so
+            // a hung rollback cannot hold update ownership indefinitely; a timeout counts as an
+            // unconfirmed restore (not proof the shell stopped).
+            val restored = !daemonSwapped || withContext(NonCancellable) {
+                kotlinx.coroutines.withTimeoutOrNull(rollbackTimeoutMs) {
+                    runCatching { rollbackDaemon() }.getOrDefault(false)
+                } == true
+            }
+            if (!restored) {
                 blockUpdatesUntilRestart(ROLLBACK_FAILED_BLOCK_REASON)
                 throw DaemonBundleInstaller.RestoreFailedCancellation("Update cancelled before pm install; putting the previous daemon back failed")
             }
@@ -1234,7 +1242,7 @@ object AppUpdateManager {
             }
             val outcome = try {
                 settleInstall(
-                    installCmd, daemonSwapped, runRoot, rollbackDaemon, installedApk, installRunning, relaunchCmd,
+                    installCmd, daemonSwapped, runRoot, rollbackDaemon, rollbackTimeoutMs, installedApk, installRunning, relaunchCmd,
                     runRelaunch, settleWindowMs, pollMs, goneGraceMs
                 )
             } finally {
@@ -1272,6 +1280,7 @@ object AppUpdateManager {
         daemonSwapped: Boolean,
         runRoot: suspend (String) -> RootShell.CommandResult?,
         rollbackDaemon: suspend () -> Boolean,
+        rollbackTimeoutMs: Long,
         installedApk: () -> InstalledApk,
         installRunning: suspend () -> Boolean?,
         relaunchCmd: String?,
@@ -1293,7 +1302,12 @@ object AppUpdateManager {
         }
 
         suspend fun notInstalled(res: RootShell.CommandResult) =
-            StagedInstallOutcome.Failed(res, daemonRestored = !daemonSwapped || runCatching { rollbackDaemon() }.getOrDefault(false))
+            StagedInstallOutcome.Failed(
+                res,
+                daemonRestored = !daemonSwapped || kotlinx.coroutines.withTimeoutOrNull(rollbackTimeoutMs) {
+                    runCatching { rollbackDaemon() }.getOrDefault(false)
+                } == true
+            )
 
         val res = runCatching { runRoot(installCmd) }.getOrElse {
             RootShell.CommandResult(RootShell.OUTCOME_UNKNOWN, "", it.message ?: "Unknown error")
@@ -1949,12 +1963,18 @@ object AppUpdateManager {
                 }
 
                 if (!shouldRestartDaemon) {
-                    // No new daemon tree: a kiosk that comes back has no daemon to restart. If this
-                    // write fails, the record still says restart: the handoff then restarts the same daemon,
-                    // or, with none installed, can't confirm one, so the motor stays locked until reboot.
-                    PendingInstall.write(
+                    // No new daemon tree: a kiosk that comes back has no daemon to restart. Require
+                    // this correction to reach disk before pm install so the new process won't read
+                    // the initial restartDaemon=true and restart an unchanged (or missing) daemon.
+                    val clearedRestart = PendingInstall.write(
                         pendingStore, stampBefore, restartDaemon = false, PendingInstall.currentBootId(), PendingInstall.currentElapsedMs()
                     )
+                    if (!clearedRestart) {
+                        runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                        return@withContext UpdateInstallResult.Failed(
+                            "Could not update the pending install record before installing; update aborted"
+                        )
+                    }
                 }
 
                 // The daemon may be swapped by now, and only installStagedApk undoes that: a progress
@@ -2029,7 +2049,8 @@ object AppUpdateManager {
                                 "Then check the version in Settings." +
                                 if (shouldRestartDaemon) {
                                     " The new tonal-daemon was kept; if Settings still shows v${BuildConfig.VERSION_NAME}, " +
-                                        "install the update again."
+                                        "copy /data/swonal/packages/tonal-daemon.bak and /data/adb/98-swonal-daemon.sh.bak aside " +
+                                        "before restarting or installing the update again, since a retry replaces the backup."
                                 } else {
                                     ""
                                 },

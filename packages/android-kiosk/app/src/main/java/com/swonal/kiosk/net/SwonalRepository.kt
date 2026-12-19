@@ -13109,6 +13109,10 @@ class SwonalRepository(
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
         if (stockHandoffBlockedByBoot()) return false
+        if (AppUpdateManager.daemonHandoffInProgress.get() || AppUpdateManager.pendingInstallRecoveryRunning()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE))
+            return false
+        }
         // Not during a Restart / Shut Down attempt: it may be about to restart without a weight-off
         // confirmation because Swonal owns the motor (claimed first, then checked; see
         // StockTonalControl.ownershipChangeInProgress).

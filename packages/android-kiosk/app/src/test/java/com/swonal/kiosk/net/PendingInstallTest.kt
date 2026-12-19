@@ -910,35 +910,29 @@ class PendingInstallTest {
     }
 
     @Test
-    fun `the daemon tree check tells a daemon on the current tree from one on another, and from none (needs proc)`(@TempDir tmpDir: Path) {
+    fun `the daemon tree check tells a daemon on the current tree from one on another, and from none`(@TempDir tmpDir: Path) {
         val current = File(tmpDir.toFile(), "tonal-daemon").apply { mkdirs() }
         val other = File(tmpDir.toFile(), "tonal-daemon.bak").apply { mkdirs() }
-        val started = File(tmpDir.toFile(), "started")
-        val readlinkDir = TestShell.run(tmpDir.toFile(), "cd '${unix(current)}' && readlink \"/proc/\$\$/cwd\"", waitSec = 30).second.trim()
-        // Only checks that the probe printed something. TestShell merges stderr into the output, so on
-        // a host without /proc (macOS) this is readlink's error text: the test then fails later instead
-        // of skipping. It is meant for hosts with /proc (Linux CI, Termux, Git Bash on Windows).
-        assertTrue(readlinkDir.isNotEmpty(), "the /proc/<pid>/cwd probe printed something")
-        val check = PendingInstall.buildDaemonTreeCommand(readlinkDir)
+        val fakeProc = File(tmpDir.toFile(), "proc").apply { mkdirs() }
+        val check = PendingInstall.buildDaemonTreeCommand(unix(current), procDir = unix(fakeProc))
         assertFalse(check.contains("src.main"), "the check's own arguments never match")
 
-        val stopFile = unix(File(tmpDir.toFile(), "stop"))
-        // A stand-in daemon: a shell in [dir] whose arguments read like `python3 -m src.main`. It runs
-        // until the stop file appears, with its output away from the test shell's output file.
-        // Bounds are generous upper limits (all waits poll): a /proc scan took over 2 min on a loaded Windows host.
-        fun fakeDaemon(dir: File) =
-            "(cd '${unix(dir)}' && exec sh -c 'echo > \"\$1\"; n=0; while [ ! -f \"\$2\" ] && [ \$n -lt 3000 ]; do sleep 0.1; n=\$((n + 1)); done' " +
-                "python3 '${unix(started)}' '$stopFile' -m src.main) >/dev/null 2>&1 & " +
-                "n=0; while [ ! -f '${unix(started)}' ] && [ \$n -lt 600 ]; do sleep 0.1; n=\$((n + 1)); done; " +
-                "rm -f '${unix(started)}'; "
-        val stop = "; echo > '$stopFile'; wait; rm -f '$stopFile'"
+        val none = TestShell.run(tmpDir.toFile(), check, waitSec = 30)
+        assertEquals("unknown", none.second.trim(), "no daemon running")
 
-        try {
-            checkDaemonTree(tmpDir, check, current, other, ::fakeDaemon, stop)
-        } finally {
-            // Teardown: a stand-in still running (the test failed or timed out) sees this and exits.
-            File(stopFile).writeText("")
+        val addProc = { pid: Int, dir: File ->
+            "mkdir -p '${unix(fakeProc)}/$pid' && " +
+                "printf 'python3\\0-m\\0src.main\\0' > '${unix(fakeProc)}/$pid/cmdline' && " +
+                "ln -sfn '${unix(dir)}' '${unix(fakeProc)}/$pid/cwd'; "
         }
+        val onCurrent = TestShell.run(tmpDir.toFile(), addProc(101, current) + check, waitSec = 30)
+        assertEquals("current", onCurrent.second.trim(), onCurrent.second)
+
+        val onBoth = TestShell.run(tmpDir.toFile(), addProc(102, other) + check, waitSec = 30)
+        assertEquals("other", onBoth.second.trim(), onBoth.second)
+        assertEquals(DaemonTree.OTHER, PendingInstall.parseDaemonTree(onBoth.second))
+        assertEquals(DaemonTree.CURRENT, PendingInstall.parseDaemonTree("current\n"))
+        assertEquals(DaemonTree.UNKNOWN, PendingInstall.parseDaemonTree(null))
     }
 
     @Test
@@ -1296,20 +1290,6 @@ class PendingInstallTest {
             PendingInstall.PowerCleanup.LEAVE_TO_HANDOFF,
             PendingInstall.powerActionCleanup(false, false, handoffInProgress = true, leftToPowerAction = undecided.leftToPowerAction)
         )
-    }
-
-    private fun checkDaemonTree(tmpDir: Path, check: String, current: File, other: File, fakeDaemon: (File) -> String, stop: String) {
-        val none = TestShell.run(tmpDir.toFile(), check, waitSec = 240)
-        assertEquals("unknown", none.second.trim(), "no daemon running")
-
-        val onCurrent = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + check + stop, waitSec = 240)
-        assertEquals("current", onCurrent.second.trim(), onCurrent.second)
-
-        val onBoth = TestShell.run(tmpDir.toFile(), fakeDaemon(current) + fakeDaemon(other) + check + stop, waitSec = 240)
-        assertEquals("other", onBoth.second.trim(), onBoth.second)
-        assertEquals(DaemonTree.OTHER, PendingInstall.parseDaemonTree(onBoth.second))
-        assertEquals(DaemonTree.CURRENT, PendingInstall.parseDaemonTree("current\n"))
-        assertEquals(DaemonTree.UNKNOWN, PendingInstall.parseDaemonTree(null))
     }
 
     private fun unix(file: File) = file.absolutePath.replace('\\', '/')
