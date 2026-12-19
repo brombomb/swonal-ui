@@ -36,7 +36,8 @@ internal const val CATALOG_INSERT_UPDATED_AT_MS = 1L
 internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     c: SQLiteConnection,
     catalog: BuiltInExerciseCatalog,
-    insertsDirty: Boolean
+    insertsDirty: Boolean,
+    insertOnly: Boolean = false
 ): CatalogReconcileReport {
     val errors = catalog.validate()
     if (errors.isNotEmpty()) return CatalogReconcileReport(errors = errors)
@@ -245,6 +246,11 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             byId[created.id] = created
             byName[created.name] = created
             inserted++
+        }
+
+        if (insertOnly) {
+            if (entry.id !in byId && byKey(entry.key) == null && rows.none { it.name.equals(entry.name, true) }) insert()
+            continue
         }
 
         // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.

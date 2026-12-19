@@ -293,13 +293,13 @@ object Units {
                                 exerciseId = item.exerciseId,
                                 setNumber = s,
                                 totalSetsInItem = item.sets,
-                                targetReps = item.targetReps,
+                                targetSeconds = item.targetSeconds, targetReps = item.targetReps,
                                 targetWeightLb = item.targetWeightLb,
                                 mode = item.mode,
                                 modifierPct = item.modifierPct,
                                 restSeconds = block.restSeconds,
                                 accessory = item.accessory,
-                                autoWeight = item.autoWeight
+                                autoWeight = item.autoWeight, sourceSet = item.sourceSet, programLoadPct = item.programLoadPct
                             )
                         }
                     }
@@ -314,13 +314,13 @@ object Units {
                             exerciseId = item.exerciseId,
                             setNumber = s,
                             totalSetsInItem = item.sets,
-                            targetReps = item.targetReps,
+                            targetSeconds = item.targetSeconds, targetReps = item.targetReps,
                             targetWeightLb = item.targetWeightLb,
                             mode = item.mode,
                             modifierPct = item.modifierPct,
                             restSeconds = block.restSeconds,
                             accessory = item.accessory,
-                            autoWeight = item.autoWeight
+                            autoWeight = item.autoWeight, sourceSet = item.sourceSet, programLoadPct = item.programLoadPct
                         )
                     }
                 }

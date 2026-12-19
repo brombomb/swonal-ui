@@ -1,0 +1,176 @@
+package com.swonal.kiosk.db
+
+import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.util.IsoTime
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+
+// Same UUIDv3 input as the server. Repeat requests and independently paired peers agree on IDs.
+internal fun libraryPlanId(userId: String, sourceId: String): String =
+    UUID.nameUUIDFromBytes("swonal:program:$userId:$sourceId".toByteArray()).toString()
+
+// V1 has a single curve and a single assist. Ambiguous curves never add resistance.
+internal fun libraryMode(raw: String?): String {
+    val flags = raw.orEmpty().split(',').map { it.trim() }.toSet()
+    val curve = listOf("chains", "eccentric", "flex").singleOrNull { it in flags }
+    val assist = when {
+        "spotter" in flags -> "spotter"
+        "burnout" in flags || "dropSet" in flags -> "burnout"
+        else -> null
+    }
+    return ModeCombos.compose(if (curve == "flex") "smart_flex" else curve ?: "standard", assist)
+}
+
+// Routine rest applies to every item. Only the final item precedes the imported break.
+private fun List<WorkoutBlock>.splitTrailingRests() = flatMap { block ->
+    if (block.restSeconds == 0 || block.items.size < 2) listOf(block)
+    else listOf(block.copy(restSeconds = 0, items = block.items.dropLast(1)),
+        block.copy(items = listOf(block.items.last())))
+}
+
+internal fun libraryBlocks(rows: List<LibrarySet>, exercises: Map<String, Exercise>): List<WorkoutBlock> =
+    groupedLibraryBlocks(rows, exercises).splitTrailingRests()
+
+private fun groupedLibraryBlocks(rows: List<LibrarySet>, exercises: Map<String, Exercise>): List<WorkoutBlock> {
+    require(rows.isNotEmpty()) { "Workout sets are unavailable." }
+    val blocks = mutableListOf<WorkoutBlock>()
+    var group: Int? = null
+    for ((i, row) in rows.withIndex()) {
+        require(row.position == i + 1) { "Incomplete workout." }
+        if (row.matchMethod == "rest") {
+            require(blocks.isNotEmpty() && row.seconds != null && row.seconds in 1..600)
+            val last = blocks.last()
+            blocks[blocks.lastIndex] = last.copy(restSeconds = last.restSeconds + row.seconds)
+            continue
+        }
+        val ex = requireNotNull(exercises[row.exerciseId]) { "Missing exercise: ${row.movement}" }
+        require(row.reps != null || row.seconds != null)
+        require(row.reps == null || row.reps in 1..500)
+        require(row.seconds == null || row.seconds in 1..3600)
+        // A duration-only step is one interval, never a prescription for N repetitions.
+        val cable = ex.accessory != Accessories.BODYWEIGHT
+        val mode = if (cable) libraryMode(row.modes) else "standard"
+        val percent = row.weightPercentage?.also { require(it.isFinite() && it in 1.0..100.0) }
+            ?: if (row.warmUp == 1) 60.0 else 100.0
+        val item = WorkoutBlockItem(
+            exerciseId = ex.id, sets = 1, targetReps = row.reps ?: 1, targetSeconds = row.seconds,
+            mode = mode, modifierPct = Units.dynamicModeDefaultPct(mode),
+            sourceSet = listOfNotNull(row.block?.let { "Block $it" },row.sourceRound?.let { "Round $it" },
+                row.repetition?.let { "Set $it/${row.repetitionTotal ?: it}" },
+                "Practice".takeIf { row.practice==1 },
+                "Drop Set (V1 Burnout)".takeIf { row.modes?.contains("dropSet")==true }).joinToString(" · ").ifEmpty { null },
+            autoWeight = cable, programLoadPct = percent.takeIf { cable },
+            targetWeightLb = Units.MIN_WEIGHT_LB, accessory = Accessories.normalize(ex.accessory)
+        )
+        val type = if (row.warmUp == 1) "WARMUP" else "STRAIGHT_SET"
+        val last = blocks.lastOrNull()
+        if (last != null && last.restSeconds == 0 && group == row.block && last.blockType == type) {
+            blocks[blocks.lastIndex] = last.copy(items = last.items + item)
+        } else blocks.add(WorkoutBlock(type, 0, listOf(item)))
+        group = row.block
+    }
+    require(blocks.isNotEmpty())
+    return blocks
+}
+
+internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceId: String, preferred: List<Int> = emptyList()): TrainingProgram =
+    withContext(Dispatchers.IO) {
+        require(userId.isNotBlank() && sourceId.isNotBlank() && sourceId.length <= 128)
+        val id = libraryPlanId(userId, sourceId)
+        listPrograms(userId).firstOrNull { it.state.root == id }?.let {
+            return@withContext if (it.state.status == "paused" && it.completed < it.weeks.flatten().size)
+                changeProgram(ProgramChange(userId,it.id,"resume")) else it
+        }
+        val source = requireNotNull(programLibrary.list().singleOrNull { it.id == sourceId }) { "Program unavailable." }
+        val days = programLibrary.days(sourceId)
+        require(days.size == source.workouts && days.size == source.weeks * source.workoutsPerWeek)
+        val exercises = listExercises()
+        val byId = exercises.associateBy { it.id }
+        val workouts = days.distinctBy { it.workoutId }.associate { day ->
+            val sets = programLibrary.sets(day.workoutId, exercises)
+            day.workoutId to libraryBlocks(sets, byId)
+        }
+        fun templateId(day: LibraryDay) = UUID.nameUUIDFromBytes("$id:${day.number}".toByteArray()).toString()
+        val weeks = (1..source.weeks).map { week -> days.filter { it.week == week }.map(::templateId) }
+        val now = System.currentTimeMillis()
+        val weekdays = days.first().cadence?.split(",")?.map { it.toInt() }?.sorted().orEmpty()
+        val plan = TrainingProgram(userId, source.name, weeks, source.description, source.level, id, now,
+            run=ProgramRun(id,now,weekdays=preferred,libraryId=sourceId),cadence = weekdays.map { it - weekdays.first() })
+        plan.validate()
+        val iso = IsoTime.formatUtc(now)
+        withTx { c ->
+            if (readPrograms(c, userId).none { it.id == id }) {
+                require(listUsersUnlocked(c).any { it.id == userId })
+                for (day in days) {
+                    val blocks = workouts.getValue(day.workoutId)
+                    requireKnownExercisesUnlocked(c, blocks)
+                    val name = "W${day.week} D${day.day} · ${day.title}".take(120)
+                    insertTemplateUnlocked(c, templateId(day), userId, name, source.name,
+                        SwonalJson.encodeToString(blocks), "[]", now, iso, archived = true)
+                }
+                insertProgram(c, plan, true)
+            }
+        }
+        listPrograms(userId).single { it.id == id }
+    }
+
+// Upgrade only archived, deterministic library slots whose entire prescription still matches
+// the old generator. Never overwrite an edit, a copied routine, or a slot replaced during I/O.
+internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swonal.kiosk.model.WorkoutTemplate>) {
+    val candidates = templates.filter { t ->
+        t.archivedAt != null && t.name.startsWith("W") && t.blocks.isNotEmpty() &&
+            (t.blocks.any { it.restSeconds > 0 && it.items.size > 1 } ||
+                t.blocks.all { b -> b.items.all { it.sourceSet == null && it.targetWeightLb == 5.0 } })
+    }.associateBy { it.id }
+    if (candidates.isEmpty()) return
+    try {
+        val plans = withDb { readPrograms(it) }.filter { p -> p.weeks.flatten().any { it in candidates } }
+        if (plans.isEmpty()) return
+        val catalog = programLibrary.list()
+        val exercises = listExercises()
+        val byId = exercises.associateBy { it.id }
+        for (plan in plans) {
+            val source = catalog.find { libraryPlanId(plan.userId, it.id) == plan.id } ?: continue
+            val slots = plan.weeks.flatten().toSet()
+            for (day in programLibrary.days(source.id)) {
+                val id = UUID.nameUUIDFromBytes("${plan.id}:${day.number}".toByteArray()).toString()
+                val old = candidates[id] ?: continue
+                if (id !in slots || old.userId != plan.userId) continue
+                val grouped = groupedLibraryBlocks(programLibrary.sets(day.workoutId, exercises), byId)
+                val blocks = grouped.splitTrailingRests()
+                if (old.blocks == blocks) continue
+                val legacy = grouped.map { b -> b.copy(items = b.items.map {
+                    it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
+                }) }
+                if (old.blocks != grouped && old.blocks != legacy && old.blocks != grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) }) continue
+                withTx { c ->
+                    c.prepare("""
+                        UPDATE workout_templates SET blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1
+                        WHERE id=? AND user_id=? AND blocks_json=? AND archived_at_ms IS NOT NULL AND deleted_at_ms IS NULL
+                    """.trimIndent()).useStmt { s ->
+                        val now = System.currentTimeMillis()
+                        s.bindText(1, SwonalJson.encodeToString(blocks))
+                        s.bindText(2, IsoTime.formatUtc(now))
+                        s.bindLong(3, now)
+                        s.bindText(4, id)
+                        s.bindText(5, plan.userId)
+                        s.bindText(6, old.blocksJson)
+                        s.step()
+                    }
+                }
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // A missing or unreadable optional library must not prevent standalone lifting.
+    }
+}

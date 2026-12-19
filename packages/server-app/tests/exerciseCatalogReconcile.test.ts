@@ -741,7 +741,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     const later = new Date(NOW.getTime() + 60_000);
     const result = await run(CATALOG_EXERCISES, later);
     expect(result).toMatchObject({ inserted: NEWER.length, updated: 0, linked: 0, newer: 0, skipped: [], errors: [] });
-    expect(NEWER).toHaveLength(96);
+    expect(NEWER).toHaveLength(281);
     for (const row of before) {
       expect(await db.exercise.findUniqueOrThrow({ where: { id: row.id } }), row.name).toEqual(row);
     }

@@ -45,6 +45,15 @@
                     android:orientation="horizontal" />
             </HorizontalScrollView>
 
+            <TextView
+                android:id="@+id/btnCalendar"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:gravity="center"
+                android:text="Calendar" />
+
             <!-- Partner Work-In Toggle -->
             <LinearLayout
                 android:id="@+id/btnPartnerMode"
@@ -426,6 +435,14 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/programStrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:visibility="gone" />
 
         <!-- 3A. EXERCISE HEADER CARD -->
         <LinearLayout
@@ -1446,6 +1463,7 @@
 
                             <TextView
                                 android:id="@+id/tvTargetReps"
+                                android:minHeight="48dp" android:minWidth="48dp" android:gravity="center"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="4dp"

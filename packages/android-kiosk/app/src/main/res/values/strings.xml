@@ -3,4 +3,9 @@
     <string name="app_name">Swonal Kiosk</string>
     <string name="accessory_ankle_straps">Ankle straps</string>
     <string name="sound_mute">Sound Mute</string>
+    <string name="program_week_counter">Week %1$d of %2$d</string>
+    <string name="program_active_progress">%1$s   ·   %2$s   ·   %3$d/%4$d complete</string>
+    <string name="choose_program">Choose a Program</string>
+    <string name="change_program">Change Program</string>
+    <string name="create_program">Create Your Own</string>
 </resources>

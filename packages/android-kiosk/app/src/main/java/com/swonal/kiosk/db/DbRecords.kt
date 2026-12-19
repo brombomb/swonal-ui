@@ -310,6 +310,7 @@ data class SyncPushRequest(
     val pushedAtMs: Long = 0L,
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
@@ -336,10 +337,12 @@ data class SyncPushResponse(
 
 @Serializable
 data class SyncPullResponse(
+    val programCatalogSha256: String? = null,
     val syncProtocolVersion: Int? = null,
     val serverTimeMs: Long = 0L,
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
@@ -354,6 +357,7 @@ data class RestoreBundleDto(
     val exportedAt: String = "",
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),

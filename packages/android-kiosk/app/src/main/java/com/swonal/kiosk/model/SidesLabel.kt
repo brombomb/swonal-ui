@@ -67,5 +67,5 @@ object SidesLabel {
 
     /** The routine set line under the exercise name. */
     fun setLine(step: RoutineStep, sides: String?): String =
-        "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${repsText(step.targetReps, sides)}"
+        "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${if (step.targetSeconds != null) step.targetLabel() else repsText(step.targetReps, sides)}"
 }

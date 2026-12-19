@@ -26,7 +26,7 @@
 > [!CAUTION]
 > **Safety, Bricking & Liability Disclaimer (Use at Your Own Risk):** `swonal-ui` is unofficial, experimental open-source software that directly controls physical motorized resistance up to 200 lb and requires rooting/modifying third-party hardware. It is provided **AS IS** with no warranty ([MIT License](LICENSE)). Rooting or flashing partitions can **permanently brick your device** and void manufacturer warranty/support. Always start with light weight (5–15 lb), verify your physical handle buttons and on-screen **WEIGHT OFF** fail-safe before lifting heavy, and never leave weight engaged unattended. `swonal-ui` is **not affiliated with or endorsed by Tonal Systems, Inc.** By installing or using this software, you assume all risk of personal injury, hardware damage, or data loss — see [DISCLAIMER.md](DISCLAIMER.md) for full details.
 
-- **100% Standalone On-Device Kiosk (`:53013` Embedded LAN Server)**: Runs directly on the 1080x1920 portrait wall display with zero external server required. Backed by an on-device bundled SQLite database (145 built-in exercises + SVG form diagrams), native **Routine Builder**, local progressive overload, CSV/JSON/SQLite backups, and an embedded `:53013` Companion Web & WebSocket server right on the Tonal tablet.
+- **100% Standalone On-Device Kiosk (`:53013` Embedded LAN Server)**: Runs directly on the 1080x1920 portrait wall display with zero external server required. Backed by an on-device bundled SQLite database (146 core exercises plus imported program movements + SVG form diagrams), native **Routine Builder**, local progressive overload, CSV/JSON/SQLite backups, and an embedded `:53013` Companion Web & WebSocket server right on the Tonal tablet.
 - **Native 60fps Android Kiosk + In-App Auto-Updater**: Hardware-accelerated Canvas views rendered at 60fps, with automatic GitHub Releases update checks, human-readable **What's New** changelogs ([`CHANGELOG.md`](CHANGELOG.md)), and 1-tap silent root installation (blocked while weight is engaged for safety).
 - **Bi-Directional 30Hz Motor Bridge**: Real-time strain-gauge load sensing, automatic rep counting, velocity-based training (VBT), live Tonal V1 arm orientation decoding (`H 1–12`, `R 1–3`, `A 1–5` with per-axis color coding and moving/locked detection), and Smart Handle / Bar Control Module (`0x2003`) button toggle support.
 - **Routine Schedules & Free Lift Randomizer**: Assign weekdays (`S M T W T F S`) to any saved routine for 1-click **"Today's Routine"** loading right from the main screen, or tap the **`🎲`** dice button in the Free Lift Catalog to roll a random exercise.
@@ -78,7 +78,7 @@ adb install -r swonal-kiosk.apk
 
 Why the reboot first: older builds don't read the newer pending-power record, so if they start in the same boot as a Restart or Shut Down that may still be pending, they could release the motor lock that command relies on. A fresh boot has no pending same-boot power command. A reboot only after installing isn't enough, because `scripts/install-device.sh` launches the kiosk at its last step (it has no option to skip that), and the kiosk can also start as the home app as soon as it is installed.
 
-Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
+Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (146 core exercises plus imported movements + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
 **Incremental In-App Delta Updates:** After initial installation, Swonal Kiosk checks GitHub Releases and downloads compact `BSDIFF40` binary delta patches (`swonal-kiosk-delta-from-<prevTag>.bsdiff`) when upgrading from the previous release, reconstructing the exact signed `arm64-v8a` APK locally in bounded memory and verifying SHA-256 against `swonal-kiosk-checksums.json` before root installation. If no matching delta is available or verification fails, the updater automatically falls back to downloading the full APK.
 
@@ -110,7 +110,7 @@ Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application S
 | Capability | Standalone (Serverless — Default) | + Optional Home / Cloud Server (`server-app`) |
 | --- | --- | --- |
 | **Hardware Needed** | Just the rooted Tonal V1 tablet (zero external server) | Tonal V1 + any always-on Docker host, NAS, Raspberry Pi, or VPS |
-| **Workouts, PRs & Analytics** | 100% local on-device SQLite (`BundledSQLiteDriver`, 145 exercises + 9 SVGs, full offline resilience) | Same on-device SQLite + bidirectional background sync (`/api/sync/*`, `/ws/sync`) |
+| **Workouts, PRs & Analytics** | 100% local on-device SQLite (`BundledSQLiteDriver`, 146 core exercises plus imported movements + 9 SVGs, full offline resilience) | Same on-device SQLite + bidirectional background sync (`/api/sync/*`, `/ws/sync`) |
 | **Motor Control & Safety** | Direct local loopback (`127.0.0.1:8765`, `<5ms` `WEIGHT OFF` & dead-man's switch) | Identical local `<5ms` safety on Tonal (server never sits in the safety loop) |
 | **Wearable Heart Rate & Wear OS** | Native BLE `0x180D` (chest straps, Pixel Watch, Apple Watch broadcasters) + dedicated **Pixel Watch 5 Wear OS Companion & Google Health Connect bridge** (`packages/wear-companion`, LAN `_swonal._tcp.` auto-discovery, live BPM/5-zone HUD, workout tracking, emergency `WEIGHT OFF` — [docs/HEART_RATE_WEARABLES.md](docs/HEART_RATE_WEARABLES.md)) | Synced per-session HR summaries + live Companion BPM/zone display & `POST /api/heart-rate` ingest |
 | **Phone Companion & Web UI** | Served directly from Tonal's embedded `:53013` LAN server (`http://<TONAL_IP>:53013/companion`, `/history`, `/settings`) while Tonal is awake | Always-on web dashboard (`http://<SERVER_IP>:3000`) accessible even when Tonal is asleep, plus live telemetry relay |
@@ -123,6 +123,10 @@ Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application S
 | **Backups & Recovery** | Manual JSON/CSV export & restore via embedded `:53013` | **Automated daily rotating SQLite backups** (`VACUUM INTO`, 7-day retention) + 1-tap full restore to a replacement tablet |
 
 ---
+
+## Training programs
+
+Tap **Choose a Program** below the trainer profiles. Browse the optional V1 library and start a program directly. Arrange saved routines by week, repeat weeks and resume the next workout for the active lifter. Choose preferred weekdays, move individual workouts, swap exercises and review results for each run. See [Training programs](docs/TRAINING_PROGRAMS.md) for progress rules.
 
 ## AI Addons for MCP & Voice
 

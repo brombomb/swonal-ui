@@ -71,6 +71,7 @@ class SwonalDatabase(
     internal val cipher: SecretCipher = PlaintextTestCipher,
     loadReadinessProfiles: () -> Map<String, MuscleReadiness.MuscleProfile> = { emptyMap() }
 ) : Closeable {
+    val programLibrary = ProgramLibrary(File(dbPath).parentFile?.resolve("program-library.db"))
     private val driver = BundledSQLiteDriver()
     internal val dbMutex = Mutex()
 
@@ -289,6 +290,7 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        ensureProgramTables(c)
         // Existing installs: archived routines (NULL = not archived; hidden from the main list, not deleted).
         ensureColumnUnlocked(c, "workout_templates", "archived_at_ms", "INTEGER")
         c.execSQL(
@@ -1338,7 +1340,7 @@ class SwonalDatabase(
      * Inserts a new routine row as given, marked for sync (`dirty_sync = 1`), not archived. Callers
      * have already validated it; [blocksJson] and [daysJson] are stored as they are.
      */
-    private fun insertTemplateUnlocked(
+    internal fun insertTemplateUnlocked(
         c: SQLiteConnection,
         id: String,
         userId: String,
@@ -1347,13 +1349,14 @@ class SwonalDatabase(
         blocksJson: String,
         daysJson: String,
         nowMs: Long,
-        nowIso: String
+        nowIso: String,
+        archived: Boolean = false
     ) {
         c.prepare(
             """
             INSERT INTO workout_templates(
-                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, dirty_sync, archived_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1365,6 +1368,7 @@ class SwonalDatabase(
             s.bindText(7, nowIso)
             s.bindText(8, nowIso)
             s.bindLong(9, nowMs)
+            if (archived) s.bindLong(10, nowMs) else s.bindNull(10)
             s.step()
         }
     }

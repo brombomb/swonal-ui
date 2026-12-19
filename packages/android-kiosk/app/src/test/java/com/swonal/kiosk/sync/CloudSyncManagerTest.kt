@@ -592,7 +592,9 @@ class CloudSyncManagerTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val catalogJson = File("../../catalog/exercises.json").readText()
         val legacyJson = File("../../catalog/legacy-seed.json").readText()
-        val expectedCatalogCount = com.swonal.kiosk.db.ExerciseCatalog.load(catalogJson, legacyJson).entries.size
+        val coreIds = com.swonal.kiosk.db.ExerciseCatalog.load(catalogJson, legacyJson).entries
+            .filterNot { it.key in com.swonal.kiosk.db.ProgramImport.rules.programKeys }
+            .map { it.id }.toSet()
         val repo = com.swonal.kiosk.net.SwonalRepository(
             prefs = prefs,
             scope = scope,
@@ -613,7 +615,7 @@ class CloudSyncManagerTest {
                 val ui = repo.uiStateFlow.value
                 assertTrue(ui.users.isEmpty(), "Expected no auto-seeded dummy users, got: ${ui.users.map { it.name }}")
                 assertTrue(ui.templates.isEmpty(), "Expected no auto-seeded demo templates")
-                assertEquals(expectedCatalogCount, ui.exercises.size)
+                assertEquals(coreIds, ui.exercises.map { it.id }.toSet())
             }
         } finally {
             scope.cancel()

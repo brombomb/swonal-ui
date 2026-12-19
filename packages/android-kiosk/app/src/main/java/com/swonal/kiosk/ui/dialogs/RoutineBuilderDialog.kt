@@ -53,7 +53,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         var modifierPct: Int = 0,
         /** HANDLES / BAR / ROPE, or null to follow the lifter's default (then the exercise's own). */
         var accessory: String? = null,
-        var autoWeight: Boolean = false
+        var autoWeight: Boolean = false,
+        val sourceSet: String? = null,
+        val programLoadPct: Double? = null,
+        val targetSeconds: Int? = null
     )
 
     private data class DraftBlock(
@@ -121,7 +124,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             // another client shows (and saves) as the cap, not as a % never lifted.
                             modifierPct = Units.effectiveModifierPct(item.mode, item.modifierPct),
                             accessory = Accessories.normalize(item.accessory),
-                            autoWeight = item.autoWeight
+                            autoWeight = item.autoWeight,
+                            sourceSet = item.sourceSet,
+                            programLoadPct = item.programLoadPct,
+                            targetSeconds = item.targetSeconds
                         )
                     }.toMutableList()
                 )
@@ -719,12 +725,15 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     // first-time weight for lifters with Auto-Adjust OFF (and for clients that don't
                     // know the flag).
                     targetWeightLb = if (item.autoWeight) {
-                        AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
+                        if (item.programLoadPct != null) Units.MIN_WEIGHT_LB else AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
                     } else {
                         Units.routineStepWeightLbToSave(item.targetWeightDisplay, unit, item.savedWeightLb)
                     },
                     accessory = Accessories.normalize(item.accessory),
-                    autoWeight = item.autoWeight
+                    autoWeight = item.autoWeight,
+                    sourceSet = item.sourceSet,
+                    programLoadPct = item.programLoadPct.takeIf { item.autoWeight },
+                    targetSeconds = item.targetSeconds
                 )
             }
             if (validItems.isEmpty()) null else WorkoutBlock(blk.blockType, blk.restSeconds, validItems)

@@ -200,7 +200,7 @@ class RepAdjustRepositoryTest {
     }
 
     /** Starts a calf raise routine of two sets of [targetReps], weight off, and clears the start's motor commands. */
-    private suspend fun Harness.startRoutine(targetReps: Int) {
+    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null) {
         val ui = repo.uiStateFlow.value
         repo.startWorkoutTemplate(
             WorkoutTemplate(
@@ -215,7 +215,7 @@ class RepAdjustRepositoryTest {
                             WorkoutBlockItem(
                                 exerciseId = ui.exercises.first { it.name == "Resisted Calf Raise" }.id,
                                 sets = 2,
-                                targetReps = targetReps,
+                                targetReps = targetReps, targetSeconds = duration,
                                 targetWeightLb = 20.0
                             )
                         )
@@ -256,6 +256,29 @@ class RepAdjustRepositoryTest {
 
     /** The V1 board zeroes its counter in the frame that turns the weight off. */
     private fun Harness.weightOff() = repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0))
+
+    @Test
+    fun `intervalExpiryWaitsForFreshRelease`() = withRepo {
+        startRoutine(targetReps = 1, duration = 1)
+        fun frame(on: Boolean, count: Int) {
+            daemonSends("""{"type":"telemetry","weight_enabled":$on,"rep_count":$count,"accessory":"HANDLES"}""")
+        }
+        frame(false,0)
+        delay(100)
+        frame(true,0)
+        delay(100)
+        repeat(16) { frame(true,3); delay(100) }
+        assertEquals(0,repo.uiStateFlow.value.intervalSeconds)
+        assertTrue(loggedReps().isEmpty())
+        assertEquals(0,repo.uiStateFlow.value.currentStepIdx)
+        withTimeout(5000) {
+            while (loggedReps().isEmpty()) { frame(false,0); delay(100) }
+        }
+        assertEquals(listOf(3),loggedReps())
+        withTimeout(5000) { while(repo.uiStateFlow.value.currentStepIdx!=1) delay(20) }
+        delay(500)
+        assertEquals(listOf(3),loggedReps())
+    }
 
     @Test
     fun `taps that reach the target let the weight-off auto-log run with the corrected count`() = withRepo {

@@ -61,6 +61,7 @@ class CloudSyncManager(
     private val onStatusUpdate: (connected: Boolean, pendingCount: Int, lastSyncedAtMs: Long?, error: String?) -> Unit = { _, _, _, _ -> },
     private val onDataPulled: suspend () -> Unit = {},
     private val onWorkoutQueued: suspend (QueuedWorkoutPayload) -> Unit = {},
+    private val catalogUnlocked: () -> Boolean = { true },
     private val onProtocolWarning: (String) -> Unit = { msg -> runCatching { android.util.Log.w(TAG, msg) } }
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -74,6 +75,12 @@ class CloudSyncManager(
         }
     }.build()
 
+    // Catalog transfers run independently so a large download cannot delay workout or queue sync.
+    private val catalogClient by lazy {
+        client.newBuilder().followRedirects(false).followSslRedirects(false)
+            .readTimeout(90, TimeUnit.SECONDS).writeTimeout(90, TimeUnit.SECONDS).build()
+    }
+    @Volatile private var catalogJob: Job? = null
     private val syncMutex = Mutex()
     private val running = AtomicBoolean(false)
     private val lastTelemetrySentMs = AtomicLong(0L)
@@ -135,6 +142,7 @@ class CloudSyncManager(
 
     fun stop() {
         running.set(false)
+        catalogJob?.cancel()
         debounceJob?.cancel()
         periodicJob?.cancel()
         wsLoopJob?.cancel()
@@ -197,6 +205,7 @@ class CloudSyncManager(
                 deliverAndAckQueuedWorkout(base, pull.pendingQueuedWorkout)
             }
             onDataPulled()
+            scheduleCatalogSync(base, pull.programCatalogSha256)
         }
 
         val pending = runCatching { db.countDirtySyncRows() }.getOrDefault(0)
@@ -208,6 +217,24 @@ class CloudSyncManager(
             onStatusUpdate(false, pending, lastSyncedAtMs, err.message ?: "Sync unreachable")
         }
         return res
+    }
+
+    private fun scheduleCatalogSync(base: String, fingerprint: String?) {
+        if (fingerprint == null || catalogJob?.isActive == true) return
+        catalogJob = scope.launch(Dispatchers.IO) {
+            val enabled = { isActive && isEnabled() && serverBaseUrl() == base && catalogUnlocked() }
+            try {
+                val changed = db.syncCatalog(fingerprint, catalogClient, { path ->
+                    check(enabled())
+                    buildAuthedRequest(base + path)
+                }, enabled)
+                if (changed && enabled()) onDataPulled()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onProtocolWarning("Program catalog sync failed. Retrying on the next sync.")
+            }
+        }
     }
 
     /** Pushes every dirty row and marks the pushed ones clean. */
@@ -228,7 +255,8 @@ class CloudSyncManager(
             pushRespText
         )
         checkRemoteProtocolVersion(pushResp.syncProtocolVersion)
-        db.markPushedClean(pushBundle, pushResp.exerciseIdRemap)
+        val acknowledged = if ("programs" in pushResp.acceptedCounts) pushBundle else pushBundle.copy(programs = emptyList())
+        db.markPushedClean(acknowledged, pushResp.exerciseIdRemap)
         return pushResp
     }
 
@@ -258,6 +286,7 @@ class CloudSyncManager(
                     serverTimeMs = now,
                     users = bundle.users,
                     exercises = bundle.exercises,
+                    programs = bundle.programs,
                     templates = bundle.templates,
                     sessions = bundle.sessions,
                     setLogs = bundle.setLogs,
