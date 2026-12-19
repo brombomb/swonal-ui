@@ -311,6 +311,15 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
         }
 
+        // An update an earlier process didn't settle (it died, or the new APK replaced it): finish
+        // the daemon handoff, or lock the motor until reboot, before anything releases the lock. Its
+        // records are read on IO; the startup release below waits for it. On a fresh start it also
+        // cancels an update's relaunch fallback alarm, unless an install may still replace this process.
+        val pendingInstallRecovery = com.swonal.kiosk.net.AppUpdateManager.recoverPendingInstall(
+            applicationContext,
+            app.prefs.localDaemonUrl,
+            freshStart = savedInstanceState == null
+        )
         // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
         // even across a kiosk process restart. Restoring that reads the disk, so it runs off the main
         // thread, once per process (a recreated activity awaits the same result); power actions and
@@ -321,6 +330,7 @@ class MainActivity : AppCompatActivity() {
         // Engaging and updates stay refused (MotorAdmission's startup gate, installed when the process
         // started) until the result below is applied.
         startupLockReleaseJob = lifecycleScope.launch {
+            pendingInstallRecovery.join()
             val restored = try {
                 powerRestore.await()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -344,10 +354,12 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
             if (com.swonal.kiosk.util.DevicePower.restoreFailed.getAndSet(false)) {
                 android.util.Log.e("SwonalPower", "Couldn't read the pending-power record; holding the motor lock")
-                Toast.makeText(applicationContext, com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE, Toast.LENGTH_LONG).show()
+                // That lock may be an update's: then it says to check the daemon tree before restarting.
+                Toast.makeText(applicationContext, com.swonal.kiosk.net.AppUpdateManager.recordUnreadableMessage(), Toast.LENGTH_LONG).show()
             }
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
+                !com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() &&
                 !com.swonal.kiosk.util.DevicePower.actionInProgress.get()
             ) {
                 com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
@@ -370,13 +382,7 @@ class MainActivity : AppCompatActivity() {
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
             lifecycleScope.launch {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
-                        app.prefs.localDaemonUrl,
-                        locked = false
-                    )
-                    com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.set(false)
-                }
+                com.swonal.kiosk.net.AppUpdateManager.finishFallbackInstall(app.prefs.localDaemonUrl)
             }
         }
         scheduleAutoUpdateCheck()
@@ -3343,6 +3349,11 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         } else {
+            // An earlier process's install is still being settled at startup: it may lock the motor until reboot.
+            if (com.swonal.kiosk.net.AppUpdateManager.pendingInstallRecoveryRunning()) {
+                Toast.makeText(this, "Tonal is still starting up. Try again in a moment.", Toast.LENGTH_LONG).show()
+                return
+            }
             // One guard with the Stock Tonal toggle and hand-off: whichever starts first refuses
             // the other (see MotorAdmission), before the maintenance lock is asked for.
             when (com.swonal.kiosk.util.MotorAdmission.tryAdmitPowerAction()) {
@@ -3391,11 +3402,19 @@ class MainActivity : AppCompatActivity() {
             // rollback couldn't clear the record, nothing is released (record.lockedUntilReboot).
             val record = com.swonal.kiosk.util.PowerActionLockPolicy.AttemptRecord(
                 retryWhileLocked = retryWhileLocked,
+                // An install's reboot lock shares the record: never written down to PREPARING or
+                // cleared by this attempt (checked with the write under DevicePower's record lock).
                 // Awaited, off the main thread.
                 write = { phase ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.markLockedUntilReboot(ctx, phase) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
                 },
-                clear = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) } }
+                clear = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.clearLockedUntilReboot(ctx) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
+                }
             )
             // Acquisitions this attempt abandons (timed out, may still land at the daemon later).
             val lockChannelMark = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.mark()
@@ -3403,8 +3422,10 @@ class MainActivity : AppCompatActivity() {
                 // On a retry the daemon holds its lock in memory only, so a daemon restart drops it:
                 // it is requested again below (it's idempotent); stay locked whatever the answer.
                 if (!retryWhileLocked) {
-                    // A late startup release must not clear the lock taken below.
+                    // A late startup release, or a finished update's daemon handoff releasing the lock,
+                    // must not clear the lock taken below.
                     startupLockReleaseJob?.join()
+                    com.swonal.kiosk.net.AppUpdateManager.awaitDaemonHandoffRelease()
                     // Daemon-enforced: disengages and refuses every engage path until released or
                     // reboot. Attempted counts too: the daemon may have applied it even if the
                     // response was lost.
@@ -3539,13 +3560,18 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
                 }
+
                 // Only a real non-zero exit (or su not starting at all) proves nothing is pending; if
                 // the outcome couldn't be read, the command may still be running.
                 val result = res
                 val quickFailure = result != null && !result.isSuccess &&
                     result.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN &&
                     android.os.SystemClock.elapsedRealtime() - startedMs < power.QUICK_FAILURE_MS
-                if (quickFailure && !retryWhileLocked) {
+                // Not an install's reboot lock, also one set while this attempt waited or ran: it shares the marker and keeper.
+                if (quickFailure && com.swonal.kiosk.net.PendingInstall.powerActionMayClearRebootLock(
+                        retryWhileLocked, com.swonal.kiosk.net.PendingInstall.installRebootLock.get()
+                    )
+                ) {
                     // su refused or the command was rejected outright: nothing is pending. Stop the
                     // lock keeper (and wait for its in-flight request) before releasing below, once
                     // the record is gone from the disk; otherwise keep holding until reboot.
@@ -3559,7 +3585,8 @@ class MainActivity : AppCompatActivity() {
                     // may still be pending): keep the motor locked until a reboot.
                     Toast.makeText(
                         ctx,
-                        "Tonal didn't ${action.failureVerb}. " + power.LOCKED_UNTIL_REBOOT_MESSAGE,
+                        // Recover-first while an update's manual daemon restore is pending.
+                        "Tonal didn't ${action.failureVerb}. " + com.swonal.kiosk.net.AppUpdateManager.lockedUntilRebootMessage(),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -3569,12 +3596,29 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.e("SwonalPower", "Couldn't clear the pending-power record after a rollback; holding the motor lock until reboot")
                     Toast.makeText(ctx, power.RECORD_NOT_CLEARED_MESSAGE, Toast.LENGTH_LONG).show()
                 }
-                if (record.lockedUntilReboot) {
+                when (
+                    com.swonal.kiosk.net.PendingInstall.powerActionCleanup(
+                        ownRebootLock = record.lockedUntilReboot,
+                        installRebootLock = com.swonal.kiosk.net.PendingInstall.installRebootLock.get(),
+                        handoffInProgress = com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get(),
+                        leftToPowerAction = com.swonal.kiosk.net.AppUpdateManager.handoffLeftCleanupToPowerAction()
+                    )
+                ) {
                     // Keep the daemon lock (the keeper re-asserts it; it was stopped while the attempt
                     // owned the lock channel), the engage block and actionInProgress until reboot.
-                    power.keepLockedUntilReboot(daemonUrl)
-                    repo.holdEngageBlockForPowerAction()
-                    return@launch
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.HOLD_UNTIL_REBOOT -> {
+                        power.keepLockedUntilReboot(daemonUrl)
+                        repo.holdEngageBlockForPowerAction()
+                        return@launch
+                    }
+                    // A finished update's daemon handoff that didn't leave the lock to this attempt
+                    // releases it and the engage block once the new daemon runs (or keeps them until reboot).
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.LEAVE_TO_HANDOFF -> {
+                        power.actionInProgress.set(false)
+                        return@launch
+                    }
+                    // Including when the handoff left the lock to this attempt: it releases them below.
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.RELEASE -> Unit
                 }
                 // Aborted before the command, or the command failed quickly: engaging is allowed again.
                 val channel = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel
