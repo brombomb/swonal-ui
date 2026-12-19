@@ -5270,8 +5270,8 @@ class SwonalRepository(
             if (!stillHolding) {
                 val superseded = supersedeRemoteStepLoadLocked()
                 // One that held the button for a weight it carried on with none of its own (a Work-In partner's, an
-                // earlier step's) leaves that weight owed or on its way, still the newest asked for: it stays held, as
-                // for a hand-picked attachment.
+                // earlier step's), or for a pending Work-In switch decision, leaves that hold active as a silent
+                // waiter, as for a hand-picked attachment.
                 if (!weightUnknown && superseded != null && !superseded.hasWeight) {
                     remoteStepLoad = heldWeightWaiterLocked(superseded)
                 }
@@ -5504,22 +5504,36 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock], for [step] no longer followed (its attachment replaced by a hand pick): if it holds the
-     * button for a weight that is still the newest asked for and that the motor hasn't shown yet (its own that went
-     * out, or one it carried on), a silent step load that only waits for that weight, keeping the hold, as [step]
-     * would have: a release now could reach the daemon before it. Its Companion hears nothing more. Else null.
+     * Under [telemetryLock], for [step] no longer followed (its attachment replaced by a hand pick, or superseded by a
+     * refused step load): if it holds the button for a weight that is still the newest asked for and that the motor
+     * hasn't shown yet (its own that went out, or one it carried on), or for a pending Work-In switch decision
+     * ([RemoteStepLoad.switchSeq]) at the newest weight intent for the active lifter, returns a silent step load that
+     * keeps the hold, as [step] would have: a release now could reach the daemon before it. Its Companion hears
+     * nothing more. Else null.
      */
     private fun heldWeightWaiterLocked(step: RemoteStepLoad): RemoteStepLoad? {
-        val weight = step.weight ?: return null
-        if (!step.holdsButton || step.weightShown) return null
+        if (!step.holdsButton) return null
         if (synchronized(weightSendLock) { weightIntentSeq.get() } != step.seq) return null
-        return RemoteStepLoad(step.id, reply = {}, userId = step.userId).also {
+        if (step.userId != activeLifterKey()) return null
+        val waitWeight = step.weight?.takeIf { !step.weightShown }
+        val waitSwitchSeq = step.switchSeq
+        if (waitWeight == null && waitSwitchSeq == null) return null
+        return RemoteStepLoad(
+            step.id,
+            reply = {},
+            userId = step.userId,
+            kioskWeight = waitWeight == null && waitSwitchSeq != null,
+            switchSeq = waitSwitchSeq
+        ).also {
             it.seq = step.seq
             it.holdsButton = true
-            it.weight = weight
-            it.weightOutAtMs = step.weightOutAtMs
-            it.weightAlreadyOn = step.weightAlreadyOn
-            it.weightAlreadyOnVia = step.weightAlreadyOnVia
+            it.owing = waitWeight == null && waitSwitchSeq != null
+            it.weight = waitWeight
+            if (waitWeight != null) {
+                it.weightOutAtMs = step.weightOutAtMs
+                it.weightAlreadyOn = step.weightAlreadyOn
+                it.weightAlreadyOnVia = step.weightAlreadyOnVia
+            }
             it.lastAnswer = step.lastAnswer
         }
     }

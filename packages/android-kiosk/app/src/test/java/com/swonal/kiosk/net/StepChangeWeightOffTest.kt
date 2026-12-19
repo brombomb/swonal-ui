@@ -10422,4 +10422,118 @@ class StepChangeWeightOffTest {
             ws.close(1000, null)
         }
     }
+
+    @Test
+    fun `a refused step load keeps a pending Work-In switch hold inherited by an attachment-only request`() = withRepo {
+        startRepo()
+        repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+        val sessionId = workInFreeLift()
+        val bea = userId("Bea")
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            val checkedAtPublish = AtomicReference<List<Boolean?>?>(null)
+            val failure = AtomicReference<Throwable?>(null)
+            whileDaemonStreams(weightOn = true, accessory = "HANDLES") {
+                clearCommands()
+                repo.afterSwitchPublishedForTest = {
+                    repo.afterSwitchPublishedForTest = null
+                    try {
+                        runBlocking {
+                            // Attachment-only request inherits the pending switch hold.
+                            ws.send("""{"type":"step_load","id":"s1","accessory":"BAR","userId":"$bea"}""")
+                            received.awaitStepLoad("s1", "owed")
+                            awaitButtonHolds(true)
+                            // Refused step load supersedes s1: a silent waiter must keep the switch hold active.
+                            ws.send("""{"type":"step_load","id":"s2","weight_lb":999.0,"userId":"$bea"}""")
+                            received.awaitStepLoad("s2", "refused")
+                            received.awaitStepLoad("s1", "superseded")
+                            awaitKioskSocketFlushed()
+                            checkedAtPublish.set(buttonHolds())
+                        }
+                    } catch (t: Throwable) {
+                        failure.set(t)
+                    }
+                }
+                try {
+                    val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                    assertEquals(201, code, "$body")
+                    withTimeout(5_000) { while (checkedAtPublish.get() == null && failure.get() == null) delay(20) }
+                } finally {
+                    repo.afterSwitchPublishedForTest = null
+                }
+            }
+            failure.get()?.let { throw it }
+            assertEquals(listOf<Boolean?>(true), checkedAtPublish.get(), "released before the switch decided its weight")
+            // Weight is now off: Bea's 50 lb goes out and the hold releases only after a frame shows it.
+            whileDaemonStreams(weightOn = false, accessory = "HANDLES") {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            framesAtOldLoad()
+            awaitKioskSocketFlushed()
+            assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+            whileDaemonStreams(weightOn = false, accessory = "HANDLES", targetLb = 50.0) {
+                awaitButtonHolds(true, false)
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a hand-picked attachment keeps a pending Work-In switch hold inherited by an attachment-only request`() =
+        withRepo {
+            startRepo()
+            repo.heldWeightLandMsForTest = 60_000L // the test's own pauses never start a resend
+            val sessionId = workInFreeLift()
+            val bea = userId("Bea")
+            withEmbeddedServer { port ->
+                val (ws, received) = companion(port)
+                val checkedAtPublish = AtomicReference<List<Boolean?>?>(null)
+                val failure = AtomicReference<Throwable?>(null)
+                whileDaemonStreams(weightOn = true, accessory = "HANDLES") {
+                    clearCommands()
+                    repo.afterSwitchPublishedForTest = {
+                        repo.afterSwitchPublishedForTest = null
+                        try {
+                            runBlocking {
+                                // Attachment-only request inherits the pending switch hold.
+                                ws.send("""{"type":"step_load","id":"s1","accessory":"BAR","userId":"$bea"}""")
+                                received.awaitStepLoad("s1", "owed")
+                                awaitButtonHolds(true)
+                                // Hand-picked attachment drops s1's owed attachment: a silent waiter must keep the switch hold.
+                                repo.setAccessory("ROPE")
+                                received.awaitStepLoad("s1", "superseded")
+                                awaitKioskSocketFlushed()
+                                checkedAtPublish.set(buttonHolds())
+                            }
+                        } catch (t: Throwable) {
+                            failure.set(t)
+                        }
+                    }
+                    try {
+                        val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+                        assertEquals(201, code, "$body")
+                        withTimeout(5_000) { while (checkedAtPublish.get() == null && failure.get() == null) delay(20) }
+                    } finally {
+                        repo.afterSwitchPublishedForTest = null
+                    }
+                }
+                failure.get()?.let { throw it }
+                assertEquals(
+                    listOf<Boolean?>(true),
+                    checkedAtPublish.get(),
+                    "released before the switch decided its weight"
+                )
+                // Weight is now off: Bea's 50 lb goes out and the hold releases only after a frame shows it.
+                whileDaemonStreams(weightOn = false, accessory = "ROPE") {
+                    withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                }
+                framesAtOldLoad()
+                awaitKioskSocketFlushed()
+                assertEquals(listOf<Boolean?>(true), buttonHolds(), "released before a frame showed Bea's weight")
+                whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 50.0) {
+                    awaitButtonHolds(true, false)
+                }
+                ws.close(1000, null)
+            }
+        }
 }
