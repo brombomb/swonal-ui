@@ -1,5 +1,6 @@
 import { requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import express, { Response, Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { applySyncBundle, buildRestoreBundle, SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import { extractRestoreBundleFromSqlite } from '../services/sqliteBackupImport';
 import fs from 'fs';
@@ -1524,6 +1525,14 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  const adminBackupRestoreRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many backup/restore requests; please try again shortly.' },
+  });
+
   // SQLite Database Snapshot Backup (supports both /admin/backup and /admin/backup/db for APK parity)
   const handleBackupDb = async (_req: express.Request, res: Response, next: express.NextFunction) => {
     const tmpPath = path.join(os.tmpdir(), `swonal-backup-${crypto.randomUUID()}.db`);
@@ -1550,8 +1559,8 @@ const PUBLIC_USER_SELECT = {
       next(err);
     }
   };
-  router.get('/admin/backup', handleBackupDb);
-  router.get('/admin/backup/db', handleBackupDb);
+  router.get('/admin/backup', adminBackupRestoreRateLimit, handleBackupDb);
+  router.get('/admin/backup/db', adminBackupRestoreRateLimit, handleBackupDb);
 
   // Portable JSON Restore Bundle Export & Import (parity with Android Kiosk /api/admin/restore/json)
   const RESTORE_BUNDLE_KEYS = [
@@ -1567,7 +1576,7 @@ const PUBLIC_USER_SELECT = {
     'friends',
   ];
 
-  router.get('/admin/restore/json', async (_req, res, next) => {
+  router.get('/admin/restore/json', adminBackupRestoreRateLimit, async (_req, res, next) => {
     try {
       const bundle = await buildRestoreBundle();
       res.setHeader('Content-Disposition', 'attachment; filename="swonal-restore-bundle.json"');
@@ -1579,6 +1588,7 @@ const PUBLIC_USER_SELECT = {
 
   router.post(
     '/admin/restore/json',
+    adminBackupRestoreRateLimit,
     express.json({ limit: '10mb', type: ['application/json', 'application/*+json', 'text/plain'] }),
     async (req, res, next) => {
       try {
@@ -1623,6 +1633,7 @@ const PUBLIC_USER_SELECT = {
   // SQLite Backup Import (supports both Android Kiosk snake_case swonal-backup.db and Prisma swonal.db)
   router.post(
     '/admin/restore/db',
+    adminBackupRestoreRateLimit,
     express.raw({ limit: '50mb', type: '*/*' }),
     async (req, res, next) => {
       try {
