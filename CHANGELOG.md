@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.41.7](https://github.com/brombomb/swonal-ui/compare/v2.41.6...v2.41.7) (2026-12-19)
+
+
+### Bug Fixes
+
+* cap the weight per cable at the Tonal model's own limit (100 lb Tonal 1, 125 lb Tonal 2) and say when a load is lowered ([#388](https://github.com/brombomb/swonal-ui/issues/388)) ([22aa4cb](https://github.com/brombomb/swonal-ui/commit/22aa4cb8af5e94a8c20fc0a23f871823d697e5a1))
+
 ## [2.41.6](https://github.com/brombomb/swonal-ui/compare/v2.41.5...v2.41.6) (2026-12-19)
 
 
