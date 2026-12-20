@@ -210,6 +210,7 @@ class CompanionRefusalReasonTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
         val clockBefore = IdleActivityTracker.clock
         IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import functools
 import logging
 import os
 import shlex
@@ -210,16 +209,6 @@ def _cut_short(whats: List[str]) -> str:
     return "the %s that were cut short are" % " and the ".join(names)
 
 
-def _weight_possibly_on(bridge: Any) -> bool:
-    """The weight may be on: weight_enabled, or the board's newest sample reads its latch on,
-    whatever the bridge's state. weight_enabled alone misses a latch the board set by itself
-    (e.g. a handle button the firmware handles)."""
-    if getattr(bridge, "weight_enabled", False):
-        return True
-    reports_engaged = getattr(bridge, "_hardware_reports_engaged", None)
-    return callable(reports_engaged) and bool(reports_engaged())
-
-
 def _weight_off_sent(bridge: Any) -> Optional[str]:
     """What a switch can say right after its WEIGHT OFF returned, without waiting for the board:
     a returned write is no proof that it disengaged, and no sample since has been waited for.
@@ -233,17 +222,6 @@ def _weight_off_sent(bridge: Any) -> Optional[str]:
             "the weight on)"
         )
     return "WEIGHT OFF was sent but not yet confirmed by the board"
-
-
-def _one_transition_at_a_time(method: Any) -> Any:
-    """Run a mode transition under the switcher's transition lock."""
-
-    @functools.wraps(method)
-    async def run(self: "ModeSwitcher", *args: Any, **kwargs: Any) -> Any:
-        async with self._transition_lock:
-            return await method(self, *args, **kwargs)
-
-    return run
 
 
 class ModeSwitcher:
@@ -279,14 +257,119 @@ class ModeSwitcher:
         self._unfinished = kept
         return [what for what, _fut in kept if what in whats]
 
-    @_one_transition_at_a_time
+    async def clear_motor_fault(self) -> Dict[str, Any]:
+        """Recover from motor FAULT (Recover Motor), one transition at a time, engages held.
+
+        Runs under the transition lock, so it waits behind a Stock / Custom switch, and holds
+        engages from the request until it has finished, success or not, as a switch does
+        (_transition()). The hold begins before the lock is taken: no engage gets in between a
+        switch it waited for and the recovery. Unlike a switch there is no disengage here first:
+        clear_fault()'s own bring-up sends one and waits for the board to confirm it before it
+        leaves FAULT.
+        """
+        reason = "motor fault recovery"
+        self.motor_bridge.begin_engage_block(reason)
+        try:
+            async with self._transition_lock:
+                return await self.motor_bridge.clear_fault()
+        finally:
+            self.motor_bridge.end_engage_block(reason)
+
     async def switch_to_stock(self) -> Dict[str, Any]:
+        """Switch to the Stock Tonal app, with the weight off and engages held throughout."""
+        return await self._transition("mode switch to Stock", self._switch_to_stock_steps)
+
+    async def switch_to_custom(self) -> Dict[str, Any]:
+        """Switch to Custom swonal-ui, with the weight off and engages held throughout."""
+        return await self._transition("mode switch to Custom", self._switch_to_custom_steps)
+
+    async def _transition(self, reason: str, steps: Any) -> Dict[str, Any]:
+        """Run ``steps(off_confirmed)`` (a switch's coroutine function) with the weight off and
+        engages held.
+
+        Disengages first and holds engages until the switch has finished, success or not.
+        ``off_confirmed`` tells the steps whether the board confirmed that disengage.
+
+        The steps take seconds (the stock-app teardown alone ~12 s on a Tonal V1) before the
+        motor is re-initialized. Without this the weight stayed on through them, and a handle
+        button press could engage it again.
+
+        One transition at a time (the transition lock): the disengage and the steps run under it,
+        so a queued switch disengages only once the one before it has finished, on the link it
+        will use. The hold begins before the lock is taken, so a switch that waits for an earlier
+        one holds engages from the moment it was requested: there is no gap between two queued
+        switches in which an engage could get through. The motor bridge never takes this lock.
+        """
+        self.motor_bridge.begin_engage_block(reason)
+        try:
+            async with self._transition_lock:
+                off_confirmed = await self._disengage_before_switch(reason)
+                return await steps(off_confirmed)
+        finally:
+            self.motor_bridge.end_engage_block(reason)
+
+    def _weight_possibly_on(self) -> bool:
+        """MotorBridge.weight_possibly_on(): weight_enabled, or the board's newest sample reads
+        its latch on, whatever the bridge's state. weight_enabled alone misses a latch the board
+        set by itself (e.g. a handle button the firmware handles), and in FAULT one that a
+        returned disengage write cleared. weight_enabled for a bridge without it."""
+        check = getattr(self.motor_bridge, "weight_possibly_on", None)
+        if callable(check):
+            return bool(check())
+        return bool(getattr(self.motor_bridge, "weight_enabled", False))
+
+    async def _disengage_before_switch(self, reason: str) -> bool:
+        """Turn the weight off and confirm it; warn, but go on, if that can't be confirmed.
+
+        Returns whether it was confirmed. In Stock mode there is no controller (the stock app
+        owns the motor), so nothing is sent and this returns True at once. On a read-only link
+        (swolectl refuses every motor command, disable included) nothing is sent either, as with
+        the automatic cutoffs: the write would only be refused and put an idle bridge in FAULT.
+        That returns False (not confirmed), so a switch to Custom's bring-up checks the board's
+        latch before it reports the weight off.
+
+        Right after the disengage write the minimum-weight profile is written too
+        (minimum_profile), so a handle press the board's firmware latches on by itself during the
+        switch engages at the minimum, not at the lifter's weight (tonal-dsx.146).
+        """
+        read_only = getattr(self.motor_bridge, "_read_only_link", None)
+        if callable(read_only) and read_only():
+            logger.info("%s: read-only motor link, no disengage sent before the switch", reason)
+            return False
+        try:
+            confirmed = await self.motor_bridge.disengage_and_confirm(minimum_profile=True)
+        except Exception as exc:
+            # e.g. the board link is lost (the board drops resistance when it stops hearing the
+            # host). Engages stay held; the switch's own steps disengage again (Stock) or
+            # re-initialize the motor with a disengage first (Custom).
+            logger.warning("%s: disengage before the switch failed: %s", reason, exc)
+            return False
+        if not confirmed:
+            logger.warning(
+                "%s: the motor board did not report resistance off after the disengage; "
+                "going on with engages held",
+                reason,
+            )
+        return bool(confirmed)
+
+    async def _switch_to_stock_steps(self, off_confirmed: bool) -> Dict[str, Any]:
         """Zero load, release serial/BLE locks, and launch Stock Tonal app."""
         logger.info("Executing Mode Transition: CUSTOM -> STOCK TONAL APP")
 
         # The last WEIGHT OFF failure zero_load() let pass (weight recorded off), for the
         # refusal's wording only.
         off_failed: Optional[Exception] = None
+
+        def _writable_live_controller_with_sample() -> bool:
+            if getattr(self.motor_bridge, "mock_mode", False):
+                return False
+            read_only = getattr(self.motor_bridge, "_read_only_link", None)
+            if callable(read_only) and read_only():
+                return False
+            ctrl = getattr(self.motor_bridge, "_controller", None)
+            if ctrl is None:
+                return False
+            return getattr(ctrl, "telemetry", None) is not None
 
         async def zero_load() -> None:
             # Safely zero load and disable power stage.
@@ -296,23 +379,69 @@ class ModeSwitcher:
             # WEIGHT OFF that failed on a link that could send it counts the weight possibly on
             # (see MotorBridge._disable_resistance_unlocked()), this one included, so after one
             # the switch is refused until a re-init or reconnect confirms the board off.
-            nonlocal off_failed
+            nonlocal off_failed, off_confirmed
+            confirm = getattr(self.motor_bridge, "disengage_and_confirm", None)
+            # On a live writable link every zero is confirmed by the board (settle window), the
+            # opening confirmation included: a later WEIGHT OFF's write is only proven by samples
+            # sent after it, and if they don't come the bridge counts the weight possibly on.
+            needs_confirm = _writable_live_controller_with_sample()
             try:
-                await self.motor_bridge.disable_resistance()
-                off_failed = None
+                if needs_confirm and callable(confirm):
+                    off_confirmed = await confirm()
+                    off_failed = None
+                    if not off_confirmed:
+                        raise RuntimeError(
+                            "the motor board's latch still reads on: not handing the motor to "
+                            "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
+                            "Mode re-checks the board, or use the power switch"
+                        )
+                else:
+                    await self.motor_bridge.disable_resistance()
+                    off_failed = None
             except MotorPortReleasedError as released:
                 # Already in Stock mode (the port is with the Stock app): nothing can be sent and
                 # nothing changes, so the Stock app is relaunched. The weight stays counted as
                 # possibly on until Switch to Custom Mode confirms it off.
                 off_failed = None
                 logger.warning("Switch to Stock while already in Stock mode: %s", released)
+                return
             except Exception as disable_exc:
-                if _weight_possibly_on(self.motor_bridge):
+                if self._weight_possibly_on():
                     raise
                 off_failed = disable_exc
                 logger.warning(
                     "Ignoring disable_resistance error while weight is already off: %s",
                     disable_exc,
+                )
+            else:
+                read_only = getattr(self.motor_bridge, "_read_only_link", None)
+                if (
+                    self._weight_possibly_on()
+                    and callable(confirm)
+                    and not (callable(read_only) and read_only())
+                ):
+                    # The write returned but the newest sample still reads the latch on: the
+                    # board's off frame comes after the write, so this can be a reading from
+                    # before it. Let the board confirm the weight off (settle window) before
+                    # deciding; if it doesn't, the bridge counts the weight as possibly on (FAULT)
+                    # and the check below refuses. A failed write raises, as above.
+                    off_confirmed = await confirm()
+                    if not off_confirmed:
+                        logger.warning(
+                            "Switch to Stock: the board did not confirm resistance off after "
+                            "the weight off"
+                        )
+            # Releasing the port hands the motor to Stock and stops the daemon's guard,
+            # watchdog and cutoffs: not while the weight may still be on (the board's latch
+            # reads on, e.g. its disengage wasn't confirmed, or it latched on by itself during
+            # the wait below). Checked after every zero, so the release follows a check made
+            # after the last zero (only BLE's shutdown runs between them). No sample at all
+            # goes ahead.
+            if self._weight_possibly_on():
+                raise RuntimeError(
+                    "the motor board's latch still reads on: not handing the motor to "
+                    "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
+                    "Mode re-checks the board, or use the power switch"
                 )
 
         try:
@@ -349,7 +478,35 @@ class ModeSwitcher:
                 )
 
             # 2. Shut down BLE observers
+            ble_was_running = bool(getattr(self.ble_manager, "_running", False))
             await self.ble_manager.disconnect_all()
+
+            # Revalidate after BLE cleanup: do not release the port if the board latched on or
+            # the current controller / disengage is not confirmed off on a live link.
+            # (If already in STOCK_MODE with no controller, the port is already released.)
+            already_stock = (
+                getattr(self.motor_bridge, "state", None) == "STOCK_MODE"
+                and getattr(self.motor_bridge, "_controller", None) is None
+            )
+            board_confirmed = getattr(self.motor_bridge, "_board_disengage_confirmed", None)
+            live_unconfirmed = _writable_live_controller_with_sample() and (
+                not off_confirmed
+                or (callable(board_confirmed) and board_confirmed() is False)
+            )
+            if not already_stock and (self._weight_possibly_on() or live_unconfirmed):
+                if ble_was_running:
+                    try:
+                        await self.ble_manager.start()
+                    except Exception as ble_exc:
+                        logger.warning(
+                            "Switch to Stock refused handoff; failed restoring BLE listeners: %s",
+                            ble_exc,
+                        )
+                raise RuntimeError(
+                    "the motor board's latch still reads on: not handing the motor to "
+                    "Stock. Turn the weight off and try again; if it stays on, Switch to Custom "
+                    "Mode re-checks the board, or use the power switch"
+                )
 
             # 3. Release serial lock
             await self.motor_bridge.release_port()
@@ -393,8 +550,7 @@ class ModeSwitcher:
             logger.error("Failure during transition to stock mode: %s", exc)
             return {"status": "error", "message": str(exc)}
 
-    @_one_transition_at_a_time
-    async def switch_to_custom(self) -> Dict[str, Any]:
+    async def _switch_to_custom_steps(self, off_confirmed: bool) -> Dict[str, Any]:
         """Stop Stock Tonal app, release lock-task mode, re-acquire hardware, and open swonal-ui."""
         logger.info("Executing Mode Transition: STOCK TONAL APP -> CUSTOM SWONAL-UI")
         try:
@@ -445,10 +601,14 @@ class ModeSwitcher:
             # 2. Wait for system USB lock release
             await asyncio.sleep(1.0)
 
-            # 3. Acquire serial controller. If the board didn't confirm resistance off (the link is
-            #    still up and the motor held in FAULT), or the link was lost during the bring-up
-            #    (FAULT; the telemetry loop reconnects, disengage first): finish the handoff so the
-            #    kiosk is back on screen (it can retry), then report the error.
+            # 3. Acquire serial controller. If the disengage at the start of the switch wasn't
+            #    confirmed (its write failed, or no telemetry showed the latch off), the bring-up
+            #    sends a disengage first and waits for the board to report it off, as after a
+            #    link loss, instead of just saying IDLE_WEIGHT_OFF. If the board didn't confirm
+            #    resistance off (the link is still up and the motor held in FAULT), or the link
+            #    was lost during the bring-up (FAULT; the telemetry loop reconnects, disengage
+            #    first): finish the handoff so the kiosk is back on screen (it can retry), then
+            #    report the error.
             #    Don't open the port while Stock may still have it (the serial lock is only
             #    advisory): while a Stock launch or teardown cut short is still running, or after
             #    a teardown that timed out while another process (the stock motor service) still
@@ -479,7 +639,7 @@ class ModeSwitcher:
                 # the automatic cutoffs: it would only be refused, and put the bridge in FAULT.
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
                 if callable(read_only) and read_only():
-                    if _weight_possibly_on(self.motor_bridge):
+                    if self._weight_possibly_on():
                         port_problem += (
                             "; the motor link is read-only, so no WEIGHT OFF could be sent and "
                             "the weight may be on"
@@ -489,7 +649,7 @@ class ModeSwitcher:
                         await self.motor_bridge.disable_resistance()
                     except Exception as off_exc:
                         logger.error("WEIGHT OFF before reporting the port failed: %s", off_exc)
-                        if _weight_possibly_on(self.motor_bridge):
+                        if self._weight_possibly_on():
                             port_problem += (
                                 "; WEIGHT OFF failed too (%s), so the weight may be on" % off_exc
                             )
@@ -503,7 +663,7 @@ class ModeSwitcher:
                 )
             else:
                 try:
-                    await self.motor_bridge.initialize()
+                    await self.motor_bridge.initialize(disable_first=not off_confirmed)
                 except (DisengageNotConfirmedError, LinkLostDuringBringUpError) as exc:
                     held = exc
 

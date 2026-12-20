@@ -533,6 +533,9 @@ class RepCountPromptWeightOnTest {
         sendFrame(telemetry(weightEnabled = false))
         awaitTrue("the weight confirmed off") { repo.weightOffConfirmedForTest() }
 
+        // A remote engage needs a UI heartbeat under 1.6 s old, and the only one so far came when the
+        // repository was built: a slow setUp and prompt could outlast it.
+        repo.markUiHeartbeat(isForeground = true)
         repo.setWeightEnabled(true) // a remote enable_weight
         awaitTrue("enable_weight sent to the daemon") { received.any { "enable_weight" in it } }
         awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }

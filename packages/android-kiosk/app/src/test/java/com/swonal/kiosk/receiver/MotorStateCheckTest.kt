@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.swonal.kiosk.util.BoundedShell
+import com.swonal.kiosk.util.hasPosixSh
+import com.swonal.kiosk.util.requireHostCapability
 import java.io.File
 
 /** The boot hook records what it measured after its motor command, not what it planned. */
@@ -98,6 +100,7 @@ class MotorStateCheckTest {
 
     @Test
     fun `real check command reports the stock service state as root and refuses otherwise`(@TempDir dir: File) {
+        requireHostCapability(hasPosixSh(), "needs a POSIX /bin/sh")
         val mcb = "com.riptlabs.mcb.service"
         val disabled = runCheckWithFakes(dir, "0", disabled = listOf("com.other", mcb), enabled = listOf("com.other2"))
         assertEquals(MotorStateCheck(StockServiceState.DISABLED, portRootOnly = false), parse(disabled.stdout, disabled.exitCode))

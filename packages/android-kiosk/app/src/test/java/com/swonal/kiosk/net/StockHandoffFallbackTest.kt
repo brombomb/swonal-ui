@@ -4,6 +4,8 @@ import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.util.BoundedShell
 import com.swonal.kiosk.util.WeightOffConfirmation
+import com.swonal.kiosk.util.hasPosixSh
+import com.swonal.kiosk.util.requireHostCapability
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -179,6 +181,7 @@ class StockHandoffFallbackTest {
 
     @Test
     fun `the port is opened only while the stock service reads enabled, and put back root-only if it stops`(@TempDir dir: File) {
+        requireHostCapability(hasPosixSh(), "needs a POSIX /bin/sh")
         // A character device every host has; chmod and chown are stand-ins, so nothing touches it.
         val port = "/dev/null"
 
@@ -305,7 +308,8 @@ class StockHandoffFallbackTest {
 
     @Test
     fun `quick preferences uses that check and probes only on no response`() {
-        val main = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        // A Windows checkout with core.autocrlf has CRLF line ends; the match below spans a line break
+        val main = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText().replace("\r\n", "\n")
         val handoff = main.substring(main.indexOf("private fun launchStockTonalUi()"))
             .let { it.substring(0, it.indexOf("repo.switchToStockMode()")) }
         assertTrue(handoff.contains("StockHandoffFallback.weightCheckAllowsHandoff("))

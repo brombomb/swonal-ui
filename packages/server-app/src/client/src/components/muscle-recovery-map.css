@@ -41,10 +41,15 @@
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: .4rem .75rem; font-size: .83rem; font-weight: 700;
 }
-.recovery-muscle-picker select {
+.recovery-muscle-picker select, .recovery-picker-trigger, .recovery-picker-options button {
   min-height: 3rem; max-width: 100%; padding: .25rem .55rem;
   border: 1px solid var(--border-subtle); border-radius: .65rem; background: var(--bg-dialog);
 }
+.recovery-picker-options {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: .4rem; width: 100%;
+}
+.recovery-picker-options button[aria-pressed="true"] { border-color: var(--map-accent); }
 .recovery-detail:empty { margin: 0; }
 .recovery-legend { display: grid; gap: .68rem; align-content: center; }
 .recovery-legend h3 { font-weight: 850; font-size: .95rem; margin-bottom: .25rem; }

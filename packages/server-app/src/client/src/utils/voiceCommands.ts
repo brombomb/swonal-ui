@@ -1,7 +1,15 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
 import { assistPart, label } from './modeCombos';
 import { isWeightMode, liveModeLabel, type ModePick } from './modePicks';
-import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, safeBaseWeightLb, WeightUnit } from './units';
+import {
+  dynamicModeDefaultPct,
+  formatDisplayWeight,
+  KG_TO_LB,
+  MIN_WEIGHT_LB,
+  motorTopLb,
+  safeBaseWeightLb,
+  WeightUnit,
+} from './units';
 import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -120,7 +128,8 @@ function labelWeight(weightLb: number, unit: WeightUnit, exact: boolean): string
 }
 
 /**
- * [action] labeled with what a tap sends, in [unit]: a step capped at 20 lb either way, a weight inside 5–200 lb.
+ * [action] labeled with what a tap sends, in [unit]: a step capped at 20 lb either way, a weight inside 5 lb and the
+ * machine's per-cable top (machineMaxLb, on the motor's 0.1 lb grid: motorTopLb).
  * Other actions keep their label.
  */
 export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit): string {
@@ -129,7 +138,7 @@ export function voiceActionLabel(action: CoachSuggestedAction, unit: WeightUnit)
     return deltaLb >= 0 ? `Add +${labelWeight(deltaLb, unit, true)}` : `Drop -${labelWeight(-deltaLb, unit, true)}`;
   }
   if (action.type === 'set_weight_target' && action.targetLb !== undefined) {
-    return `Set Weight to ${labelWeight(Math.max(5, Math.min(200, action.targetLb)), unit, false)}`;
+    return `Set Weight to ${labelWeight(Math.max(MIN_WEIGHT_LB, Math.min(motorTopLb(), action.targetLb)), unit, false)}`;
   }
   return action.label;
 }
@@ -146,10 +155,11 @@ function voiceModeChange(action: CoachSuggestedAction): { mode: DynamicMode; mod
 }
 
 /**
- * [action] as the Companion offers it, so a tap sends what its button shows: a weight lowered to what the dial
- * sends in [profile] at [modifierPct] ([safeBaseWeightLb]: 5–200 lb, less in a mode that adds load), labeled with
- * it ([voiceActionLabel]); a mode change that changes the current weight ([currentLb]) to fit the new mode (lowers
- * it, or raises it to 5 lb), labeled with the weight it sends ([CoachSuggestedAction.offeredLb]).
+ * [action] as the Companion offers it, so a tap sends what its button shows: a weight as the dial sends it
+ * ([safeBaseWeightLb]: 5 lb to the machine's per-cable top; a mode that adds load keeps it and trims its % instead,
+ * setWeightCommand), labeled with it ([voiceActionLabel]); a mode change that changes the current weight
+ * ([currentLb]) to fit the dial (to 5 lb at least, the machine's top at most), labeled with the weight it sends
+ * ([CoachSuggestedAction.offeredLb]).
  */
 export function offeredVoiceAction(
   action: CoachSuggestedAction,
@@ -174,9 +184,9 @@ export function offeredVoiceAction(
 
 /**
  * Whether the dial still sends [action]'s load as its button showed it, from [currentLb] in [profile] at
- * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and not cut
- * down by the range or the mode ([safeBaseWeightLb]); for a mode change, the weight its button named
- * ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, not lowered by the new mode.
+ * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and within its
+ * range ([safeBaseWeightLb]; a mode's extra trims its %, not the weight); for a mode change, the weight its button
+ * named ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, kept by the new mode.
  * Anything else always is.
  */
 export function voiceActionFitsDial(
@@ -198,16 +208,26 @@ export function voiceActionFitsDial(
   } else {
     return true;
   }
-  const onDial = Math.round(loadLb * 2) / 2;
+  // Over the machine's top (offered before it fell): never as is. The top itself (a 60.3 grid top under a 60.36 max)
+  // is offered as itself; anything else on the dial's half pounds.
+  const top = motorTopLb();
+  if (loadLb > top + 1e-9) return false;
+  const onDial = Math.abs(loadLb - top) < 1e-9 ? top : Math.round(loadLb * 2) / 2;
   return safeBaseWeightLb(onDial, profile, modifierPct) === onDial;
 }
 
 /**
- * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the range in
- * [profile] at [modifierPct]; nothing is sent. With [modeName], the reply names that mode (pass its profile).
+ * What a tap says when the dial can no longer send its load as shown ([voiceActionFitsDial]): the dial's range,
+ * 5 lb to the machine's per-cable top in every mode (a mode's extra trims its %, not the weight); nothing is sent.
+ * [profile] and [modifierPct] are kept for callers that pass them. With [modeName], the reply names that mode.
  */
-export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierPct: number, modeName?: string): string {
-  const top = safeBaseWeightLb(200, profile, modifierPct);
+export function voiceDialRangeReply(
+  unit: WeightUnit,
+  _profile: string,
+  _modifierPct: number,
+  modeName?: string
+): string {
+  const top = motorTopLb();
   const range = `${formatDisplayWeight(5, unit)}–${formatDisplayWeight(top, unit)} ${unit === 'KG' ? 'kg' : 'lb'}`;
   return `${modeName ? `In ${modeName} the dial` : 'The dial'} allows ${range} now. Ask the Coach again.`;
 }
@@ -216,9 +236,9 @@ export function voiceDialRangeReply(unit: WeightUnit, profile: string, modifierP
 export const VOICE_WEIGHT_CHANGED_REPLY = 'The weight changed since. Ask the Coach again.';
 
 /**
- * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the range in
- * [profile] at [modifierPct]; for a mode change, the new mode's range, or, when the new mode keeps the current
- * weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
+ * What a tap of [action] says when the dial can no longer send it as shown ([voiceActionFitsDial]): the dial's range
+ * ([voiceDialRangeReply]); for a mode change, that range named for the new mode, or, when the new mode keeps the
+ * current weight ([currentLb]) and only the weight its button named changed, [VOICE_WEIGHT_CHANGED_REPLY].
  */
 export function voiceActionRangeReply(
   action: CoachSuggestedAction,
@@ -308,7 +328,10 @@ export function matchClientVoiceCommand(
     const rawNum = parseSpokenNumber(targetMatch[1]);
     if (rawNum !== null) {
       const unit = resolveSpokenUnit(targetMatch[2]);
-      const targetLb = Math.max(5, Math.min(200, roundHalfLb(unit === 'KG' ? rawNum * KG_TO_LB : rawNum)));
+      const targetLb = Math.max(
+        MIN_WEIGHT_LB,
+        Math.min(motorTopLb(), roundHalfLb(unit === 'KG' ? rawNum * KG_TO_LB : rawNum))
+      );
       return {
         type: 'set_weight_target',
         targetLb,
@@ -682,7 +705,7 @@ export function executeCoachSuggestedAction(
     case 'set_weight_delta': {
       // deltaLb is ALWAYS canonical pounds from matchClientVoiceCommand / AI coach endpoints
       const deltaLbCanonical = Math.max(-20, Math.min(20, action.deltaLb ?? 0));
-      const nextLb = Math.max(5, Math.min(200, handlers.currentWeightLb + deltaLbCanonical));
+      const nextLb = Math.max(MIN_WEIGHT_LB, Math.min(motorTopLb(), handlers.currentWeightLb + deltaLbCanonical));
       if (handlers.setTargetWeight(nextLb) === false) return VOICE_NOT_SENT_REPLY;
       // To the tenth, as the button showed it ("Add +2.3 kg").
       const dispDelta = formatDisplayWeight(Math.abs(deltaLbCanonical), handlers.activeUnit, true);
@@ -693,7 +716,7 @@ export function executeCoachSuggestedAction(
     case 'set_weight_target': {
       // targetLb is ALWAYS canonical pounds
       const targetLbCanonical = action.targetLb ?? handlers.currentWeightLb;
-      const clampedLb = Math.max(5, Math.min(200, targetLbCanonical));
+      const clampedLb = Math.max(MIN_WEIGHT_LB, Math.min(motorTopLb(), targetLbCanonical));
       if (handlers.setTargetWeight(clampedLb) === false) return VOICE_NOT_SENT_REPLY;
       const dispTarget = formatDisplayWeight(clampedLb, handlers.activeUnit);
       return `Target set to ${dispTarget} ${unitLabel}.`;

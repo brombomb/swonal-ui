@@ -191,20 +191,26 @@ object ExerciseSettingsPolicy {
         unit: String,
         safetyCutout: Boolean = false,
         stepMode: String? = null,
-        stepModifierPct: Int? = null
+        stepModifierPct: Int? = null,
+        maxLb: Double = Units.MAX_WEIGHT_LB
     ): SetOutcome {
         var savedLb = weightLb
         var change: WeightChange? = null
         if (!safetyCutout) {
             val result = AutoAdjust.nextWeightLb(weightLb, reps, routineTargetReps, unit)
             if (result.adjusted) {
-                // What the motor will actually accept at the next set (dynamic modes like chains lower the ceiling)
+                // The base the next set sends: within the machine's per-cable top ([maxLb], the motor range when the
+                // lift was saved), so "Next set" never names more than goes out. A mode's extra is trimmed at the send,
+                // the base kept.
                 val nextMode = stepMode ?: mode
                 val nextPct = if (stepMode != null) stepModifierPct ?: 0 else modifierPct
-                val applied = Units.clampWeightForDynamicMode(result.weightLb, nextMode, Units.effectiveModifierPct(nextMode, nextPct))
+                val applied = Units.clampWeightForDynamicMode(
+                    result.weightLb, nextMode, Units.effectiveModifierPct(nextMode, nextPct),
+                    WeightLimits(Units.MIN_WEIGHT_LB, maxLb.coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB))
+                )
                 change = when {
-                    // Lifted above the step's own ceiling (e.g. switched to standard on a chains step): the
-                    // ceiling is the most the next set loads, so that is what is saved and reported
+                    // At (or above) the machine's top: the top is the most the next set loads, so that is what is saved
+                    // and reported
                     result.pctChange > 0 && applied <= weightLb -> {
                         savedLb = applied
                         WeightChange.AtMaximum(applied)

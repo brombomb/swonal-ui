@@ -284,10 +284,10 @@ jobs:
           PY
 
       - name: Run Pytest Suite
-        run: pytest -v
+        run: pytest -n auto
 
-  android-kiosk:
-    name: Android Kiosk (Unit Tests, API 23 Lint & Release R8 Build)
+  android-kiosk-test:
+    name: Android Kiosk (Unit Tests)
     needs: changes
     if: needs.changes.outputs.android_kiosk == 'true'
     runs-on: ubuntu-latest
@@ -326,10 +326,55 @@ jobs:
           path: ${{ runner.temp }}/vosk-cache
           key: vosk-model-small-en-us-0.15-v1
 
-      - name: Run Unit Tests, API 23 Lint & Release R8 Build
+      - name: Run Unit Tests
         env:
           SWONAL_VOSK_CACHE_DIR: ${{ runner.temp }}/vosk-cache
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon --console=plain
+        run: ./gradlew :app:testDebugUnitTest --build-cache --no-daemon --console=plain
+
+  android-kiosk-build:
+    name: Android Kiosk (API 23 Lint & Release R8 Build)
+    needs: changes
+    if: needs.changes.outputs.android_kiosk == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/android-kiosk
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/server-app/package-lock.json
+
+      - name: Build Embedded Web SPA Assets
+        working-directory: packages/server-app
+        run: |
+          npm ci
+          npm run build:client
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Offline Vosk Speech Model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vosk-cache
+          key: vosk-model-small-en-us-0.15-v1
+
+      - name: Run API 23 Lint & Release R8 Build
+        env:
+          SWONAL_VOSK_CACHE_DIR: ${{ runner.temp }}/vosk-cache
+        run: ./gradlew :app:lintDebug :app:assembleRelease --build-cache --no-daemon --console=plain
 
       - name: Upload Android Lint Report on Failure
         if: failure()
@@ -379,7 +424,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, security, server-app, server-docker, tonal-daemon, android-kiosk, wear-companion, scripts]
+    needs: [changes, security, server-app, server-docker, tonal-daemon, android-kiosk-test, android-kiosk-build, wear-companion, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -404,7 +449,8 @@ jobs:
           check_result "server-app" "${{ needs.server-app.result }}"
           check_result "server-docker" "${{ needs.server-docker.result }}"
           check_result "tonal-daemon" "${{ needs.tonal-daemon.result }}"
-          check_result "android-kiosk" "${{ needs.android-kiosk.result }}"
+          check_result "android-kiosk-test" "${{ needs.android-kiosk-test.result }}"
+          check_result "android-kiosk-build" "${{ needs.android-kiosk-build.result }}"
           check_result "wear-companion" "${{ needs.wear-companion.result }}"
           check_result "scripts" "${{ needs.scripts.result }}"
           echo "All applicable CI checks passed."
