@@ -848,15 +848,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     return 'http://localhost:3000';
   })();
 
-  const mcpSseUrl =
+  const mcpHttpUrl =
     authEnabled && apiToken
-      ? `${effectiveMcpBaseUrl}/mcp/sse?token=${encodeURIComponent(apiToken)}`
-      : `${effectiveMcpBaseUrl}/mcp/sse`;
-  const mcpSseJson = JSON.stringify(
+      ? `${effectiveMcpBaseUrl}/mcp?token=${encodeURIComponent(apiToken)}`
+      : `${effectiveMcpBaseUrl}/mcp`;
+  const mcpHttpJson = JSON.stringify(
     {
       mcpServers: {
         'swonal-ui': {
-          url: mcpSseUrl,
+          url: mcpHttpUrl,
         },
       },
     },
@@ -1961,15 +1961,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </div>
           </div>
 
-          {/* SSE URL */}
+          {/* Streamable HTTP URL */}
           <div className="elevated-pill rounded-2xl p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase opacity-70">HTTP SSE Endpoint</span>
+              <span className="text-xs font-bold uppercase opacity-70">Streamable HTTP Endpoint</span>
               <div className="flex items-center gap-1.5">
                 {!isKioskTouchscreen && (
                   <button
                     type="button"
-                    onClick={() => copyText('mcp-url', mcpSseUrl)}
+                    onClick={() => copyText('mcp-url', mcpHttpUrl)}
                     className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
                   >
                     {copiedKey === 'mcp-url' ? <Check size={12} /> : <Copy size={12} />}
@@ -1978,7 +1978,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                 )}
                 <button
                   type="button"
-                  onClick={() => void openQrModal('MCP SSE Endpoint URL', mcpSseUrl)}
+                  onClick={() => void openQrModal('MCP Endpoint URL', mcpHttpUrl)}
                   className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
                   title="Show QR code to scan & copy on your phone"
                 >
@@ -1987,28 +1987,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                 </button>
               </div>
             </div>
-            <p className="font-mono text-xs break-all">{mcpSseUrl}</p>
+            <p className="font-mono text-xs break-all">{mcpHttpUrl}</p>
           </div>
 
           {/* Copy-Paste JSON Snippets */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="elevated-pill rounded-2xl p-4 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase opacity-70">Remote SSE Config (JSON)</span>
+                <span className="text-xs font-bold uppercase opacity-70">Remote HTTP Config (JSON)</span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {!isKioskTouchscreen && (
                     <button
                       type="button"
-                      onClick={() => copyText('mcp-sse-json', mcpSseJson)}
+                      onClick={() => copyText('mcp-http-json', mcpHttpJson)}
                       className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
                     >
-                      {copiedKey === 'mcp-sse-json' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'mcp-sse-json' ? 'Copied' : 'Copy JSON'}</span>
+                      {copiedKey === 'mcp-http-json' ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedKey === 'mcp-http-json' ? 'Copied' : 'Copy JSON'}</span>
                     </button>
                   )}
                   <button
                     type="button"
-                    onClick={() => void openQrModal('Remote SSE Config (JSON)', mcpSseJson)}
+                    onClick={() => void openQrModal('Remote HTTP Config (JSON)', mcpHttpJson)}
                     className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
                     title="Show QR code to scan & copy JSON on your phone"
                   >
@@ -2018,7 +2018,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                 </div>
               </div>
               <pre className="text-[11px] font-mono overflow-x-auto opacity-90 leading-relaxed">
-                {mcpSseJson}
+                {mcpHttpJson}
               </pre>
             </div>
 

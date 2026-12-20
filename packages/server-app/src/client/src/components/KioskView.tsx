@@ -2945,8 +2945,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <p>WS Hub: {wsConnected ? 'CONNECTED' : 'RECONNECTING'}</p>
             <p>Daemon Telemetry: {daemonConnected ? 'ONLINE (30Hz)' : 'OFFLINE'}</p>
             <p>
-              MCP SSE Endpoint:{' '}
-              {typeof window !== 'undefined' ? `${window.location.origin}/mcp/sse` : '/mcp/sse'}
+              MCP Endpoint:{' '}
+              {typeof window !== 'undefined' ? `${window.location.origin}/mcp` : '/mcp'}
             </p>
           </div>
 

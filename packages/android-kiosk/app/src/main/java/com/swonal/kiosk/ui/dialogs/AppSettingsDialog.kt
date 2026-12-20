@@ -1231,7 +1231,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         ))
         mcpCard.addView(TextView(requireContext()).apply {
             text = "Streamable HTTP (2025-03-26):  $mcpBase/mcp\n" +
-                "Legacy SSE (2024-11-05):       $mcpBase/mcp/sse\n" +
                 "Host Status:                   ${if (ui.syncServerUrl.isNotBlank()) (if (ui.syncConnected) "Paired & Online" else "Paired (Offline)") else "Set Home Server URL in Admin & System"}"
             textSize = 13.5f
             typeface = SwonalFonts.monoBold(requireContext())
