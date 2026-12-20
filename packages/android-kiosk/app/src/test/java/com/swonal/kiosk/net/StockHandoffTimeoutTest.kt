@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.util.loopbackUrl
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -14,7 +15,7 @@ class StockHandoffTimeoutTest {
     fun `stock handoff accepts success after the emergency deadline`() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setHeadersDelay(1, TimeUnit.SECONDS))
-            val daemon = LocalDaemonFailSafeClient({ server.url("/").toString() }, this)
+            val daemon = LocalDaemonFailSafeClient({ server.loopbackUrl("/").toString() }, this)
 
             assertTrue(daemon.switchToStockModeDirect())
             val request = server.takeRequest(2, TimeUnit.SECONDS)
@@ -27,7 +28,7 @@ class StockHandoffTimeoutTest {
     fun `stock handoff still reports a daemon error`() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(500))
-            val daemon = LocalDaemonFailSafeClient({ server.url("/").toString() }, this)
+            val daemon = LocalDaemonFailSafeClient({ server.loopbackUrl("/").toString() }, this)
 
             assertFalse(daemon.switchToStockModeDirect())
         }

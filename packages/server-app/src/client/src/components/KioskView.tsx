@@ -106,8 +106,11 @@ import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
 import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
+  dialUnitLabel,
   formatDisplayWeight,
   getContrastTextColor,
+  MIN_WEIGHT_LB,
+  motorTopLb,
 } from '../utils/units';
 import {
   isBarExerciseId,
@@ -194,7 +197,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setWeightEnabled,
     setWeightMode,
     tapModePill,
-    setDaemonCompositeModes,
+    applyDaemonHealth,
+    machineMaxLb,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -385,14 +389,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           if (h && (h.mock_mode !== undefined || h.mock !== undefined)) {
             setIsMockMode(Boolean(h.mock_mode ?? h.mock));
           }
-          setDaemonCompositeModes(h?.composite_modes === true);
+          // The weight top per cable and composite_modes (useSwonalState).
+          applyDaemonHealth(h);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, [setDaemonCompositeModes]);
+  }, [applyDaemonHealth]);
 
   useEffect(() => {
     void fetch('/api/network-info')
@@ -1091,8 +1096,12 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     );
     return false;
   };
-  // Per cable over the range's top: on a bar move the bar's (100 per cable, 200 shown), so the ring fills at its top.
-  const progress = Math.min(Math.max(shownWeightLb / (activeBar ? barPerArmLimits().maxLb : 200), 0.025), 1);
+  // Per cable over the machine's per-cable top; on a bar move the bar's (barPerArmLimits: at most 100 per cable, 200
+  // shown), so the ring fills at its top.
+  const progress = Math.min(
+    Math.max(shownWeightLb / (activeBar ? barPerArmLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }).maxLb : machineMaxLb), 0.025),
+    1
+  );
   const strokeDashoffset = circumference - progress * circumference;
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;
@@ -1937,9 +1946,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : Math.round(displayWeight)}
                 </span>
                 <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
-                  {telemetry.weight_enabled
-                    ? `Applied ${unitLabel(activeUnit, activeBar)}`
-                    : `Target ${unitLabel(activeUnit, activeBar)}`}
+                  {dialUnitLabel(telemetry.weight_enabled, activeUnit, activeBar)}
                 </span>
                 <div
                   className={`mt-6 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
@@ -2044,10 +2051,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 : telemetry.modifier_pct > 0
                   ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
                   : activeBar
-                    ? barRangeLabel(activeUnit)
-                    : activeUnit === 'KG'
-                      ? '2.5–90 KG'
-                      : '5–200 LB'}
+                    ? barRangeLabel(activeUnit, { minLb: MIN_WEIGHT_LB, maxLb: motorTopLb(machineMaxLb) })
+                    : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(motorTopLb(machineMaxLb), activeUnit)} ${activeUnit}`}
             </span>
             <button
               type="button"
@@ -2129,13 +2134,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             {overloadSuggestion?.ready && (
               <button
                 type="button"
-                onClick={() =>
-                  setWeight(
-                    overloadSuggestion.recommendedWeightLb,
-                    telemetry.profile_mode,
-                    telemetry.modifier_pct
-                  )
-                }
+                // A weight change in the shown mode: from the % asked for the shown load (setWeight's default).
+                onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}
                 title={overloadSuggestion.reason}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-extrabold text-sm hover:opacity-90"
                 style={{
@@ -3007,8 +3007,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <p>WS Hub: {wsConnected ? 'CONNECTED' : 'RECONNECTING'}</p>
             <p>Daemon Telemetry: {daemonConnected ? 'ONLINE (30Hz)' : 'OFFLINE'}</p>
             <p>
-              MCP SSE Endpoint:{' '}
-              {typeof window !== 'undefined' ? `${window.location.origin}/mcp/sse` : '/mcp/sse'}
+              MCP Endpoint:{' '}
+              {typeof window !== 'undefined' ? `${window.location.origin}/mcp` : '/mcp'}
             </p>
           </div>
 

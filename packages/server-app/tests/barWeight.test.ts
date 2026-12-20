@@ -17,7 +17,7 @@ import {
   unitLabel,
   V1_MAX_TOTAL_LB,
 } from '../src/client/src/utils/barWeight';
-import { KG_TO_LB, stepDisplayWeight, type WeightUnit } from '../src/client/src/utils/units';
+import { KG_TO_LB, setMachineMaxFromHealth, stepDisplayWeight, type WeightUnit } from '../src/client/src/utils/units';
 import {
   executeCoachSuggestedAction,
   isDisengageVoiceCommand,
@@ -257,12 +257,14 @@ describe('Smart Bar voice and coach (web)', () => {
     expect(voiceActionLabel({ type: 'set_weight_target', targetLb: 40, label: '' }, 'LB', true)).toBe(
       'Set Weight to 80 lb total'
     );
+    // A Tonal 2 (125 lb per cable): the bar is still held to 200 total (100 per arm), handle moves go to 125.
+    setMachineMaxFromHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125 });
     const target = matchClientVoiceCommand('set weight to 360', 'LB', true) as CoachSuggestedAction;
-    // 360 total is held to the bar's 200 (100 per arm); Eccentric 25% then lowers it so the peak stays within 100 per
-    // arm: 80 per arm, offered as 160 lb total, still marked as a bar offer.
+    // 360 total is held to the bar's 200 (100 per arm); Eccentric 25% keeps that base (#388: the mode's extra is
+    // trimmed instead, as stock does): offered as 200 lb total, still marked as a bar offer.
     expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45, true)).toMatchObject({
-      targetLb: 80,
-      label: 'Set Weight to 160 lb total',
+      targetLb: 100,
+      label: 'Set Weight to 200 lb total',
       bar: true,
     });
     // SAFETY: a target from elsewhere (the server's coach) above the bar's top is offered at the top, never above.
@@ -273,23 +275,27 @@ describe('Smart Bar voice and coach (web)', () => {
     });
     expect(voiceActionLabel(fromServer, 'LB', true)).toBe('Set Weight to 200 lb total');
     const eccentric = matchClientVoiceCommand('eccentric mode', 'LB', true) as CoachSuggestedAction;
-    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90, true)).toMatchObject({
-      offeredLb: 80,
-      label: 'Switch to Eccentric Mode, 160 lb total',
+    // A mode change keeps the base (#388); one that a weight over the bar's top (110 per arm) brings down to 100 per
+    // arm names it as the bar total.
+    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90, true)).toMatchObject({ offeredLb: undefined });
+    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 110, true)).toMatchObject({
+      offeredLb: 100,
+      label: 'Switch to Eccentric Mode, 200 lb total',
       bar: true,
     });
     expect(voiceDialRangeReply('LB', 'eccentric', 25, undefined, true)).toBe(
-      'The dial allows 10–160 lb total now. Ask the Coach again.'
+      'The dial allows 10–200 lb total now. Ask the Coach again.'
     );
     expect(voiceActionRangeReply(target, 'LB', 'standard', 0, 45, true)).toBe(
       'The dial allows 10–200 lb total now. Ask the Coach again.'
     );
-    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–125 lb now. Ask the Coach again.');
     // SAFETY: a step or weight that would take the bar over 200 lb total is not sent as offered.
     const add = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
     expect(voiceActionFitsDial(add, 95, 'standard', 0, true)).toBe(true);
     expect(voiceActionFitsDial(add, 98, 'standard', 0, true)).toBe(false);
     expect(voiceActionFitsDial(add, 98, 'standard', 0, false)).toBe(true);
+    setMachineMaxFromHealth({});
   });
 
   it('speaks confirmations in totals and sends per arm', async () => {
@@ -304,6 +310,8 @@ describe('Smart Bar voice and coach (web)', () => {
   });
 
   it('SAFETY: a spoken step or a server target run on a bar move never goes past 200 lb total', async () => {
+    // A Tonal 2 (125 lb per cable): the bar is still held to 200 total.
+    setMachineMaxFromHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125 });
     const sent: number[] = [];
     // 196 total + 10 (a web kiosk runs it at once, without voiceActionFitsDial): 100 per arm, 200 total.
     const step = matchClientVoiceCommand('add 10 pounds', 'LB', true) as CoachSuggestedAction;
@@ -314,10 +322,11 @@ describe('Smart Bar voice and coach (web)', () => {
     const target: CoachSuggestedAction = { type: 'set_weight_target', targetLb: 180, label: '', bar: true };
     expect(await executeCoachSuggestedAction(target, handlers(sent, true))).toBe('Target set to 200 pounds total.');
     expect(sent).toEqual([100, 100]);
-    // Handle moves keep 200 per arm.
+    // Handle moves go to the machine's per-cable top (#388: 125 on a Tonal 2).
     const perArm: CoachSuggestedAction = { type: 'set_weight_target', targetLb: 180, label: '' };
     await executeCoachSuggestedAction(perArm, handlers(sent, false));
-    expect(sent).toEqual([100, 100, 180]);
+    expect(sent).toEqual([100, 100, 125]);
+    setMachineMaxFromHealth({});
   });
 
   it('SAFETY: a weight offered for a bar move is not sent once the move is not one, nor the other way', async () => {
@@ -407,6 +416,7 @@ describe('Smart Bar wiring in the web views', () => {
     expect(companion).toContain('if (voiceActionBarChanged(action, activeBar)) {');
     expect(companion).toContain('if ((draft.bar ?? false) !== bar) {');
     expect(companion).toContain('const bar = isBarExerciseId(exercises, blocks[blockIdx]?.items[itemIdx]?.exerciseId);');
-    expect(companion).toContain('? perArmFromShown(val, draft.unit, true)');
+    // Stored weights: a bar step within the stored range held to the bar's top, not the machine's (#388's builder rule).
+    expect(companion).toContain('? perArmFromShown(val, draft.unit, true, PER_ARM_LIMITS)');
   });
 });

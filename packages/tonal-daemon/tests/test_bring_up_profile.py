@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -28,6 +28,7 @@ from fastapi.testclient import TestClient
 import src.main as daemon_main
 import src.motor_bridge as motor_bridge_mod
 from src.ble_handles import BLEHandleManager
+from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import DisengageNotConfirmedError, MotorBridge
 from swolectl import ControllerError, SafetyError
 from swolectl.messages import ResistanceMode, ResistanceProfile
@@ -628,11 +629,13 @@ async def test_a_press_during_the_profile_write_that_stays_on_faults_the_bring_u
     """As above, but the board ignores the disengage: the bring-up raises
     DisengageNotConfirmedError and stays in FAULT with the weight counted as possibly on."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
     log: list = []
     board = ProfileBoard("board", log)
 
     def press_and_stick():
+        # The bring-up's own disengage has confirmed by now, with the full window. Only the
+        # re-sent one, which can't confirm, gets a short window, so the test fails it quickly.
+        monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
         board.disable_takes_effect = False  # from now on the board ignores the disengage
         board.press_handle()
 
@@ -852,12 +855,14 @@ async def test_the_bring_up_profile_ends_a_pending_experimental_revert_only_in_f
 
 async def test_no_profile_is_written_while_the_latch_stays_on(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
     log: list = []
     board = ProfileBoard("board", log, latch_on=True)
 
     def press_and_stick():
         if not board.telemetry.device_enabled:
+            # As above: the full window for the bring-up's own disengage, which has confirmed by
+            # now, and a short one for the re-sent disengage, which can't confirm.
+            monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
             board.disable_takes_effect = False  # from now on the board ignores the disengage
             board.press_handle()
 
@@ -3146,5 +3151,228 @@ async def test_weight_only_writes_leave_nothing_to_compare(monkeypatch):
         await bridge.initialize()  # a re-init writes the minimum as a weight alone
         status = bridge.profile_echo_status()
         assert status["state"] == "unknown" and status["sent_hex"] is None
+    finally:
+        await _stop_loop(bridge)
+
+
+# --- a mode switch writes the minimum right after its opening disengage (tonal-dsx.146) ----------
+
+
+def _switch_ble() -> SimpleNamespace:
+    return SimpleNamespace(start=AsyncMock(), disconnect_all=AsyncMock(), _running=False)
+
+
+def _su(finished=None) -> MagicMock:
+    """An su command that exits 0, once the asyncio.Event ``finished`` is set (at once without
+    one)."""
+    proc = MagicMock()
+    proc.returncode = 0
+
+    async def communicate():
+        if finished is not None:
+            await finished.wait()
+        return b"", b""
+
+    proc.communicate = communicate
+    return proc
+
+
+async def _board_at_15_lb_on(monkeypatch, log: list):
+    """A live link with the lifter's 15 lb on. The uncommanded-engage guard is kept out of it:
+    only the switch acts on the board."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    board = ProfileBoard("board", log, held_lb=MIN_LB)
+    bridge = MotorBridge(_config(), controller=board)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)
+    await bridge.initialize()
+    await bridge.set_target_weight(15.0)
+    await bridge.enable_resistance()
+    assert board.held.base_tenths_lb == 150 and board.telemetry.device_enabled
+    return board, bridge
+
+
+async def test_a_switch_to_custom_writes_the_minimum_right_after_its_opening_disengage(
+    monkeypatch,
+):
+    """Build 18 on a Tonal V1 (12-18, DEPLOY-18 B3.1, tonal-dsx.146): Switch to Custom with
+    15 lb on. A press the board's firmware latched on by itself during the switch engaged at
+    15 lb, the profile the board still held: the switch wrote its minimum only at the
+    bring-up, seconds later. It now writes the minimum right after its opening disengage,
+    before the board's confirmation and the Stock teardown, so such a latch is at the minimum
+    anywhere in the switch window."""
+    log: list = []
+    board, bridge = await _board_at_15_lb_on(monkeypatch, log)
+    switcher = ModeSwitcher(bridge, _switch_ble(), "http://127.0.0.1:3000")
+    teardown_done = asyncio.Event()
+    teardown = AsyncMock(return_value=_su(teardown_done))
+    mark = len(_writes(log, "board"))
+    try:
+        with patch("asyncio.create_subprocess_shell", teardown), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_su())
+        ):
+            switch = asyncio.ensure_future(switcher.switch_to_custom())
+            try:
+                assert await _wait_for(lambda: teardown.await_count == 1)  # in the teardown
+                assert _writes(log, "board")[mark:] == [
+                    "disable_resistance",
+                    ("configure_resistance", MIN_LB),
+                ]
+                assert _is_minimum_standard(board.held)
+                assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (
+                    MIN_LB,
+                    "standard",
+                    0,
+                )
+                assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+                board.press_handle()  # the firmware latches on by itself, no answer yet
+                assert board.telemetry.applied_resistance_lb == MIN_LB  # not 15
+                board._new_sample(latch_on=False)  # (a refused press's disengage: test_daemon)
+            finally:
+                teardown_done.set()
+                res = await asyncio.wait_for(switch, 10.0)
+        assert res == {"status": "success", "mode": "CUSTOM"}
+        # The bring-up disengages and writes the same minimum again.
+        assert _writes(log, "board")[mark + 2 :] == [
+            "disable_resistance",
+            ("configure_resistance", MIN_LB),
+        ]
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_switch_to_stock_hands_over_a_board_that_holds_the_minimum(monkeypatch):
+    """Switch to Stock with 15 lb on: the minimum goes out right after the opening disengage,
+    before the port is released, so a press the firmware handles before the Stock app sends its
+    own profile for a move engages at the minimum. The Stock handoff's later zero and
+    confirmation still run, and the release follows them."""
+    log: list = []
+    board, bridge = await _board_at_15_lb_on(monkeypatch, log)
+    switcher = ModeSwitcher(bridge, _switch_ble(), "http://127.0.0.1:3000")
+    mark = len(_writes(log, "board"))
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_su())):
+            res = await asyncio.wait_for(switcher.switch_to_stock(), 10.0)
+        assert res["status"] == "success" and res["mode"] == "STOCK"
+        writes = _writes(log, "board")[mark:]
+        assert writes[:2] == ["disable_resistance", ("configure_resistance", MIN_LB)]
+        assert writes[-1] == "close"
+        assert writes.count(("configure_resistance", MIN_LB)) == 1  # the opening one only
+        assert _is_minimum_standard(board.held)
+        board.press_handle()
+        assert board.telemetry.applied_resistance_lb == MIN_LB
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_refused_switch_to_stock_leaves_the_record_matching_the_board(monkeypatch):
+    """A switch that ends before any bring-up (here a Switch to Stock refused because the
+    board's latch stays on) leaves the board at the minimum, and the target the daemon reports
+    says so: a later engage, a handle press included, is at the minimum, never at a weight the
+    record doesn't show."""
+    log: list = []
+    board, bridge = await _board_at_15_lb_on(monkeypatch, log)
+    board.disable_takes_effect = False  # the board keeps reporting its latch on
+    switcher = ModeSwitcher(bridge, _switch_ble(), "http://127.0.0.1:3000")
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_su())):
+            res = await asyncio.wait_for(switcher.switch_to_stock(), 10.0)
+        assert res["status"] == "error"
+        assert "close" not in _writes(log, "board")  # the port was not released
+        assert _is_minimum_standard(board.held)
+        assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (
+            MIN_LB,
+            "standard",
+            0,
+        )
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True  # possibly on
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_the_switch_minimum_is_compared_with_the_boards_profile_echo(monkeypatch):
+    """#372's echo tracking: the switch's minimum is the latest write, so /health
+    profile_echo is unknown until its echo confirms it. A late echo of the lifter's weight is
+    not a mismatch, and the bring-up's identical minimum afterwards is confirmed by its echo."""
+    monkeypatch.setattr(motor_bridge_mod, "PROFILE_ECHO_LATE_SEC", 60.0)  # however slow the run
+    _board, bridge = await _board_at_15_lb_on(monkeypatch, [])
+    try:
+        _echo(bridge, _basic(15.0))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        assert await bridge.disengage_and_confirm(minimum_profile=True) is True
+        status = bridge.profile_echo_status()
+        assert status["state"] == "unknown" and status["sent_hex"] == _basic(MIN_LB).hex()
+        _echo(bridge, _basic(15.0))  # late, for the earlier write
+        assert bridge.profile_echo_status()["state"] == "unknown"
+        _echo(bridge, _basic(MIN_LB))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+        await bridge.initialize()  # the switch to Custom's bring-up
+        _echo(bridge, _basic(MIN_LB))
+        assert bridge.profile_echo_status()["state"] == "confirmed"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_failed_switch_minimum_is_logged_and_the_switch_goes_on(monkeypatch, caplog):
+    """Best effort: a profile write that fails is logged CRITICAL; the disengage was already
+    sent, its confirmation still runs, and the target stays what the board was last known to
+    hold."""
+    log: list = []
+    board, bridge = await _board_at_15_lb_on(monkeypatch, log)
+    board.profile_error = ControllerError("profile write refused")
+    try:
+        with caplog.at_level("CRITICAL", logger="tonal-daemon"):
+            assert await bridge.disengage_and_confirm(minimum_profile=True) is True
+        assert "minimum-weight profile could not be written" in caplog.text
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert bridge.target_weight_lb == 15.0 and board.held.base_tenths_lb == 150
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_switch_cancelled_during_its_minimum_write_stays_possibly_on(monkeypatch):
+    """Cancelled while the profile write runs (its worker thread can't be stopped): the switch
+    waits for the write, and the bridge stays in FAULT with the weight counted possibly on,
+    as for a cancelled disengage: nothing has confirmed the board off."""
+    log: list = []
+    board, bridge = await _board_at_15_lb_on(monkeypatch, log)
+    writing = threading.Event()
+    go_on = threading.Event()
+
+    def stall():
+        writing.set()
+        go_on.wait(3.0)
+
+    board.on_configure = stall
+    try:
+        task = asyncio.ensure_future(bridge.disengage_and_confirm(minimum_profile=True))
+        assert await _wait_for(writing.is_set)
+        task.cancel()
+        await asyncio.sleep(0.05)
+        assert not task.done()  # waits for the write in its worker thread
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3.0)
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert bridge._switch_confirming_ctrl is None
+    finally:
+        go_on.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_read_only_switch_writes_no_minimum(monkeypatch):
+    """Read-only (allow_motor_commands False): swolectl refuses every motor command, so nothing
+    is written, as before."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log, held_lb=15.0)
+    bridge = MotorBridge(_config(allow_motor_commands=False), controller=board)
+    await bridge.initialize()
+    switcher = ModeSwitcher(bridge, _switch_ble(), "http://127.0.0.1:3000")
+    mark = len(log)
+    try:
+        assert await switcher._disengage_before_switch("mode switch to Custom") is False
+        assert [w for _, w in log[mark:]] == []
+        assert board.held.base_tenths_lb == 150
     finally:
         await _stop_loop(bridge)

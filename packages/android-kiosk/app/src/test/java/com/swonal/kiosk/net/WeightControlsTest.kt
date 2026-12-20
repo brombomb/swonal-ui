@@ -115,35 +115,35 @@ class WeightControlsTest {
         }
 
     @Test
-    fun `a mode pill or modifier button the mode lowers says so once, as a tap does`() = withCoachRepo {
+    fun `a mode pill whose extra is trimmed says so, and dial taps take the extra back as the base moves`() = withCoachRepo {
         startAt(190.0)
         val changesBefore = repo.lifterWeightChangesForTest()
-        val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
-        // Eccentric's 25% on 190 lb would be over 200 lb: 160 is the most the base can be.
+        fun trimmed(pct: Int) = "Eccentric trimmed to $pct% to keep the peak within 200 LB per cable."
+        // Eccentric's 25% on 190 lb would be over 200 lb: the base stays 190 (Tonal's own rule) and the extra is
+        // trimmed to 5% (190 x 1.05 = 199.5).
         repo.setDynamicMode("eccentric")
         awaitWeightSends(1)
-        assertEquals(listOf("160.0 eccentric 25"), sentLoads())
-        assertEquals(listOf(cappedAt160), messages())
-        // + at that cap, with nothing else sent since: not again.
+        assertEquals(listOf("190.0 eccentric 5"), sentLoads())
+        assertEquals(listOf(trimmed(5)), messages())
+        // + from there goes from the 25% asked: 195 lb at 2% (198.9), told the new trim.
         repo.stepWeight(5.0)
         awaitWeightSends(2)
-        assertEquals(listOf(cappedAt160), messages())
-        // 30% lowers it further: told the new cap.
-        repo.stepModifierPct(5)
+        assertEquals("195.0 eccentric 2", sentLoads().last())
+        assertEquals(listOf(trimmed(5), trimmed(2)), messages())
+        // - back: 5% again.
+        repo.stepWeight(-5.0)
         awaitWeightSends(3)
-        assertEquals(listOf("160.0 eccentric 25", "160.0 eccentric 25", "153.5 eccentric 30"), sentLoads())
-        val cappedAt153 = "This mode adds load on top, so the weight stops at ${Units.formatCompactWeight(153.5, "LB")} LB " +
-            "to keep the total within 200 LB."
-        assertEquals(listOf(cappedAt160, cappedAt153), messages())
+        assertEquals("190.0 eccentric 5", sentLoads().last())
+        assertEquals(listOf(trimmed(5), trimmed(2), trimmed(5)), messages())
         // Each took effect, so each is the lifter's change.
         assertEquals(changesBefore + 3, repo.lifterWeightChangesForTest())
 
-        // Off the half-pound grid (another client's 20 kg, 44.1 lb): the range rounds it to 44, which is no cap.
+        // Off the half-pound grid (another client's 20 kg, 44.1 lb): the range rounds it to 44, which is no trim.
         frame(44.1)
         repo.setDynamicMode("chains")
         awaitWeightSends(4)
         assertEquals("44.0 chains 25", sentLoads().last())
-        assertEquals(listOf(cappedAt160, cappedAt153), messages())
+        assertEquals(3, messages().size)
     }
 
     @Test
@@ -474,30 +474,30 @@ class WeightControlsTest {
         }
 
     @Test
-    fun `a lowered range between pick and send reports and deduplicates the cap that actually went out`() =
+    fun `a lowered range between pick and send reports and deduplicates the trim that actually went out`() =
         withCoachRepo {
             startAt(190.0)
-            // Under 200 lb, Eccentric +25% picks 160 lb. Before setWeightTracked builds the command,
-            // /health lowers the range to 150 lb, so the command goes out at 120 lb.
+            // Eccentric +25% picked under 200 lb. Before setWeightTracked builds the command, /health lowers the
+            // range to 150 lb, so the command goes out at 150 lb with no extra room: 0%.
             repo.beforeSetWeightForTest = {
                 repo.beforeSetWeightForTest = null
                 repo.setWeightLimitsForTest(WeightLimits(5.0, 150.0))
             }
             repo.setDynamicMode("eccentric")
             awaitWeightSends(1)
-            val cappedAt120 = "This mode adds load on top, so the weight stops at 120 LB to keep the total within 150 LB."
-            assertEquals(listOf("120.0 eccentric 25"), sentLoads())
-            assertEquals(listOf(cappedAt120), messages())
+            val trimmedTo0 = "Eccentric trimmed to 0% to keep the peak within 150 LB per cable."
+            assertEquals(listOf("150.0 eccentric 0"), sentLoads())
+            assertEquals(listOf(trimmedTo0), messages())
 
-            // Another tap at that same 120 lb cap does not repeat the notice because 120 lb was recorded.
+            // Another tap at that same top does not repeat the notice.
             repo.stepWeight(5.0)
             awaitWeightSends(2)
-            assertEquals(listOf("120.0 eccentric 25", "120.0 eccentric 25"), sentLoads())
-            assertEquals(listOf(cappedAt120), messages())
+            assertEquals(listOf("150.0 eccentric 0", "150.0 eccentric 0"), sentLoads())
+            assertEquals(listOf(trimmedTo0), messages())
         }
 
     @Test
-    fun `the keypad skips sending when the entered load matches the load in effect, while keeping cap notices`() =
+    fun `the keypad skips sending when the entered load matches the load in effect, while keeping trim notices`() =
         withCoachRepo {
             repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
             startAt(50.0)
@@ -524,15 +524,14 @@ class WeightControlsTest {
             awaitWeightSends(2)
             assertEquals(listOf(45.0, 50.0), sentWeights())
 
-            // Entering an uncapped value (190 lb) that Eccentric +25% caps to the already-shown 160 lb
-            // still runs the cap-notice path once sent.
+            // Entering 190 lb with Eccentric +25% shown: the base goes out as entered and the extra is trimmed
+            // (190 x 1.05 = 199.5), and the notice path runs once sent.
             repo.tapBaseSettleMs = 0L
             startAt(160.0, mode = "eccentric", pct = 25)
             assertTrue(repo.enterWeight(190.0))
             awaitWeightSends(1)
-            assertEquals(listOf(160.0), sentWeights())
-            val cappedAt160 = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
-            assertEquals(listOf(cappedAt160), messages())
+            assertEquals(listOf(190.0), sentWeights())
+            assertEquals(listOf("Eccentric trimmed to 5% to keep the peak within 200 LB per cable."), messages())
         }
 
     /** A tap on another thread whose step was worked out (or not, in time), held until [go] counts down. */

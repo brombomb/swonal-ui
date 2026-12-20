@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 /**
  * Exact target weight keypad dialog matching `KioskView.tsx`:
  * - Supports decimal `.` entry in KG mode (`0.5 kg` increments) and a range hint: the daemon's
- *   configured weight range ([WeightLimits]; `5–200 LB` / `2.5–90.5 KG` until it reports one)
+ *   configured weight range ([WeightLimits]; `5–100 LB` / `2.5–45.5 KG` until it reports one)
  * - 6 unit-aware quick presets; those above the top of that range stay in the grid but can't be picked
  * - On a Smart Bar move ([BarWeight]) the value is the bar total ("LB TOTAL", range twice the per-arm one) and
  *   the motor gets half. The keypad reads the value the way it was opened: if the move becomes or stops being a
@@ -26,7 +26,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
 
     private var activeUnit: String = "LB"
     private var isKg: Boolean = false
-    private var limits: WeightLimits = WeightLimits.DEFAULT
+    private var limits: WeightLimits = WeightLimits.MACHINE_DEFAULT
     /** The lifter shown as the keypad opened: its unit is theirs, and its weight is set for them only. */
     private var openedFor: String? = null
     /** The move was a bar move when the keypad opened: the value typed is the bar total. */

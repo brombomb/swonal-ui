@@ -39,6 +39,8 @@ import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,6 +128,10 @@ class LocalWorkoutEngine(
 
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
+    private val authGeneration = MutableStateFlow(0L)
+    private val authMutex = Mutex()
+    internal val authSessionGeneration: Long get() = authGeneration.value
+    internal val authSessionGenerationFlow = authGeneration.asStateFlow()
 
     /**
      * Runs at every start: reconciles the built-in exercises with [catalog] (packages/catalog), then
@@ -1407,28 +1413,53 @@ class LocalWorkoutEngine(
         enabled: Boolean? = null,
         passcode: String? = null,
         trustLocalhost: Boolean? = null
-    ): AuthStatus {
+    ): AuthStatus = authMutex.withLock {
         if (trustLocalhost != null) {
             db.setSetting(SETTING_AUTH_TRUST_LOCALHOST, if (trustLocalhost) "true" else "false")
         }
         if (enabled == false) {
-            db.deleteSetting(SETTING_AUTH_HASH)
+            withContext(NonCancellable) {
+                db.deleteSetting(SETTING_AUTH_HASH)
+                authGeneration.value += 1
+            }
         } else if (!passcode.isNullOrBlank()) {
             val clean = passcode.trim()
             require(clean.length in 4..200) { "Passcode must be 4..200 characters" }
-            db.setSetting(SETTING_AUTH_HASH, CryptoCompat.hashPasscode(clean))
+            withContext(NonCancellable) {
+                db.setSetting(SETTING_AUTH_HASH, CryptoCompat.hashPasscode(clean))
+                authGeneration.value += 1
+            }
         } else if (enabled == true && db.getSetting(SETTING_AUTH_HASH).isNullOrBlank()) {
             throw IllegalArgumentException("Provide a 4+ character passcode to enable lock")
         }
         if (db.getSetting(SETTING_LOCAL_API_TOKEN).isNullOrBlank()) {
             db.setSetting(SETTING_LOCAL_API_TOKEN, CryptoCompat.randomHex(24))
         }
-        return getAuthStatus(isLoopbackClient = true, isSessionAuthenticated = true)
+        getAuthStatus(isLoopbackClient = true, isSessionAuthenticated = true)
     }
 
-    suspend fun verifyPasscode(passcode: String, clientKey: String = "local"): Result<Boolean> {
+    /** Commit a credential-dependent action only while its original auth generation is current. */
+    internal suspend fun withAuthGeneration(generation: Long, action: suspend () -> Boolean): Boolean =
+        authMutex.withLock { generation == authSessionGeneration && action() }
+
+    /** Verify the current passcode and issue a session before another configuration can commit. */
+    internal suspend fun <T> loginWithPasscode(
+        passcode: String,
+        clientKey: String,
+        issueSession: suspend (Long) -> T
+    ): Result<T?> = authMutex.withLock {
+        verifyPasscode(passcode, clientKey, requireConfigured = true).map { verified ->
+            if (verified) issueSession(authSessionGeneration) else null
+        }
+    }
+
+    suspend fun verifyPasscode(
+        passcode: String,
+        clientKey: String = "local",
+        requireConfigured: Boolean = false
+    ): Result<Boolean> {
         val hash = db.getLocalAuthSettings()[SETTING_AUTH_HASH]
-        if (hash.isNullOrBlank()) return Result.success(true)
+        if (hash.isNullOrBlank()) return Result.success(!requireConfigured)
 
         val now = System.currentTimeMillis()
         var state = loginAttempts[clientKey]

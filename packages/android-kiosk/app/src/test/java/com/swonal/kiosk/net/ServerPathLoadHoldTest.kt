@@ -38,6 +38,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -242,6 +243,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -312,6 +314,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -363,6 +366,21 @@ class ServerPathLoadHoldTest {
         }
         waitUntil("the tap resolved", timeoutMs = 5_000) { !repo.loadBlockedNow() }
 
+        // A frame owing the bar sends it from its resend (through beforeSetAccessoryForTest) or, when the backoff ends
+        // between the two, from the gate's flush later in the frame, which skips that hook. So a frame owing it waits
+        // until the refusal is lifted and the backoff is over. The wait holds the socket's reader thread, which also
+        // reads pongs, so all the holds together stay under 1.5 s, inside the client's 2 s ping interval.
+        val resendArmed = AtomicBoolean(false)
+        val holdUntilMs = AtomicLong(0L)
+        repo.afterFrameArrivedForTest = {
+            while (repo.pendingAttachmentResendForTest() == "BAR" && (!resendArmed.get() || repo.loadRefusalBackoffForTest())) {
+                val now = System.currentTimeMillis()
+                holdUntilMs.compareAndSet(0L, now + 1_500)
+                if (now >= holdUntilMs.get()) break
+                Thread.sleep(5)
+            }
+        }
+        cleanup += { repo.afterFrameArrivedForTest = null }
         // The squat step's bar is refused, so it is owed. Only a server frame resends it, from
         // inside that frame's reconcile: the tap, resolved by earlier frames, must not hold it there.
         fake.refuse.set(LOAD_REFUSED_ENGAGED)
@@ -372,8 +390,10 @@ class ServerPathLoadHoldTest {
         val blockedAtResend = CopyOnWriteArrayList<Boolean>()
         repo.beforeSetAccessoryForTest = { blockedAtResend += repo.loadBlockedNow() }
         fake.refuse.set(null)
+        resendArmed.set(true)
         waitUntil("the bar sent again") { fake.accessory.get() == "BAR" && repo.pendingAttachmentResendForTest() == null }
         repo.beforeSetAccessoryForTest = null
+        repo.afterFrameArrivedForTest = null
         assertTrue(blockedAtResend.isNotEmpty(), "a frame tried the resend")
         assertEquals(List(blockedAtResend.size) { false }, blockedAtResend.toList())
         assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
@@ -432,6 +452,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -533,6 +554,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -608,6 +630,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -687,6 +710,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -765,6 +789,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -839,6 +864,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -985,6 +1011,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }

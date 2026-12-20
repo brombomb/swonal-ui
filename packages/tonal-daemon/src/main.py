@@ -117,7 +117,7 @@ def load_config(path: Optional[str] = None) -> dict:
         cfg = {
             "daemon": {"host": "0.0.0.0", "port": 8765, "mock_mode": False, "watchdog_timeout_sec": 5.0},
             "serial": {"port": "/dev/ttyACM0", "baudrate": 115200, "expected_board": "501-0100_rev004", "expected_firmware": "5.2.18.0"},
-            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 200.0, "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
+            "safety": {"allow_motor_commands": True, "minimum_resistance_lb": 5.0, "maximum_resistance_lb": 125.0, "machine_model": "auto", "bar_tilt_cutoff_enabled": True, "bar_tilt_threshold_delta": 35.0, "bar_tilt_dwell_ms": 250},
             "bluetooth": {},
         }
 
@@ -158,8 +158,46 @@ async def _broadcast_payload(payload: str) -> None:
             active_websockets.remove(ws)
 
 
+async def _refuse_press_during_engage_hold(exc: ModeSwitchEngageRefused, note: str = "") -> None:
+    """A press while a mode switch (or Recover Motor) holds engages: the motor is being handed
+    over, so nothing may engage until it finishes. The board may have engaged by itself on the
+    press: turn it off first, then tell every client why the press did nothing. (Never queued
+    behind a release of the port to Stock mode, which sends its own disengage: see
+    disengage_after_refused_press().)"""
+    logger.warning("Button engage refused: %s%s", exc, note)
+    await motor.disengage_after_refused_press()
+    await _broadcast_payload(
+        json.dumps(
+            {
+                "type": "safety_event",
+                "reason": exc.code,
+                "source": "button",
+                "message": str(exc),
+                "timestamp": time.time(),
+            }
+        )
+    )
+
+
 async def handle_ble_event(event: dict) -> None:
     """Smart Handle / Bar button (or MCB BLE relay) event: act on the motor, then broadcast it."""
+    if event.get("debounced"):
+        # A press the board relayed within the debounce window of the last accepted one (see
+        # MotorBridge._on_swolectl_frame()): never a toggle. Ignored, as before, unless engages
+        # are held right now: then the board's firmware may have latched on for it, and it gets
+        # the same refusal and disengage as any press during a switch (build 18, 12-18: a press
+        # 0.32 s after a refused one was dropped, and the latch stood ~0.56 s at the lifter's
+        # weight until the uncommanded-engage guard). Decided here, on the event loop, so a hold
+        # that ended after the board relayed it can't make it engage.
+        event = {k: v for k, v in event.items() if k != "debounced"}  # the wire format stays
+        reason = getattr(motor, "engage_block_reason", None) if motor is not None else None
+        if reason is None or event.get("action") != "toggle_weight":
+            return
+        await _refuse_press_during_engage_hold(
+            ModeSwitchEngageRefused(reason), " (a press inside the debounce window)"
+        )
+        await _broadcast_payload(json.dumps(event))
+        return
     if motor is not None:
         action = event.get("action")
         try:
@@ -168,24 +206,7 @@ async def handle_ble_event(event: dict) -> None:
             elif action == "emergency_stop":
                 await motor.disable_resistance()
         except ModeSwitchEngageRefused as exc:
-            # A mode switch is under way (the motor is being handed over): engages are held until
-            # it finishes. The board may have engaged by itself on the press: turn it off first,
-            # then tell every client why the press did nothing. (Never queued behind a release of
-            # the port to Stock mode, which sends its own disengage: see
-            # disengage_after_refused_press().)
-            logger.warning("Button engage refused: %s", exc)
-            await motor.disengage_after_refused_press()
-            await _broadcast_payload(
-                json.dumps(
-                    {
-                        "type": "safety_event",
-                        "reason": exc.code,
-                        "source": "button",
-                        "message": str(exc),
-                        "timestamp": time.time(),
-                    }
-                )
-            )
+            await _refuse_press_during_engage_hold(exc)
         except ButtonEngageHeld as exc:
             # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
             # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
@@ -412,10 +433,18 @@ async def get_health():
         "step_load_hold": motor.step_load_hold,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
-        # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
-        # clients can show and clamp the same range the daemon enforces on set_weight.
+        # Read-only copy of the safety range the daemon enforces on set_weight, so clients can show
+        # and clamp the same one. Per cable: the maximum is the lower of
+        # safety.maximum_resistance_lb and the model's own limit (machine_model.py), and a mode's
+        # extra load counts toward it.
         "minimum_resistance_lb": motor.min_weight,
         "maximum_resistance_lb": motor.max_weight,
+        "weight_is_per_cable": True,
+        # Which Tonal (tonal1 / tonal2), where that came from (serial / config / default: not
+        # recognised, Tonal 1 limits), and that model's own per-cable limit.
+        "machine_model": motor.machine_limits.model,
+        "machine_model_source": motor.machine_limits.source,
+        "model_max_per_cable_lb": motor.machine_limits.model_max_lb,
         "experimental_modes_enabled": motor.experimental_modes_enabled,
         # How the motor firmware on the current link was verified (announcement, last_cold_start
         # or none), its version, and why it couldn't be (the bridge is then in FAULT).

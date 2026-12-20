@@ -4,6 +4,7 @@ import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -318,25 +319,35 @@ class BarTotalRepositoryTest {
         }
 
     @Test
-    fun `SAFETY a mode pill or the modifier on a bar move keeps each cable's peak within 100 lb, told in bar totals`() =
+    fun `SAFETY a mode pill or the modifier on a bar move keeps each cable's peak within 100 lb`() =
         withCoachRepo(seed = seed) {
-            // main's daemon range: 200 lb per cable. The bar's top still holds each cable's peak to 100 (V1).
+            // The tests' 5-200 lb range per cable (legacyWeightRange). The bar's top still holds each cable's peak to 100 (V1).
             assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
             barAt(90.0) // 180 total
-            // Eccentric's 25% on 90 per cable would peak at 112.5: 80 is the most each cable's base can be, 160 on the bar.
+            // Eccentric's 25% on 90 per cable would peak at 112.5. #388 (stock's rule): the base stays 90 (180 on the
+            // bar) and the mode's extra is trimmed to 11% (peak 99.9), said per cable.
             repo.setDynamicMode("eccentric")
             awaitSetWeights(1)
-            assertEquals(listOf("80.0 eccentric 25"), sentLoads())
-            awaitMessage("This mode adds load on top, so the bar total stops at 160 LB to keep each arm within 100 LB.")
-            assertEquals(80.0 to 160.0, dial())
-            // The modifier up to 30%: 76.5 (peak 99.45), never back over 100 per cable.
+            assertEquals(listOf("90.0 eccentric 11"), sentLoads())
+            awaitMessage("Eccentric trimmed to 11% to keep the peak within 100 LB per cable.")
+            assertEquals(90.0 to 180.0, dial())
+            // The modifier up and + at the cap: each cable's peak never over 100.
+            frame(90.0, "eccentric", 11)
             repo.stepModifierPct(5)
-            awaitSetWeights(2)
-            assertEquals(listOf("80.0 eccentric 25", "76.5 eccentric 30"), sentLoads())
-            // + at the cap goes nowhere higher.
+            settle()
             repo.stepWeight(5.0)
             settle()
-            assertTrue(sentWeights().all { it <= 80.0 }, "${sentLoads()}")
+            val peaks = commands()
+                .map { SwonalJson.parseToJsonElement(it).jsonObject }
+                .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
+                .map {
+                    Units.motorPeakLb(
+                        it["weight_lb"]!!.jsonPrimitive.double,
+                        it["profile"]!!.jsonPrimitive.content,
+                        it["modifier_pct"]!!.jsonPrimitive.int
+                    )
+                }
+            assertTrue(peaks.isNotEmpty() && peaks.all { it <= 100.0 }, "${sentLoads()}")
         }
 
     @Test

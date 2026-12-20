@@ -1,4 +1,3 @@
-import { execSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,6 +16,7 @@ import {
   reconcileExerciseCatalog,
 } from '../src/server/services/exerciseCatalog';
 import { serializePositionSet } from '../src/server/utils/armPositions';
+import { runPrisma } from './setup/prismaCli';
 
 const quietLog = { log: () => {}, warn: () => {} };
 
@@ -69,11 +69,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
   beforeAll(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-catalog-test-'));
     const url = `file:${path.join(tmpDir, 'catalog.db')}`;
-    execSync('npx prisma db push --skip-generate', {
-      cwd: path.resolve(__dirname, '..'),
-      env: { ...process.env, DATABASE_URL: url },
-      stdio: 'ignore',
-    });
+    runPrisma(['db', 'push', '--skip-generate'], { ...process.env, DATABASE_URL: url });
     db = new PrismaClient({ datasources: { db: { url } } });
   }, 60_000);
 

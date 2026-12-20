@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WsInboundMessage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -208,26 +209,28 @@ class CoachSuggestionTest {
     }
 
     @Test
-    fun `a target reads as the weight the mode lets the dial send, and a tap sends that`() = withCoachRepo {
-        // Eccentric at +25%: 160 LB is the most the dial sends (200 LB with the modifier).
+    fun `a target in a load-adding mode keeps its weight, and the tap trims the mode's extra`() = withCoachRepo {
+        // Eccentric at +25%: the dial keeps the lifter's base (Tonal's own rule); the extra is trimmed at the send.
         repo.setWeight(45.0, profileMode = "eccentric", modifierPct = 25)
         awaitCommand("set_weight")
         clear()
 
         repo.askCoach("set weight to 180 pounds")
-        assertEquals("The dial allows 5–160 LB. Tap to set 160 LB.", awaitCoachReply())
+        assertEquals("Tap to set 180 LB.", awaitCoachReply())
         val action = repo.uiStateFlow.value.coachAction!!
-        assertEquals(160.0, action.weightLb)
-        assertEquals("Set 160 LB", action.label)
+        assertEquals(180.0, action.weightLb)
 
         repo.executeCoachAction(action)
         val sent = SwonalJson.parseToJsonElement(awaitCommand("set_weight")).jsonObject
-        assertEquals(160.0, sent["weight_lb"]!!.jsonPrimitive.double)
+        assertEquals(180.0, sent["weight_lb"]!!.jsonPrimitive.double)
+        // 180 x 1.11 = 199.8 within 200 lb
+        assertEquals(11, sent["modifier_pct"]!!.jsonPrimitive.double.toInt())
+        awaitMessage("Eccentric trimmed to 11% to keep the peak within 200 LB per cable.")
         assertNull(repo.uiStateFlow.value.coachAction)
     }
 
     @Test
-    fun `a target the mode no longer lets the dial send sends nothing, and says so`() = withCoachRepo {
+    fun `a target sent after a change to a load-adding mode keeps its weight and trims the extra`() = withCoachRepo {
         repo.askCoach("set weight to 180 pounds")
         assertEquals("Tap to set 180 LB.", awaitCoachReply())
         val action = repo.uiStateFlow.value.coachAction!!
@@ -236,9 +239,10 @@ class CoachSuggestionTest {
         clear()
 
         repo.executeCoachAction(action)
-        awaitMessage("The dial allows 5–160 LB now. Ask the Coach again.")
-        settle()
-        assertEquals(emptyList<String>(), motorCommands())
+        val sent = SwonalJson.parseToJsonElement(awaitCommand("set_weight")).jsonObject
+        assertEquals(180.0, sent["weight_lb"]!!.jsonPrimitive.double)
+        assertEquals(11, sent["modifier_pct"]!!.jsonPrimitive.double.toInt())
+        awaitMessage("Eccentric trimmed to 11% to keep the peak within 200 LB per cable.")
         assertNull(repo.uiStateFlow.value.coachAction)
     }
 
@@ -334,20 +338,21 @@ class CoachSuggestionTest {
         assertEquals("Tap to set 180 LB.", awaitCoachReply())
         val action = repo.uiStateFlow.value.coachAction!!
         clear()
-        // After executeCoachAction's own range check, before its send: Eccentric at +25% (160 LB top).
+        // After executeCoachAction's own range check, before its send: Eccentric at +25%.
         repo.beforeSetWeightForTest = {
             repo.beforeSetWeightForTest = null
             repo.setWeight(45.0, profileMode = "eccentric", modifierPct = 25)
         }
 
         repo.executeCoachAction(action)
-        awaitMessage("The dial allows 5–160 LB now. Ask the Coach again.")
+        // The weight tapped goes out as it is; the mode's extra is trimmed instead (Tonal's own rule).
+        awaitMessage("Eccentric trimmed to 11% to keep the peak within 200 LB per cable.")
         settle()
         val loads = commands()
             .map { SwonalJson.parseToJsonElement(it).jsonObject }
             .filter { it["type"]?.jsonPrimitive?.content == "set_weight" }
-            .map { it["weight_lb"]!!.jsonPrimitive.double }
-        assertEquals(listOf(45.0), loads)
+            .map { it["weight_lb"]!!.jsonPrimitive.double to it["modifier_pct"]!!.jsonPrimitive.double.toInt() }
+        assertEquals(listOf(45.0 to 25, 180.0 to 11), loads)
         assertNull(repo.uiStateFlow.value.coachAction)
     }
 
@@ -375,8 +380,15 @@ class CoachSuggestionTest {
         repo.askCoach("set weight to 50 pounds")
         awaitCoachReply()
         val action = repo.uiStateFlow.value.coachAction!!
-        reportBoardLinkLost()
-        withTimeoutUntil { repo.telemetryFlow.value.linkLost }
+        // start() subscribes to the daemon's frames on the IO pool, and a frame sent before that is
+        // dropped: sent again until it's shown, as a real daemon streams them.
+        withTimeoutOrNull(CoachRepoHarness.AWAIT_MS) {
+            while (!repo.telemetryFlow.value.linkLost) {
+                reportBoardLinkLost()
+                delay(30)
+            }
+        }
+        assertTrue(repo.telemetryFlow.value.linkLost, "the kiosk never showed the board link down")
         // The daemon goes away on that frame, and with it any motor the kiosk still expects.
         repo.localDaemon.stop()
         withTimeoutUntil { !repo.localDaemon.connected.value }

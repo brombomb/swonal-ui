@@ -77,7 +77,7 @@ class LoadDialView @JvmOverloads constructor(
 
     // Cached text strings & metrics (zero allocations in onDraw)
     private var cachedWeightStr: String = "25"
-    private var cachedUnitLabel: String = "TARGET LB"
+    private var cachedUnitLabel: String = "TARGET LB PER SIDE"
     private var cachedPillLabel: String = "WEIGHT OFF"
     private var cachedNumHalfW: Float = 60f
     private val pillFm = Paint.FontMetrics()
@@ -208,12 +208,8 @@ class LoadDialView @JvmOverloads constructor(
             cachedPillLabel = newPillLabel
             recomputeWeightTextMetrics()
         }
-        // "TARGET LB", or "TARGET LB TOTAL" on a bar move.
-        cachedUnitLabel = if (statusUnknown) {
-            UNKNOWN_STATUS_LABEL
-        } else {
-            "${if (enabled) "APPLIED" else "TARGET"} ${BarWeight.unitLabel(activeUnit, barTotal)}"
-        }
+        // "TARGET LB PER SIDE", or "TARGET LB TOTAL" on a bar move ([dialUnitLabel]).
+        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else dialUnitLabel(enabled, activeUnit, barTotal)
     }
 
     private fun animateEngagedLook() {
@@ -568,6 +564,15 @@ class LoadDialView @JvmOverloads constructor(
         const val PILL_TEXT_MAX_W = 186f
     }
 }
+
+/**
+ * The line under the dial's number: "TARGET LB PER SIDE" / "APPLIED LB PER SIDE". The weight is what each cable
+ * pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the LEFT/RIGHT panels
+ * show no weight of their own, so the dial says it here. On a Smart Bar move ([bar]) the dial shows the bar's total
+ * (twice the per-cable weight, [BarWeight]), so the line says "TARGET LB TOTAL" / "APPLIED LB TOTAL" instead.
+ */
+internal fun dialUnitLabel(enabled: Boolean, unit: String, bar: Boolean = false): String =
+    "${if (enabled) "APPLIED" else "TARGET"} ${BarWeight.unitLabel(unit, bar)}${if (bar) "" else " PER SIDE"}"
 
 /** What a finished tap on the load dial does. */
 internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }

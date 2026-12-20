@@ -1,5 +1,5 @@
 import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
-import { setWeightCommand } from './units';
+import { effectiveModifierPct, setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
 // kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on (the client then
@@ -49,6 +49,18 @@ function weightFields(load: WeightLoad): { weight_lb: number; profile: DynamicMo
 }
 
 /**
+ * The weight fields of a step_load for [load]: as [weightFields], except an AUTO step's. Its weight_lb is only a
+ * placeholder (the kiosk loads the lifter's own AUTO weight), so its % goes untrimmed (the mode's effective %): the
+ * kiosk trims it at the base it actually loads (Units.capModifierPct), and the daemon refuses anything over the top.
+ * Trimmed here against the placeholder, a 100 lb step at Eccentric 60% on a 100 lb machine would load the lifter's
+ * 60 lb AUTO weight at 0% instead of 60%.
+ */
+function stepLoadWeightFields(load: WeightLoad): { weight_lb: number; profile: DynamicMode; modifier_pct: number } {
+  const fields = weightFields(load);
+  return load.auto ? { ...fields, modifier_pct: effectiveModifierPct(load.mode, load.modifierPct) } : fields;
+}
+
+/**
  * The set_weight for [weightLb] in [profile] (see [weightFields]). [requireDisengaged] for a load the app makes
  * by itself, sent this way only to a server without step_load: refused under load instead of changing the
  * weight mid-lift.
@@ -75,7 +87,8 @@ export function setAccessoryMessage(accessory: AccessoryType, requireDisengaged 
  * The step_load asking a kiosk for a step's attachment and weight. The kiosk sends it while the weight is
  * off and owes it while the weight is on, answering with step_load_status for [id]. [userId]: drop it if the
  * active lifter is no longer this one by the time it arrives. An AUTO step's load ([WeightLoad.auto]) adds
- * `auto: true` with the step's exerciseId and targetReps; weight_lb stays the step's own weight.
+ * `auto: true` with the step's exerciseId and targetReps; weight_lb stays the step's own weight, and its % isn't
+ * trimmed against it ([stepLoadWeightFields]).
  */
 export function stepLoadMessage(
   id: string,
@@ -88,7 +101,7 @@ export function stepLoadMessage(
     id,
     ...(userId ? { userId } : {}),
     ...(accessory ? { accessory } : {}),
-    ...(load ? weightFields(load) : {}),
+    ...(load ? stepLoadWeightFields(load) : {}),
     ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps } : {}),
   };
 }

@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.db.history.muscleReadiness
+import com.swonal.kiosk.history.toJson
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.engine.PartnerNextStep
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
@@ -37,7 +38,6 @@ import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -69,7 +69,6 @@ class EmbeddedApiRouter(
     private val repo: SwonalRepository
 ) {
     private val engine: LocalWorkoutEngine get() = repo.localEngine
-    private val readinessMutex = Mutex()
 
     fun dispatch(
         session: IHTTPSession,
@@ -80,14 +79,14 @@ class EmbeddedApiRouter(
             ?: return@runBlocking server.jsonError(Status.UNAUTHORIZED, "Passcode authentication required")
         val segs = path.trim('/').split('/').map { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         val isReadiness = session.method == Method.GET && segs.size == 3 && segs[0] == "api" && segs[1] == "readiness"
-        if (isReadiness && !readinessMutex.tryLock()) {
+        if (isReadiness && !repo.readinessReadMutex.tryLock()) {
             return@runBlocking server.jsonError(Status.SERVICE_UNAVAILABLE, "Muscle readiness is busy")
                 .apply { addHeader("Retry-After", "1") }
         }
         try {
             dispatchAuthorized(session, path, segs, auth)
         } finally {
-            if (isReadiness) readinessMutex.unlock()
+            if (isReadiness) repo.readinessReadMutex.unlock()
         }
     }
 
@@ -304,24 +303,22 @@ class EmbeddedApiRouter(
             m == Method.POST && segs.getOrNull(2) == "login" -> {
                 val body = parseJsonBody(session)
                 val passcode = body["passcode"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val res = engine.verifyPasscode(passcode, session.remoteIpAddress ?: "lan")
+                val res = engine.loginWithPasscode(passcode, session.remoteIpAddress ?: "lan") { generation ->
+                    val tok = engine.getOrCreateLocalApiToken()
+                    val sid = server.issueAuthSessionCookie(generation)
+                    val resp = jsonOk(SwonalJson.encodeToString(buildJsonObject {
+                        put("ok", true)
+                        put("token", tok)
+                    }))
+                    resp.addHeader(
+                        "Set-Cookie",
+                        server.sessionCookieHeader(sid, 2_592_000)
+                    )
+                    resp
+                }
                 res.fold(
-                    onSuccess = { ok ->
-                        if (!ok) {
-                            server.jsonError(Status.UNAUTHORIZED, "Invalid passcode")
-                        } else {
-                            val sid = server.issueAuthSessionCookie()
-                            val tok = engine.getOrCreateLocalApiToken()
-                            val resp = jsonOk(SwonalJson.encodeToString(buildJsonObject {
-                                put("ok", true)
-                                put("token", tok)
-                            }))
-                            resp.addHeader(
-                                "Set-Cookie",
-                                "${EmbeddedSwonalServer.COOKIE_NAME}=$sid; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000"
-                            )
-                            resp
-                        }
+                    onSuccess = { response ->
+                        response ?: server.jsonError(Status.UNAUTHORIZED, "Invalid passcode")
                     },
                     onFailure = { err ->
                         server.jsonError(Status.TOO_MANY_REQUESTS, err.message ?: "Too many attempts")
@@ -333,7 +330,7 @@ class EmbeddedApiRouter(
                 val resp = jsonOk("""{"ok":true}""")
                 resp.addHeader(
                     "Set-Cookie",
-                    "${EmbeddedSwonalServer.COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                    server.sessionCookieHeader("", 0)
                 )
                 resp
             }
@@ -342,6 +339,10 @@ class EmbeddedApiRouter(
                 jsonOk(SwonalJson.encodeToString(buildJsonObject { put("token", tok) }))
             }
             m == Method.POST && segs.getOrNull(2) == "configure" -> {
+                if (!auth.isLoopback && (!auth.authEnabled || !auth.hasValidSessionCookie)) {
+                    return server.jsonError(Status.FORBIDDEN, "Manage Passcode Lock on the trainer or sign in with the current passcode")
+                        .apply { closeConnection(true) }
+                }
                 val body = parseJsonBody(session)
                 val enabled = body["enabled"]?.jsonPrimitive?.booleanOrNull
                 val passcode = body["passcode"]?.jsonPrimitive?.contentOrNull
@@ -847,22 +848,7 @@ class EmbeddedApiRouter(
     private suspend fun handleReadiness(m: Method, segs: List<String>): Response {
         if (m != Method.GET || segs.size != 3) return server.jsonError(Status.NOT_FOUND, "Not found")
         val readiness = engine.db.muscleReadiness(segs[2], System.currentTimeMillis())
-        return jsonOk(buildJsonObject {
-            put("modelVersion", readiness.modelVersion)
-            put("volumeLb", readiness.volumeLb)
-            put("muscles", buildJsonArray {
-                readiness.muscles.forEach { muscle ->
-                    add(buildJsonObject {
-                        put("group", muscle.group)
-                        put("weightedSets", muscle.weightedSets)
-                        put("recentWeightedSets", muscle.recentWeightedSets)
-                        put("recentExposure", muscle.recentExposure)
-                        put("lastTrainedMs", muscle.lastTrainedMs)
-                        put("inferredSets", muscle.inferredSets)
-                    })
-                }
-            })
-        }.toString())
+        return jsonOk(readiness.toJson().toString())
     }
 
     private suspend fun handleOverload(m: Method, segs: List<String>): Response {

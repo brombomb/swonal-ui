@@ -90,3 +90,11 @@ def never_end_the_test_run(monkeypatch):
         tuple(calls),
     )
     assert not unexpected_commit, "the loop-stall watchdog committed to exit during this test"
+
+
+@pytest.fixture(autouse=True)
+def no_tablet_serial(monkeypatch):
+    """A MotorBridge tells the Tonal model from the tablet serial (Android's getprop; see
+    machine_model.py). Never run getprop from a test: every bridge reads no serial, so Tonal 1
+    limits apply unless a test sets safety.machine_model or passes serial_reader."""
+    monkeypatch.setattr(motor_bridge, "read_android_serial", lambda: None)

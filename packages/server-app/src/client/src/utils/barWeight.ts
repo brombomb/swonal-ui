@@ -11,26 +11,36 @@
  */
 import type { Exercise } from '../types';
 import { sidesOf } from './sidesLabel';
-import { formatDisplayWeight, KG_TO_LB, stepDisplayWeight, type WeightUnit } from './units';
+import { formatDisplayWeight, KG_TO_LB, MIN_WEIGHT_LB, motorTopLb, stepDisplayWeight, type WeightUnit } from './units';
 
-/** Per-arm weight limits in lb (the motor's 5-200 lb by default). */
+/** Per-arm weight limits in lb. */
 export interface WeightLimits {
   minLb: number;
   maxLb: number;
 }
 
+/** What a stored weight (a routine step) may hold per arm: 5-200 lb (units.ts STORED_MAX_WEIGHT_LB), not the motor's top. */
 export const PER_ARM_LIMITS: WeightLimits = { minLb: 5, maxLb: 200 };
 
 /**
+ * The motor's per-arm range now: 5 lb to the machine's per-cable top (units.ts machineMaxLb, on the motor's 0.1 lb
+ * grid: motorTopLb; 100 on a Tonal 1). The default for what goes to the motor (keypad, steppers, voice), as
+ * stepDisplayWeight's top is.
+ */
+export function machinePerArmLimits(): WeightLimits {
+  return { minLb: MIN_WEIGHT_LB, maxLb: motorTopLb() };
+}
+
+/**
  * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar. Same as the kiosk's
- * `BarWeight.V1_MAX_TOTAL_LB`. The per-arm range above is 200 lb per cable, which alone would offer 400 on the bar.
- * It holds a Tonal 2 (125 lb per cable) at 200 total too, the safe side. TODO(#388): once the daemon reports the
- * model's per-cable cap and the web app follows it (its machineMaxLb), twice that is the bar's top; drop this then.
+ * `BarWeight.V1_MAX_TOTAL_LB`. The stored range ([PER_ARM_LIMITS]) is 200 lb per arm, which alone would offer 400 on
+ * the bar. It holds a Tonal 2 (125 lb per cable, machineMaxLb) at 200 total too, the safe side. TODO: with the
+ * per-model top in (#388), twice machineMaxLb is the bar's top on its own; drop this in a follow-up.
  */
 export const V1_MAX_TOTAL_LB = 200;
 
-/** The per-arm range on a bar move: [limits], its top held to half of [V1_MAX_TOTAL_LB]. */
-export function barPerArmLimits(limits: WeightLimits = PER_ARM_LIMITS): WeightLimits {
+/** The per-arm range on a bar move: [limits] (by default the machine's), its top held to half of [V1_MAX_TOTAL_LB]. */
+export function barPerArmLimits(limits: WeightLimits = machinePerArmLimits()): WeightLimits {
   const top = Math.min(limits.maxLb, V1_MAX_TOTAL_LB / 2);
   return { minLb: Math.min(limits.minLb, top), maxLb: top };
 }
@@ -90,7 +100,7 @@ export function shownLimits(limits: WeightLimits, bar: boolean): WeightLimits {
 }
 
 /** The dial's range line on a bar move: "10–200 LB TOTAL" / "4.5–90.5 KG TOTAL" (kg ends as the dial rounds them). */
-export function barRangeLabel(unit: WeightUnit, limits: WeightLimits = PER_ARM_LIMITS): string {
+export function barRangeLabel(unit: WeightUnit, limits: WeightLimits = machinePerArmLimits()): string {
   const total = shownLimits(limits, true);
   return `${formatDisplayWeight(total.minLb, unit)}–${formatDisplayWeight(total.maxLb, unit)} ${unit} TOTAL`;
 }
@@ -107,7 +117,7 @@ export function perArmFromShown(
   value: number,
   unit: WeightUnit,
   bar: boolean,
-  limits: WeightLimits = PER_ARM_LIMITS
+  limits: WeightLimits = machinePerArmLimits()
 ): number {
   const lb = unit === 'KG' ? value * KG_TO_LB : value;
   if (!bar) return lb;
@@ -128,7 +138,7 @@ export function stepPerArm(
   delta: number,
   unit: WeightUnit,
   bar: boolean,
-  limits: WeightLimits = PER_ARM_LIMITS
+  limits: WeightLimits = machinePerArmLimits()
 ): number {
   if (!bar) return stepDisplayWeight(currentPerArmLb, delta, unit);
   const shown = shownWeight(currentPerArmLb, unit, true);

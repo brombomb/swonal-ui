@@ -86,6 +86,7 @@ class WorkInNextStepWeightTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         runBlocking {
             repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
             repo.refreshAppState()
@@ -250,12 +251,13 @@ class WorkInNextStepWeightTest {
     }
 
     @Test
-    fun `a next step in a load-adding mode caps the partner's weight for it`() {
-        // Sam's squat PR is 200 lb: 170 lb, but with chains at 50% the peak must stay within 200 lb
+    fun `a next step in a load-adding mode keeps the partner's weight and trims its extra`() {
+        // Sam's squat PR is 200 lb: 170 lb; with chains at 50% the peak must stay within 200 lb, so chains is
+        // trimmed to 17% (170 x 1.17 = 198.9), the base kept (Tonal's own rule)
         startWorkIn(listOf(WorkoutBlock(items = listOf(item(BENCH, 100.0))), WorkoutBlock(items = listOf(item(SQUAT, 80.0, "chains", 50)))))
         alexLogsFirstStep(100.0, "standard", 0)
         assertEquals(SQUAT, repo.uiStateFlow.value.activeExerciseId)
-        assertPartnerLoad(133.0, "chains", 50, announcedLb = 120.0)
+        assertPartnerLoad(170.0, "chains", 17, announcedLb = 120.0)
     }
 
     @Test
