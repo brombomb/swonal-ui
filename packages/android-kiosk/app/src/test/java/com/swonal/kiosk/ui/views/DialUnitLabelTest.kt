@@ -26,8 +26,10 @@ class DialUnitLabelTest {
     @Test
     fun `the dial uses that line whenever the motor status is known`() {
         val dial = source("LoadDialView.kt")
+        // The motor's look takes it; an off-Tonal step's look (#339) shows the move's own target line there instead.
         assertTrue(
-            dial.contains("cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else dialUnitLabel(enabled, activeUnit)"),
+            Regex("""cachedUnitLabel = when \{\s*statusUnknown -> UNKNOWN_STATUS_LABEL\s*offTonal != null -> offTonal\.label\s*else -> dialUnitLabel\(enabled, activeUnit\)\s*\}""")
+                .containsMatchIn(dial),
             "LoadDialView must take its unit line from dialUnitLabel"
         )
         assertTrue(dial.contains("private var cachedUnitLabel: String = \"TARGET LB PER SIDE\""), "the first draw says per side too")

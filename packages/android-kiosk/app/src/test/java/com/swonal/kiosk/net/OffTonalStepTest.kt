@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -815,6 +816,32 @@ class OffTonalStepTest {
         )
         assertEquals(5.0, motor.weightLb)
         assertEquals("standard", motor.profile)
+    }
+
+    @Test
+    fun `a load carrying an asked weight over the limit says nothing about it on an off-Tonal step`() = withRepo {
+        // #388: a load worked out before (an owed or partner weight) carries the weight it was lowered from, and
+        // noteLoweredLoad says "N LB is over the 100 LB per cable limit. Set to M LB." Off the Tonal only the lowest
+        // weight goes out, which no limit lowered: the asked weight (a dumbbell's, or a Tonal step's) is never named.
+        startRoutine("Dumbbell Curl" to 40.0)
+        awaitTrue("held") { offTonalHolds().lastOrNull() == true }
+        repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
+        clearCommands()
+        val said = messagesFrom {
+            repo.setWeight(
+                150.0, "chains", 30, allowWhileEngaged = false, owedIfLinkLost = false, byLifter = false,
+                askedModifierPct = 30, askedWeightLb = 150.0, sizedUnderMaxLb = 100.0
+            )
+        }
+        assertTrue(said.none { "per cable" in it }, "no lowered-load notice off the Tonal: $said")
+        awaitTrue("the lowest weight went out") { weightsSent().isNotEmpty() }
+        assertTrue(weightsSent().all { it == 5.0 }, "only the lowest weight: ${weightsSent()}")
+        assertTrue(
+            commands("set_weight").all {
+                it["profile"]!!.jsonPrimitive.content == "standard" && it["modifier_pct"]!!.jsonPrimitive.content == "0"
+            },
+            "${commands("set_weight")}"
+        )
     }
 
     @Test

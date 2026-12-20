@@ -7000,8 +7000,12 @@ class SwonalRepository(
             val sent = synchronized(weightSendLock) { tapBaseLocked() }
             val picked = lighterOfShownAndSent(_telemetryFlow.value, sent) { base ->
                 val cmd = weightCommandFor(weightLb, base.mode, base.askedModifierPct, limits)
-                // The load in effect, untrimmed: nothing to send. A trimmed one still goes, so its notice runs.
-                if (cmd.isSameLoadAs(base) && cmd.modifierPct >= cmd.askedModifierPct) null else weightLb to cmd
+                // The load in effect, untrimmed: nothing to send. A trimmed one still goes, so its notice runs. Off the
+                // Tonal another weight typed still goes (as the lowest weight again), so the lifter is told why the dial
+                // stays there ([sendHandChangeLocked]).
+                val offTonalAskedOther = offTonalLoad() && weightLb != cmd.weightLb
+                if (cmd.isSameLoadAs(base) && cmd.modifierPct >= cmd.askedModifierPct && !offTonalAskedOther) null
+                else weightLb to cmd
             } ?: return true
             sendHandChangeLocked(picked.first, picked.second, limits)
         }
