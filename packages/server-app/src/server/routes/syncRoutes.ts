@@ -937,6 +937,25 @@ export async function applySyncBundle(
   }
 
   if (isRestore) {
+    for (const uid of deletedUserIds) {
+      sessionCoordinator.removeWorkInParticipant(uid);
+    }
+    await sessionCoordinator.selectFallbackIfMissing(prisma);
+  }
+
+  const notifyRestored = () => {
+    if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
+    if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
+    if (acceptedCounts.templates > 0) options.broadcastToClients?.({ type: 'templates_updated' });
+    if (
+      acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions >
+      0
+    ) {
+      options.notifyTonalSyncPoke?.(bundle.deviceId);
+    }
+  };
+
+  if (isRestore) {
     const anyRestored =
       acceptedCounts.users +
         acceptedCounts.exercises +
@@ -946,21 +965,13 @@ export async function applySyncBundle(
         acceptedCounts.personalRecords +
         acceptedCounts.friends >
       0;
-    commitRestoreRuntimeSettings(pendingDemoPip, anyRestored ? Date.now() : null);
-    for (const uid of deletedUserIds) {
-      sessionCoordinator.removeWorkInParticipant(uid);
+    try {
+      commitRestoreRuntimeSettings(pendingDemoPip, anyRestored ? Date.now() : null);
+    } finally {
+      notifyRestored();
     }
-    await sessionCoordinator.selectFallbackIfMissing(prisma);
-  }
-
-  if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
-  if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
-  if (acceptedCounts.templates > 0) options.broadcastToClients?.({ type: 'templates_updated' });
-  if (
-    acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions >
-    0
-  ) {
-    options.notifyTonalSyncPoke?.(bundle.deviceId);
+  } else {
+    notifyRestored();
   }
 
   return {
