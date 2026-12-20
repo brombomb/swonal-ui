@@ -1,6 +1,7 @@
 package com.swonal.kiosk.agent
 
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.util.loopbackUrl
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.take
@@ -192,7 +193,7 @@ class HermesConduitTransportTest {
             }
         }
 
-        val baseUrl = server.url("").toString().removeSuffix("/")
+        val baseUrl = server.loopbackUrl("").toString().removeSuffix("/")
         val cfg = ResolvedAgentCallConfig(
             backend = AgentBackendType.HERMES,
             hermesBaseUrl = baseUrl,
@@ -307,7 +308,7 @@ class HermesConduitTransportTest {
             }
         }
 
-        val baseUrl = server.url("").toString().removeSuffix("/")
+        val baseUrl = server.loopbackUrl("").toString().removeSuffix("/")
         val cfg = ResolvedAgentCallConfig(
             backend = AgentBackendType.HERMES,
             hermesBaseUrl = baseUrl,
@@ -350,7 +351,7 @@ class HermesConduitTransportTest {
                 }
             }
         }
-        val baseUrl = server.url("").toString().removeSuffix("/")
+        val baseUrl = server.loopbackUrl("").toString().removeSuffix("/")
         val cfg = ResolvedAgentCallConfig(
             backend = AgentBackendType.HERMES,
             hermesBaseUrl = baseUrl,
@@ -415,7 +416,7 @@ class HermesConduitTransportTest {
             }
         }
 
-        val baseUrl = server.url("").toString().removeSuffix("/")
+        val baseUrl = server.loopbackUrl("").toString().removeSuffix("/")
         val cfg = ResolvedAgentCallConfig(
             backend = AgentBackendType.HERMES,
             hermesBaseUrl = baseUrl,

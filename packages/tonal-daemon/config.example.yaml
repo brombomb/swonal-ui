@@ -30,7 +30,13 @@ serial:
 safety:
   allow_motor_commands: true
   minimum_resistance_lb: 5.0
-  maximum_resistance_lb: 200.0
+  # Per cable (each arm). The daemon never goes above the model's own limit, whatever this says:
+  # 100 lb on a Tonal 1, 125 on a Tonal 2, so 125 here means "the model's limit". A mode's extra
+  # load (Eccentric, Chains, Smart Flex) counts toward it. Set it lower to cap the weight further.
+  maximum_resistance_lb: 125.0
+  # auto: tell the model from the tablet serial (not recognised: Tonal 1 limits).
+  # tonal1 / tonal2: set it yourself. /health reports which is in effect.
+  machine_model: auto
   bar_tilt_cutoff_enabled: true
   bar_tilt_threshold_delta: 35.0
   bar_tilt_dwell_ms: 250

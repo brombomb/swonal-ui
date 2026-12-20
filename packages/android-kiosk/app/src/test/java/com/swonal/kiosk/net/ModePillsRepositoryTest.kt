@@ -493,6 +493,8 @@ class ModePillsRepositoryTest {
         socketRefused.set(true)
         daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
         withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        // Gone long enough that no motor is expected: a pick no link carries is shown (one expected puts it back).
+        repo.motorLinkGraceMs = 0L
         daemonShows("chains", 40)
         repo.setAssist("spotter")
         assertEquals("chains+spotter", repo.telemetryFlow.value.profileMode)
@@ -515,6 +517,8 @@ class ModePillsRepositoryTest {
         socketRefused.set(true)
         daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
         withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        // Gone long enough that no motor is expected: a pick no link carries is shown (one expected puts it back).
+        repo.motorLinkGraceMs = 0L
         daemonShows("chains", 40)
         repo.setAssist("spotter")
         assertEquals("chains+spotter", repo.telemetryFlow.value.profileMode)
@@ -532,6 +536,8 @@ class ModePillsRepositoryTest {
         socketRefused.set(true)
         daemonSocket.getAndSet(null)!!.close(1001, "daemon restarting")
         withTimeout(AWAIT_MS) { while (repo.localDaemon.connected.value) delay(10) }
+        // Gone long enough that no motor is expected: a pick no link carries is shown (one expected puts it back).
+        repo.motorLinkGraceMs = 0L
         daemonShows("chains", 40)
 
         val frameStarted = java.util.concurrent.CountDownLatch(1)

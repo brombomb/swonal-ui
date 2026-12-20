@@ -98,10 +98,11 @@ export const LOAD_ACK_ROUTE_MS = 60_000;
 
 /**
  * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
- * app's declared attachment isn't active, `expect_accessory`) and STEP_LOAD_PENDING (a kiosk holds button engages
- * while a step load waits). The weight stays off and nothing is cut.
+ * app's declared attachment isn't active, `expect_accessory`), STEP_LOAD_PENDING (a kiosk holds button engages
+ * while a step load waits) and MODE_SWITCH_IN_PROGRESS (a switch to Custom or Stock holds every engage until it
+ * finishes). The engage is held, not cut: the daemon answers the press with a weight off, best effort.
  */
-const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING']);
+const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING', 'MODE_SWITCH_IN_PROGRESS']);
 
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
