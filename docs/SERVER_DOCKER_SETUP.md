@@ -136,24 +136,7 @@ If you enabled passcode authentication (`SWONAL_AUTH_PASSCODE` + `SWONAL_API_TOK
 
 ### Claude Desktop (`claude_desktop_config.json`)
 
-Use `mcp-remote` (via `npx`) to bridge Claude Desktop to the server's MCP endpoint:
-
-```json
-{
-  "mcpServers": {
-    "swonal": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "http://<SERVER_IP>:3000/mcp"
-      ]
-    }
-  }
-}
-```
-
-If authentication is enabled, pass the bearer header via `mcp-remote`:
+Use `mcp-remote` (via `npx`) to bridge Claude Desktop to the server's MCP endpoint (pass `--allow-http` only when connecting over plain `http://` on a trusted private LAN; omit it for `https://` or `localhost`):
 
 ```json
 {
@@ -164,6 +147,25 @@ If authentication is enabled, pass the bearer header via `mcp-remote`:
         "-y",
         "mcp-remote",
         "http://<SERVER_IP>:3000/mcp",
+        "--allow-http"
+      ]
+    }
+  }
+}
+```
+
+If authentication is enabled, pass the bearer header via `mcp-remote` (use `https://` when connecting remotely, or `--allow-http` only on a trusted private LAN / encrypted tunnel):
+
+```json
+{
+  "mcpServers": {
+    "swonal": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://<SERVER_IP>:3000/mcp",
+        "--allow-http",
         "--header",
         "Authorization: Bearer <YOUR_SWONAL_API_TOKEN>"
       ]
