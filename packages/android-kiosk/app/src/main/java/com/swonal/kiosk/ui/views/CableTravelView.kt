@@ -23,6 +23,9 @@ import kotlin.math.roundToInt
  * - Pre-built `clipPath` and `(0, 0)`-centered `RadialGradient` translated in `onDraw()` (zero native shader churn!)
  * - Exact circular flush-bottom traveling puck (`puckH = innerRect.width()`) with zero crescent gap
  * - Pre-formatted `tabular-nums` strings updated only in `updateCable()`
+ *
+ * Position, velocity and ROM only: no weight. The board measures each cable's position and speed but reports one
+ * applied weight for its motor, which each cable pulls in full; the load dial shows it ("… PER SIDE").
  */
 class CableTravelView @JvmOverloads constructor(
     context: Context,
@@ -38,10 +41,8 @@ class CableTravelView @JvmOverloads constructor(
 
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var travelFraction: Float = 0f
-    private var cachedLoadStr: String = "0.0 LB"
     private var cachedVelStr: String = "0.0 in/s"
     private var cachedRomStr: String = "ROM 0"
-    private var lastLoadTenth: Int = Int.MIN_VALUE
     private var lastVelTenth: Int = Int.MIN_VALUE
     private var lastRomInt: Int = Int.MIN_VALUE
     private var lastUnit: String = ""
@@ -61,7 +62,6 @@ class CableTravelView @JvmOverloads constructor(
     private var cachedPuckGlowR = 0f
     private var cachedY1 = 0f
     private var cachedY2 = 0f
-    private var cachedY3 = 0f
 
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -78,12 +78,6 @@ class CableTravelView @JvmOverloads constructor(
     private val puckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val puckGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    private val loadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = SwonalFonts.monoExtraBold(context)
-        fontFeatureSettings = "tnum"
-        textSize = 14.5f * density
-    }
     private val velocityPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = SwonalFonts.monoBold(context)
@@ -106,15 +100,10 @@ class CableTravelView @JvmOverloads constructor(
     fun updateCable(newCable: CableData, unit: String) {
         travelFraction = Units.cableTravelPercent(newCable.position) / 100f
 
-        val loadTenth = (newCable.loadLb * 10.0).roundToInt()
         val velTenth = (newCable.velocity * 10.0).roundToInt()
         val romInt = newCable.position.roundToInt()
         val unitChanged = unit != lastUnit
 
-        if (unitChanged || loadTenth != lastLoadTenth) {
-            lastLoadTenth = loadTenth
-            cachedLoadStr = "${Units.formatExactWeight(newCable.loadLb, unit)} ${unit.uppercase()}"
-        }
         if (unitChanged || velTenth != lastVelTenth) {
             lastVelTenth = velTenth
             cachedVelStr = Units.formatVelocity(newCable.velocity, unit)
@@ -150,7 +139,7 @@ class CableTravelView @JvmOverloads constructor(
         cachedCx = wf * 0.5f
         cachedTopLabelY = 14f * density
 
-        val bottomBlockH = 56f * density
+        val bottomBlockH = 40f * density
         val trackTop = cachedTopLabelY + 10f * density
         val trackBottom = (hf - bottomBlockH).coerceAtLeast(trackTop + 80f * density)
         val trackW = (48f * density).coerceAtMost(wf * 0.62f)
@@ -174,8 +163,7 @@ class CableTravelView @JvmOverloads constructor(
         clipPath.addRoundRect(innerRect, cachedInnerRadius, cachedInnerRadius, Path.Direction.CW)
 
         cachedY1 = trackBottom + 19f * density
-        cachedY2 = cachedY1 + 16f * density
-        cachedY3 = cachedY2 + 14.5f * density
+        cachedY2 = cachedY1 + 14.5f * density
 
         rebuildPuckGlowShader()
     }
@@ -237,13 +225,10 @@ class CableTravelView @JvmOverloads constructor(
         canvas.restore()
 
         // Bottom fixed-width tabular-nums readouts (pre-formatted strings)
-        loadPaint.color = palette.textPrimary
-        canvas.drawText(cachedLoadStr, cx, cachedY1, loadPaint)
-
         velocityPaint.color = ColorMath.withAlpha(palette.textPrimary, 0.88f)
-        canvas.drawText(cachedVelStr, cx, cachedY2, velocityPaint)
+        canvas.drawText(cachedVelStr, cx, cachedY1, velocityPaint)
 
         romPaint.color = ColorMath.withAlpha(palette.textMuted, 0.90f)
-        canvas.drawText(cachedRomStr, cx, cachedY3, romPaint)
+        canvas.drawText(cachedRomStr, cx, cachedY2, romPaint)
     }
 }

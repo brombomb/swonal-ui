@@ -1,5 +1,6 @@
 package com.swonal.kiosk.sync
 
+import com.swonal.kiosk.net.useLegacyWeightRangeForTest
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.StoredExerciseSyncRecord
@@ -607,6 +608,7 @@ class CloudSyncManagerTest {
             exerciseLegacySeedJson = legacyJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         try {
             runBlocking {
                 repo.refreshAppState()

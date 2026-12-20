@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { noteDaemonHealth } from '../utils/units';
 
 export function createDaemonRouter(daemonHttpUrl: string): Router {
   const router = Router();
@@ -22,8 +23,11 @@ export function createDaemonRouter(daemonHttpUrl: string): Router {
   router.get('/health', async (_req, res) => {
     try {
       const out = await forward('/health', 'GET');
+      // The motor's per-cable top for the server's own loads (a Work-In rotation): from this reply.
+      noteDaemonHealth(out.status === 200 ? out.data : null);
       res.status(out.status).json(out.data);
     } catch (err) {
+      noteDaemonHealth(null);
       res.status(503).json({
         status: 'offline',
         detail: err instanceof Error ? err.message : 'Daemon unreachable',

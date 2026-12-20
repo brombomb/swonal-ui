@@ -102,8 +102,8 @@ Once `http://<SERVER_IP>:3000` is reachable on your network:
 
 `server-app` exposes two built-in HTTP MCP endpoints:
 
-- **SSE endpoint:** `http://<SERVER_IP>:3000/mcp/sse`
-- **Streamable HTTP endpoint (2025-03-26 spec):** `http://<SERVER_IP>:3000/mcp`
+- **Streamable HTTP endpoint (2025-03-26 spec, recommended):** `http://<SERVER_IP>:3000/mcp`
+- **Legacy SSE endpoint (2024-11-05 spec):** `http://<SERVER_IP>:3000/mcp/sse`
 
 Workouts queued via `queue_workout_for_session` while your Tonal is asleep are stored on the server and automatically pushed to the Kiosk the next time it wakes.
 
@@ -113,7 +113,7 @@ Workouts queued via `queue_workout_for_session` while your Tonal is asleep are s
 {
   "mcpServers": {
     "swonal": {
-      "url": "http://<SERVER_IP>:3000/mcp/sse"
+      "url": "http://<SERVER_IP>:3000/mcp"
     }
   }
 }
@@ -125,7 +125,7 @@ If you enabled passcode authentication (`SWONAL_AUTH_PASSCODE` + `SWONAL_API_TOK
 {
   "mcpServers": {
     "swonal": {
-      "url": "http://<SERVER_IP>:3000/mcp/sse",
+      "url": "http://<SERVER_IP>:3000/mcp",
       "headers": {
         "Authorization": "Bearer <YOUR_SWONAL_API_TOKEN>"
       }
@@ -136,7 +136,7 @@ If you enabled passcode authentication (`SWONAL_AUTH_PASSCODE` + `SWONAL_API_TOK
 
 ### Claude Desktop (`claude_desktop_config.json`)
 
-Use `mcp-remote` (via `npx`) to bridge Claude Desktop to the server's SSE endpoint:
+Use `mcp-remote` (via `npx`) to bridge Claude Desktop to the server's MCP endpoint (pass `--allow-http` only when connecting over plain `http://` on a trusted private LAN; omit it for `https://` or `localhost`):
 
 ```json
 {
@@ -146,14 +146,15 @@ Use `mcp-remote` (via `npx`) to bridge Claude Desktop to the server's SSE endpoi
       "args": [
         "-y",
         "mcp-remote",
-        "http://<SERVER_IP>:3000/mcp/sse"
+        "http://<SERVER_IP>:3000/mcp",
+        "--allow-http"
       ]
     }
   }
 }
 ```
 
-If authentication is enabled, pass the bearer header via `mcp-remote`:
+If authentication is enabled, pass the bearer header via `mcp-remote` (use `https://` when connecting remotely, or `--allow-http` only on a trusted private LAN / encrypted tunnel):
 
 ```json
 {
@@ -163,7 +164,8 @@ If authentication is enabled, pass the bearer header via `mcp-remote`:
       "args": [
         "-y",
         "mcp-remote",
-        "http://<SERVER_IP>:3000/mcp/sse",
+        "http://<SERVER_IP>:3000/mcp",
+        "--allow-http",
         "--header",
         "Authorization: Bearer <YOUR_SWONAL_API_TOKEN>"
       ]

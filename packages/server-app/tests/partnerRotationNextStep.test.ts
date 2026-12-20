@@ -12,6 +12,7 @@ import { sessionCoordinator } from '../src/server/services/sessionState';
 import { workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { rotationWeightHold } from '../src/server/services/rotationWeight';
 import { invalidateRuntimeSettingsCache, setExperimentalModesEnabled } from '../src/server/services/runtimeSettings';
+import { noteDaemonHealth, setMotorMaxPerCableLbForTest } from '../src/server/utils/units';
 
 // The partner's best is read with the real lookup; a test can queue something to run as each of the next ones returns
 // (another client's change during the rotation's await).
@@ -113,6 +114,13 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
 
   beforeEach(() => {
     rotationWeightHold.unsentRotation();
+    // These scenarios were written for the 200 lb per-cable range before per-model limits; the last test below
+    // checks the real one (a Tonal 1's 100 lb until the daemon's /health says otherwise).
+    setMotorMaxPerCableLbForTest(200);
+  });
+
+  afterAll(() => {
+    noteDaemonHealth({});
   });
 
   /** Lifter one logs [body] into their session with Work-In on; returns the response status and body. */
@@ -178,22 +186,42 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(rotatedBroadcast()?.exerciseId).toBe(freshExerciseId);
   });
 
-  it("sizes the next step's weight for its mode, so base plus added load stays within 200 lb", async () => {
+  it("keeps the next step's weight and trims its mode's %, so base plus added load stays within 200 lb", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'chains', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },
     });
-    // 180 x 1.5 = 270 lb: lowered to 133 lb (133 x 1.5 = 199.5).
+    // 180 x 1.5 = 270 lb: the base stays 180 and the % is trimmed to 11 (180 x 1.11 = 199.8).
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 133, profile: 'chains', modifier_pct: 50, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 180, profile: 'chains', modifier_pct: 11, require_disengaged: true },
+    ]);
+  });
+
+  it("sizes the rotation within a Tonal 1's 100 lb per cable until the daemon's /health says more", async () => {
+    noteDaemonHealth({});
+    await logSet({ mode: 'eccentric', modifierPct: 80, weightLb: 190 });
+    // The base 190 is capped at 100, and Eccentric's 60% trimmed to 0 so the peak stays within 100.
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 100, profile: 'eccentric', modifier_pct: 0, require_disengaged: true },
+    ]);
+    // 70 lb at 60%: the base is kept and the % trimmed to 42 (70 x 1.42 = 99.4).
+    await logSet({ mode: 'eccentric', modifierPct: 60, weightLb: 70 });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 70, profile: 'eccentric', modifier_pct: 42, require_disengaged: true },
+    ]);
+    // A Tonal 2's 125: 100 lb keeps 25% (100 x 1.25 = 125).
+    noteDaemonHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125, machine_model: 'tonal2' });
+    await logSet({ mode: 'eccentric', modifierPct: 60, weightLb: 100 });
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 100, profile: 'eccentric', modifier_pct: 25, require_disengaged: true },
     ]);
   });
 
   it("sizes the logged step's weight for its mode too, and sends the % the mode uses", async () => {
     // No next step (Free Lift, or the routine's last step): the logged set's weight, mode and % as before.
     await logSet({ mode: 'eccentric', modifierPct: 80, weightLb: 190 });
-    // Eccentric uses at most 60%: 190 x 1.6 = 304 lb, lowered to 125 lb (125 x 1.6 = 200).
+    // Eccentric uses at most 60%: 190 x 1.6 = 304 lb, so the base stays 190 and the % is trimmed to 5 (190 x 1.05 = 199.5).
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 190, profile: 'eccentric', modifier_pct: 5, require_disengaged: true },
     ]);
     expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
   });
@@ -202,15 +230,15 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'chains+burnout', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },
     });
-    // As Chains: 180 x 1.5 = 270 lb, lowered to 133 lb (133 x 1.5 = 199.5), sent at 50%.
+    // As Chains: 180 x 1.5 = 270 lb, so 180 is kept and sent at 11% (180 x 1.11 = 199.8).
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 133, profile: 'chains+burnout', modifier_pct: 50, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 180, profile: 'chains+burnout', modifier_pct: 11, require_disengaged: true },
     ]);
 
-    // A logged combined set with no next step: as Smart Flex, at most 60%.
+    // A logged combined set with no next step: as Smart Flex, at most 60%, trimmed to 5 (190 x 1.05 = 199.5).
     await logSet({ mode: 'smart_flex+spotter', modifierPct: 80, weightLb: 190 });
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 125, profile: 'smart_flex+spotter', modifier_pct: 60, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 190, profile: 'smart_flex+spotter', modifier_pct: 5, require_disengaged: true },
     ]);
   });
 
@@ -237,7 +265,7 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(status).toBe(201);
     expect((body.setLog as { exerciseId?: string }).exerciseId).toBe(loggedExerciseId);
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 190, profile: 'eccentric', modifier_pct: 5, require_disengaged: true },
     ]);
   });
 
@@ -251,7 +279,7 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(status).toBe(201);
     expect((body.setLog as { exerciseId?: string }).exerciseId).toBe(loggedExerciseId);
     expect(rotationWeights()).toEqual([
-      { type: 'set_weight', weight_lb: 125, profile: 'eccentric', modifier_pct: 60, require_disengaged: true },
+      { type: 'set_weight', weight_lb: 190, profile: 'eccentric', modifier_pct: 5, require_disengaged: true },
     ]);
   });
 

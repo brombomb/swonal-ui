@@ -3,6 +3,8 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.util.BoundedShell
 import com.swonal.kiosk.util.BugReportSanitizer
 import com.swonal.kiosk.util.RootShell
+import com.swonal.kiosk.util.hasPosixSh
+import com.swonal.kiosk.util.requireHostCapability
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -12,7 +14,6 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
@@ -357,7 +358,7 @@ class BugReportSenderTest {
 
         @Test
     fun `root fallback command picks the same files and reads again after a rotation`(@TempDir dir: File) {
-        assumeTrue(File("/bin/sh").canExecute() && File("/proc/self/fd").isDirectory, "needs a POSIX sh and /proc")
+        requireHostCapability(hasPosixSh() && File("/proc/self/fd").isDirectory, "needs a POSIX sh and /proc")
         val log = File(dir, "daemon.log")
         val backup = File(dir, "daemon.log.1")
         val previous = File(dir, "daemon.log.1.prev")

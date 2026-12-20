@@ -1,4 +1,3 @@
-import { execSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -26,8 +25,8 @@ import {
   sortRoutines as clientSortRoutines,
   visibleRoutines,
 } from '../src/client/src/utils/routineList';
+import { runPrisma } from './setup/prismaCli';
 
-const SERVER_DIR = path.resolve(__dirname, '..');
 // A user of its own, so the seeded demo routines don't show up in these lists.
 const USER_ID = randomUUID();
 
@@ -438,11 +437,7 @@ describe('WorkoutTemplate.archivedAt added at startup (no prisma db push)', () =
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-archive-schema-'));
     url = `file:${path.join(tmpDir, 'old.db')}`;
-    execSync('npx prisma db push --skip-generate', {
-      cwd: SERVER_DIR,
-      env: { ...process.env, DATABASE_URL: url },
-      stdio: 'ignore',
-    });
+    runPrisma(['db', 'push', '--skip-generate'], { ...process.env, DATABASE_URL: url });
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$executeRawUnsafe('ALTER TABLE "WorkoutTemplate" DROP COLUMN "archivedAt"');
     await db.$executeRawUnsafe('DROP INDEX "WorkoutSession_templateId_completedAt_idx"');
@@ -472,10 +467,7 @@ describe('WorkoutTemplate.archivedAt added at startup (no prisma db push)', () =
 
   it('leaves nothing for `prisma db push` to change', () => {
     expect(() =>
-      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
-        cwd: SERVER_DIR,
-        stdio: 'pipe',
-      })
+      runPrisma(['migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma', '--exit-code'])
     ).not.toThrow();
   });
 });

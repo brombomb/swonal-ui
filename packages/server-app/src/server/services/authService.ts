@@ -7,17 +7,30 @@ const SESSION_COOKIE_NAME = 'swonal_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const EPHEMERAL_COOKIE_SECRET = crypto.randomBytes(32).toString('hex');
 
+/** The API token set in the environment (`SWONAL_API_TOKEN`), if any. */
+function envApiToken(): string | undefined {
+  return process.env.SWONAL_API_TOKEN?.trim() || undefined;
+}
+
 function getCookieSecret(): string {
   const settings = getRuntimeSettings();
   return (
     process.env.SWONAL_SESSION_SECRET?.trim() ||
     settings.apiToken ||
+    envApiToken() ||
     process.env.SPOTIFY_CLIENT_SECRET?.trim() ||
     EPHEMERAL_COOKIE_SECRET
   );
 }
 
+/**
+ * The API token kiosks and MCP clients use. When `SWONAL_API_TOKEN` is set, that token is the one: it is
+ * returned as is and nothing is generated or saved, so logging in or opening Settings can't replace the token
+ * every paired kiosk already uses. Without it, a token saved in runtime settings, or a new one generated and saved.
+ */
 export function ensureApiToken(): string {
+  const env = envApiToken();
+  if (env) return env;
   const settings = getRuntimeSettings();
   if (settings.apiToken) return settings.apiToken;
   const generated = crypto.randomBytes(24).toString('hex');
@@ -135,24 +148,27 @@ export function isRequestAuthenticated(
   if (isLocalhostTrusted() && isDirectLocalhost(req)) return true;
 
   const settings = getRuntimeSettings();
-  const apiToken = settings.apiToken || process.env.SWONAL_API_TOKEN?.trim();
-  if (apiToken) {
+  // Both are accepted: the environment's token (what ensureApiToken hands out when it is set) and a token saved
+  // in runtime settings (older versions generated and saved one even with SWONAL_API_TOKEN set, and a kiosk may
+  // have been paired with it since).
+  const apiTokens = [envApiToken(), settings.apiToken].filter((t): t is string => Boolean(t));
+  const matchesApiToken = (provided: string): boolean => {
+    const a = Buffer.from(provided, 'utf8');
+    return apiTokens.some((token) => {
+      const b = Buffer.from(token, 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    });
+  };
+  if (apiTokens.length > 0) {
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
-      const provided = authHeader.slice(7).trim();
-      const a = Buffer.from(provided, 'utf8');
-      const b = Buffer.from(apiToken, 'utf8');
-      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+      if (matchesApiToken(authHeader.slice(7).trim())) return true;
     }
     if (options?.allowQueryToken && req.url) {
       try {
         const parsedUrl = new URL(req.url, 'http://localhost');
         const tokenParam = parsedUrl.searchParams.get('token') || '';
-        if (tokenParam) {
-          const a = Buffer.from(tokenParam, 'utf8');
-          const b = Buffer.from(apiToken, 'utf8');
-          if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
-        }
+        if (tokenParam && matchesApiToken(tokenParam)) return true;
       } catch {
         // ignore URL parse failure
       }

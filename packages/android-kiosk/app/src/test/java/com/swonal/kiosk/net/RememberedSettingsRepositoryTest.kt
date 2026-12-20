@@ -973,24 +973,32 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
-    fun `a hand weight change while the launch restore sends goes out after it`() {
+    fun `a hand weight change worked out before the launch restore's weight went out sends nothing`() {
         remember(ExercisePref("u-alex", ROW, 70.0))
         frame(on = false, lb = 50.0)
-        // The lifter taps +5 on another thread while the restore holds its check-and-send
+        // The lifter taps +5 on another thread while the restore holds its check-and-send: its step (from 50) is
+        // worked out before the restore's 70 goes out, and waits for it.
         val hand = AtomicReference<Thread>()
+        val workedOut = AtomicBoolean(false)
         repo.beforeSetWeightForTest = {
             repo.beforeSetWeightForTest = null
+            val worked = CountDownLatch(1)
+            repo.afterTapReadForTest = {
+                repo.afterTapReadForTest = null
+                worked.countDown()
+            }
             hand.set(Thread { repo.stepWeight(5.0) }.also { it.start() })
-            // Long enough for the tap to land in the middle of the restore's send, were it not held back
-            Thread.sleep(200)
+            workedOut.set(worked.await(5, TimeUnit.SECONDS))
         }
         repo.markLaunchRestoreReadyForTest()
         awaitTrue("hand change started") { hand.get() != null }
         hand.get().join(5_000)
+        assertFalse(hand.get().isAlive, "the tap never finished")
+        assertTrue(workedOut.get(), "the tap's step wasn't worked out before the restore's send")
         awaitTrue("restore attempt finished") { repo.launchRestoreIdleForTest() }
-        // The restore applied first, and the lifter's weight went out after it
+        // The restore applied, and the tap, stepped from the weight before it, went out for no one (not 55)
         assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
-        assertEquals(55.0, telemetry().targetWeightLb)
+        assertEquals(70.0, telemetry().targetWeightLb)
     }
 
     @Test

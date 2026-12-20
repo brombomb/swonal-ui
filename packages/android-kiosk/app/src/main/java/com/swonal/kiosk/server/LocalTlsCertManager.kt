@@ -25,6 +25,7 @@ import java.util.Date
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocketFactory
+import javax.net.ssl.SSLSocketFactory
 import org.bouncycastle.util.encoders.Base64 as BcBase64
 
 /**
@@ -91,7 +92,12 @@ class LocalTlsCertManager(
     }
 
     /** A server socket factory plus the SHA-256 of the server certificate it presents. */
-    class ServerTls(val socketFactory: SSLServerSocketFactory, val fingerprint: String?, val caPem: String?)
+    class ServerTls(
+        val socketFactory: SSLServerSocketFactory,
+        val transportFactory: SSLSocketFactory,
+        val fingerprint: String?,
+        val caPem: String?
+    )
 
     @Synchronized
     fun createServerTls(lanIps: List<String>): ServerTls {
@@ -105,9 +111,24 @@ class LocalTlsCertManager(
         val chain = ks.getCertificateChain(ALIAS)?.map { it as X509Certificate }
         return ServerTls(
             ctx.serverSocketFactory,
+            ctx.socketFactory,
             chain?.firstOrNull()?.let(::fingerprint),
             chain?.getOrNull(1)?.let(::toPem)
         )
+    }
+
+    /** Trust material from the exact chain used by the listener. */
+    class Material(val tls: ServerTls, val caPem: String, val caFileSha256: String) {
+        val socketFactory get() = tls.socketFactory
+    }
+
+    @Synchronized
+    fun createMaterial(lanIps: List<String>): Material {
+        val tls = createServerTls(lanIps)
+        val pem = checkNotNull(tls.caPem)
+        val hash = MessageDigest.getInstance("SHA-256").digest(pem.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return Material(tls, pem, hash)
     }
 
     /** Records which certificate the running listener presents (call once it has started). */
@@ -197,7 +218,7 @@ class LocalTlsCertManager(
                 .toSet()
         }.getOrDefault(emptySet())
         // A list with only the loopback address (Wi-Fi not up yet) is covered by any certificate.
-        return sanIps.containsAll(wantedIps)
+        return if (wantedIps == listOf(LOOPBACK_IP)) sanIps.contains(LOOPBACK_IP) else sanIps == wantedIps.toSet()
     }
 
     /**
