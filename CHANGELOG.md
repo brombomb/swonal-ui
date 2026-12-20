@@ -2,6 +2,20 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.42.0](https://github.com/brombomb/swonal-ui/compare/v2.41.8...v2.42.0) (2026-12-20)
+
+
+### New Features
+
+* **companion:** live rep analysis, part 1 ([#285](https://github.com/brombomb/swonal-ui/issues/285)) ([f001d8e](https://github.com/brombomb/swonal-ui/commit/f001d8e45f34907c2a571ba485bf21503308097b))
+* **kiosk,server-app:** draw a fit, athletic figure on the History muscle map ([#361](https://github.com/brombomb/swonal-ui/issues/361)) ([975b86f](https://github.com/brombomb/swonal-ui/commit/975b86ff902bd677f4c6f4bb8b45836d8e0e1bb3))
+* **kiosk:** show muscle readiness in History Summary ([#293](https://github.com/brombomb/swonal-ui/issues/293)) ([0a54b8a](https://github.com/brombomb/swonal-ui/commit/0a54b8ad8482d55012ce00881a7fa93ea1e3a677))
+
+
+### Bug Fixes
+
+* **mcp:** use /mcp Streamable HTTP endpoint in server UI, kiosk, and docs ([#399](https://github.com/brombomb/swonal-ui/issues/399)) ([4fcf199](https://github.com/brombomb/swonal-ui/commit/4fcf199a519aa633cb0638b5add234f3d27e3893))
+
 ## [2.41.8](https://github.com/brombomb/swonal-ui/compare/v2.41.7...v2.41.8) (2026-12-19)
 
 
