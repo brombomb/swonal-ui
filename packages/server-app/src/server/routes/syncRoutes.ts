@@ -10,7 +10,12 @@ import {
   clearPendingQueuedWorkout,
   getPendingQueuedWorkout,
 } from '../mcp/mcpServer';
-import { getDemoPipEnabled, setDemoPipEnabled } from '../services/runtimeSettings';
+import {
+  commitRestoreRuntimeSettings,
+  getDemoPipEnabled,
+  getLastRestoreAtMs,
+  setDemoPipEnabled,
+} from '../services/runtimeSettings';
 import {
   clampHistoryMs,
   isNewerRevision,
@@ -319,6 +324,19 @@ function parseJsonOrNull(raw: string): unknown {
   }
 }
 
+function hasWellFormedBlocks(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (blk) =>
+        blk !== null &&
+        typeof blk === 'object' &&
+        Array.isArray((blk as { items?: unknown }).items) &&
+        (blk as { items: unknown[] }).items.every((it) => it !== null && typeof it === 'object')
+    )
+  );
+}
+
 function toSafeDate(ms: number | null | undefined, fallback?: string): Date {
   if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
     return new Date(ms);
@@ -383,7 +401,7 @@ export async function applySyncBundle(
   const pendingDemoPip: Array<[string, boolean]> = [];
   const deletedUserIds = new Set<string>();
   const restoreUpdatedAt = (updatedAtMs: number): { updatedAt?: Date } =>
-    isRestore && updatedAtMs > 0 ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
+    isRestore ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
   const referencedUserIds = isRestore
     ? new Set<string>([
         ...bundle.templates.map((t) => t.userId),
@@ -423,7 +441,11 @@ export async function applySyncBundle(
             deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
           },
         });
-        if (u.deletedAtMs) deletedUserIds.add(u.id);
+        if (u.deletedAtMs) {
+          deletedUserIds.add(u.id);
+        } else {
+          deletedUserIds.delete(u.id);
+        }
         const demoPipVal = u.demoPipEnabled ?? true;
         if (isRestore) {
           pendingDemoPip.push([u.id, demoPipVal]);
@@ -460,7 +482,11 @@ export async function applySyncBundle(
               deletedAt,
             },
           });
-          if (deletedAt) deletedUserIds.add(u.id);
+          if (deletedAt) {
+            deletedUserIds.add(u.id);
+          } else {
+            deletedUserIds.delete(u.id);
+          }
           if (u.demoPipEnabled !== undefined) {
             if (isRestore) {
               pendingDemoPip.push([u.id, u.demoPipEnabled]);
@@ -574,7 +600,7 @@ export async function applySyncBundle(
           tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
         const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
         const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
-        if (isRestore && wouldWrite && !tpl.deletedAtMs && !Array.isArray(parseJsonOrNull(cleanBlocks))) {
+        if (isRestore && wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
           rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
           continue;
         }
@@ -911,9 +937,16 @@ export async function applySyncBundle(
   }
 
   if (isRestore) {
-    for (const [uid, enabled] of pendingDemoPip) {
-      setDemoPipEnabled(uid, enabled);
-    }
+    const anyRestored =
+      acceptedCounts.users +
+        acceptedCounts.exercises +
+        acceptedCounts.templates +
+        acceptedCounts.sessions +
+        acceptedCounts.setLogs +
+        acceptedCounts.personalRecords +
+        acceptedCounts.friends >
+      0;
+    commitRestoreRuntimeSettings(pendingDemoPip, anyRestored ? Date.now() : null);
     for (const uid of deletedUserIds) {
       sessionCoordinator.removeWorkInParticipant(uid);
     }
@@ -944,11 +977,15 @@ export async function buildPullPayload(
   portableBackup = false,
   includeReferencedSeedUsers = false
 ) {
-  const sinceDate = sinceMs > 0 ? new Date(sinceMs) : null;
+  // If a restore ran at or after the client's sync cursor, restored rows may carry older source
+  // updatedAt timestamps: widen this pull to a full snapshot so the client receives them.
+  const crossedRestore = sinceMs > 0 && sinceMs <= getLastRestoreAtMs();
+  const effectiveSinceMs = crossedRestore ? 0 : sinceMs;
+  const sinceDate = effectiveSinceMs > 0 ? new Date(effectiveSinceMs) : null;
   const serverTimeMs = Date.now();
   // Always include parent tombstones on full pulls/restore bundles so foreign-key integrity
   // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
-  const includeDeleted = includeParentTombstones || sinceMs === 0;
+  const includeDeleted = includeParentTombstones || effectiveSinceMs === 0;
 
   const [[users, exercises, templates, sessions, setLogs, prs, friends], pendingQueuedWorkout] =
     await Promise.all([

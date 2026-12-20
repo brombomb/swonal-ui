@@ -6,7 +6,7 @@ import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { getDemoPipEnabled, setDemoPipEnabled } from '../src/server/services/runtimeSettings';
+import { getDemoPipEnabled, invalidateRuntimeSettingsCache, setDemoPipEnabled } from '../src/server/services/runtimeSettings';
 
 const RUN_ID = `ar-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -436,6 +436,7 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     previousSettingsFile = process.env.SWONAL_SETTINGS_FILE;
     tempSettingsDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'swonal-restore-test-settings-'));
     process.env.SWONAL_SETTINGS_FILE = path.join(tempSettingsDir, 'settings.json');
+    invalidateRuntimeSettingsCache();
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
   });
@@ -463,6 +464,7 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
       } else {
         process.env.SWONAL_SETTINGS_FILE = previousSettingsFile;
       }
+      invalidateRuntimeSettingsCache();
       if (tempSettingsDir) {
         await fs.promises.rm(tempSettingsDir, { recursive: true, force: true }).catch(() => {});
       }
@@ -825,19 +827,24 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
   it('preserves source LWW versions across sequential restores, rejects malformed template blocks, and keeps Demo PiP on Prisma DB import', async () => {
     const userId = `lww-user-${RUN_ID}`;
     const badTplId = `bad-tpl-${RUN_ID}`;
+    const nullBlockTplId = `null-block-tpl-${RUN_ID}`;
     createdUserIds.push(userId);
 
     const t1 = Date.now() - 60_000;
     const t2 = Date.now() - 30_000;
+    const apkCursorBeforeRestore = Date.now() - 10_000;
 
-    // 1. Restore older snapshot (t1) with malformed template blocksJson
+    // 1. Restore older snapshot (t1) with malformed template blocksJson (invalid JSON & [null])
     const r1 = await fetch(`${baseUrl}/API/admin/restore/json/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         version: 1,
         users: [{ id: userId, name: 'Older Name', updatedAtMs: t1, demoPipEnabled: false }],
-        templates: [{ id: badTplId, userId, name: 'Broken JSON', blocksJson: '{not-json', updatedAtMs: t1 }],
+        templates: [
+          { id: badTplId, userId, name: 'Broken JSON', blocksJson: '{not-json', updatedAtMs: t1 },
+          { id: nullBlockTplId, userId, name: 'Null Block', blocksJson: '[null]', updatedAtMs: t1 },
+        ],
       }),
     });
     expect(r1.status).toBe(200);
@@ -848,9 +855,16 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     };
     expect(b1.restoredUsers).toBe(1);
     expect(b1.restoredTemplates).toBe(0);
-    expect(b1.rejectedTemplates.map((t) => t.id)).toContain(badTplId);
+    expect(b1.rejectedTemplates.map((t) => t.id)).toEqual(expect.arrayContaining([badTplId, nullBlockTplId]));
     expect(await prisma.workoutTemplate.findUnique({ where: { id: badTplId } })).toBeNull();
+    expect(await prisma.workoutTemplate.findUnique({ where: { id: nullBlockTplId } })).toBeNull();
     expect(getDemoPipEnabled(userId)).toBe(false);
+
+    // 1b. A paired APK pulling with cursor > t1 (before restore) still receives the restored profile
+    const pullRes = await fetch(`${baseUrl}/api/sync/pull?since=${apkCursorBeforeRestore}`);
+    expect(pullRes.status).toBe(200);
+    const pulled = (await pullRes.json()) as { users: Array<{ id: string }> };
+    expect(pulled.users.map((u) => u.id)).toContain(userId);
 
     // 2. Restore newer snapshot (t2) — must win over t1 even though t1 was imported at Date.now()
     const r2 = await fetch(`${baseUrl}/api/admin/restore/json`, {
