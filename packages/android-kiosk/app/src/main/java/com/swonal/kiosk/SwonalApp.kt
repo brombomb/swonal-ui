@@ -1,9 +1,15 @@
 package com.swonal.kiosk
 
 import android.app.Application
+import android.util.Log
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.server.LocalHttpsListener
+import com.swonal.kiosk.server.LocalTlsCertManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.SvgDecoder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.swonal.kiosk.audio.AndroidStreamVolumes
 import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.LibrespotAudioBridge
@@ -14,7 +20,10 @@ import com.swonal.kiosk.net.SwonalTlsConfig
 import com.swonal.kiosk.net.SwonalTlsFactory
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var prefs: SwonalPreferences
@@ -31,11 +40,14 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     var embeddedServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
         private set
-    var embeddedHttpsServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
-        private set
+    private lateinit var localHttpsListener: LocalHttpsListener
+    private val localHttpsWorker = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "swonal-local-https").apply { isDaemon = true }
+    }
+    val localHttpsConnection get() = localHttpsListener.connection
+    private val _localLanIp = MutableStateFlow<String?>(null)
+    val localLanIp = _localLanIp.asStateFlow()
     private var nsdAdvertiser: com.swonal.kiosk.server.SwonalNsdAdvertiser? = null
-    lateinit var localTlsCertManager: com.swonal.kiosk.server.LocalTlsCertManager
-        private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
     lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
@@ -189,22 +201,33 @@ class SwonalApp : Application(), ImageLoaderFactory {
 
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
-        localTlsCertManager = com.swonal.kiosk.server.LocalTlsCertManager(java.io.File(filesDir, "tls"))
-        val caProvider = localTlsCaPemProvider
-        fun createServer(port: Int) = com.swonal.kiosk.server.EmbeddedSwonalServer(
+        fun createServer(
+            port: Int,
+            caProvider: () -> String?,
+            https: Boolean = false,
+            authSessions: ConcurrentHashMap<String, EmbeddedSwonalServer.AuthSession> = ConcurrentHashMap()
+        ) = EmbeddedSwonalServer(
             repo = repository,
             port = port,
             mediaDir = mediaDir,
             webAssetOpener = { relPath -> runCatching { assets.open("web/$relPath") }.getOrNull() },
             mediaAssetOpener = { name -> runCatching { assets.open("media/$name") }.getOrNull() },
-            caCertPemProvider = caProvider
+            caCertPemProvider = caProvider,
+            secureCompanion = https,
+            authSessions = authSessions
         )
+        localHttpsListener = LocalHttpsListener(LocalTlsCertManager(java.io.File(filesDir, "tls"))) { material, sessions ->
+            createServer(SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT, { material.caPem }, https = true, authSessions = sessions)
+        }
+        fun createHttpServer(port: Int) = createServer(port, {
+            localHttpsConnection.value?.caPem.takeIf { prefs.localHttpsEnabled }
+        })
 
         val preferredPort = SwonalPreferences.DEFAULT_EMBEDDED_PORT
         val primary = runCatching {
-            createServer(preferredPort).also { it.startServer() }
+            createHttpServer(preferredPort).also { it.startServer() }
         }.getOrElse {
-            runCatching { createServer(0).also { it.startServer() } }.getOrNull()
+            runCatching { createHttpServer(0).also { it.startServer() } }.getOrNull()
         }
         if (primary != null) {
             embeddedServer = primary
@@ -218,160 +241,46 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 it.start(primary.listeningPort)
             }
         }
-        if (prefs.localHttpsEnabled) {
-            reconfigureLocalHttps(true)
-        }
+        // Observe the same set of interface addresses used by the QR dialog, including
+        // secondary LAN interfaces and DHCP renewals on an already connected interface.
+        localHttpsWorker.scheduleWithFixedDelay(::refreshLocalHttps, 0, 5, TimeUnit.SECONDS)
     }
 
-    /** Bumped on every (re)start of the HTTPS listener; a start that is no longer the latest one gives up. */
-    private var localHttpsGeneration = 0
-    private var localHttpsStarting = false
-    private var localHttpsLastStartFailed = false
-    private var localHttpsWatcherStarted = false
+    private val httpsGeneration = AtomicLong()
+    private var httpsReadyDeadline = 0L
+    private val _localHttpsFailed = MutableStateFlow(false)
+    val localHttpsFailed = _localHttpsFailed.asStateFlow()
 
-    /**
-     * Stops and starts the HTTPS listener one at a time, off the main thread and outside the app
-     * lock: closing a Companion socket that stopped reading can block, and that must never hold up
-     * the Settings toggle or the watcher.
-     */
-    private val localHttpsWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "swonal-local-https").apply { isDaemon = true }
-    }
-
-    enum class LocalHttpsStatus { OFF, STARTING, RUNNING, FAILED }
-
-    /** What the HTTPS listener is doing now, for the Settings card. */
-    @Synchronized
-    fun localHttpsStatus(): LocalHttpsStatus = when {
-        !prefs.localHttpsEnabled -> LocalHttpsStatus.OFF
-        embeddedHttpsServer != null -> LocalHttpsStatus.RUNNING
-        localHttpsStarting || !localHttpsLastStartFailed -> LocalHttpsStatus.STARTING
-        else -> LocalHttpsStatus.FAILED
-    }
-
-    @Synchronized
     fun reconfigureLocalHttps(enabled: Boolean) {
         prefs.localHttpsEnabled = enabled
-        restartLocalHttpsLocked(waitForReady = true)
-    }
-
-    /**
-     * Retires the HTTPS listener and, if HTTPS is on, queues a new start. The caller holds the app
-     * lock; the stop and start run on [localHttpsWorker]. [waitForReady]: give the clock and Wi-Fi a
-     * short while first (boot, toggle).
-     */
-    private fun restartLocalHttpsLocked(waitForReady: Boolean) {
-        val generation = ++localHttpsGeneration
-        val retired = embeddedHttpsServer
-        embeddedHttpsServer = null
-        localHttpsStarting = prefs.localHttpsEnabled
-        localHttpsLastStartFailed = false
-        if (prefs.localHttpsEnabled) startLocalHttpsWatcher()
-
-        fun stillWanted() = synchronized(this@SwonalApp) {
-            prefs.localHttpsEnabled && generation == localHttpsGeneration
-        }
+        httpsGeneration.incrementAndGet()
         localHttpsWorker.execute {
-            retired?.let {
-                runCatching { it.stopServer() }
-                localTlsCertManager.clearServed()
-            }
-            if (!stillWanted()) return@execute
-            var candidate: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
-            val started = runCatching {
-                // At boot the clock may still read ~2009 and Wi-Fi may have no address yet (#294).
-                // Give both a short while; the certificate manager copes if they never arrive.
-                val deadline = android.os.SystemClock.elapsedRealtime() + LOCAL_HTTPS_READY_WAIT_MS
-                while (waitForReady && stillWanted() &&
-                    android.os.SystemClock.elapsedRealtime() < deadline &&
-                    !(localTlsCertManager.isClockSet() &&
-                        com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s().isNotEmpty())
-                ) {
-                    Thread.sleep(2_000L)
-                }
-                if (!stillWanted()) return@runCatching false
-                val tls = localTlsCertManager.createServerTls(
-                    com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-                )
-                // Turned off (or restarted) while the certificate was being made: don't bind.
-                if (!stillWanted()) return@runCatching false
-                val httpsSrv = com.swonal.kiosk.server.EmbeddedSwonalServer(
-                    repo = repository,
-                    port = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT,
-                    mediaDir = java.io.File(filesDir, "media").apply { mkdirs() },
-                    webAssetOpener = { relPath -> runCatching { assets.open("web/$relPath") }.getOrNull() },
-                    mediaAssetOpener = { name -> runCatching { assets.open("media/$name") }.getOrNull() },
-                    caCertPemProvider = localTlsCaPemProvider
-                )
-                candidate = httpsSrv
-                httpsSrv.makeSecure(tls.socketFactory, null)
-                httpsSrv.startServer()
-                synchronized(this@SwonalApp) {
-                    if (!stillWanted()) return@runCatching false
-                    embeddedHttpsServer = httpsSrv
-                    localTlsCertManager.noteServed(tls)
-                }
-                true
-            }.onFailure { android.util.Log.w("SwonalApp", "On-device HTTPS failed to start", it) }
-            if (started.getOrNull() != true) {
-                // A failed bind leaves NanoHTTPD's socket open, and an outdated start must not linger.
-                candidate?.let { runCatching { it.stopServer() } }
-            }
-            synchronized(this@SwonalApp) {
-                if (generation == localHttpsGeneration) {
-                    localHttpsStarting = false
-                    localHttpsLastStartFailed = started.isFailure
-                }
-            }
+            httpsReadyDeadline = 0L
+            if (!enabled) localHttpsListener.refresh(false, emptySet())
+            refreshLocalHttps()
         }
     }
 
-    /** `/api/tls/ca.crt`: the CA of the running HTTPS listener (see [LocalTlsCertManager.getCaCertificatePem]). */
-    private val localTlsCaPemProvider: () -> String = {
-        localTlsCertManager.getCaCertificatePem(
-            com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-        )
-    }
-
-    /**
-     * While on-device HTTPS is on, re-checks once a minute: restarts the listener when its
-     * certificate no longer names the Tonal's LAN IP (DHCP change, or Wi-Fi came up after it
-     * started) or was renewed, and retries a start that failed. The Root CA the phone trusts stays
-     * the same. Never turns HTTPS on: a user who turns it off meanwhile wins.
-     */
-    @Synchronized
-    private fun startLocalHttpsWatcher() {
-        if (localHttpsWatcherStarted) return
-        localHttpsWatcherStarted = true
-        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "swonal-local-https-watch").apply { isDaemon = true }
-        }.scheduleWithFixedDelay({
-            runCatching {
-                val (generation, running, failed) = synchronized(this@SwonalApp) {
-                    val on = prefs.localHttpsEnabled
-                    Triple(
-                        localHttpsGeneration,
-                        on && embeddedHttpsServer != null,
-                        on && embeddedHttpsServer == null && !localHttpsStarting
-                    )
-                }
-                val restart = failed || (running && localTlsCertManager.listenerNeedsRefresh(
-                    com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-                ))
-                if (restart) {
-                    synchronized(this@SwonalApp) {
-                        // Only if nothing changed while the certificate was being checked or made.
-                        if (prefs.localHttpsEnabled && generation == localHttpsGeneration) {
-                            restartLocalHttpsLocked(waitForReady = false)
-                        }
-                    }
-                }
+    private fun refreshLocalHttps() {
+        val generation = httpsGeneration.get()
+        val enabled = prefs.localHttpsEnabled
+        val ips = EmbeddedSwonalServer.discoverLanIpv4s()
+        _localLanIp.value = ips.firstOrNull()
+        try {
+            if (!enabled) {
+                httpsReadyDeadline = 0L
+            } else if (localHttpsConnection.value == null) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (httpsReadyDeadline == 0L) httpsReadyDeadline = now + 90_000L
+                if (now < httpsReadyDeadline && (!localHttpsListener.isClockSet() || ips.isEmpty())) return
             }
-        }, LOCAL_HTTPS_WATCH_PERIOD_S, LOCAL_HTTPS_WATCH_PERIOD_S, TimeUnit.SECONDS)
-    }
-
-    private companion object {
-        const val LOCAL_HTTPS_READY_WAIT_MS = 90_000L
-        const val LOCAL_HTTPS_WATCH_PERIOD_S = 60L
+            localHttpsListener.refresh(enabled, ips.toSet()) {
+                prefs.localHttpsEnabled && httpsGeneration.get() == generation
+            }
+            _localHttpsFailed.value = false
+        } catch (error: Exception) {
+            _localHttpsFailed.value = true
+            Log.w("SwonalApp", "Could not refresh local Companion HTTPS", error)
+        }
     }
 }

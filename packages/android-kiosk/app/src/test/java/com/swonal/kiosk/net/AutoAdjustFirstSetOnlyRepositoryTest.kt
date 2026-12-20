@@ -535,7 +535,17 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
         awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
         liftAndLog(reps = 12, lb = 20.0, nextIdx = 1)
         awaitTrue("adjusted weight saved") { autoRow()?.weightLb == 22.0 }
-        liftAndTap(reps = 6, lb = 22.0)
+        // Draining remembered saves alone can race the last set's session teardown.
+        val finished = CountDownLatch(1)
+        repo.beforeLogSetFinishForTest = {
+            if (repo.localEngine.getSessionState().activeSessionId == null) finished.countDown()
+        }
+        try {
+            liftAndTap(reps = 6, lb = 22.0)
+            awaitTrue("first workout finished") { finished.count == 0L }
+        } finally {
+            repo.beforeLogSetFinishForTest = null
+        }
         awaitLiftsSaved(4)
         assertEquals(22.0, autoRow()?.weightLb)
         // A new workout: its first set (a miss) adjusts

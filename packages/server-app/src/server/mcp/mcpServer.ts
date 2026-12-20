@@ -790,7 +790,7 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). ' +
+        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). The weight is per cable: when the set loads, the Tonal lowers anything above 100 lb per cable on a Tonal 1 (125 on a Tonal 2). ' +
         WORKOUT_ITEM_TOOL_NOTE +
         ' If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored). ' +
         SIDES_TOOL_NOTE,

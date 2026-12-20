@@ -504,7 +504,7 @@ class OffTonalStepTest {
         // #376 / section 8: with reps counted on a Tonal step, a Companion's step load is owed and the kiosk holds button
         // engages (hold_button_engage). Next to an off-Tonal step drops that step load: the off-Tonal hold must reach the
         // daemon before the step-load hold is released (else a press in between could engage the bench's load), and
-        // releasing the step-load hold never clears the off-Tonal one (DECISIONS section 14).
+        // releasing the step-load hold never clears the off-Tonal one (DECISIONS section 16).
         startRoutine("Bench Press" to 45.0, "Dumbbell Curl" to 40.0)
         awaitTrue("the bench loaded") { weightsSent().contains(45.0) }
         clearCommands()

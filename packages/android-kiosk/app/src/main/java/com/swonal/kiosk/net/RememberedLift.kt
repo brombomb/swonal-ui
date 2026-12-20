@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.ExerciseSettingsPolicy
 import com.swonal.kiosk.model.SetOutcome
+import com.swonal.kiosk.model.Units
 
 /**
  * One lift to remember for a lifter on an exercise: what was on the motor, the reps, and which lift it was.
@@ -37,7 +38,9 @@ data class RememberedLift(
     val stepMode: String? = null,
     val stepModifierPct: Int? = null,
     val unit: String = "LB",
-    val safetyCutout: Boolean = false
+    val safetyCutout: Boolean = false,
+    /** The motor range's top per cable when the lift was saved: Auto-Adjust's next set never names more. */
+    val maxLb: Double = Units.MAX_WEIGHT_LB
 ) {
     /** The Free Lift row to save for this lift, or null for a routine step (see [ExerciseSettingsPolicy.afterSet]). */
     fun freeLiftPref(): ExercisePref? = ExerciseSettingsPolicy.afterSet(
@@ -70,7 +73,8 @@ data class RememberedLift(
             unit = unit,
             safetyCutout = safetyCutout,
             stepMode = stepMode,
-            stepModifierPct = stepModifierPct
+            stepModifierPct = stepModifierPct,
+            maxLb = maxLb
         )
     }
 

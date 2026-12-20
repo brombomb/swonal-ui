@@ -15,7 +15,19 @@ object Units {
     const val LB_TO_KG = 0.45359237
     const val KG_TO_LB = 1.0 / LB_TO_KG
     const val MIN_WEIGHT_LB = 5.0
+
+    /**
+     * The heaviest weight a logged set, template or remembered weight can hold. Not what the motor is asked for:
+     * that is the machine's per-cable limit ([WeightLimits], [DEFAULT_MAX_PER_CABLE_LB] / [MAX_PER_CABLE_LB]), and a
+     * heavier stored weight is lowered, with a message, when it loads.
+     */
     const val MAX_WEIGHT_LB = 200.0
+
+    /** A Tonal 1's limit per cable (stock: 5-100 lb): the kiosk's own until the daemon reports the machine's. */
+    const val DEFAULT_MAX_PER_CABLE_LB = 100.0
+
+    /** The most any Tonal is asked for per cable (a Tonal 2's 125 lb), whatever the daemon reports. */
+    const val MAX_PER_CABLE_LB = 125.0
     const val CM_PER_INCH = 2.54
     const val MAX_CABLE_POSITION = 200.0
 
@@ -228,26 +240,43 @@ object Units {
     }
 
     /**
-     * Base weight to send for [profileMode]: within [limits], and lowered when the mode's added
-     * percentage would take the total (base x (1 + pct)) over [limits]'s max, which the daemon
-     * refuses. It never goes below [limits]'s min. When even the min is too heavy for the mode
-     * (min x (1 + pct) > max) it returns the min: the daemon refuses that, and its refusal tells
-     * the lifter why, which a silently changed mode or percentage would not.
+     * Base weight to send for [profileMode]: the lifter's weight on the dial's half pounds, within [limits]. A mode that
+     * adds load never lowers it (Tonal's own app keeps the base: DECISIONS section 14); its extra is trimmed instead,
+     * so the peak stays within [limits]'s top ([capModifierPct]). [profileMode] and [modifierPct] no longer change the
+     * result; they are kept so callers read as before.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun clampWeightForDynamicMode(
         weightLb: Double,
         profileMode: String,
         modifierPct: Int,
         limits: WeightLimits = WeightLimits.DEFAULT
     ): Double {
-        val clamped = limits.clamp(round(weightLb * 2.0) / 2.0)
-        val effMod = effectiveModifierPct(profileMode, modifierPct)
-        val multiplier = 1.0 + effMod / 100.0
-        return if (clamped * multiplier > limits.maxLb) {
-            max(floor((limits.maxLb / multiplier) * 2.0) / 2.0, limits.minLb)
-        } else {
-            clamped
+        // A fractional owner top (60.26 lb) is sent as its 0.1 lb step down (60.2): the daemon rounds a weight to 0.1 lb,
+        // and 60.3 would peak over the top. Whole and one-decimal tops (60, 60.3, 100, 125) stay as they are.
+        var gridTop = floor(limits.maxLb * 10.0 + 1e-6) / 10.0
+        // The tolerance can't lift it over the max itself (an older daemon's 60.29999999): then the step below.
+        if (gridTop > limits.maxLb) gridTop = (kotlin.math.round(gridTop * 10.0) - 1.0) / 10.0
+        val top = max(gridTop, limits.minLb)
+        // At or above the top: the top itself, so a base already capped (60.2) stays 60.2 when worked out again.
+        if (weightLb >= top - 1e-9) return top
+        return min(limits.clamp(round(weightLb * 2.0) / 2.0), top)
+    }
+
+    /**
+     * The modifier % to send with [baseLb] in [mode]: its effective % ([effectiveModifierPct] of [modifierPct]), or
+     * less, so the peak stays within [limits]'s top, as Tonal's own app scales a mode's extra down (`yl5.q`; DECISIONS
+     * section 14). The largest whole % for which both the total the daemon checks (base x (1 + % / 100)) and the
+     * peak the motor builds in its 0.1 lb steps ([motorPeakLb]) stay within the top; 0 when no extra fits (the base
+     * is at the top). A mode with no modifier keeps its 0.
+     */
+    fun capModifierPct(baseLb: Double, mode: String, modifierPct: Int, limits: WeightLimits = WeightLimits.DEFAULT): Int {
+        var pct = effectiveModifierPct(mode, modifierPct)
+        if (!baseLb.isFinite()) return pct
+        while (pct > 0 && (baseLb * (1.0 + pct / 100.0) > limits.maxLb || motorPeakLb(baseLb, mode, pct) > limits.maxLb)) {
+            pct--
         }
+        return pct
     }
 
     fun convertVelocity(cmPerSec: Double, unit: String): Double {

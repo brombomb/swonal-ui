@@ -5,6 +5,7 @@ import * as serverCombos from '../src/server/modeCombos';
 import * as clientCombos from '../src/client/src/utils/modeCombos';
 import { EXPERIMENTAL_DYNAMIC_MODES, isExperimentalMode, modeSupportsModifier } from '../src/client/src/types';
 import {
+  cappedModifierPct,
   dynamicModeDefaultPct,
   effectiveModifierPct,
   liveModifierPctStep,
@@ -137,10 +138,15 @@ describe('client mode helpers read a combined mode by its weight part', () => {
     expect(dynamicModeDefaultPct('chains+spotter')).toBe(25);
     expect(effectiveModifierPct('chains+burnout', 80)).toBe(80);
     expect(effectiveModifierPct('eccentric+burnout', 80)).toBe(60);
-    // 150 lb at +60% would peak at 240 lb: lowered as for Eccentric alone.
+    // 150 lb at +60% would peak at 240 lb per cable: as for Eccentric alone, the base is capped at the default
+    // 100 lb and the extra trimmed (to 0 there); 70 lb keeps 42%.
     expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(safeBaseWeightLb(150, 'eccentric', 60));
-    expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(125);
+    expect(safeBaseWeightLb(150, 'eccentric+spotter', 60)).toBe(100);
+    expect(setWeightCommand(150, 'eccentric+spotter', 60)).toEqual({ weight_lb: 100, modifier_pct: 0 });
+    expect(setWeightCommand(70, 'eccentric+spotter', 60)).toEqual(setWeightCommand(70, 'eccentric', 60));
+    expect(setWeightCommand(70, 'eccentric+spotter', 60)).toEqual({ weight_lb: 70, modifier_pct: 42 });
     expect(setWeightCommand(150, 'chains+burnout', 50)).toEqual(setWeightCommand(150, 'chains', 50));
+    expect(setWeightCommand(60, 'chains+burnout', 100)).toEqual({ weight_lb: 60, modifier_pct: 66 });
     expect(routineModifierPctSteps('chains+burnout')).toEqual(routineModifierPctSteps('chains'));
     expect(routineModifierPctForModeChange('eccentric+burnout', 80)).toBe(60);
     expect(routineModifierPctForModeChange('smart_flex+spotter', 0)).toBe(25);
@@ -179,6 +185,8 @@ describe("server units (Work-In partner load) read a combined mode by its weight
     expect(serverUnits.effectiveModifierPct('eccentric+spotter', 80)).toBe(60);
     expect(serverUnits.effectiveModifierPct('smart_flex+burnout', 80)).toBe(60);
     expect(serverUnits.safeBaseWeightLb(180, 'chains+burnout', 50)).toBe(serverUnits.safeBaseWeightLb(180, 'chains', 50));
+    expect(serverUnits.cappedModifierPct(60, 'chains+burnout', 100)).toBe(serverUnits.cappedModifierPct(60, 'chains', 100));
+    expect(serverUnits.cappedModifierPct(60, 'chains+burnout', 100)).toBe(66);
     expect(serverUnits.isExperimentalSetMode('chains+burnout')).toBe(false);
   });
 
@@ -197,7 +205,17 @@ describe("server units (Work-In partner load) read a combined mode by its weight
     }
     for (const mode of [...SINGLE_MODES, ...EXPERIMENTAL_IDS, ...serverCombos.COMPOSITE_MODES]) {
       expect(serverUnits.effectiveModifierPct(mode, 80), mode).toBe(effectiveModifierPct(mode, 80));
+      // The same rule at the same top: both follow the machine (a Tonal 1's 100 lb until /health says otherwise).
       expect(serverUnits.safeBaseWeightLb(190, mode, 80), mode).toBe(safeBaseWeightLb(190, mode, 80));
+      expect(serverUnits.safeBaseWeightLb(190, mode, 80, 125), mode).toBe(safeBaseWeightLb(190, mode, 80, 125));
+      for (const base of [5, 60, 62.5, 70, 80, 99.5, 100, 125]) {
+        for (const top of [100, 125]) {
+          if (base > top) continue;
+          expect(serverUnits.cappedModifierPct(base, mode, 80, top), `${mode} ${base} ${top}`).toBe(
+            cappedModifierPct(base, mode, 80, top)
+          );
+        }
+      }
     }
   });
 });

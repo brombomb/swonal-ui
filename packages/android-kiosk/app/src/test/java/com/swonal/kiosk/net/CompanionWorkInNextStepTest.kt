@@ -73,6 +73,7 @@ class CompanionWorkInNextStepTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         runBlocking {
             repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
             repo.refreshAppState()

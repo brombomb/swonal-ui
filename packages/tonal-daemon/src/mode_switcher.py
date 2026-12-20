@@ -7,7 +7,6 @@ import logging
 import os
 import shlex
 import subprocess
-import time
 from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -259,9 +258,22 @@ class ModeSwitcher:
         return [what for what, _fut in kept if what in whats]
 
     async def clear_motor_fault(self) -> Dict[str, Any]:
-        """Recover from motor FAULT while serialized against Stock/Custom transitions."""
-        async with self._transition_lock:
-            return await self.motor_bridge.clear_fault()
+        """Recover from motor FAULT (Recover Motor), one transition at a time, engages held.
+
+        Runs under the transition lock, so it waits behind a Stock / Custom switch, and holds
+        engages from the request until it has finished, success or not, as a switch does
+        (_transition()). The hold begins before the lock is taken: no engage gets in between a
+        switch it waited for and the recovery. Unlike a switch there is no disengage here first:
+        clear_fault()'s own bring-up sends one and waits for the board to confirm it before it
+        leaves FAULT.
+        """
+        reason = "motor fault recovery"
+        self.motor_bridge.begin_engage_block(reason)
+        try:
+            async with self._transition_lock:
+                return await self.motor_bridge.clear_fault()
+        finally:
+            self.motor_bridge.end_engage_block(reason)
 
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Switch to the Stock Tonal app, with the weight off and engages held throughout."""
@@ -315,13 +327,17 @@ class ModeSwitcher:
         the automatic cutoffs: the write would only be refused and put an idle bridge in FAULT.
         That returns False (not confirmed), so a switch to Custom's bring-up checks the board's
         latch before it reports the weight off.
+
+        Right after the disengage write the minimum-weight profile is written too
+        (minimum_profile), so a handle press the board's firmware latches on by itself during the
+        switch engages at the minimum, not at the lifter's weight (tonal-dsx.146).
         """
         read_only = getattr(self.motor_bridge, "_read_only_link", None)
         if callable(read_only) and read_only():
             logger.info("%s: read-only motor link, no disengage sent before the switch", reason)
             return False
         try:
-            confirmed = await self.motor_bridge.disengage_and_confirm()
+            confirmed = await self.motor_bridge.disengage_and_confirm(minimum_profile=True)
         except Exception as exc:
             # e.g. the board link is lost (the board drops resistance when it stops hearing the
             # host). Engages stay held; the switch's own steps disengage again (Stock) or
@@ -365,7 +381,10 @@ class ModeSwitcher:
             # the switch is refused until a re-init or reconnect confirms the board off.
             nonlocal off_failed, off_confirmed
             confirm = getattr(self.motor_bridge, "disengage_and_confirm", None)
-            needs_confirm = not off_confirmed and _writable_live_controller_with_sample()
+            # On a live writable link every zero is confirmed by the board (settle window), the
+            # opening confirmation included: a later WEIGHT OFF's write is only proven by samples
+            # sent after it, and if they don't come the bridge counts the weight possibly on.
+            needs_confirm = _writable_live_controller_with_sample()
             try:
                 if needs_confirm and callable(confirm):
                     off_confirmed = await confirm()
@@ -396,7 +415,6 @@ class ModeSwitcher:
                 )
             else:
                 read_only = getattr(self.motor_bridge, "_read_only_link", None)
-                board_confirmed = getattr(self.motor_bridge, "_board_disengage_confirmed", None)
                 if (
                     self._weight_possibly_on()
                     and callable(confirm)
@@ -412,28 +430,6 @@ class ModeSwitcher:
                         logger.warning(
                             "Switch to Stock: the board did not confirm resistance off after "
                             "the weight off"
-                        )
-                elif (
-                    not needs_confirm
-                    and _writable_live_controller_with_sample()
-                    and callable(board_confirmed)
-                ):
-                    # disable_resistance() sent a new disengage write: wait for a sample sent after
-                    # that write to confirm it instead of relying on the opening confirmation.
-                    from src import motor_bridge as _motor_bridge_mod
-
-                    deadline = time.monotonic() + float(
-                        getattr(_motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 5.0)
-                    )
-                    while not board_confirmed() and time.monotonic() < deadline:
-                        await asyncio.sleep(0.02)
-                    off_confirmed = bool(board_confirmed())
-                    if not off_confirmed:
-                        raise RuntimeError(
-                            "the motor board did not confirm resistance off after the weight off: "
-                            "not handing the motor to Stock. Turn the weight off and try again; "
-                            "if it stays on, Switch to Custom Mode re-checks the board, or use "
-                            "the power switch"
                         )
             # Releasing the port hands the motor to Stock and stops the daemon's guard,
             # watchdog and cutoffs: not while the weight may still be on (the board's latch

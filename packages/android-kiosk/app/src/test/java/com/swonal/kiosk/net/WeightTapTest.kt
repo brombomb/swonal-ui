@@ -20,8 +20,8 @@ import java.util.concurrent.TimeUnit
  * The lifter's +/- weight taps ([SwonalRepository.stepWeight]): until a frame that came in long enough after the
  * last weight sent settles it, a tap is stepped from both that weight and the load shown, and the lighter goes
  * out, so a frame built before the send never undoes it and nothing steps up past a lighter load shown; a tap no
- * link took leaves the dial on the motor's load and says so; and a mode that adds load says once when it lowers
- * the weight sent.
+ * link took leaves the dial on the motor's load and says so; and a mode that adds load says once when its extra is
+ * trimmed to fit (the base is kept).
  */
 class WeightTapTest {
 
@@ -153,28 +153,27 @@ class WeightTapTest {
     }
 
     @Test
-    fun `a tap a load-adding mode lowers says so once, and again after a tap it didn't lower or another weight`() = withCoachRepo {
-        // Eccentric +25%: 160 lb is the most the base can be within 200 lb.
+    fun `a tap whose mode extra no longer fits trims it and says so once, and again after a tap it didn't trim`() = withCoachRepo {
+        // Eccentric +25% within 200 lb: up to 160 the extra fits; above, the base goes on up (Tonal's own rule)
+        // and the extra is trimmed.
         startAt(155.0, mode = "eccentric", pct = 25)
-        val capped = "This mode adds load on top, so the weight stops at 160 LB to keep the total within 200 LB."
+        fun trimmed(pct: Int) = "Eccentric trimmed to $pct% to keep the peak within 200 LB per cable."
         repo.stepWeight(5.0)
         awaitSentWeights(160.0)
+        assertEquals("eccentric" to 25, lastSentMode())
         assertEquals(emptyList<String>(), messages())
+        // 165 x 1.21 = 199.65
         repo.stepWeight(5.0)
-        repo.stepWeight(5.0)
-        awaitSentWeights(160.0, 160.0, 160.0)
-        assertEquals(listOf(capped), messages())
-        // Down, then up past the cap again: told again.
+        awaitSentWeights(160.0, 165.0)
+        assertEquals("eccentric" to 21, lastSentMode())
+        assertEquals(listOf(trimmed(21)), messages())
+        // Down: the 25% asked comes back, nothing trimmed, nothing said; up again: told again.
         repo.stepWeight(-5.0)
+        awaitSentWeights(160.0, 165.0, 160.0)
+        assertEquals("eccentric" to 25, lastSentMode())
         repo.stepWeight(5.0)
-        repo.stepWeight(5.0)
-        awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0)
-        assertEquals(listOf(capped, capped), messages())
-        // Another weight sent since (160 lb from elsewhere, as a phone's), then + at the cap: told again.
-        repo.setWeight(160.0)
-        repo.stepWeight(5.0)
-        awaitSentWeights(160.0, 160.0, 160.0, 155.0, 160.0, 160.0, 160.0, 160.0)
-        assertEquals(listOf(capped, capped, capped), messages())
+        awaitSentWeights(160.0, 165.0, 160.0, 165.0)
+        assertEquals(listOf(trimmed(21), trimmed(21)), messages())
     }
 
     @Test
@@ -193,12 +192,16 @@ class WeightTapTest {
             repo.setWeightLimitsForTest(WeightLimits.DEFAULT)
         }
         repo.stepWeight(5.0)
-        awaitSentWeights(120.0, 120.0)
+        // The send's Eccentric, its base up 5 with the extra trimmed to fit 150 lb (125 x 1.2 = 150): the same 150 in
+        // all, never the 125 x 1.25 the grown range would allow.
+        awaitSentWeights(120.0, 125.0)
+        assertEquals("eccentric" to 20, lastSentMode())
+        // Nothing said: the 200 lb range by the send doesn't explain a 20% trim.
         assertEquals(emptyList<String>(), messages())
     }
 
     @Test
-    fun `a tap picks 40 lb chains at 51 percent over 60_45 lb Standard using daemon base rounding`() = withCoachRepo {
+    fun `a tap picks the chains send trimmed to 34 percent over 60_45 lb Standard using daemon base rounding`() = withCoachRepo {
         repo.tapBaseSettleMs = STALE_FOR_THIS_TEST_MS
         repo.setWeightLimitsForTest(WeightLimits(5.0, 60.45))
         startAt(35.0, mode = "chains", pct = 51)
@@ -207,8 +210,9 @@ class WeightTapTest {
         // Standard 60.45 rounds to 60.5 lb peak at the daemon, while 40 lb chains 51% has a 60.4 lb peak.
         frame(60.0)
         repo.stepWeight(5.0)
-        awaitSentWeights(40.0, 40.0)
-        assertEquals("chains" to 51, lastSentMode())
+        // From the send: 45 lb chains trimmed to 34% peaks at 60.3 lb, under Standard's 60.5
+        awaitSentWeights(40.0, 45.0)
+        assertEquals("chains" to 34, lastSentMode())
     }
 
     @Test
@@ -237,7 +241,7 @@ class WeightTapTest {
     }
 
     @Test
-    fun `a tap capped lower when the range shrinks before send sends the capped load and reports it once`() =
+    fun `a tap capped lower when the range shrinks before send trims the extra and reports it once`() =
         withCoachRepo {
             startAt(100.0, mode = "eccentric", pct = 25)
             repo.afterTapReadForTest = {
@@ -245,12 +249,14 @@ class WeightTapTest {
                 repo.setWeightLimitsForTest(WeightLimits(5.0, 100.0))
             }
             repo.stepWeight(5.0)
-            awaitSentWeights(80.0)
-            val expected = "This mode adds load on top, so the weight stops at 80 LB to keep the total within 100 LB."
+            // 105 picked; the 100 lb range by the send holds the base at 100 with no room for the extra.
+            awaitSentWeights(100.0)
+            assertEquals("eccentric" to 0, lastSentMode())
+            val expected = "Eccentric trimmed to 0% to keep the peak within 100 LB per cable."
             assertEquals(listOf(expected), messages())
-            // Tapping +5 again at the same 80 LB cap suppresses the repeat notice.
+            // Tapping +5 again at the same top suppresses the repeat notice.
             repo.stepWeight(5.0)
-            awaitSentWeights(80.0, 80.0)
+            awaitSentWeights(100.0, 100.0)
             assertEquals(listOf(expected), messages())
         }
 
@@ -282,11 +288,12 @@ class WeightTapTest {
 
     @Test
     fun `a tap the range only rounds in Standard says nothing about a mode's added load`() = withCoachRepo {
-        // A range that tops out between half pounds: +5 from 60 lb steps to 60.2 lb, sent as 60.
+        // A range that tops out between half pounds: +5 from 60 lb steps to its 60.2 lb top, sent as that top (on the
+        // motor's 0.1 lb grid, so the daemon takes it).
         repo.setWeightLimitsForTest(WeightLimits(5.0, 60.2))
         startAt(60.0)
         repo.stepWeight(5.0)
-        awaitSentWeights(60.0)
+        awaitSentWeights(60.2)
         assertEquals(emptyList<String>(), messages())
     }
 
