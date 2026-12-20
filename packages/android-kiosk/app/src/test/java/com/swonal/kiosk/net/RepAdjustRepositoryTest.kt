@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -504,6 +505,10 @@ class RepAdjustRepositoryTest {
         withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
         assertEquals(listOf(5), loggedReps())
         awaitLifter("u-sam")
+        // The same log then advances the routine to the next step, a new set: wait for it, or it can land
+        // on a later set in this test (Sam's, or Alex's after the server's rotation) and zero its count.
+        withTimeoutOrNull(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx, "the log never advanced the routine to the next step")
         weightOff()
         assertNoCorrection()
 

@@ -3,50 +3,61 @@ import { dynamicModeDefaultPct, effectiveModifierPct, safeBaseWeightLb, setWeigh
 import { coachModePick, type ModePick } from '../src/client/src/utils/modePicks';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
+// At the web client's default top, a Tonal 1's 100 lb per cable (machineWeightLimits.test.ts covers the others).
 describe('safeBaseWeightLb (companion setWeight)', () => {
-  it('lowers the base weight so smart_flex stays within 200 lb, like eccentric and chains', () => {
-    // 180 lb + 25% = 225 lb: the daemon refuses that, so the base drops to 160 (160 x 1.25 = 200).
-    expect(safeBaseWeightLb(180, 'smart_flex', 25)).toBe(160);
-    expect(safeBaseWeightLb(180, 'eccentric', 25)).toBe(160);
-    expect(safeBaseWeightLb(180, 'chains', 25)).toBe(160);
-    // 199 lb + 60% rounds down to the half pound: 200 / 1.6 = 125.
-    expect(safeBaseWeightLb(199, 'smart_flex', 60)).toBe(125);
+  it("keeps the lifter's base whatever the mode adds: the mode's % is trimmed instead (cappedModifierPct)", () => {
+    // 90 lb + 25% = 112.5 lb is over a Tonal 1's top, but the base stays 90 (stock's q() rule).
+    expect(safeBaseWeightLb(90, 'smart_flex', 25)).toBe(90);
+    expect(safeBaseWeightLb(90, 'eccentric', 25)).toBe(90);
+    expect(safeBaseWeightLb(90, 'chains', 25)).toBe(90);
+    expect(safeBaseWeightLb(99, 'smart_flex', 60)).toBe(99);
   });
 
   it('leaves loads that already fit, and modes without an added percentage, alone', () => {
-    expect(safeBaseWeightLb(100, 'smart_flex', 25)).toBe(100);
-    expect(safeBaseWeightLb(180, 'standard', 25)).toBe(180);
-    expect(safeBaseWeightLb(180, 'spotter', 25)).toBe(180);
-    expect(safeBaseWeightLb(180, 'burnout', 25)).toBe(180);
+    expect(safeBaseWeightLb(80, 'smart_flex', 25)).toBe(80);
+    expect(safeBaseWeightLb(90, 'standard', 25)).toBe(90);
+    expect(safeBaseWeightLb(90, 'spotter', 25)).toBe(90);
+    expect(safeBaseWeightLb(90, 'burnout', 25)).toBe(90);
   });
 
-  it('keeps the base within 5-200 lb on half-pound steps', () => {
+  it('keeps the base within 5-100 lb on half-pound steps', () => {
     expect(safeBaseWeightLb(2, 'standard', 0)).toBe(5);
-    expect(safeBaseWeightLb(250, 'standard', 0)).toBe(200);
+    expect(safeBaseWeightLb(250, 'standard', 0)).toBe(100);
+    expect(safeBaseWeightLb(250, 'eccentric', 60)).toBe(100);
     expect(safeBaseWeightLb(50.3, 'smart_flex', 25)).toBe(50.5);
   });
 });
 
 describe('setWeightCommand (what the companion sends)', () => {
-  it('sizes the base with the effective modifier and sends that modifier, like the kiosk', () => {
-    // Smart Flex and Eccentric use at most 60%: 150 lb at 80% is 150 x 1.6 = 240, so the base is 125 (125 x 1.6 = 200).
-    // Sizing it with 80% gave 111 lb, which the kiosk then kept at 60%: 14 lb less than it gives.
-    expect(setWeightCommand(150, 'smart_flex', 80)).toEqual({ weight_lb: 125, modifier_pct: 60 });
-    expect(setWeightCommand(150, 'eccentric', 80)).toEqual({ weight_lb: 125, modifier_pct: 60 });
-    // Chains goes to 100%.
-    expect(setWeightCommand(150, 'chains', 80)).toEqual({ weight_lb: 111, modifier_pct: 80 });
-    expect(setWeightCommand(180, 'smart_flex', 25)).toEqual({ weight_lb: 160, modifier_pct: 25 });
+  it('keeps the base and trims the effective modifier so the peak stays within the top, like the kiosk', () => {
+    // Smart Flex and Eccentric use at most 60%; 75 lb x 1.6 = 120 is over 100, so the % is trimmed to 33
+    // (75 x 1.33 = 99.75), the base stays 75.
+    expect(setWeightCommand(75, 'smart_flex', 80)).toEqual({ weight_lb: 75, modifier_pct: 33 });
+    expect(setWeightCommand(75, 'eccentric', 80)).toEqual({ weight_lb: 75, modifier_pct: 33 });
+    // Chains goes to 100%, trimmed the same way.
+    expect(setWeightCommand(75, 'chains', 80)).toEqual({ weight_lb: 75, modifier_pct: 33 });
+    expect(setWeightCommand(90, 'smart_flex', 25)).toEqual({ weight_lb: 90, modifier_pct: 11 });
+    // A load that fits goes out as asked, at the effective %.
+    expect(setWeightCommand(62.5, 'eccentric', 60)).toEqual({ weight_lb: 62.5, modifier_pct: 60 });
+    expect(setWeightCommand(50, 'smart_flex', 80)).toEqual({ weight_lb: 50, modifier_pct: 60 });
   });
 
-  it('sends 0% for modes without an added percentage, and keeps the total within 200 lb', () => {
-    expect(setWeightCommand(180, 'standard', 25)).toEqual({ weight_lb: 180, modifier_pct: 0 });
-    expect(setWeightCommand(180, 'burnout', 40)).toEqual({ weight_lb: 180, modifier_pct: 0 });
-    expect(setWeightCommand(180, 'spotter', 40)).toEqual({ weight_lb: 180, modifier_pct: 0 });
+  it('sends 0% for modes without an added percentage, and keeps the total within 100 lb per cable', () => {
+    expect(setWeightCommand(90, 'standard', 25)).toEqual({ weight_lb: 90, modifier_pct: 0 });
+    expect(setWeightCommand(90, 'burnout', 40)).toEqual({ weight_lb: 90, modifier_pct: 0 });
+    expect(setWeightCommand(90, 'spotter', 40)).toEqual({ weight_lb: 90, modifier_pct: 0 });
     for (const mode of ['eccentric', 'chains', 'smart_flex']) {
       for (const pct of [0, 25, 60, 80, 100, 150, -10]) {
-        const c = setWeightCommand(200, mode, pct);
-        expect(c.weight_lb * (1 + c.modifier_pct / 100)).toBeLessThanOrEqual(200);
-        expect(c.modifier_pct).toBe(effectiveModifierPct(mode, pct));
+        for (const asked of [5, 40, 62.5, 75, 99.5, 200]) {
+          const c = setWeightCommand(asked, mode, pct);
+          expect(c.weight_lb).toBe(Math.min(100, Math.max(5, asked)));
+          expect(c.weight_lb * (1 + c.modifier_pct / 100)).toBeLessThanOrEqual(100);
+          expect(c.modifier_pct).toBeLessThanOrEqual(effectiveModifierPct(mode, pct));
+          // The largest whole % that fits: one more would go over (or it is the full effective %).
+          if (c.modifier_pct < effectiveModifierPct(mode, pct)) {
+            expect(c.weight_lb * (1 + (c.modifier_pct + 1) / 100)).toBeGreaterThan(100);
+          }
+        }
       }
     }
   });

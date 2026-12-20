@@ -48,6 +48,7 @@ import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
+  cappedModifierPct,
   effectiveModifierPct,
   estimateOneRepMaxLb,
   formatWeight,
@@ -230,18 +231,20 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
 
 /**
  * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
- * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
- * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
+ * else the step's weight, as the base within 5 lb and the motor's per-cable top (safeBaseWeightLb,
+ * motorMaxPerCableLb), sent with the mode's % trimmed so the peak stays within that top (cappedModifierPct: a load
+ * whose peak goes over it is refused by the daemon, and the previous lifter's weight would stay on). The step's
+ * stored % is not changed; only what is sent. Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
  */
 function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
   const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
-  const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
+  const baseLb = safeBaseWeightLb(rawTarget);
   return {
     type: 'set_weight',
-    weight_lb: safeBaseWeightLb(rawTarget, step.mode, modifierPct),
+    weight_lb: baseLb,
     profile: step.mode,
-    modifier_pct: modifierPct,
+    modifier_pct: cappedModifierPct(baseLb, step.mode, step.modifierPct),
     require_disengaged: true,
   };
 }

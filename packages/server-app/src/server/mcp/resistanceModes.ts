@@ -8,7 +8,7 @@
  * - motor protocol: packages/tonal-daemon/swolectl/messages.py `ResistanceProfile.for_mode`
  *   (the drop-set words' meaning comes from swolectl's docs/protocol.md, not from swonal tests);
  * - kiosk: packages/android-kiosk `Units.effectiveModifierPct` / `clampModifierPctForMode` /
- *   `dynamicModeDefaultPct` / `clampWeightForDynamicMode` and the mode help text in MainActivity.
+ *   `dynamicModeDefaultPct` / `clampWeightForDynamicMode` / `capModifierPct` and the mode help text in MainActivity.
  * Keep it in step with those when a mode changes.
  */
 
@@ -89,7 +89,7 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
       'To overload the lowering phase, which people can handle more of than the lifting phase: strength and muscle-building sets, slow controlled negatives. ' +
       'Start around 20-25.',
     cautions: [
-      'The lowering half is heavier than targetWeightLb: targetWeightLb x (1 + modifierPct/100) must fit under the Tonal\'s maximum weight, or the kiosk lowers targetWeightLb to fit when the set loads.',
+      'The lowering half is heavier than targetWeightLb: targetWeightLb x (1 + modifierPct/100) should fit under the Tonal\'s maximum weight: when it would not, the set loads targetWeightLb as programmed and trims modifierPct to fit (the stored modifierPct is not changed).',
       'Use a lighter targetWeightLb than for the same move in standard mode the first time.',
     ],
     status: 'Checked on a Tonal V1: the extra weight is felt on the way down.',
@@ -113,7 +113,7 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
       'Presses, pulls and squats where the lifter is stronger near lockout: keeps the end of the rep challenging without making the start too heavy. ' +
       'Start around 20-30.',
     cautions: [
-      'The end of each rep is heavier than targetWeightLb: targetWeightLb x (1 + modifierPct/100) must fit under the Tonal\'s maximum weight, or the kiosk lowers targetWeightLb to fit when the set loads.',
+      'The end of each rep is heavier than targetWeightLb: targetWeightLb x (1 + modifierPct/100) should fit under the Tonal\'s maximum weight: when it would not, the set loads targetWeightLb as programmed and trims modifierPct to fit (the stored modifierPct is not changed).',
     ],
     status:
       'Sent as the firmware\'s chains profile; the curve shape has not been measured in swonal.',
@@ -180,7 +180,7 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
     whenToUse:
       'To load the part of the movement where the lifter is strongest while keeping the weaker parts manageable. Start around 20-25.',
     cautions: [
-      'Peak weight is targetWeightLb x (1 + modifierPct/100): it must fit under the Tonal\'s maximum weight, or the kiosk lowers targetWeightLb to fit when the set loads.',
+      'Peak weight is targetWeightLb x (1 + modifierPct/100), which should fit under the Tonal\'s maximum weight: when it would not, the set loads targetWeightLb as programmed and trims modifierPct to fit (the stored modifierPct is not changed).',
     ],
     status:
       'Sent as the firmware\'s Smart Flex profile; the curve shape has not been measured in swonal.',
@@ -198,8 +198,8 @@ export const MODE_PROGRAMMING_RULES: string[] = [
     'A combined mode reads modifierPct like its weight mode (chains+burnout like chains); the assistive mode adds no weight.',
   'modifierPct is a percentage of targetWeightLb, not pounds. Effective range: eccentric and smart_flex 0-60 (higher is capped to 60), chains 0-100.',
   'targetWeightLb is the base weight, the one number on the Tonal weight dial (not per arm, not doubled). For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
-  'Weights are limited by the Tonal: at least 5 lb, at most 200 lb, and the owner may set a lower maximum. The server only clamps to 5-200. When the set loads, the Tonal app lowers a weight above its maximum, and lowers targetWeightLb further if the mode\'s heaviest point would pass the maximum; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
-  'If even the Tonal\'s minimum weight is too heavy for the mode (minimum x (1 + modifierPct/100) above the maximum, possible when the owner set a low maximum), the set is not lowered but refused: the Tonal keeps the minimum, mode and modifierPct, and the motor daemon rejects it. Lowering targetWeightLb does not help then; use a lower modifierPct or standard mode.',
+  'The weight is per cable. The Tonal caps it at 100 lb per cable on a Tonal 1 (125 lb on a Tonal 2), at least 5 lb, and the owner may set a lower maximum. The server stores 5-200 lb. When the set loads, the Tonal app lowers a weight above the cap to the cap, and if the mode\'s heaviest point would pass it, keeps targetWeightLb and trims the mode\'s modifierPct (down to 0 if need be) so the peak fits, as the stock Tonal app does; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
+  'Near the cap the mode\'s extra is what gives: on a Tonal 1 (100 lb per cable) 100 lb in eccentric at 60 loads 100 lb with no extra, 80 lb loads with 25%, 70 lb with 42%. To keep the full modifierPct, program a lower targetWeightLb.',
   'Weights are read in the tool call\'s unit. When unit is left out, the lifter\'s own weight unit setting is used, so a KG lifter\'s targetWeightLb: 40 is stored as 40 kg (88 lb). Send unit "LB" whenever the weights are in pounds.',
   'When moving an exercise from standard to eccentric, chains or smart_flex, keep or lower targetWeightLb and start modifierPct around 20-25, then progress.',
   'Spotter and burnout are run by the motor firmware; swonal has not verified when they act. Do not program them as a safety net.',
@@ -225,7 +225,7 @@ export const MODIFIER_PCT_DESCRIPTION =
 /** Description of WorkoutItem.targetWeightLb. */
 export const TARGET_WEIGHT_DESCRIPTION =
   'Base weight per set: the one number on the Tonal weight dial, not per arm and not doubled. ' +
-  'Despite the name, read in the tool call\'s unit: LB or KG, and when unit is left out the lifter\'s own weight unit setting (KG for a KG lifter). Send unit "LB" when giving pounds. Stored in pounds, clamped to 5-200 lb; the Tonal app also lowers it to the Tonal\'s own maximum when the set loads. ' +
+  'Despite the name, read in the tool call\'s unit: LB or KG, and when unit is left out the lifter\'s own weight unit setting (KG for a KG lifter). Send unit "LB" when giving pounds. Stored in pounds, clamped to 5-200 lb; the weight is per cable, and when the set loads the Tonal app lowers it to the Tonal\'s cap (100 lb per cable on a Tonal 1, 125 on a Tonal 2). ' +
   'eccentric, chains and smart_flex add modifierPct % on top of it.';
 
 /** Description of WorkoutItem.accessory. */

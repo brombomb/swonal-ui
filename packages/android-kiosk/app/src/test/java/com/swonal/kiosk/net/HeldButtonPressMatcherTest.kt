@@ -11,7 +11,11 @@ class HeldButtonPressMatcherTest {
 
     @Test
     fun `the toggle right after a held press's safety_event is the held press, once`() {
-        listOf(SwonalRepository.STEP_LOAD_PENDING, SwonalRepository.ACCESSORY_PENDING).forEach { reason ->
+        listOf(
+            SwonalRepository.STEP_LOAD_PENDING,
+            SwonalRepository.ACCESSORY_PENDING,
+            SwonalRepository.MODE_SWITCH_IN_PROGRESS,
+        ).forEach { reason ->
             val matcher = HeldButtonPressMatcher()
             matcher.onSafetyEvent(reason, 1_000L, null)
             assertTrue(matcher.isHeldToggle("toggle_weight", 1_005L, null), reason)
@@ -56,6 +60,11 @@ class HeldButtonPressMatcherTest {
     fun `held presses have their own messages and nothing else is one`() {
         assertEquals(STEP_LOAD_PENDING_MESSAGE, HeldButtonPressMatcher.heldPressMessage(SwonalRepository.STEP_LOAD_PENDING))
         assertEquals(ACCESSORY_PENDING_MESSAGE, HeldButtonPressMatcher.heldPressMessage(SwonalRepository.ACCESSORY_PENDING))
+        assertEquals(
+            MODE_SWITCH_IN_PROGRESS_MESSAGE,
+            HeldButtonPressMatcher.heldPressMessage(SwonalRepository.MODE_SWITCH_IN_PROGRESS),
+        )
         assertNull(HeldButtonPressMatcher.heldPressMessage("BAR_TILT"))
+        assertNull(HeldButtonPressMatcher.heldPressMessage("UNCOMMANDED_HARDWARE_ENGAGE"))
     }
 }
