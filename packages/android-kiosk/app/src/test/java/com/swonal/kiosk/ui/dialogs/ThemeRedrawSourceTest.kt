@@ -48,7 +48,10 @@ class ThemeRedrawSourceTest {
         val history = source("ui/history/HistoryScreen.kt")
         val observer = history.indexOf(".map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }")
         assertTrue(observer >= 0, "History doesn't watch the theme")
-        assertTrue("redrawForTheme(theme)" in history.substring(observer, minOf(observer + 300, history.length)))
+        val watch = history.substring(observer, minOf(observer + 400, history.length))
+        assertTrue("redrawForTheme(theme)" in watch, watch)
+        // CodeRabbit on #367: a telemetry frame releasing a held pack font / corners redraws it too.
+        assertTrue(".combine(ThemeStyleGate.shownFlow)" in watch, watch)
         val redraw = function(history, "redrawForTheme")
         for (part in listOf("root.setBackgroundColor(p.bgCanvas)", "undoBar.applyPalette(p)", "renderHeader()", "renderPage()")) {
             assertTrue(part in redraw, "$part missing: $redraw")
@@ -62,7 +65,10 @@ class ThemeRedrawSourceTest {
     fun `the Music picker redraws its card and header with its body when the theme changes`() {
         // CodeRabbit on #366: the body followed a new pack, the card and header kept the old one.
         val picker = source("ui/dialogs/MusicPickerDialog.kt")
-        assertTrue("renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackKey))" in picker)
+        assertTrue("renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackKey) to slice.themeStyle)" in picker)
+        // CodeRabbit on #367: the slice carries the shown pack font / corners, so a release redraws it.
+        assertTrue(".combine(ThemeStyleGate.shownFlow) { st, style ->" in picker)
+        assertTrue("themeStyle = style" in picker)
         val chrome = function(picker, "renderChrome")
         assertTrue("root.background = palette.dialogCardDrawable(" in chrome, chrome)
         // The old header goes and the new one takes its place at the top (Neon review).
@@ -70,5 +76,18 @@ class ThemeRedrawSourceTest {
         assertTrue("root.addView(createDialogHeader(\"Speakers & Playlists\"), 0)" in chrome, chrome)
         // The track cache stays scoped to the lifter and provider alone.
         assertTrue("val scopeKey = \"\${slice.activeUserId}:\${slice.preferredProvider}\"" in picker)
+    }
+
+    @Test
+    fun `an open Settings redraws its header and page when a held pack style is released`() {
+        // CodeRabbit on #367: Settings redrew only 150 ms after a Theme Pack tap, so a release after
+        // that left the page on the held font and corners.
+        val settings = source("ui/dialogs/AppSettingsDialog.kt")
+        assertTrue(
+            "ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) refreshChromeAndBody() }" in settings
+        )
+        val refresh = function(settings, "refreshChromeAndBody")
+        assertTrue("chromeStyle = ThemeStyleGate.shown" in refresh, refresh)
+        assertTrue("renderBodyKeepingDrafts()" in refresh, refresh)
     }
 }

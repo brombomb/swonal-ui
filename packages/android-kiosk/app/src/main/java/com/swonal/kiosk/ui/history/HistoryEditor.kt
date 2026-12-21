@@ -164,9 +164,14 @@ internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private 
         applyPalette(palette)
     }
 
-    /** Colors the bar with [palette] (again when the theme changes while History is open). */
+    /**
+     * Colors the bar with [palette] and sets its typefaces in the font the screens show (again when the
+     * theme or its held font changes while History is open).
+     */
     fun applyPalette(palette: SwonalPalette) {
         val density = view.resources.displayMetrics.density
+        label.typeface = SwonalFonts.sansBold(view.context)
+        undoButton.typeface = SwonalFonts.sansExtraBold(view.context)
         label.setTextColor(palette.textPrimary)
         undoButton.setTextColor(palette.accentTextColor)
         undoButton.background = palette.accentPillDrawable(density, 12f)
