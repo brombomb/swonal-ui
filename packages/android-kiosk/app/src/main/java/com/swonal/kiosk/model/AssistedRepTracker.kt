@@ -17,7 +17,7 @@ import kotlin.math.min
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
  *   latest engagement wins) starts at 0; a count that drops (a stale frame, a board restart) keeps it and judges the reps counted
- *   again, and a jump (a dropped frame) counts each as the rep under way. Readers cap it at the count ([shownLighter], [split]) and a −1 trims it
+ *   again, and a jump (a dropped frame) counts each as the rep under way. Readers cap it at the count ([shownLighter], [split]); a −1 trims one
  *   ([trimTo]): it only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates nothing (30 Hz).
  *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
@@ -52,9 +52,9 @@ class AssistedRepTracker {
     fun lighterRepsFor(setGeneration: Long): Int = if (setGeneration == generation) lighterReps else 0
     fun lighterVolumeLbFor(setGeneration: Long): Double = if (setGeneration == generation) lighterVolumeLb else 0.0
 
-    /** A correction took set [setGeneration] to [setReps]: a rep taken away is full first, so lighter reps above it are gone for good. Returns how many. */
+    /** A −1 took set [setGeneration] to [setReps]: a rep taken away is full first, so a lighter rep above it is gone for good (one at most, also in a dip). Returns how many. */
     fun trimTo(setGeneration: Long, setReps: Int): Int {
-        val drop = if (setGeneration == generation) lighterReps - setReps.coerceAtLeast(0) else 0
+        val drop = if (setGeneration == generation) min(1, lighterReps - setReps.coerceAtLeast(0)) else 0
         if (drop <= 0) return 0
         lighterVolumeLb = lighterVolumeLb * (lighterReps - drop) / lighterReps
         lighterReps -= drop

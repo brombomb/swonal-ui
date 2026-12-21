@@ -596,6 +596,19 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `a -1 tapped while a stale frame shows a lower count takes one lighter rep at most`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.lighterReps(12, base = 70.0)
+        s.boardReps = 5
+        s.frame(base = 100.0)
+        assertEquals(true, s.reps.adjust(-1))
+        assertEquals(1, s.assisted.trimTo(s.reps.generation, s.reps.setReps))
+        assertEquals(11, s.lighter)
+    }
+
+    @Test
     fun `a correction below the lighter reps trims them for good, their volume in proportion`() {
         val s = Sim()
         s.engage()

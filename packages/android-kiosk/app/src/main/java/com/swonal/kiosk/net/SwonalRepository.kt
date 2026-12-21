@@ -1752,7 +1752,7 @@ class SwonalRepository(
      * Guarded by [telemetryLock].
      */
     private var consumedReps = 0
-    /** The set's lighter reps at that log, uncapped like the count a release subtracts them from. Guarded by [telemetryLock]. */
+    /** The set's lighter reps that log took (capped at its count: held ones above a dipped count stay the release's). Guarded by [telemetryLock]. */
     private var consumedLighterReps = 0
     private var consumedRepsGeneration = -1L
 
@@ -3621,8 +3621,8 @@ class SwonalRepository(
             syncSetRepKey(_uiStateFlow.value)
             if (releaseLogPendingLocked()) return false
             if (!setRepTracker.adjust(delta)) return false
-            // A −1 past the full reps takes lighter ones for good; a mid-lift log's share drops with them
-            val dropped = assistedRepTracker.trimTo(setRepTracker.generation, setRepTracker.setReps)
+            // A −1 past the full reps takes a lighter one for good (a +1 is full); a mid-lift log's share drops with it
+            val dropped = if (delta < 0) assistedRepTracker.trimTo(setRepTracker.generation, setRepTracker.setReps) else 0
             if (setRepTracker.generation == consumedRepsGeneration) consumedLighterReps -= dropped
             // With the weight on, a count of this engagement corrected by hand is this lift's (a set
             // the board counted nothing for is remembered at release, as a counted one): not a held
@@ -8488,7 +8488,7 @@ class SwonalRepository(
             // set's; after a re-engage, the newer lift's: nothing is recorded.
             if (liftSeq.compareAndSet(at.liftId, at.liftId + 1) && setRepTracker.generation == setGenerationAtLog) {
                 consumedReps = setRepTracker.setReps
-                consumedLighterReps = assistedRepTracker.lighterRepsFor(setRepTracker.generation)
+                consumedLighterReps = AssistedRepTracker.shownLighter(setRepTracker.setReps, assistedRepTracker.lighterRepsFor(setRepTracker.generation))
                 consumedRepsGeneration = setRepTracker.generation
             }
         }

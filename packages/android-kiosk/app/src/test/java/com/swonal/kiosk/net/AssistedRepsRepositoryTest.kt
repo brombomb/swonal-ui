@@ -211,6 +211,21 @@ class AssistedRepsRepositoryTest {
     }
 
     @Test
+    fun `a +1 tapped while a stale frame shows a lower count trims no lighter rep`() {
+        startBench(targetReps = 30)
+        lift(full = 8, lighter = 12, release = false)
+        // A stale frame 15 reps behind; the lifter taps +1 (a full rep) meanwhile, then the count again
+        frame(on = true, reps = 5, base = 20.0)
+        assertTrue(repo.adjustSetReps(1))
+        frame(on = true, reps = 20, base = 20.0)
+        frame(on = false)
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(9, loggedSets.single().int("repsCompleted"))
+        assertEquals(12, loggedSets.single().int("assistedReps"))
+    }
+
+    @Test
     fun `a set logged after the dial moved keeps its lighter reps apart, at the weight it was lifted at`() {
         startBench(targetReps = 30)
         val saved = recordSaves()
