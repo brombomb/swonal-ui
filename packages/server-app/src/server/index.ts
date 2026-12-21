@@ -1,3 +1,4 @@
+import { requiresProgramTargets } from '../routineCompatibility';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
@@ -28,7 +29,7 @@ import { ZodError } from 'zod';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
-import { reconcileExerciseCatalog } from './services/exerciseCatalog';
+import { CORE_CATALOG_EXERCISES, reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { LiveHeartRateStore } from './services/heartRate';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
@@ -126,7 +127,7 @@ export async function createSwonalServer(
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
   // A failure is logged, not fatal: the server still runs on the exercises it already has.
   try {
-    await reconcileExerciseCatalog(prisma);
+    await reconcileExerciseCatalog(prisma, { entries: CORE_CATALOG_EXERCISES });
   } catch (err) {
     console.error('[catalog] exercise catalog reconcile failed:', err);
   }
@@ -204,6 +205,7 @@ export async function createSwonalServer(
   const syncWss = new WebSocketServer({ noServer: true });
   const browserClients = new Set<WebSocket>();
   const tonalSyncClients = new Set<WebSocket>();
+  const programTargetSyncClients = new WeakSet<WebSocket>();
 
   httpServer.on('upgrade', (req, socket, head) => {
     const origin = req.headers.origin;
@@ -311,8 +313,10 @@ export async function createSwonalServer(
 
   const broadcastToSyncClients = (payload: Record<string, unknown>) => {
     const serialized = JSON.stringify(payload);
+    const workout = payload.workout as { blocks?: unknown } | undefined;
+    const nativeTargets = payload.type === 'workout_queued' && requiresProgramTargets(workout?.blocks);
     for (const client of tonalSyncClients) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && (!nativeTargets || programTargetSyncClients.has(client))) {
         client.send(serialized);
       }
     }
@@ -1093,11 +1097,13 @@ export async function createSwonalServer(
       return;
     }
     tonalSyncClients.add(client);
+    if (req.headers['x-swonal-program-targets'] === '1') programTargetSyncClients.add(client);
     broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     client.send(JSON.stringify({ type: 'sync_hello', serverTimeMs: Date.now() }));
     void getPendingQueuedWorkout()
       .then((pending) => {
-        if (pending && client.readyState === WebSocket.OPEN) {
+        if (pending && client.readyState === WebSocket.OPEN &&
+            (programTargetSyncClients.has(client) || !requiresProgramTargets(pending.blocks))) {
           client.send(JSON.stringify({ type: 'workout_queued', workout: pending }));
         }
       })

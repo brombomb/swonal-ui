@@ -201,7 +201,7 @@ class RepAdjustRepositoryTest {
     }
 
     /** Starts a calf raise routine of two sets of [targetReps], weight off, and clears the start's motor commands. */
-    private suspend fun Harness.startRoutine(targetReps: Int) {
+    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null) {
         val ui = repo.uiStateFlow.value
         repo.startWorkoutTemplate(
             WorkoutTemplate(
@@ -216,7 +216,7 @@ class RepAdjustRepositoryTest {
                             WorkoutBlockItem(
                                 exerciseId = ui.exercises.first { it.name == "Resisted Calf Raise" }.id,
                                 sets = 2,
-                                targetReps = targetReps,
+                                targetReps = targetReps, targetSeconds = duration,
                                 targetWeightLb = 20.0
                             )
                         )
@@ -257,6 +257,157 @@ class RepAdjustRepositoryTest {
 
     /** The V1 board zeroes its counter in the frame that turns the weight off. */
     private fun Harness.weightOff() = repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0))
+
+    @Test
+    fun `Free Lift rest remains paused across timer ticks`() = withRepo {
+        val exercise = repo.uiStateFlow.value.exercises.first { it.id == calfId }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        repo.selectFreeExercise(exercise)
+        withTimeout(5000) { while (repo.uiStateFlow.value.activeExerciseId != exercise.id) delay(20) }
+        repo.logCompletedSet(6)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
+        repo.toggleRestPause()
+        withTimeout(5000) { while (!repo.uiStateFlow.value.restPaused) delay(20) }
+        val paused = repo.uiStateFlow.value.restSecondsRemaining
+        delay(1100)
+        assertTrue(repo.uiStateFlow.value.restPaused)
+        assertEquals(paused, repo.uiStateFlow.value.restSecondsRemaining)
+        repo.toggleRestPause()
+        withTimeout(5000) { while (repo.uiStateFlow.value.restPaused) delay(20) }
+        assertNotNull(repo.localEngine.getSessionState().restTimerEndsAt)
+    }
+
+    @Test
+    fun `intervalExpiryWaitsForFreshRelease`() = withRepo {
+        startRoutine(targetReps = 1, duration = 1)
+        fun frame(on: Boolean, count: Int) {
+            daemonSends("""{"type":"telemetry","weight_enabled":$on,"rep_count":$count,"accessory":"HANDLES"}""")
+        }
+        frame(false,0)
+        delay(100)
+        frame(true,0)
+        delay(100)
+        repeat(16) { frame(true,3); delay(100) }
+        assertEquals(0,repo.uiStateFlow.value.intervalSeconds)
+        assertTrue(loggedReps().isEmpty())
+        assertEquals(0,repo.uiStateFlow.value.currentStepIdx)
+        val logMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        val busy = AtomicBoolean(false)
+        repo.onLogSetBusyForTest = { busy.set(true) }
+        assertTrue(logMutex.tryLock())
+        try {
+            withTimeout(5000) { while (!busy.get()) { frame(false, 0); delay(100) } }
+            assertTrue(loggedReps().isEmpty())
+        } finally {
+            logMutex.unlock()
+            repo.onLogSetBusyForTest = null
+        }
+        withTimeout(5000) {
+            while (loggedReps().isEmpty()) { frame(false,0); delay(100) }
+        }
+        assertEquals(listOf(3),loggedReps())
+        withTimeout(5000) { while(repo.uiStateFlow.value.currentStepIdx!=1) delay(20) }
+        delay(500)
+        assertEquals(listOf(3),loggedReps())
+    }
+
+    @Test
+    fun `intervalExpiryRetriesWhenWeightReengagesBeforeSave`() = withRepo {
+        startRoutine(targetReps = 1, duration = 1)
+        fun frame(on: Boolean, count: Int) {
+            daemonSends("""{"type":"telemetry","weight_enabled":$on,"rep_count":$count,"accessory":"HANDLES"}""")
+        }
+        frame(false, 0)
+        delay(100)
+        frame(true, 0)
+        delay(100)
+        repeat(16) { frame(true, 3); delay(100) }
+        val guardRejected = AtomicBoolean(false)
+        repo.beforeConfirmedCountSaveForTest = {
+            repo.beforeConfirmedCountSaveForTest = null
+            withTimeout(5000) {
+                while (!repo.isWeightCurrentlyEngaged()) { frame(true, 3); delay(50) }
+            }
+            guardRejected.set(true)
+        }
+        withTimeout(5000) {
+            while (!guardRejected.get()) { frame(false, 0); delay(100) }
+        }
+        repeat(5) { frame(true, 3); delay(100) }
+        assertTrue(loggedReps().isEmpty())
+        withTimeout(5000) {
+            while (loggedReps().isEmpty()) { frame(false, 0); delay(100) }
+        }
+        assertEquals(listOf(3), loggedReps())
+        withTimeout(5000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        delay(300)
+        assertEquals(listOf(3), loggedReps())
+    }
+
+    @Test
+    fun `intervalExpiryDoesNotRetryAfterACommittedSetFollowUpFails`() = withRepo {
+        startRoutine(targetReps = 1, duration = 1)
+        fun frame(on: Boolean, count: Int) {
+            daemonSends("""{"type":"telemetry","weight_enabled":$on,"rep_count":$count,"accessory":"HANDLES"}""")
+        }
+        frame(false, 0)
+        delay(100)
+        frame(true, 0)
+        delay(100)
+        repeat(16) { frame(true, 3); delay(100) }
+        val failed = AtomicBoolean(false)
+        repo.localEngine.beforeWorkInRotationForTest = {
+            failed.set(true)
+            throw IllegalStateException("Injected post-commit failure")
+        }
+        withTimeout(5000) { while (!failed.get()) { frame(false, 0); delay(100) } }
+        repo.localEngine.beforeWorkInRotationForTest = null
+        repeat(15) { frame(false, 0); delay(100) }
+        assertEquals(listOf(3), loggedReps())
+        repo.logCompletedSet()
+        delay(300)
+        assertEquals(listOf(3), loggedReps())
+    }
+
+    @Test
+    fun `bodyweight interval never logs again after cancellation following commit`() = withRepo {
+        val exercise = repo.localDb.createExercise("Timed bodyweight", "Core", accessory = "BODYWEIGHT")
+        repo.refreshAppState()
+        repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = "u-alex", name = "Timed bodyweight",
+            blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(exercise.id, sets = 2,
+                targetReps = 1, targetSeconds = 1))))))
+        fun off() { daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""") }
+        withTimeout(5000) {
+            while (repo.uiStateFlow.value.activeExerciseId != exercise.id || repo.uiStateFlow.value.sessionState.activeSessionId == null) {
+                off(); delay(50)
+            }
+        }
+        val cancelled = AtomicBoolean(false)
+        repo.localEngine.beforeWorkInRotationForTest = {
+            cancelled.set(true)
+            throw kotlinx.coroutines.CancellationException("Injected cancellation after persistence")
+        }
+        repo.toggleInterval()
+        withTimeout(5000) { while (!cancelled.get()) { off(); delay(100) } }
+        repo.localEngine.beforeWorkInRotationForTest = null
+        repeat(15) { off(); delay(100) }
+        assertEquals(listOf(1), loggedReps())
+    }
+
+    @Test
+    fun `a delayed program lookup cannot replace a newer exercise selection`() = withRepo {
+        val ui = repo.uiStateFlow.value
+        val template = WorkoutTemplate(id = "", userId = "u-alex", name = "Late program",
+            blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(calfId, sets = 1)))))
+        val generation = repo.exerciseSelectionGeneration()
+        repo.selectFreeExercise(ui.exercises.first { it.id == calfId })
+        assertTrue(repo.exerciseSelectionGeneration() != generation)
+        assertFalse(repo.startWorkoutTemplateIfCurrent(template, generation))
+        delay(300)
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty())
+        assertFalse(repo.uiStateFlow.value.activeTemplateName == "Late program")
+    }
 
     @Test
     fun `taps that reach the target let the weight-off auto-log run with the corrected count`() = withRepo {

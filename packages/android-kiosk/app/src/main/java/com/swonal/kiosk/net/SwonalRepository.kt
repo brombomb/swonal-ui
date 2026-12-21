@@ -1,6 +1,8 @@
 package com.swonal.kiosk.net
 
 import android.os.SystemClock
+import com.swonal.kiosk.db.shelf
+import com.swonal.kiosk.db.ShelfEdit
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
@@ -116,6 +118,9 @@ data class KioskUiState(
     val lastPrBanner: String? = null,
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
+    val intervalSeconds: Int? = null,
+    val intervalPaused: Boolean = false,
+    val restPaused: Boolean = false,
     val showDemoPip: Boolean = true,
     /** Each lifter's default attachment (user id -> HANDLES / BAR / ROPE); absent = exercise's own. */
     val preferredAccessories: Map<String, String> = emptyMap(),
@@ -592,7 +597,7 @@ class SwonalRepository(
     var syncNowHandler: (suspend () -> Result<Unit>)? = null
 
     @Volatile
-    var restoreFromServerHandler: (suspend () -> Result<Unit>)? = null
+    var restoreFromServerHandler: (suspend () -> Result<com.swonal.kiosk.sync.ServerRestoreResult>)? = null
 
     suspend fun triggerSyncNow(): Result<Unit> {
         val handler = syncNowHandler
@@ -600,7 +605,7 @@ class SwonalRepository(
         return handler()
     }
 
-    suspend fun restoreFromSyncServer(): Result<Unit> {
+    suspend fun restoreFromSyncServer(): Result<com.swonal.kiosk.sync.ServerRestoreResult> {
         val handler = restoreFromServerHandler
             ?: return Result.failure(IllegalStateException("Configure Home/Cloud Server Sync URL first"))
         return handler()
@@ -1005,6 +1010,37 @@ class SwonalRepository(
         _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
     }
 
+    internal fun canEditProgramForActiveLifter(userId: String): Boolean {
+        val state = uiStateFlow.value
+        return !state.authRequired && !state.authChecking && state.activeUser?.id == userId && !isWeightCurrentlyEngaged()
+    }
+
+    internal suspend fun programShelf(user: String, edit: ShelfEdit? = null, authorized: () -> Boolean = {
+        val state = uiStateFlow.value
+        !state.authRequired && !state.authChecking
+    }) = localEngine.db.shelf(user, edit, authorized) { prefs.legacyShelf(user) }.also {
+            if (edit != null) notifyDirtySync()
+        }
+
+    // Finish queued taps in order, even if the library closes immediately.
+    internal fun saveProgramShelf(user: String, edit: ShelfEdit, previous: kotlinx.coroutines.Job?) =
+        scope.launch {
+            previous?.join()
+            val state = uiStateFlow.value
+            if (!state.authRequired && !state.authChecking && state.activeUser?.id == user) {
+                try {
+                    programShelf(user, edit) {
+                        val live = uiStateFlow.value
+                        !live.authRequired && !live.authChecking && live.activeUser?.id == user
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    android.util.Log.w("ProgramShelf", "Could not save program preferences")
+                }
+            }
+        }
+
     fun notifyDirtySync() {
         scope.launch {
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
@@ -1076,6 +1112,7 @@ class SwonalRepository(
             refreshAppState()
             syncMotorAccessoryAfterHydration()
         },
+        catalogUnlocked = { _uiStateFlow.value.let { !it.authRequired && !it.authChecking } },
         onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) }
     )
 
@@ -2354,8 +2391,8 @@ class SwonalRepository(
                     activeExerciseId = it.activeExerciseId
                         ?: state.sessionState.activeExerciseId
                         ?: state.exercises.firstOrNull()?.id,
-                    pendingSyncCount = dirty,
-                    authRequired = false
+                    // Data refreshes (including background sync) do not authorize an unlock.
+                    pendingSyncCount = dirty
                 )
             }
             // A refresh follows sync pulls, restores and imports, which can bring in sets.
@@ -3239,7 +3276,7 @@ class SwonalRepository(
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
-                    val autoReps = step?.let { SetRepTracker.autoLogReps(setReps, it.targetReps) }
+                    val autoReps = step?.takeIf { it.targetSeconds==null || it.targetReps>1 }?.let { SetRepTracker.autoLogReps(setReps, it.targetReps) }
                     // With the Auto-Complete Set timer on, a release starts its (cancelable) countdown instead.
                     if (ui.autoCompleteTimerSec == 0 && finishHolds == 0 && autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
@@ -3517,7 +3554,7 @@ class SwonalRepository(
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
         // (the countdown is hidden then), with no exercise selected, or on a step whose set is
         // already logged and waiting to advance (it would log nothing).
-        val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
+        val seconds = if ((ui.currentStep?.targetSeconds!=null && ui.currentStep?.targetReps==1) || ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
             finishHolds > 0 || !ui.hardwareConnected || ui.activeExercise == null ||
             loggedAwaitingAdvance?.isShownIn(ui) == true
         ) {
@@ -4035,12 +4072,131 @@ class SwonalRepository(
         duckMusicForCue(1800)
     }
 
+    // Elapsed time only. No timer sends a motor command. A cable interval waits for
+    // the lifter to release and for the same fresh-off gate used for screen changes.
+    private var intervalOwner: KioskUiState? = null
+    private var intervalDeadline = 0L
+    private var intervalPausedMs = 0L
+    private var restOwner: KioskUiState? = null
+    @Volatile private var frozenRest = 0
+    private fun KioskUiState.sameInterval(other: KioskUiState?) = other != null &&
+        isSameRoutineStepAs(other) && activeUser?.id == other.activeUser?.id &&
+        sessionState.activeSessionId == other.sessionState.activeSessionId && activeExerciseId == other.activeExerciseId
+
+    private fun KioskUiState.sameRest(other: KioskUiState?) = other != null &&
+        (isSameRoutineStepAs(other) || (currentStep == null && other.currentStep == null)) &&
+        activeUser?.id == other.activeUser?.id && sessionState.activeSessionId == other.sessionState.activeSessionId &&
+        activeExerciseId == other.activeExerciseId
+
+    @Synchronized
+    fun toggleInterval() {
+        val ui = _uiStateFlow.value
+        val duration = ui.currentStep?.targetSeconds ?: return
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || ui.restSecondsRemaining>0 ||
+            ui.sessionState.activeSessionId == null || ui.currentStep?.exerciseId != ui.activeExerciseId) return
+        val now = monotonicNowMs()
+        if (!ui.sameInterval(intervalOwner) || intervalDeadline < 0) {
+            intervalOwner = ui
+            intervalPausedMs = 0
+            intervalDeadline = now + duration * 1000L
+        } else if (intervalDeadline > now) {
+            intervalPausedMs = intervalDeadline-now
+            intervalDeadline = 0
+        } else if (intervalPausedMs > 0) {
+            intervalDeadline = now+intervalPausedMs
+            intervalPausedMs = 0
+        }
+    }
+
+    @Synchronized
+    fun toggleRestPause() {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.authChecking || isWeightCurrentlyEngaged()) return
+        if (frozenRest>0 && ui.sameRest(restOwner)) {
+            val seconds=frozenRest
+            frozenRest=0
+            restOwner=null
+            addRestSeconds(seconds-ui.restSecondsRemaining)
+        } else if (ui.restSecondsRemaining>0) {
+            skipRestTimer()
+            frozenRest=ui.restSecondsRemaining
+            restOwner=ui
+        }
+    }
+
+    @Synchronized
+    private fun tickInterval() {
+        val ui = _uiStateFlow.value
+        val step = ui.currentStep
+        val duration = step?.targetSeconds
+        val now = monotonicNowMs()
+        val blocked = ui.authRequired || ui.authChecking || ui.safetyEvent!=null ||
+            ui.sessionState.activeSessionId==null
+        if (blocked || !ui.sameRest(restOwner) || ui.sessionState.restTimerEndsAt!=null || isWeightCurrentlyEngaged()) {
+            frozenRest=0
+            restOwner=null
+        }
+        val intervalBlocked = blocked || ui.activeExerciseId != step?.exerciseId
+        if (intervalBlocked || !ui.sameInterval(intervalOwner) || duration==null) {
+            intervalOwner=null
+            intervalDeadline=0
+            intervalPausedMs=0
+        }
+        val body = ui.activeExercise?.accessory=="BODYWEIGHT"
+        if (!intervalBlocked && duration!=null && intervalOwner==null && !body && isWeightCurrentlyEngaged() &&
+            ui.hardwareConnected && ui.restSecondsRemaining==0) {
+            intervalOwner=ui
+            intervalDeadline=now+duration*1000L
+        }
+        val remaining = when {
+            intervalOwner==null || intervalDeadline<0 -> null
+            intervalPausedMs>0 -> ((intervalPausedMs+999)/1000).toInt()
+            else -> ((intervalDeadline-now+999)/1000).toInt().coerceAtLeast(0)
+        }
+        val paused = intervalPausedMs>0
+        if (remaining != ui.intervalSeconds || paused!=ui.intervalPaused || (frozenRest>0)!=ui.restPaused) {
+            _uiStateFlow.update { it.copy(intervalSeconds=remaining,intervalPaused=paused,restPaused=frozenRest>0) }
+            if (remaining!=null && remaining in 0..3 && remaining!=ui.intervalSeconds && !paused)
+                _effectsFlow.tryEmit(KioskEffect.PlayCue(if(remaining==0) SwonalSoundEngine.Cue.COUNTDOWN_FINAL else SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+        }
+        if (remaining!=0) return
+        // A stalled or disconnected timer must never log a set much later on reconnect.
+        if (now-intervalDeadline>30_000L || !ui.hardwareConnected) {
+            intervalDeadline=-1L
+            return
+        }
+        if (!workoutScreenMayChange() || isWeightCurrentlyEngaged()) return
+        val expiredDeadline = intervalDeadline
+        val expiredOwner = intervalOwner
+        intervalDeadline=-1L
+        // Never infer a cable rep from time. With no count, leave the regular manual log action available.
+        if (step?.targetReps!=1 || (!body && setRepCountFlow.value<=0)) return
+        val tap=tapSet()
+        fun sameOpenSet(): Boolean {
+            val current = _uiStateFlow.value
+            return current.sameInterval(ui) && current.currentStep === step && !current.authRequired &&
+                !current.authChecking && current.safetyEvent == null && isTapStillOpen(tap)
+        }
+        fun ready(): Boolean = sameOpenSet() && !isWeightCurrentlyEngaged() && workoutScreenMayChange()
+        fun retryUncommitted(): Unit = synchronized(this@SwonalRepository) {
+            if (intervalDeadline == -1L && intervalOwner === expiredOwner && sameOpenSet()) {
+                intervalDeadline = expiredDeadline
+            }
+        }
+        scope.launch {
+            logCompletedSetInternal(if (body) 1 else null, guard = { _, _ -> ready() },
+                stillValidAtSave = ::ready, askIfNoneCounted = false,
+                onBusy = ::retryUncommitted, onUncommitted = ::retryUncommitted)
+        }
+    }
+
     private fun startRestTimerLoop() {
         restTimerJob?.cancel()
         restTimerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
+                tickInterval()
                 val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
-                val remaining = if (endsAt != null) {
+                val remaining = if (frozenRest>0) frozenRest else if (endsAt != null) {
                     val diff = endsAt - System.currentTimeMillis()
                     if (diff > 0L) ceil(diff / 1000.0).toInt() else 0
                 } else {
@@ -8411,7 +8567,7 @@ class SwonalRepository(
      * session as [firstSetGatedLocked].
      */
     private fun noteFirstSetLoggedLocked(lifterId: String, exerciseId: String, step: RoutineStep?) {
-        if (step == null || step.exerciseId != exerciseId || !step.autoWeight || !autoAdjustKnownFor(lifterId)) return
+        if (step == null || step.exerciseId != exerciseId || !step.progressionEligible || !autoAdjustKnownFor(lifterId)) return
         val session = localEngine.getSessionState().activeSessionId ?: return
         firstSetGate.noteLoggedWithoutLift(session, lifterId, exerciseId)
     }
@@ -8467,7 +8623,7 @@ class SwonalRepository(
         val s = step?.takeIf { it.exerciseId == lift.exerciseId && it.targetReps == lift.routineTargetReps }
             ?: return lift
         return lift.copy(
-            autoStep = s.autoWeight && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift, s),
+            autoStep = s.progressionEligible && autoAdjustKnownFor(lift.lifterId) && autoBaseKnownLocked(lift, s),
             stepMode = s.mode,
             stepModifierPct = s.modifierPct,
             unit = ui.activeUnit,
@@ -8477,7 +8633,8 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock] (in memory, so step loads can call it where they send): the weight a
-     * routine [step] loads for [userId]. A fixed step loads its typed weight; an AUTO step for a lifter with
+     * routine [step] loads for [userId]. Imported program loads use personal weights even with progression off.
+     * A fixed step loads its typed weight; an AUTO step for a lifter with
      * Auto-Adjust ON their remembered weight at its rep goal, else a first-time weight from their PRs ([prs],
      * else the records shown if they are [userId]'s). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the
      * lifter's Auto-Adjust setting is known, or (with it ON and nothing remembered in memory) the saved weights or
@@ -8493,10 +8650,11 @@ class SwonalRepository(
         val records = prs ?: shownRecordsOf(userId)
         // Their Auto-Adjust setting, or (ON, nothing remembered here) the saved weights or their records, not read yet:
         // the step's own weight, a first-time one, or one from no records can each be heavier than their saved one
-        if (setting == null || autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, setting, records)) {
+        if (setting == null || autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, setting, records, step.programLoadPct != null)) {
             return autoWeightUnreadLocked(userId, step)
         }
         val remembered = rememberedCache.routineAuto(userId, step.exerciseId, step.targetReps)
+            ?: if (step.programLoadPct != null) rememberedCache.freeLift(userId, step.exerciseId) else null
         val pr = records?.firstOrNull { it.exerciseId == step.exerciseId }
         return ExerciseSettingsPolicy.routineStepWeightLb(
             step, remembered, setting, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
@@ -8510,7 +8668,7 @@ class SwonalRepository(
     }
 
     /** A Companion's AUTO routine step ([applyRemoteAutoStepLoad]): its exercise and rep goal. */
-    class RemoteAutoStep(val exerciseId: String, val targetReps: Int)
+    class RemoteAutoStep(val exerciseId: String, val targetReps: Int, val programLoadPct: Double? = null)
 
     /**
      * A Companion's step load for an AUTO routine step (`step_load` with `"auto": true`) for [userId]: as
@@ -8601,14 +8759,16 @@ class SwonalRepository(
             retryRememberedReadLocked()
             return null
         }
+        val personalize = on || auto.programLoadPct != null
         val remembered = rememberedCache.routineAuto(userId, auto.exerciseId, auto.targetReps)
+            ?: if (auto.programLoadPct != null && rememberedCache.isRead()) rememberedCache.freeLift(userId, auto.exerciseId) else null
         // Saved weights not read yet: none here doesn't mean none is saved, and a first-time weight can be heavier
-        if (on && remembered == null && !rememberedCache.isRead()) {
+        if (personalize && remembered == null && !rememberedCache.isRead()) {
             retryRememberedReadLocked()
             return null
         }
         val prs = shownRecordsOf(userId)
-        if (on && remembered == null && prs == null) {
+        if (personalize && remembered == null && prs == null) {
             // Refused for now; their records read by the retries, so a later load can use them
             if (autoReadsWanted.add(userId)) autoWaitSeq++
             retryRememberedReadLocked()
@@ -8619,7 +8779,7 @@ class SwonalRepository(
             blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = auto.exerciseId, setNumber = 1,
             totalSetsInItem = 1, targetReps = auto.targetReps, targetWeightLb = stepWeightLb,
             mode = profileMode ?: _telemetryFlow.value.profileMode, modifierPct = modifierPct ?: _telemetryFlow.value.modifierPct,
-            restSeconds = 0, autoWeight = true
+            restSeconds = 0, autoWeight = true, programLoadPct = auto.programLoadPct
         )
         return ExerciseSettingsPolicy.routineStepWeightLb(
             step, remembered, on, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
@@ -8633,7 +8793,7 @@ class SwonalRepository(
      */
     private suspend fun routineStepWeightFor(userId: String, step: RoutineStep, onHeld: () -> Unit = {}): Double {
         if (!step.autoWeight) return step.targetWeightLb
-        val prs = if (autoAdjustFor(userId)) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
+        val prs = if (autoAdjustFor(userId) || step.programLoadPct != null) runCatchingCancellable { localEngine.getPrs(userId) }.getOrNull() else null
         return synchronized(telemetryLock) {
             routineStepWeightLocked(userId, step, prs).also {
                 // Held at the lowest ([autoWeightUnreadLocked]) for a step not shown yet: dropped by a read or a read
@@ -8660,7 +8820,7 @@ class SwonalRepository(
         // Made afresh: a hold kept since the log (its read of their records failed) would count a weight set by hand
         // on the step before, between the log and the advance, against it
         autoWeightHolds.removeAll { it.isFor(userId, step) }
-        if (autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps)) {
+        if (autoWeightUnknownLocked(userId, step.exerciseId, step.targetReps, program = step.programLoadPct != null)) {
             autoWeightUnreadLocked(userId, step)
             return
         }
@@ -8859,11 +9019,13 @@ class SwonalRepository(
         exerciseId: String,
         targetReps: Int,
         setting: Boolean? = autoAdjustKnownOrNull(userId),
-        records: List<PersonalRecord>? = shownRecordsOf(userId)
+        records: List<PersonalRecord>? = shownRecordsOf(userId),
+        program: Boolean = false
     ): Boolean {
         val on = setting ?: return true
-        if (!on || rememberedCache.routineAuto(userId, exerciseId, targetReps) != null) return false
+        if ((!on && !program) || rememberedCache.routineAuto(userId, exerciseId, targetReps) != null) return false
         if (!rememberedCache.isRead()) return true
+        if (program && rememberedCache.freeLift(userId, exerciseId) != null) return false
         // A first-time weight: from their records, never from none while theirs aren't read
         return records == null
     }
@@ -8956,7 +9118,7 @@ class SwonalRepository(
                 loadAutoWeightHeldLocked()
                 // One that can be worked out but is kept (the kiosk locked) loads once it is unlocked
                 val held = autoWeightHolds.firstOrNull {
-                    autoWeightUnknownLocked(it.userId, it.exerciseId, it.targetReps)
+                    autoWeightUnknownLocked(it.userId, it.exerciseId, it.targetReps, program = it.step.programLoadPct != null)
                 } ?: return@launch
                 autoWeightHolds.remove(held)
                 // Still unknown, with its step shown: its set may be lifted at the lowest weight, and adjusts nothing
@@ -9025,7 +9187,7 @@ class SwonalRepository(
         autoWeightHolds.removeAll { !heldStepShownLocked(it, engineLifter) }
         val held = autoWeightHolds.firstOrNull() ?: return
         // Still waiting on another read (the setting, the saved weights, or the lifter's records): kept
-        if (autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps)) return
+        if (autoWeightUnknownLocked(held.userId, held.exerciseId, held.targetReps, program = held.step.programLoadPct != null)) return
         val ui = _uiStateFlow.value
         // The kiosk locked: kept, to load once it is unlocked (the unlock's refresh publishes the records again)
         if (ui.authRequired) return
@@ -9158,16 +9320,17 @@ class SwonalRepository(
         mode: String,
         modifierPct: Int,
         targetWeightLb: Double,
-        autoRepGoal: Int?
+        autoRepGoal: Int?,
+        programLoadPct: Double? = null
     ): PartnerNextStep {
         // Only the fields routineStepWeightFor reads matter (a fixed step's weight reads no rep goal); the rest
         // place no step.
         val step = RoutineStep(
             blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = exerciseId, setNumber = 1,
             totalSetsInItem = 1, targetReps = autoRepGoal ?: 1, targetWeightLb = targetWeightLb, mode = mode,
-            modifierPct = modifierPct, restSeconds = 0, autoWeight = autoRepGoal != null
+            modifierPct = modifierPct, restSeconds = 0, autoWeight = autoRepGoal != null, programLoadPct = programLoadPct
         )
-        return PartnerNextStep(exerciseId, mode, modifierPct) { partnerId -> routineStepWeightFor(partnerId, step) }
+        return PartnerNextStep(exerciseId, mode, modifierPct, program = programLoadPct != null && autoRepGoal != null) { partnerId -> routineStepWeightFor(partnerId, step) }
     }
 
     /**
@@ -10150,17 +10313,26 @@ class SwonalRepository(
 
     // --- Workouts, Routines, Sets & Rest Timer ---
 
-    fun startWorkoutTemplate(template: WorkoutTemplate) {
-        if (_uiStateFlow.value.authRequired) return
+    fun startWorkoutTemplate(template: WorkoutTemplate, resumeId: String? = null) {
+        startWorkoutTemplateInternal(template, resumeId, null)
+    }
+
+    internal fun exerciseSelectionGeneration(): Long = exerciseChangeSeq.get()
+
+    internal fun startWorkoutTemplateIfCurrent(template: WorkoutTemplate, generation: Long, resumeId: String? = null): Boolean =
+        startWorkoutTemplateInternal(template, resumeId, generation)
+
+    private fun startWorkoutTemplateInternal(template: WorkoutTemplate, resumeId: String?, generation: Long?): Boolean {
+        if (_uiStateFlow.value.let { it.authRequired || (generation != null && it.authChecking) }) return false
         val blocks = template.blocks.ifEmpty {
             runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(template.blocksJson) }
                 .getOrDefault(emptyList())
         }
-        startWorkoutFromBlocks(
+        return startWorkoutFromBlocks(
             templateId = template.id.takeIf { it.isNotBlank() },
             templateName = template.name,
             blocks = blocks,
-            preferredUserId = template.userId.takeIf { it.isNotBlank() }
+            preferredUserId = template.userId.takeIf { it.isNotBlank() }, resumeId = resumeId, expectedGeneration = generation
         )
     }
 
@@ -10433,24 +10605,34 @@ class SwonalRepository(
         blocks: List<WorkoutBlock>,
         preferredUserId: String?,
         disengage: Boolean = true,
-        queued: QueuedWorkoutPayload? = null
-    ) {
+        queued: QueuedWorkoutPayload? = null,
+        resumeId: String? = null,
+        expectedGeneration: Long? = null
+    ): Boolean {
+        if (!Units.validProgramTargets(blocks)) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has invalid program targets"))
+            return false
+        }
         val steps = Units.flattenTemplateBlocks(blocks)
         if (steps.isEmpty()) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has no exercise steps"))
-            return
+            return false
         }
-        val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return
+        val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return false
         // A remote start can't take the weight shown as off while a motor is expected and its frames
         // went stale (a stalled stream, or none yet this run), or report the board link down. The
         // kiosk's own start is unchanged.
         val remoteBlocked = { !disengage && (heldForBoardLink() || motorFramesStale(monotonicNowMs())) }
-        if (!disengage && (loadBlockedNow() || remoteBlocked())) return
+        if (!disengage && (loadBlockedNow() || remoteBlocked())) return false
         // A queued workout's start claims its request in one step with the check that this workout
         // hasn't started already: a repeat tap refused only later would still have superseded a
         // start asked for meanwhile (another queued workout's), and neither would apply.
-        val request = if (queued == null) exerciseChangeSeq.incrementAndGet() else synchronized(telemetryLock) {
-            if (queuedStartTakenLocked(queued)) return
+        val request = if (queued == null) {
+            if (expectedGeneration == null) exerciseChangeSeq.incrementAndGet()
+            else if (exerciseChangeSeq.compareAndSet(expectedGeneration, expectedGeneration + 1)) expectedGeneration + 1
+            else return false
+        } else synchronized(telemetryLock) {
+            if (queuedStartTakenLocked(queued)) return false
             exerciseChangeSeq.incrementAndGet()
         }
         scope.launch {
@@ -10471,8 +10653,27 @@ class SwonalRepository(
             // until the start applies: applyExerciseChange activates them in its locked step, just
             // before the routine is shown. Until then the screen, the session mirror and a set
             // logged meanwhile all keep the workout and lifter shown.
-            val prepared = runCatching { localEngine.prepareSession(uid, templateId) }.getOrNull()
-            val step0 = steps[0]
+            fun mayResume(): Boolean {
+                val ui=_uiStateFlow.value
+                return ui.activeUser?.id==uid && !ui.authRequired && !ui.sessionState.partnerModeEnabled &&
+                    ui.sessionState.activeSessionId==null && ui.routineSteps.isEmpty() && workoutScreenMayChange()
+            }
+            var initialIndex=0
+            val prepared = if(resumeId==null) runCatching { localEngine.prepareSession(uid, templateId) }.getOrNull()
+            else {
+                val session=localEngine.db.getSessionWithLogs(resumeId)
+                val logs=session?.setLogs.orEmpty()
+                if(!mayResume() || session==null || session.completedAt!=null || session.userId!=uid ||
+                    session.templateId!=templateId || logs.isEmpty() || logs.size>=steps.size ||
+                    logs.withIndex().any { (i,l) -> l.stepIndex!=i || l.exerciseId!=steps[i].exerciseId ||
+                        (l.userId.isNotEmpty() && l.userId!=uid) }) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Cannot resume this session. Check the routine and trainer connection."))
+                    return@launch
+                }
+                initialIndex=logs.size
+                LocalWorkoutEngine.PreparedSession(session,localEngine.db.getUserById(uid) ?: return@launch)
+            }
+            val step0 = steps[initialIndex]
             var sendResult = MotorSend.SENT
             // Refused because this queued workout's start already applied (in its locked step).
             var alreadyStarted = false
@@ -10484,7 +10685,7 @@ class SwonalRepository(
                 // before the first step resolves its attachment.
                 loadPreferredAccessories(listOf(uid))
                 // Auto-Adjust, read here: the send below runs under telemetryLock and can't wait for the database
-                val prs0 = if (step0.autoWeight && autoAdjustFor(uid)) {
+                val prs0 = if (step0.autoWeight && (autoAdjustFor(uid) || step0.programLoadPct != null)) {
                     runCatchingCancellable { localEngine.getPrs(uid) }.getOrNull()
                 } else null
                 val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
@@ -10499,7 +10700,7 @@ class SwonalRepository(
                         // Under telemetryLock with applyExerciseChange's weight check: a remote start's
                         // stale and board-link checks there too (before anything is sent, so nothing
                         // needs undoing).
-                        if (remoteBlocked()) return@send false
+                        if (remoteBlocked() || (resumeId!=null && !mayResume())) return@send false
                         // This queued workout already started (a tap that passed Start Queued's
                         // check just as it applied, also one that gets here only once that start
                         // was admitted and left the queue): it isn't started twice.
@@ -10522,7 +10723,7 @@ class SwonalRepository(
                         it.copy(
                             activeTemplateName = templateName,
                             routineSteps = steps,
-                            currentStepIdx = 0,
+                            currentStepIdx = initialIndex,
                             activeExerciseId = step0.exerciseId,
                             sessionState = if (prepared != null) {
                                 it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
@@ -10553,7 +10754,7 @@ class SwonalRepository(
                 )
             } catch (e: CancellationException) {
                 // Cancelled before it applied (the repository stopping): don't leave the hidden row.
-                prepared?.let { p ->
+                if (resumeId==null) prepared?.let { p ->
                     withContext(NonCancellable) { runCatching { localEngine.discardPreparedSession(p.session.id) } }
                 }
                 throw e
@@ -10564,7 +10765,7 @@ class SwonalRepository(
                 // motor couldn't be reached, or the kiosk locked (no message then). Its session was
                 // never made active, so there is nothing to put back: just drop it. A remote start
                 // says nothing on the kiosk: the phone was refused, and the workout stays queued.
-                if (prepared != null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
+                if (prepared != null && resumeId==null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
                 if (disengage && !alreadyStarted && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     val msg = changeRefusedMessage(sendResult)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
@@ -10604,6 +10805,7 @@ class SwonalRepository(
             notifyDirtySync()
             afterWorkoutStartedForTest?.invoke()
         }
+        return true
     }
 
     /**
@@ -11095,6 +11297,7 @@ class SwonalRepository(
         stillValidAtSave: (() -> Boolean)? = null,
         waitIfBusy: Boolean = false,
         onBusy: (() -> Unit)? = null,
+        onUncommitted: (() -> Unit)? = null,
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
         rearmIfNoneCounted: Boolean = false,
@@ -11405,11 +11608,20 @@ class SwonalRepository(
             // Whose AUTO weight for it that lookup held at the lowest, not read yet: held again once the step shows.
             var partnerNextStepHeldFor: String? = null
             val partnerNextStep = loggedSteps.getOrNull(loggedIdx + 1)?.let { next ->
-                PartnerNextStep(next.exerciseId, next.mode, next.modifierPct) { partnerId ->
+                PartnerNextStep(next.exerciseId, next.mode, next.modifierPct, program = next.programLoadPct != null) { partnerId ->
                     routineStepWeightFor(partnerId, next) { partnerNextStepHeldFor = partnerId }
                 }
             }
             beforeSetSaveForTest?.invoke()
+            loggedSetKey = setKeyOf(ui)
+            var savedOutcome: SwonalDatabase.DbLoggedSetOutcome? = null
+            fun publishSavedSet(setLog: SetLog, newPr: Boolean, totalVolume: Double) {
+                emitLocalBroadcast("set_logged") {
+                    put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), setLog.copy(userId = user.id)))
+                    put("newPr", newPr)
+                    put("totalVolume", totalVolume)
+                }
+            }
             val resp = runCatching {
                 localEngine.logSet(
                     sessionId = sessionId,
@@ -11431,18 +11643,33 @@ class SwonalRepository(
                     },
                     partnerNextStep = partnerNextStep,
                     // What the routine planned for this set (none in a free lift).
-                    plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id)
+                    plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id),
+                    onCommitted = { outcome ->
+                        savedOutcome = outcome
+                        committed = true
+                    }
                 )
             }.getOrElse { err ->
-                // The set may be saved even so: the engine's work after the save (rest timer, Work-In
-                // weight, the set_logged event) can still fail. A refresh too many costs one lookup.
+                if (committed) {
+                    // The set exists even if rotation, rep reset or notification failed. Hold the
+                    // same routine step as logged so neither a timer nor a manual retry duplicates it.
+                    synchronized(telemetryLock) {
+                        if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked()
+                        if (loggedSteps.isNotEmpty()) {
+                            holdStepAsLogged(loggedSteps, loggedIdx, loggedExerciseId, user.id,
+                                changeSeqAtLog, SET_LOGGED_TAP_NEXT)
+                        }
+                        countCommitted()
+                    }
+                    savedOutcome?.let { publishSavedSet(it.setLog, it.newPr, it.totalVolume) }
+                    notifyDirtySync()
+                }
                 _setsLoggedFlow.update { it + 1 }
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
+                if (err is CancellationException) throw err
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(if (committed) "Set saved. Follow-up failed." else err.message ?: "Failed to log set"))
                 return
             }
-            committed = true
             _setsLoggedFlow.update { it + 1 }
-            loggedSetKey = setKeyOf(ui)
             var notedLift: RememberedLift? = null
             synchronized(telemetryLock) {
                 // The lift this log recorded, and no other: a released lift it didn't log (another
@@ -11465,13 +11692,8 @@ class SwonalRepository(
             // covers a log that didn't reach it.
             synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked() }
 
-            emitLocalBroadcast("set_logged") {
-                // Who lifted (the row's userId is the session owner, not a Work-In partner or a
-                // lifter who switched in), as the server's broadcast names them.
-                put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), resp.setLog.copy(userId = user.id)))
-                put("newPr", resp.newPr)
-                put("totalVolume", resp.totalVolume)
-            }
+            // Publish the lifter of the set (rather than the session owner) in both paths.
+            publishSavedSet(resp.setLog, resp.newPr, resp.totalVolume)
             resp.partnerRotation?.takeIf { localEngine.workInRevision() == pairAtLog }?.let { prRot ->
                 emitLocalBroadcast("partner_rotated") {
                     put("userId", prRot.rotatedToUserId)
@@ -11894,6 +12116,7 @@ class SwonalRepository(
             // Not counted yet (the workout finished, or an error): counted now, with whatever shows.
             synchronized(telemetryLock) { countCommitted() }
             logSetMutex.unlock()
+            if (!committed) onUncommitted?.invoke()
             // Off the hot path: its own coroutine, after the set's follow-up work and the unlock.
             awardSet?.let { awardCelebrations.afterSetLogged(it) }
         }
@@ -12716,8 +12939,13 @@ class SwonalRepository(
     @Volatile
     internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
+    @Synchronized
     fun addRestSeconds(extraSec: Int) {
         if (_uiStateFlow.value.authRequired) return
+        if (frozenRest>0) {
+            frozenRest=(frozenRest+extraSec).coerceIn(1,3600)
+            return
+        }
         val total = (_uiStateFlow.value.restSecondsRemaining + extraSec).coerceAtLeast(1)
         val nextState = localEngine.startRestTimerSeconds(total)
         _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -12729,7 +12957,11 @@ class SwonalRepository(
         )
     }
 
+    @Synchronized
     fun skipRestTimer() {
+        if (_uiStateFlow.value.authRequired) return
+        frozenRest=0
+        restOwner=null
         prevRestCountdown = 0
         val nextState = localEngine.setRestTimer(null)
         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
