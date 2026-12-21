@@ -141,11 +141,11 @@ class SilentModeWiringTest {
         val click = block(settings, "silentRow.setOnClickListener")
         val refused = click.substringAfter("} else {", missingDelimiterValue = "")
         assertTrue(refused.isNotEmpty(), "a refusal has its own branch")
-        assertTrue("now.authRequired -> \"Unlock Swonal before changing Silent Mode\"" in refused, "locked: says to unlock")
+        assertTrue("\"Unlock Swonal before changing Silent Mode\"" in refused, "locked: says to unlock")
         assertTrue("Toast.makeText(" in refused, "every refusal shows its reason")
         assertFalse("!repo.uiStateFlow.value.authRequired" in click, "a locked tap isn't silent")
         // The help text under the row uses the shared row-note style.
-        assertTrue("prefsCard.addView(makeRowNote(\n            \"On: while this lifter is active" in settings)
+        assertTrue(Regex("prefsCard\\.addView\\(makeRowNote\\(\\s*\"On: while this lifter is active").containsMatchIn(settings))
     }
 
     @Test

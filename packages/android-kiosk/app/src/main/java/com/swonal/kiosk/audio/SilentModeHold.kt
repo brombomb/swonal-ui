@@ -21,7 +21,9 @@ import kotlinx.coroutines.launch
  * Run in a process-lifetime scope on `Dispatchers.Main.immediate`, not under an activity's lifecycle: the hold is
  * a side effect on the Tonal's volume, not UI, so a Companion lifter switch applies or releases it whatever screen
  * (another kiosk activity, or the stock Tonal UI) is in front. Immediate, like the kiosk screen's cue collector: a
- * state change made on the main thread reaches the hold before a cue emitted after it is played, not after.
+ * state change made on the main thread reaches the hold before a cue sent through the repository's effects
+ * ([com.swonal.kiosk.net.KioskEffect.PlayCue]) after it is played. A direct `SwonalSoundEngine.play()` call isn't
+ * ordered by this; none of them changes [KioskUiState.silentModeActive] today.
  */
 internal fun CoroutineScope.followSilentMode(states: Flow<KioskUiState>, setHold: (Boolean) -> Unit): Job =
     launch {
@@ -48,6 +50,10 @@ internal const val NO_EXTRA = -1
  * Whether a volume change must be undone: Silent Mode holds the Tonal silent ([held]) and `STREAM_MUSIC`,
  * `STREAM_SYSTEM` (the hold puts both at 0) or a stream the broadcast didn't name changed to something other
  * than 0. Silent Mode's own writes are 0s, so they ask for nothing more.
+ *
+ * On Android 6 the system stream can share its volume with the ring and notification streams (a stream alias),
+ * so while held they stay at 0 too: the hold already wrote that 0 when it began, and a raise of it is now undone.
+ * Android may switch the ringer mode to silent while held, and back when the hold's release puts the level back.
  */
 internal fun raisesHeldVolume(held: Boolean, streamType: Int, index: Int): Boolean =
     held && (
