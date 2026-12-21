@@ -687,6 +687,41 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `reps entered off the Tonal are saved whole, whatever lighter reps the cables counted`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0)
+        streaming.set(false)
+        delay(100)
+        // Another app's Burnout load engaged on this move: the motor reads lighter than its target, so #312 counts
+        // those reps as lighter ones.
+        var clockMs = 10_000L
+        repo.assistedRepClockForTest = { clockMs }
+        fun frame(on: Boolean, reps: Int) = repo.handleLocalTelemetryFrame(
+            com.swonal.kiosk.model.TelemetryFrame(
+                weightEnabled = on, targetWeightLb = 50.0, profileMode = "burnout", repCount = reps,
+                motorBaseWeightLb = if (on && reps > 0) 25.0 else null
+            )
+        )
+        frame(on = true, reps = 0)
+        clockMs += 1_000
+        for (reps in 1..5) {
+            repeat(4) { frame(on = true, reps = reps); clockMs += 40 }
+        }
+        assertTrue(repo.lighterRepsFlow.value.lighterReps > 0, "the cables counted lighter reps: ${repo.lighterRepsFlow.value}")
+        frame(on = false, reps = 5)
+
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("the Done off the Tonal prompt opens") { effects.any { it is KioskEffect.ConfirmReps } }
+        val prompt = effects.filterIsInstance<KioskEffect.ConfirmReps>().single()
+        repo.confirmRepCount(11, prompt.promptId, weightLb = 35.0)
+        awaitTrue("logged") { runBlocking { setsLogged().size } == 1 }
+        val set = setsLogged().single()
+        assertEquals(11, set.repsCompleted)
+        assertNull(set.assistedReps)
+        assertEquals(35.0, set.weightLb)
+    }
+
+    @Test
     fun `the same release on a Tonal step auto-logs, as before`() = withRepo {
         startRoutine("Bench Press" to 45.0, "Bench Press" to 45.0)
         streaming.set(false)

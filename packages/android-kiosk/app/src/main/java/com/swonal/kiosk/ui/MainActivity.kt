@@ -52,6 +52,7 @@ import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
@@ -893,6 +894,7 @@ class MainActivity : AppCompatActivity() {
         listOf(
             binding.tvCompletedReps,
             binding.tvTargetReps,
+            binding.tvLighterReps,
             binding.btnRepMinus,
             binding.btnRepPlus,
             binding.tvRestCountdown,
@@ -1648,15 +1650,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b. COMPLETED REPS: the held set count (kept after weight off, when the V1 board zeroes
+                // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
+                launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
+
+                // 1b*. COMPLETED REPS: the count's full reps, and beside them the reps an assist made lighter
+                // ("+3 Burnout"). The repository publishes the correction first, so the label never names
+                // one the count shown no longer has.
                 launch {
-                    repo.setRepCountFlow.collect { reps ->
-                        renderCompletedReps(reps)
-                        // With the count: the repository publishes both together, so the label
-                        // never names a correction the count shown no longer has.
+                    repo.lighterRepsFlow.collect { shown ->
                         binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
-                        renderRepAdjust()
+                        renderCompletedReps(shown.fullReps)
+                        renderLighterReps(shown)
                     }
                 }
 
@@ -1988,10 +1993,22 @@ class MainActivity : AppCompatActivity() {
         lastPartnerKey = ""
     }
 
-    private fun renderCompletedReps(reps: Int) {
-        if (reps != lastRepCount) {
-            lastRepCount = reps
-            binding.tvCompletedReps.text = reps.toString()
+    /** The set's full-weight reps; the lighter ones show beside them ([renderLighterReps]). */
+    private fun renderCompletedReps(full: Int) {
+        if (full != lastRepCount) {
+            lastRepCount = full
+            binding.tvCompletedReps.text = full.toString()
+        }
+    }
+
+    /** "+3 Burnout" beside COMPLETED REPS: a fixed-width slot, kept while the mode has an assist or weight is engaged, so the deck never moves. */
+    private fun renderLighterReps(shown: AssistedRepTracker.Shown) {
+        val label = binding.tvLighterReps
+        label.text = shown.text()
+        label.visibility = when {
+            shown.lighterReps > 0 -> View.VISIBLE
+            shown.slot || app.repository.isWeightCurrentlyEngaged() -> View.INVISIBLE
+            else -> View.GONE
         }
     }
 
@@ -3208,6 +3225,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvRepsLabel.setTextColor(p.textMuted)
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
+        binding.tvLighterReps.setTextColor(p.textMuted)
         binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
         binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
         lastRepAdjustButtons = null

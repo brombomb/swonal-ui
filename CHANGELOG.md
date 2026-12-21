@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.45.0](https://github.com/brombomb/swonal-ui/compare/v2.44.0...v2.45.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** per-profile theme packs (colors) with built-ins and a contrast check ([#366](https://github.com/brombomb/swonal-ui/issues/366)) ([c674463](https://github.com/brombomb/swonal-ui/commit/c674463f9874ccfb5e922a5df3fb2c5e07a11aae))
+* **kiosk:** show the record each PR beat and the change since last time on the workout summary ([#334](https://github.com/brombomb/swonal-ui/issues/334)) ([fc0cad6](https://github.com/brombomb/swonal-ui/commit/fc0cad619231935810d63fa4aa7a60816893d48b))
+
 ## [2.44.0](https://github.com/brombomb/swonal-ui/compare/v2.43.2...v2.44.0) (2026-12-21)
 
 

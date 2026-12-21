@@ -1475,6 +1475,20 @@
                                 android:textSize="22sp"
                                 android:textStyle="bold"
                                 android:visibility="gone" />
+
+                            <!-- Reps an assist made lighter ("+3 Burnout"): fixed width, kept (invisible) while the mode has an assist, so the deck never moves -->
+                            <TextView
+                                android:id="@+id/tvLighterReps"
+                                android:layout_width="96dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_marginBottom="6dp"
+                                android:ellipsize="end"
+                                android:fontFamily="monospace"
+                                android:maxLines="1"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>

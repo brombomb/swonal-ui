@@ -122,7 +122,11 @@ data class TelemetryFrame(
      * ~3 s either way, its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a
      * cutout). Older daemons never send it.
      */
-    @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false
+    @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false,
+    /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
+     *  (older daemons never send them). Read only to tell which reps an assist made lighter ([AssistedRepTracker]); never to drive the motor. */
+    @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
+    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null
 ) {
     /**
      * Whether this frame's FAULT is one to show (the banner and Recover Motor): a FAULT, but not the provisional
