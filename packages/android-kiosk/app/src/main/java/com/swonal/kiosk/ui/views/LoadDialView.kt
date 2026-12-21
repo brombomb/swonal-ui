@@ -74,7 +74,7 @@ class LoadDialView @JvmOverloads constructor(
 
     // Cached text strings & metrics (zero allocations in onDraw)
     private var cachedWeightStr: String = "25"
-    private var cachedUnitLabel: String = "TARGET LB"
+    private var cachedUnitLabel: String = "TARGET LB PER SIDE"
     private var cachedPillLabel: String = "WEIGHT OFF"
     private var cachedNumHalfW: Float = 60f
     private val pillFm = Paint.FontMetrics()
@@ -198,7 +198,7 @@ class LoadDialView @JvmOverloads constructor(
             cachedPillLabel = newPillLabel
             recomputeWeightTextMetrics()
         }
-        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else "${if (enabled) "APPLIED" else "TARGET"} ${activeUnit.uppercase()}"
+        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else dialUnitLabel(enabled, activeUnit)
     }
 
     private fun animateEngagedLook() {
@@ -553,6 +553,14 @@ class LoadDialView @JvmOverloads constructor(
         const val PILL_TEXT_MAX_W = 186f
     }
 }
+
+/**
+ * The line under the dial's number: "TARGET LB PER SIDE" / "APPLIED LB PER SIDE". The weight is what each cable
+ * pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the LEFT/RIGHT panels
+ * show no weight of their own, so the dial says it here.
+ */
+internal fun dialUnitLabel(enabled: Boolean, unit: String): String =
+    "${if (enabled) "APPLIED" else "TARGET"} ${unit.uppercase()} PER SIDE"
 
 /** What a finished tap on the load dial does. */
 internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }

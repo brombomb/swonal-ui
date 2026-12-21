@@ -49,6 +49,13 @@
 -keepclasseswithmembers class com.swonal.kiosk.music.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.swonal.kiosk.media.**$$serializer { *; }
+-keepclassmembers class com.swonal.kiosk.media.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.swonal.kiosk.media.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep,includedescriptorclasses class com.swonal.kiosk.social.**$$serializer { *; }
 -keepclassmembers class com.swonal.kiosk.social.** {
     *** Companion;

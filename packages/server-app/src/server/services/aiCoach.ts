@@ -1,7 +1,7 @@
 import { prisma } from '../db';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { getRuntimeSettings, updateRuntimeSettings } from './runtimeSettings';
-import { LIVE_SESSION } from './historyEdits';
+import { LIVE_SESSION, liveRecords } from './historyEdits';
 
 export type AiProviderId = 'local' | 'openai' | 'anthropic' | 'gemini' | 'ollama';
 
@@ -582,12 +582,8 @@ class AiCoachService {
     this.ensureHydrated();
     const user = await prisma.user.findUnique({ where: { id: req.userId } });
     const unit = (user?.weightUnit === 'KG' ? 'KG' : 'LB') as WeightUnit;
-    const prs = await prisma.personalRecord.findMany({
-      where: { userId: req.userId },
-      include: { exercise: { select: { name: true } } },
-      orderBy: { updatedAt: 'desc' },
-      take: 6,
-    });
+    // From live sets, so a set or workout deleted in History stops counting.
+    const prs = (await liveRecords(prisma, req.userId)).slice(0, 6);
     const recentSessions = await prisma.workoutSession.findMany({
       where: { userId: req.userId, ...LIVE_SESSION },
       orderBy: { startedAt: 'desc' },

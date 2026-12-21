@@ -7,6 +7,19 @@ import src.motor_bridge as motor_bridge
 
 
 @pytest.fixture(autouse=True)
+def firmware_record_path(tmp_path, monkeypatch):
+    """Keep the motor firmware record (MotorBridge._verify_link_firmware()) out of the real
+    /data/local: a hardware bridge with no daemon.firmware_record_path uses
+    DEFAULT_FIRMWARE_RECORD_PATH. Returns the path every test's bridges use."""
+    import src.motor_bridge as bridge_module
+
+    path = tmp_path / "swonal-motor-firmware.json"
+    # raising=False: so tests also run (and fail) on a daemon without the record.
+    monkeypatch.setattr(bridge_module, "DEFAULT_FIRMWARE_RECORD_PATH", str(path), raising=False)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def use_example_config(monkeypatch):
     """Run every test against config.example.yaml, never a local config.yaml.
 
@@ -36,6 +49,24 @@ def keep_the_maintenance_lock_in_tmp(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def keep_arm_cache_and_expected_accessory_in_tmp(monkeypatch, tmp_path):
+    """A hardware-mode MotorBridge (a fake controller included) with no daemon.arm_cache_path or
+    daemon.expected_accessory_path reads and writes the device's /data/local files: the telemetry
+    loop's first arm update saves the arm cache, a declared attachment saves the declaration.
+    Point both defaults into this test's tmp_path (same file names), so no test reads the
+    device's state at startup or writes it. A test that sets either path in its config still
+    uses that path."""
+    monkeypatch.setattr(
+        motor_bridge, "DEFAULT_ARM_CACHE_PATH", str(tmp_path / "swonal-arm-positions.json")
+    )
+    monkeypatch.setattr(
+        motor_bridge,
+        "DEFAULT_EXPECTED_ACCESSORY_PATH",
+        str(tmp_path / "swonal-expected-accessory.json"),
+    )
+
+
+@pytest.fixture(autouse=True)
 def never_end_the_test_run(monkeypatch):
     """The daemon's loop-stall watchdog (src.motor_bridge.LoopStallWatchdog) ends the process
     with os._exit. If it fires during a test, report an error in that test's teardown instead of
@@ -59,3 +90,11 @@ def never_end_the_test_run(monkeypatch):
         tuple(calls),
     )
     assert not unexpected_commit, "the loop-stall watchdog committed to exit during this test"
+
+
+@pytest.fixture(autouse=True)
+def no_tablet_serial(monkeypatch):
+    """A MotorBridge tells the Tonal model from the tablet serial (Android's getprop; see
+    machine_model.py). Never run getprop from a test: every bridge reads no serial, so Tonal 1
+    limits apply unless a test sets safety.machine_model or passes serial_reader."""
+    monkeypatch.setattr(motor_bridge, "read_android_serial", lambda: None)

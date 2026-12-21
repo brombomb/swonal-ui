@@ -130,7 +130,7 @@ android {
             "FragmentLiveDataObserve",
             "FragmentBackPressedCallback",
             "FragmentAddMenuProvider",
-            // Pre-existing non-API-23 issues: GeckoView transitive NotificationUtil (Android 13+),
+            // Pre-existing non-API-23 issues:
             // StockOverlayService foregroundServiceType (Android 14+, kiosk runs API 23), and
             // obtainStyledAttributes(intArrayOf(...)) literal index in RoutineBuilderDialog.
             "NotificationPermission",
@@ -144,6 +144,9 @@ android {
     testOptions {
         unitTests.all {
             it.useJUnitPlatform()
+            if (System.getenv("CI") == "true") {
+                it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            }
             // The tests that run the daemon listener probe under a real /bin/sh only run on Linux:
             // print their outcome, so a CI log shows they ran rather than skipped.
             it.afterTest(
@@ -174,8 +177,7 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
 
-    // Embedded modern WebView engine (Mozilla GeckoView 140 ESR for arm64-v8a, minSdk 21+)
-    // Replaces Android 6.0's obsolete System WebView v44 so /history, /settings, /admin render 100% in-app.
+    // The readiness dashboard needs a modern renderer on Android 6.0.
     implementation(libs.geckoview.arm64)
 
     // Networking & Serialization
@@ -187,6 +189,8 @@ dependencies {
     implementation(libs.coil)
     implementation(libs.coil.svg)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.ui)
 
     // Native QR Code generation
@@ -228,13 +232,15 @@ configurations.matching { it.name.contains("UnitTest") }.configureEach {
 val syncWebAssets by tasks.registering {
     val distClientDir = file("../../server-app/dist/client")
     val webAssetsDir = file("src/main/assets/web")
-    inputs.files(fileTree(distClientDir))
+    val readinessFonts = fileTree("src/main/res/font") { include("inter_*.ttf") }
+    inputs.files(fileTree(distClientDir), readinessFonts)
     outputs.dir(webAssetsDir)
     doLast {
         val builtIndex = file("../../server-app/dist/client/index.html")
         if (builtIndex.exists()) {
             webAssetsDir.deleteRecursively()
             distClientDir.copyRecursively(webAssetsDir, overwrite = true)
+            readinessFonts.files.forEach { font -> font.copyTo(webAssetsDir.resolve("fonts/${font.name}")) }
         } else if (!file("${webAssetsDir.path}/index.html").exists()) {
             logger.warn("syncWebAssets: packages/server-app/dist/client/index.html not found; writing fallback stub index.html. Run `npm run build` in packages/server-app first for full web SPA.")
             webAssetsDir.mkdirs()
@@ -247,6 +253,13 @@ val syncWebAssets by tasks.registering {
 
 // Built-in exercise catalog shared with server-app: packages/catalog/exercises.json ->
 // assets/catalog/exercises.json. Generated under build/ (never committed), so there is one copy in git.
+val programResources = layout.buildDirectory.dir("generated/programResources")
+val syncProgramResources by tasks.registering(Copy::class) {
+    from("../../catalog/program-import.json")
+    into(programResources)
+}
+android.sourceSets.getByName("main").resources.srcDir(programResources)
+
 val catalogAssetsDir = layout.buildDirectory.dir("generated/catalogAssets")
 val syncCatalogAssets by tasks.registering {
     // exercises.json (the catalog) and legacy-seed.json (values older seeds wrote, for the reconcile).
@@ -382,5 +395,5 @@ val syncVoskModel by tasks.registering {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(syncWebAssets, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
+    dependsOn(syncWebAssets, syncProgramResources, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
 }

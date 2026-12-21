@@ -94,7 +94,6 @@ import { nextKeypadDraft } from '../utils/keypadDraft';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
-  DynamicMode,
   Exercise,
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
@@ -104,10 +103,15 @@ import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesL
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
+import { label as modeLabel } from '../utils/modeCombos';
+import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
 import {
+  dialUnitLabel,
   formatDisplayWeight,
   getContrastTextColor,
   KG_TO_LB,
+  MIN_WEIGHT_LB,
+  motorTopLb,
   stepDisplayWeight,
 } from '../utils/units';
 import {
@@ -126,15 +130,6 @@ const ACCENT_SWATCHES = [
   { name: 'Emerald Green', hex: '#10B981' },
   { name: 'Crimson Red', hex: '#EF4444' },
   { name: 'Dark Blue', hex: '#1D4ED8' },
-];
-
-const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number }> = [
-  { id: 'standard', label: 'Standard', defaultPct: 0 },
-  { id: 'spotter', label: 'Spotter', defaultPct: 0 },
-  { id: 'burnout', label: 'Burnout', defaultPct: 0 },
-  { id: 'eccentric', label: 'Eccentric', defaultPct: 25 },
-  { id: 'chains', label: 'Chains', defaultPct: 25 },
-  { id: 'smart_flex', label: 'Smart Flex', defaultPct: 25 },
 ];
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
@@ -191,6 +186,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     toggleWeight,
     setWeightEnabled,
     setWeightMode,
+    tapModePill,
+    applyDaemonHealth,
+    machineMaxLb,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -372,17 +370,19 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     const checkHealth = () => {
       void fetch('/api/daemon/health')
         .then((r) => (r.ok ? r.json() : null))
-        .then((h: { mock?: boolean; mock_mode?: boolean } | null) => {
+        .then((h: { mock?: boolean; mock_mode?: boolean; composite_modes?: unknown } | null) => {
           if (h && (h.mock_mode !== undefined || h.mock !== undefined)) {
             setIsMockMode(Boolean(h.mock_mode ?? h.mock));
           }
+          // The weight top per cable and composite_modes (useSwonalState).
+          applyDaemonHealth(h);
         })
         .catch(() => {});
     };
     checkHealth();
     const interval = setInterval(checkHealth, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [applyDaemonHealth]);
 
   useEffect(() => {
     void fetch('/api/network-info')
@@ -1051,7 +1051,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     : telemetry.target_weight_lb;
   const displayWeight = formatDisplayWeight(shownWeightLb, activeUnit, telemetry.weight_enabled);
   const displayTarget = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
-  const progress = Math.min(Math.max(shownWeightLb / 200, 0.025), 1);
+  const progress = Math.min(Math.max(shownWeightLb / machineMaxLb, 0.025), 1);
   const strokeDashoffset = circumference - progress * circumference;
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;
@@ -1892,7 +1892,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : Math.round(displayWeight)}
                 </span>
                 <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
-                  {telemetry.weight_enabled ? `Applied ${activeUnit}` : `Target ${activeUnit}`}
+                  {dialUnitLabel(telemetry.weight_enabled, activeUnit)}
                 </span>
                 <div
                   className={`mt-6 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
@@ -1995,10 +1995,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               {activeExercisePr?.oneRepMaxEst
                 ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
                 : telemetry.modifier_pct > 0
-                  ? `+${telemetry.modifier_pct}% ${telemetry.profile_mode}`
-                  : activeUnit === 'KG'
-                    ? '2.5–90 KG'
-                    : '5–200 LB'}
+                  ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
+                  : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(motorTopLb(machineMaxLb), activeUnit)} ${activeUnit}`}
             </span>
             <button
               type="button"
@@ -2080,13 +2078,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             {overloadSuggestion?.ready && (
               <button
                 type="button"
-                onClick={() =>
-                  setWeight(
-                    overloadSuggestion.recommendedWeightLb,
-                    telemetry.profile_mode,
-                    telemetry.modifier_pct
-                  )
-                }
+                // A weight change in the shown mode: from the % asked for the shown load (setWeight's default).
+                onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}
                 title={overloadSuggestion.reason}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-extrabold text-sm hover:opacity-90"
                 style={{
@@ -2190,7 +2183,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 {vbtMetrics.fatigueAlert ? (
                   <button
                     type="button"
-                    onClick={() => setWeight(telemetry.target_weight_lb, 'spotter', 0)}
+                    onClick={() => setWeightMode('spotter')}
                     className={`px-3 py-1 rounded-xl border text-xs font-black flex items-center gap-1 ${
                       isLightTheme
                         ? 'bg-amber-500/20 border-amber-600/50 text-amber-900'
@@ -2321,21 +2314,23 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
 
-          {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck) */}
+          {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck): a weight mode, then Spotter or Burnout
+              beside it where combining is available (utils/modePicks). */}
           <div
             className="border-t pt-4 flex items-center justify-between gap-3"
             style={{ borderColor: 'var(--border-subtle)' }}
           >
-            {DYNAMIC_MODES.map((m) => {
-              const active = telemetry.profile_mode === m.id;
+            {MODE_PILLS.map((id) => {
+              const active = isPillLit(telemetry.profile_mode, id);
               return (
                 <button
-                  key={m.id}
+                  key={id}
                   type="button"
-                  onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                  aria-pressed={active}
+                  onClick={() => tapModePill(id)}
                   className={`flex-1 py-4 px-4 rounded-2xl font-extrabold text-base transition ${
                     active ? '' : 'elevated-pill opacity-85 hover:opacity-100'
-                  }`}
+                  }${id === 'spotter' ? ' ml-3' : ''}`}
                   style={
                     active
                       ? {
@@ -2346,8 +2341,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       : undefined
                   }
                 >
-                  {m.label}
-                  {active && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
+                  {modeLabel(id)}
+                  {active && !isAssistMode(id) && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
                 </button>
               );
             })}
@@ -2950,8 +2945,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <p>WS Hub: {wsConnected ? 'CONNECTED' : 'RECONNECTING'}</p>
             <p>Daemon Telemetry: {daemonConnected ? 'ONLINE (30Hz)' : 'OFFLINE'}</p>
             <p>
-              MCP SSE Endpoint:{' '}
-              {typeof window !== 'undefined' ? `${window.location.origin}/mcp/sse` : '/mcp/sse'}
+              MCP Endpoint:{' '}
+              {typeof window !== 'undefined' ? `${window.location.origin}/mcp` : '/mcp'}
             </p>
           </div>
 

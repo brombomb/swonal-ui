@@ -1,0 +1,12 @@
+{
+  "manifest_version": 2,
+  "name": "Swonal Readiness",
+  "version": "1.0",
+  "browser_specific_settings": {"gecko": {"id": "readiness@swonal.local"}},
+  "permissions": ["geckoViewAddons", "nativeMessaging", "nativeMessagingFromContent"],
+  "content_scripts": [{
+    "matches": ["http://127.0.0.1/readiness.html*"],
+    "js": ["readiness.js"],
+    "run_at": "document_start"
+  }]
+}

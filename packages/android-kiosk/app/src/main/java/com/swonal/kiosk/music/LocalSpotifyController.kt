@@ -20,6 +20,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -45,6 +49,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -62,7 +67,12 @@ class LocalSpotifyController(
     private val accountsBaseUrl: String = "https://accounts.spotify.com",
     private val apiBaseUrl: String = "https://api.spotify.com"
 ) {
-    data class PkceSession(val userId: String, val codeVerifier: String, val createdAtMs: Long)
+    data class PkceSession(
+        val userId: String,
+        val codeVerifier: String,
+        val codeChallenge: String,
+        val createdAtMs: Long
+    )
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder().apply {
@@ -86,6 +96,12 @@ class LocalSpotifyController(
     var rateLimitedUntilMs: Long = 0L
         private set
 
+    /** Identifies this controller instance (reset across process restarts). */
+    val sessionEpochId: String = UUID.randomUUID().toString()
+
+    private val _speakerPairingRevision = MutableStateFlow(0L)
+    val speakerPairingRevision: StateFlow<Long> = _speakerPairingRevision.asStateFlow()
+
     fun resetRateLimit() {
         rateLimitedUntilMs = 0L
     }
@@ -105,7 +121,7 @@ class LocalSpotifyController(
         val verifierBytes = CryptoCompat.randomBytes(48)
         val codeVerifier = Base64Compat.encodeUrlNoPadding(verifierBytes)
         val challenge = Base64Compat.encodeUrlNoPadding(CryptoCompat.sha256(codeVerifier.toByteArray(Charsets.US_ASCII)))
-        val session = PkceSession(userId, codeVerifier, System.currentTimeMillis())
+        val session = PkceSession(userId, codeVerifier, challenge, System.currentTimeMillis())
         latestPkceSession = session
         pkceSessions[userId] = session
 
@@ -119,6 +135,13 @@ class LocalSpotifyController(
             .addQueryParameter("state", userId)
             .build()
         return url.toString()
+    }
+
+    fun hasActiveSpeakerPkceSession(userId: String, authUrl: String): Boolean {
+        val challenge = authUrl.toHttpUrlOrNull()?.queryParameter("code_challenge")
+            ?.takeIf { it.isNotBlank() } ?: return false
+        val session = pkceSessions[userId] ?: latestPkceSession ?: return false
+        return session.codeChallenge == challenge
     }
 
     suspend fun exchangeKeymasterPkceCode(userId: String, rawCodeOrUrl: String): JsonObject = withContext(Dispatchers.IO) {
@@ -155,6 +178,12 @@ class LocalSpotifyController(
         }
         require(accessToken.isNotBlank()) { "Spotify returned empty access token" }
 
+        // The single-use authorization code has been consumed by Spotify's token endpoint.
+        pkceSessions.remove(session.userId, session)
+        if (latestPkceSession === session) {
+            latestPkceSession = null
+        }
+
         val tokenExpiry = ((System.currentTimeMillis() / 1000L) + expiresIn).toInt()
         val meta = SwonalJson.encodeToString(
             buildJsonObject {
@@ -174,6 +203,11 @@ class LocalSpotifyController(
         )
 
         val speakerStatus = provisionTonalSpeakers(accessToken, reset = false)
+            ?: throw IOException(
+                "Spotify account connected, but Tonal Speakers failed to provision. " +
+                    "Please restart pairing because the authorization code has already been consumed."
+            )
+        _speakerPairingRevision.update { it + 1L }
         scope.launch {
             delay(1800L)
             runCatching { transferPlayback(session.userId, "tonal-gym-librespot") }
@@ -181,7 +215,7 @@ class LocalSpotifyController(
 
         buildJsonObject {
             put("success", true)
-            if (speakerStatus != null) put("speakerStatus", speakerStatus)
+            put("speakerStatus", speakerStatus)
         }
     }
 

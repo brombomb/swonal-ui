@@ -1,8 +1,12 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createSwonalMcpServer } from './mcpServer';
 import { prisma } from '../db';
 import { runStartupSchemaUpgrades } from '../services/schemaUpgrade';
+
+if (process.env.SWONAL_SKIP_DOTENV !== '1') {
+  dotenv.config();
+}
 
 async function main() {
   // Same upgrades, and the same failure handling, as the HTTP server: a failed SetLog upgrade throws

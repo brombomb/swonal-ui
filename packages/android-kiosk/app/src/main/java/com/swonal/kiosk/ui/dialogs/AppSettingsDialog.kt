@@ -17,6 +17,7 @@ import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
@@ -32,7 +33,6 @@ import com.swonal.kiosk.net.BugReportSender
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
 import com.swonal.kiosk.net.UpdateCheckResult
-import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.MainActivity
@@ -73,7 +73,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var liveDiagStatusTv: TextView? = null
     private var liveSyncStatusTv: TextView? = null
     private var latestVersionTv: TextView? = null
-    private var liveOutdatedDaemonBanner: TextView? = null
+    private var liveOutdatedDaemonBanner: View? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
@@ -83,6 +83,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     // The Workout Screen card's Coach row (Tab 0): follows a coach saved while Settings is open
     private var liveCoachRow: CoachRowSync? = null
 
+    private var localTlsStatus: TextView? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeTab = arguments?.getInt(ARG_INITIAL_TAB, defaultInitialTab) ?: defaultInitialTab
@@ -91,6 +93,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     override fun onDestroyView() {
         // A save finishing later must not sync the row of a view that is gone.
         weekStartRow = null
+        localTlsStatus = null
         super.onDestroyView()
     }
 
@@ -252,6 +255,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    combine(app.localHttpsConnection, app.localLanIp, app.localHttpsFailed) { _, _, _ -> Unit }
+                        .collect { updateNetworkTlsStatus() }
+                }
+                launch {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
                         updateLiveDiagCard(st)
@@ -353,6 +360,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
+        localTlsStatus = null
         liveOutdatedDaemonBanner = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
@@ -1231,7 +1239,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         ))
         mcpCard.addView(TextView(requireContext()).apply {
             text = "Streamable HTTP (2025-03-26):  $mcpBase/mcp\n" +
-                "Legacy SSE (2024-11-05):       $mcpBase/mcp/sse\n" +
                 "Host Status:                   ${if (ui.syncServerUrl.isNotBlank()) (if (ui.syncConnected) "Paired & Online" else "Paired (Offline)") else "Set Home Server URL in Admin & System"}"
             textSize = 13.5f
             typeface = SwonalFonts.monoBold(requireContext())
@@ -1250,8 +1257,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private fun renderNetworkTlsTab() {
         val p = palette
         val d = resources.displayMetrics.density
-        val ui = repo.uiStateFlow.value
-        val lanIp = EmbeddedSwonalServer.discoverLanIpv4s().firstOrNull()
         val port = app.prefs.embeddedPort
         val httpsPort = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT
 
@@ -1261,16 +1266,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "Enable HTTPS (:53443) so mobile browsers allow Phone Companion microphone/voice commands without a reverse proxy"
         ))
 
-        tlsCard.addView(TextView(requireContext()).apply {
-            text = "Companion HTTP:  ${lanIp?.let { "http://$it:$port/companion" } ?: ui.localWebServerUrl}\n" +
-                "Companion HTTPS: ${when (app.localHttpsStatus()) {
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.OFF -> "Off (opt-in)"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.STARTING -> "Starting… (waits up to 90 s for the clock and Wi-Fi)"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.FAILED -> "Couldn't start (:$httpsPort), retrying every minute"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.RUNNING -> lanIp?.let { "https://$it:$httpsPort/companion" } ?: "Running (:$httpsPort)"
-                }}\n" +
-                (if (app.prefs.localHttpsEnabled && lanIp != null) "Root CA Cert:    http://$lanIp:$port/api/tls/ca.crt\n" else "") +
-                "Passcode Lock:   ${if (app.prefs.lastKnownAuthEnabled) "Enabled" else "Off"}"
+        localTlsStatus = TextView(requireContext()).apply {
             textSize = 14f
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
@@ -1281,7 +1277,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
-        })
+        }
+        localTlsStatus?.let(tlsCard::addView)
+        updateNetworkTlsStatus()
 
         tlsCard.addView(makeAccentButton(
             if (app.prefs.localHttpsEnabled) "Disable On-Device HTTPS (:$httpsPort)" else "Enable On-Device HTTPS (:$httpsPort)"
@@ -1303,8 +1301,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         if (app.prefs.localHttpsEnabled) {
             tlsCard.addView(TextView(requireContext()).apply {
-                text = "One-time phone setup: Visit the Root CA Cert URL above on your phone to install Swonal Local Root CA. " +
-                    "On iOS, also enable it under Settings → General → About → Certificate Trust Settings. Then open the Companion HTTPS URL."
+                text = "Before installing the Root CA, compare the downloaded file’s SHA-256 with the value on this trainer " +
+                    "using a trusted local hash tool. Install only an exact match. On iOS, then enable full trust under " +
+                    "Settings → General → About → Certificate Trust Settings."
                 textSize = 13f
                 setTextColor(p.textMuted)
                 setLineSpacing(dpf(3f), 1f)
@@ -1466,6 +1465,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         bodyContainer.addView(secCard)
     }
 
+    private fun updateNetworkTlsStatus() {
+        val label = localTlsStatus ?: return
+        val ui = repo.uiStateFlow.value
+        val https = app.localHttpsConnection.value
+        val lanIp = https?.lanIps?.firstOrNull()
+        val httpIp = app.localLanIp.value
+        label.text = buildString {
+            val httpPort = app.prefs.embeddedPort
+            appendLine("Companion HTTP: ${httpIp?.let { "http://$it:$httpPort/companion" } ?: ui.localWebServerUrl}")
+            appendLine("Companion HTTPS: " + when {
+                !app.prefs.localHttpsEnabled -> "Off (opt-in)"
+                app.localHttpsFailed.value -> "Couldn’t start (retrying automatically)"
+                https == null || lanIp == null -> "Waiting for local HTTPS (clock and Wi-Fi)"
+                else -> "https://$lanIp:${https.port}/companion"
+            })
+            if (https != null && lanIp != null) {
+                appendLine("Root CA Cert: http://$lanIp:$httpPort/api/tls/ca.crt")
+                appendLine("Root CA file SHA-256")
+                https.caFileSha256.chunked(32).forEach { appendLine(it) }
+            }
+            append("Passcode Lock: ${if (app.prefs.lastKnownAuthEnabled) "Enabled" else "Off"}")
+        }
+    }
+
     // -------------------------------------------------------------------------
     // TAB 3: ADMIN & SYSTEM (ALL EMBEDDED INLINE — NO MODAL JUMPS!)
     //   1. App Version & Latest GitHub Release (main)
@@ -1485,9 +1508,219 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderExperimentalModesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
+        renderBackupsAndExportCard()
         renderEmbeddedExerciseCatalogCard()
         renderEmbeddedBugReportCard()
         renderSafetyDisclaimerCard()
+    }
+
+    private fun renderBackupsAndExportCard() {
+        val p = palette
+        val d = resources.displayMetrics.density
+        val appContext = requireContext().applicationContext
+        val card = createSurfaceCard()
+        card.addView(
+            makeCardHeading(
+                "Backups, Restore & Data Export",
+                "Create local SQLite (.db) or full JSON backups, export session CSVs, or restore a saved backup on-device"
+            )
+        )
+
+        val backupListContainer = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+
+        val dateFmt = java.text.SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US)
+
+        lateinit var refreshBackupsList: () -> Unit
+        refreshBackupsList = {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.swonal.kiosk.util.LocalBackupExporter.listLocalBackups(appContext)
+                }
+                if (!isAdded) return@launch
+                backupListContainer.removeAllViews()
+                if (files.isEmpty()) {
+                    backupListContainer.addView(TextView(requireContext()).apply {
+                        text = "No local backups found yet. Tap Backup DB or Backup JSON above to create one."
+                        textSize = 12.5f
+                        setTextColor(p.textMuted)
+                    })
+                    return@launch
+                }
+                backupListContainer.addView(TextView(requireContext()).apply {
+                    text = "Saved Local Backups (${files.size})"
+                    textSize = 12.5f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextColor(p.textMuted)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                })
+                for (file in files.take(10)) {
+                    val row = LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = p.elevatedPillDrawable(d, 10f)
+                        setPadding(dp(12), dp(8), dp(10), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(6) }
+                    }
+                    val meta = LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    meta.addView(TextView(requireContext()).apply {
+                        text = file.name
+                        textSize = 13f
+                        setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setTextColor(p.textPrimary)
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    })
+                    val sizeStr = com.swonal.kiosk.util.LocalBackupExporter.formatFileSize(file.length())
+                    val tsStr = dateFmt.format(java.util.Date(file.lastModified()))
+                    meta.addView(TextView(requireContext()).apply {
+                        text = "$sizeStr · $tsStr"
+                        textSize = 11.5f
+                        setTextColor(p.textMuted)
+                    })
+                    row.addView(meta)
+
+                    lateinit var restoreBtn: TextView
+                    restoreBtn = makePillButton("Restore", active = false) {
+                        if (repo.isWeightCurrentlyEngaged()) {
+                            Toast.makeText(requireContext(), "Disengage weight before restoring a backup", Toast.LENGTH_SHORT).show()
+                            return@makePillButton
+                        }
+                        if (repo.uiStateFlow.value.sessionState.activeSessionId != null) {
+                            Toast.makeText(requireContext(), "Finish or end the active workout before restoring", Toast.LENGTH_SHORT).show()
+                            return@makePillButton
+                        }
+                        val confirm = android.app.AlertDialog.Builder(requireContext())
+                            .setTitle("Restore Backup?")
+                            .setMessage("Restore data from ${file.name}?\n\nA safety backup of your current database will be created first.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Restore Now") { _, _ ->
+                                restoreBtn.isEnabled = false
+                                restoreBtn.text = "Restoring…"
+                                viewLifecycleOwner.lifecycleScope.launch {
+                                    // Safety snapshot first
+                                    com.swonal.kiosk.util.LocalBackupExporter.saveBackupDb(appContext, repo.localEngine)
+                                    val res = com.swonal.kiosk.util.LocalBackupExporter.restoreFromBackupFile(
+                                        appContext.cacheDir,
+                                        file,
+                                        repo.localDb,
+                                        repo.localEngine
+                                    )
+                                    if (!isAdded) return@launch
+                                    restoreBtn.isEnabled = true
+                                    restoreBtn.text = "Restore"
+                                    res.onSuccess { summary ->
+                                        repo.refreshAppState()
+                                        repo.notifyDirtySync()
+                                        Toast.makeText(
+                                            requireContext(),
+                                            "Restored ${summary.users} profiles, ${summary.templates} routines, ${summary.sessions} workouts",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        refreshBackupsList()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            requireContext(),
+                                            "Restore failed: ${err.message ?: "unknown error"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                            .create()
+                        val safetyJob = viewLifecycleOwner.lifecycleScope.launch {
+                            kotlinx.coroutines.flow.merge(
+                                repo.telemetryFlow,
+                                repo.localDaemon.lastLocalTelemetry
+                            ).collect { frame ->
+                                if (frame?.weightEnabled == true || repo.isWeightCurrentlyEngaged()) {
+                                    if (confirm.isShowing) confirm.dismiss()
+                                    dismissAllowingStateLoss()
+                                }
+                            }
+                        }
+                        confirm.setOnDismissListener { safetyJob.cancel() }
+                        confirm.show()
+                    }
+                    restoreBtn.layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(48)
+                    ).apply { marginStart = dp(8) }
+                    row.addView(restoreBtn)
+                    backupListContainer.addView(row)
+                }
+            }
+        }
+
+        val btnRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        fun addAction(label: String, isLast: Boolean, exporter: suspend () -> Result<java.io.File>) {
+            lateinit var btn: TextView
+            btn = makePillButton(label, active = false) {
+                if (!btn.isEnabled) return@makePillButton
+                btn.isEnabled = false
+                btn.text = "Saving…"
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val result = try {
+                        exporter()
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+                    if (!isAdded) return@launch
+                    btn.isEnabled = true
+                    btn.text = label
+                    result.onSuccess { file ->
+                        val size = com.swonal.kiosk.util.LocalBackupExporter.formatFileSize(file.length())
+                        Toast.makeText(requireContext(), "Saved ${file.name} ($size)", Toast.LENGTH_LONG).show()
+                        refreshBackupsList()
+                    }.onFailure { err ->
+                        Toast.makeText(requireContext(), "$label failed: ${err.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            btn.layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                if (!isLast) marginEnd = dp(8)
+            }
+            btnRow.addView(btn)
+        }
+        addAction("Backup DB", isLast = false) {
+            com.swonal.kiosk.util.LocalBackupExporter.saveBackupDb(appContext, repo.localEngine)
+        }
+        addAction("Backup JSON", isLast = false) {
+            com.swonal.kiosk.util.LocalBackupExporter.saveFullJsonBackup(appContext, repo.localDb)
+        }
+        addAction("Export CSV", isLast = true) {
+            val uid = repo.uiStateFlow.value.activeUser?.id
+            val csv = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repo.localEngine.exportSessionsCsv(uid)
+            }
+            com.swonal.kiosk.util.LocalBackupExporter.saveTextExport(appContext, "swonal-workouts", "csv", csv)
+        }
+        card.addView(btnRow)
+        card.addView(backupListContainer)
+        bodyContainer.addView(card)
+        refreshBackupsList()
     }
 
     private fun renderVersionUpdateCard() {
@@ -1736,6 +1969,79 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         bodyContainer.addView(card)
     }
 
+    private fun triggerBundledDaemonSync(button: TextView) {
+        if (repo.isWeightCurrentlyEngaged()) {
+            Toast.makeText(
+                requireContext(),
+                "Disengage weight before syncing the motor daemon",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val context = requireContext()
+        val appContext = context.applicationContext
+        val scope = viewLifecycleOwner.lifecycleScope
+        // A forced deploy can delete tonal-daemon.bak: refused while an update runs, or while the
+        // previous tonal-daemon may need recovering from it (see AppUpdateManager.beginDaemonSync).
+        com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->
+            Toast.makeText(context, refusal, Toast.LENGTH_LONG).show()
+            return
+        }
+        val originalText = button.text
+        button.isEnabled = false
+        button.text = "Syncing daemon…"
+        var timedOut = false
+        var recordRefusal: String? = null
+        // Undispatched: its try is entered now, so the finally below always releases the claim.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val outcome = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // Read under the claim, so no update can write a record meanwhile: an install of this
+                    // boot that hasn't settled may keep the previous tree only in tonal-daemon.bak.
+                    recordRefusal = com.swonal.kiosk.net.AppUpdateManager.installRecordSyncRefusal(
+                        com.swonal.kiosk.net.PendingInstall.store(appContext)
+                    )
+                    if (recordRefusal != null) return@withContext null
+                    val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(
+                        appContext,
+                        force = true,
+                        stageName = com.swonal.kiosk.receiver.BootReceiver.SYNC_STAGE_NAME
+                    )
+                    timedOut = run.timedOut
+                    run.outcome
+                }
+            } finally {
+                // After the deploy's root command has ended or been given up on (withContext waits for
+                // it, also when cancelled). Given up on, Magisk may still run it: endDaemonSync keeps
+                // syncs and updates refused until the kiosk restarts.
+                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync(timedOut)
+            }
+            if (!isAdded) return@launch
+            button.isEnabled = true
+            button.text = originalText
+            val msg = recordRefusal ?: when (outcome) {
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ->
+                    "Motor daemon updated and restarting — wait a few seconds for reconnect"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED ->
+                    "Motor daemon boot script updated and restarting"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.UP_TO_DATE ->
+                    "Motor daemon is already up to date with this APK"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.NO_PYTHON ->
+                    "Termux Python 3 not found — run install-device.sh first"
+                com.swonal.kiosk.receiver.DaemonDeployer.Outcome.MISSING_DEPENDENCIES ->
+                    "Termux Python dependencies missing — run install-device.sh --sync"
+                else -> if (timedOut) com.swonal.kiosk.net.AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                else "Daemon sync failed (check Root / Magisk permissions)"
+            }
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+            if (outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ||
+                outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.UP_TO_DATE
+            ) {
+                repo.setExperimentalModesEnabled(app.prefs.experimentalModesEnabled)
+            }
+        }
+    }
+
     private fun renderExperimentalModesCard() {
         val p = palette
         val d = resources.displayMetrics.density
@@ -1781,21 +2087,33 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         })
         card.addView(warningBox)
 
-        val outdatedBanner = TextView(requireContext()).apply {
-            text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles. Install the latest App Update above (which now syncs tonal-daemon) or run ./scripts/install-device.sh --sync."
-            textSize = 13f
-            setTextColor(p.criticalText)
-            setLineSpacing(dpf(2f), 1f)
+        val outdatedBox = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
             background = p.criticalBannerDrawable(d, 12f, interactive = false)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = if (repo.uiStateFlow.value.daemonExperimentalModesUnsupported) View.VISIBLE else View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
-        liveOutdatedDaemonBanner = outdatedBanner
-        card.addView(outdatedBanner)
+        outdatedBox.addView(TextView(requireContext()).apply {
+            text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles."
+            textSize = 13f
+            setTextColor(p.criticalText)
+            setLineSpacing(dpf(2f), 1f)
+        })
+        lateinit var syncDaemonBtn: TextView
+        syncDaemonBtn = makePillButton("Sync Local Daemon Now", active = true) {
+            triggerBundledDaemonSync(syncDaemonBtn)
+        }
+        syncDaemonBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        ).apply { topMargin = dp(10) }
+        outdatedBox.addView(syncDaemonBtn)
+        liveOutdatedDaemonBanner = outdatedBox
+        card.addView(outdatedBox)
 
         fun statusText(enabled: Boolean) = if (enabled) "Enabled (Opted In)" else "Disabled"
         var enabled = app.prefs.experimentalModesEnabled
@@ -2010,6 +2328,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             motorValueTv.text = onOff(takeOver)
         }
         card.addView(motorRow)
+        lateinit var manualSyncBtn: TextView
+        manualSyncBtn = makePillButton("Sync Local Motor Daemon", active = false) {
+            triggerBundledDaemonSync(manualSyncBtn)
+        }
+        manualSyncBtn.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        ).apply { topMargin = dp(10) }
+        card.addView(manualSyncBtn)
         addDescription(
             "On: if the Swonal daemon is installed, disable the stock motor service (com.riptlabs.mcb.service) " +
                 "and stock Tonal app, and make /dev/ttyACM0 root-only so the daemon drives the motor without background " +
@@ -2390,8 +2717,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             viewLifecycleOwner.lifecycleScope.launch {
                 val res = repo.restoreFromSyncServer()
                 if (!isAdded) return@launch
-                res.onSuccess {
-                    Toast.makeText(requireContext(), "Restored routines & history from server", Toast.LENGTH_SHORT).show()
+                res.onSuccess { restored ->
+                    if (!isAdded) return@onSuccess
+                    val message = if (restored.includesProgramState) "Restored routines, history & program state from server"
+                        else "Restored routines & history. Program schedules and preferences require a local backup with this server."
+                    Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
                 }.onFailure { err ->
                     Toast.makeText(requireContext(), err.message ?: "Restore failed", Toast.LENGTH_LONG).show()
                 }

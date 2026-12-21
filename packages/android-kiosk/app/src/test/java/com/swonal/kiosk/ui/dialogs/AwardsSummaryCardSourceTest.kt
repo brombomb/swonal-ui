@@ -8,8 +8,8 @@ import java.io.File
 
 /**
  * Unit tests can't show a dialog, so these guard the source: where the awards card sits in the summary,
- * that it loads off the main thread in the view's scope, and only shows
- * once there is something to show.
+ * that it loads off the main thread in the view's scope, that the same read gives the header its streak,
+ * and that the card only shows once there is something to show.
  */
 class AwardsSummaryCardSourceTest {
 
@@ -23,13 +23,23 @@ class AwardsSummaryCardSourceTest {
         src.indexOf(needle).also { assertTrue(it >= 0, "missing: $needle") }
 
     @Test
-    fun `the card goes right after the PR card block, before the heart-rate card`() {
-        // Order: PR, Awards, heart rate.
+    fun `the card goes right after the Strength and heart-rate tiles, before the muscles`() {
+        // Order: PRs, the Strength + heart-rate row, Awards, muscles.
         val placement = Regex(
-            """content\.addView\(prCard\)\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, p\)\n\n[ \t]*session\.heartRateSummary\?\.let"""
+            """session\.heartRateSummary\?\.let \{ hr ->\n[^\n]*heartRateTile\([^\n]*\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, v, motion, onOwnerStreak = header\.showStreak\)\n\n[ \t]*val scroll = ScrollView\(requireContext\(\)\)\.apply \{ addView\(content\) \}\n[ \t]*if \(ownSets\.isEmpty\(\)\)"""
         )
-        assertTrue(placement.containsMatchIn(dialog), "AwardsSummaryCard.attach must follow the PR card block directly")
+        assertTrue(placement.containsMatchIn(dialog), "AwardsSummaryCard.attach must follow the tiles row directly")
         assertEquals(1, Regex("""AwardsSummaryCard\.attach\(""").findAll(dialog).count(), "the dialog attaches the card once")
+        assertTrue(indexOf(dialog, "v.prSection(") < indexOf(dialog, "AwardsSummaryCard.attach("))
+        assertTrue(indexOf(dialog, "AwardsSummaryCard.attach(") < indexOf(dialog, "v.muscleSection("))
+    }
+
+    @Test
+    fun `the owner's streak reaches the header from the same read, before the empty check`() {
+        assertEquals(1, Regex("""awardsEarnedInWorkout\(""").findAll(card).count(), "one awards read feeds the card and the streak")
+        assertTrue(Regex("""ownerStreak = ownerStreakText\(lifters, session\.userId\)""").containsMatchIn(card))
+        // The streak shows even when the owner earned nothing (the card itself stays hidden then).
+        assertTrue(indexOf(card, "ownerStreak?.let(onOwnerStreak)") < indexOf(card, "if (sections.isEmpty()) return@launch"))
     }
 
     @Test

@@ -60,6 +60,10 @@ val SwonalJson = Json {
 data class CableData(
     val position: Double = 0.0,
     val velocity: Double = 0.0,
+    /**
+     * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
+     * fix this equals the frame's applied weight on both sides (weight off: 0); older daemons sent half of it.
+     */
     @SerialName("load_lb") val loadLb: Double = 0.0
 )
 
@@ -106,7 +110,12 @@ data class TelemetryFrame(
      * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
      * daemons never send it.
      */
-    @SerialName("link_lost") val linkLost: Boolean = false
+    @SerialName("link_lost") val linkLost: Boolean = false,
+    /**
+     * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
+     * "STOCK_MODE"). Older daemons omit this field.
+     */
+    @SerialName("motor_state") val motorState: String? = null
 )
 
 @Serializable
@@ -241,6 +250,18 @@ object ExerciseFields {
 }
 
 @Serializable
+data class SetTarget(
+    val reps: Int? = null,
+    val seconds: Int? = null,
+    val programLoadPct: Double? = null,
+    val mode: String? = null,
+    val modifierPct: Int? = null,
+    val restSeconds: Int? = null,
+    val sourceSet: String? = null,
+    val note: String? = null
+)
+
+@Serializable
 data class WorkoutBlockItem(
     val exerciseId: String,
     val sets: Int = 3,
@@ -248,14 +269,20 @@ data class WorkoutBlockItem(
     val mode: String = "standard",
     val modifierPct: Int = 0,
     /**
-     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * The step's fixed weight, always loaded as typed. Ignored on personalized program steps and on ordinary AUTO steps for lifters with
      * Auto-Adjust ON, which use their remembered weight.
      */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
     val accessory: String? = null,
     /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
-    val autoWeight: Boolean = false
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val setTargets: List<SetTarget>? = null,
+    val note: String? = null
 )
 
 @Serializable
@@ -296,8 +323,25 @@ data class RoutineStep(
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
     val accessory: String? = null,
-    val autoWeight: Boolean = false
-)
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val note: String? = null
+) {
+    // Reduced and timed steps still load personalized weights, but don't train the saved
+    // rep-goal weight or use up this exercise's First Set Only allowance.
+    val progressionEligible: Boolean
+        get() = autoWeight && targetSeconds == null && (programLoadPct == null ||
+            (programLoadPct == 100.0 && blockType != "WARMUP"))
+
+    fun targetLabel(): String = when {
+        targetSeconds == null -> "$targetReps reps"
+        targetReps == 1 -> "$targetSeconds sec"
+        else -> "$targetReps reps · $targetSeconds sec"
+    }
+}
 
 @Serializable
 data class QueuedWorkoutPayload(
@@ -569,9 +613,16 @@ data class DaemonHealth(
     // The daemon's configured safety range; null from daemons that don't report it.
     @SerialName("minimum_resistance_lb") val minimumResistanceLb: Double? = null,
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
+    // The Tonal model's own per-cable limit (100 Tonal 1, 125 Tonal 2), its name and where the daemon got it
+    // (serial, config, default); null from daemons older than per-model limits.
+    @SerialName("model_max_per_cable_lb") val modelMaxPerCableLb: Double? = null,
+    @SerialName("machine_model") val machineModel: String? = null,
+    @SerialName("machine_model_source") val machineModelSource: String? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
-    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
+    @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
 @Serializable

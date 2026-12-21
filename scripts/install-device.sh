@@ -303,12 +303,31 @@ if [[ "${SKIP_APKS}" -eq 0 ]]; then
   "${ADB[@]}" shell "su -c 'rm -rf /data/local/tmp/*.apk /data/local/tmp/*.tmp 2>/dev/null || true'" || true
 
   # Pre-grant permanent Magisk superuser rights (policy 2 = ALLOW, notification 0 = SILENT)
+  # and install a self-healing service.d script so root persists across boots & reinstalls.
   echo "  [magisk] Pre-granting permanent root permissions to Swonal Kiosk in Magisk..."
   "${ADB[@]}" shell "su -c '
     KIOSK_UID=\$(dumpsys package com.swonal.kiosk 2>/dev/null | grep -m1 \"userId=\" | sed -E \"s/.*userId=([0-9]+).*/\1/\" | tr -d \" \r\n\")
     MAGISK_BIN=\$(command -v magisk 2>/dev/null || echo /data/adb/magisk/magisk)
     if [ -n \"\$KIOSK_UID\" ] && [ -x \"\$MAGISK_BIN\" ]; then
       \"\$MAGISK_BIN\" --sqlite \"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) VALUES (\$KIOSK_UID, 2, 0, 1, 0);\" 2>/dev/null || true
+    fi
+    if [ -d /data/adb/service.d ]; then
+      cat <<'\''EOF'\'' > /data/adb/service.d/01-swonal-su-grant.sh.tmp
+#!/system/bin/sh
+# Ensure com.swonal.kiosk retains permanent Magisk superuser policy across boots & reinstalls.
+MAGISK_BIN=\$(command -v magisk 2>/dev/null || echo /data/adb/magisk/magisk)
+[ -x \"\$MAGISK_BIN\" ] || exit 0
+for _ in 1 2 3 4 5 6; do
+  KIOSK_UID=\$(dumpsys package com.swonal.kiosk 2>/dev/null | grep -m1 \"userId=\" | sed -E \"s/.*userId=([0-9]+).*/\1/\" | tr -d \" \r\n\")
+  [ -n \"\$KIOSK_UID\" ] && break
+  sleep 2
+done
+[ -n \"\$KIOSK_UID\" ] || exit 0
+\"\$MAGISK_BIN\" --sqlite \"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) VALUES (\$KIOSK_UID, 2, 0, 1, 0);\" 2>/dev/null || true
+EOF
+      chown 0:0 /data/adb/service.d/01-swonal-su-grant.sh.tmp
+      chmod 0700 /data/adb/service.d/01-swonal-su-grant.sh.tmp
+      mv /data/adb/service.d/01-swonal-su-grant.sh.tmp /data/adb/service.d/01-swonal-su-grant.sh
     fi
   '"
 fi

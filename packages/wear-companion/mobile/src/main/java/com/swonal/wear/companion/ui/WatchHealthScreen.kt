@@ -274,25 +274,6 @@ fun WatchHealthScreen(
                 }
 
                 OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = onBaseUrlChange,
-                    label = { Text("Kiosk (:53013) or Server (:3000) URL") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiToken,
-                    onValueChange = onApiTokenChange,
-                    label = { Text("API Token (optional, if passcode lock is on)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
                     value = maxHrText,
                     onValueChange = { onMaxHrChange(it.filter { ch -> ch.isDigit() }.take(3)) },
                     label = { Text("Max Heart Rate (BPM)") },
@@ -336,32 +317,17 @@ fun WatchHealthScreen(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Button(
+                    onClick = onPushToWatch,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SwonalMobileColors.Magenta,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    OutlinedButton(
-                        onClick = onConnectAndTest,
-                        shape = RoundedCornerShape(12.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, SwonalMobileColors.Cyan.copy(alpha = 0.6f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SwonalMobileColors.Cyan),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Connect", fontWeight = FontWeight.Bold)
-                    }
-                    Button(
-                        onClick = onPushToWatch,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SwonalMobileColors.Magenta,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                        modifier = Modifier.weight(1.3f)
-                    ) {
-                        Text("Push to Pixel Watch", fontWeight = FontWeight.ExtraBold)
-                    }
+                    Text("Push to Pixel Watch", fontWeight = FontWeight.ExtraBold)
                 }
 
                 statusMessage?.let { msg ->

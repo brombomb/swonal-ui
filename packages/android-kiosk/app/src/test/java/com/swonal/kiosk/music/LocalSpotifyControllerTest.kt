@@ -18,6 +18,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -158,8 +159,12 @@ class LocalSpotifyControllerTest {
             val authUrl = spotify.buildSpeakerPkceUrl("u-1")
             assertTrue(authUrl.contains("code_challenge_method=S256"))
             assertTrue(authUrl.contains("client_id=${LocalSpotifyController.KEYMASTER_CLIENT_ID}"))
+            assertTrue(spotify.hasActiveSpeakerPkceSession("u-1", authUrl))
 
+            assertEquals(0L, spotify.speakerPairingRevision.value)
             spotify.exchangeKeymasterPkceCode("u-1", "http://127.0.0.1:8898/login?code=pkce-code-abc&state=u-1")
+            assertEquals(1L, spotify.speakerPairingRevision.value)
+            assertFalse(spotify.hasActiveSpeakerPkceSession("u-1", authUrl))
             val stored = db.getMusicIntegration("u-1", "spotify")
             assertNotNull(stored)
             assertEquals("access-initial-123", stored?.accessToken)
@@ -185,6 +190,85 @@ class LocalSpotifyControllerTest {
             assertTrue(threwRateLimit)
             spotify.resetRateLimit()
             assertEquals(0L, spotify.rateLimitedUntilMs)
+        } finally {
+            testScope.cancel()
+            daemonServer.stop()
+        }
+    }
+
+    @Test
+    fun `PKCE provisioning failure does not advance revision and tells user to restart pairing`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        db.seedIfEmpty(
+            """{ "users": [ { "id": "u-1", "name": "Alex", "weightUnit": "LB" } ] }""",
+            includeDemoUsersAndRoutines = true
+        )
+
+        val daemonServer = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                return newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, "application/json", """{"detail":"unavailable"}""")
+            }
+        }
+        daemonServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${daemonServer.listeningPort}" },
+            scope = testScope,
+            uiAliveCheck = { true }
+        )
+        val mockHttp = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.host == "accounts.spotify.com" && req.url.encodedPath == "/api/token") {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"access_token":"access-initial-123","refresh_token":"refresh-xyz","expires_in":3600}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }).build()
+
+        try {
+            val spotify = LocalSpotifyController(
+                db = db,
+                localDaemon = localDaemon,
+                scope = testScope,
+                httpClientOverride = mockHttp
+            )
+            val authUrl = spotify.buildSpeakerPkceUrl("u-1")
+            assertTrue(spotify.hasActiveSpeakerPkceSession("u-1", authUrl))
+
+            var failure: Throwable? = null
+            try {
+                spotify.exchangeKeymasterPkceCode("u-1", "http://127.0.0.1:8898/login?code=pkce-code-abc&state=u-1")
+            } catch (t: Throwable) {
+                failure = t
+            }
+            assertTrue(failure is IOException)
+            assertTrue(failure?.message?.contains("restart pairing", ignoreCase = true) == true)
+            assertTrue(failure?.message?.contains("consumed", ignoreCase = true) == true)
+            assertEquals(0L, spotify.speakerPairingRevision.value)
+            assertFalse(spotify.hasActiveSpeakerPkceSession("u-1", authUrl))
+
+            // Simulate process restart: a fresh controller does not have the old session and gets a new epoch ID
+            val restartedSpotify = LocalSpotifyController(
+                db = db,
+                localDaemon = localDaemon,
+                scope = testScope,
+                httpClientOverride = mockHttp
+            )
+            assertNotEquals(spotify.sessionEpochId, restartedSpotify.sessionEpochId)
+            assertFalse(restartedSpotify.hasActiveSpeakerPkceSession("u-1", authUrl))
         } finally {
             testScope.cancel()
             daemonServer.stop()

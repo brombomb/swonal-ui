@@ -1,3 +1,4 @@
+import { requiresProgramTargets, requiresProgramTargetsJson } from '../../routineCompatibility';
 import { Router } from 'express';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import { z } from 'zod';
@@ -15,6 +16,7 @@ import {
   isNewerRevision,
   MAX_HISTORY_MS,
   recomputeSessionVolume,
+  reconcileStoredRecords,
   sessionRevisionMs,
   setRevisionMs,
 } from '../services/historyEdits';
@@ -34,6 +36,15 @@ import {
  * Additive fields stay backward-compatible within the same version; bump only on breaking wire changes.
  */
 export const SYNC_PROTOCOL_VERSION = 1;
+
+const LEGACY_DEMO_SEED_USER_IDS = new Set([
+  '11111111-1111-4111-8111-111111111111',
+  '22222222-2222-4222-8222-222222222222',
+]);
+
+function isUntouchedDemoSeedUser(id: string, updatedAtMs: number): boolean {
+  return LEGACY_DEMO_SEED_USER_IDS.has(id) && updatedAtMs <= 1;
+}
 
 type BroadcastFn = (payload: Record<string, unknown>) => void;
 
@@ -348,6 +359,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
   router.post('/push', async (req, res, next) => {
     try {
       const bundle = SyncPushSchema.parse(req.body ?? {});
+      const supportsProgramTargets = req.get('X-Swonal-Program-Targets') === '1';
       const exerciseIdRemap: Record<string, string> = {};
       const acceptedCounts: Record<string, number> = {
         users: 0,
@@ -393,6 +405,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           acceptedCounts.users += 1;
         };
         for (const u of bundle.users) {
+          if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) continue;
           const existing = await tx.user.findUnique({ where: { id: u.id } });
           const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
           if (!existing) {
@@ -512,6 +525,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         for (const [tplIdx, tpl] of bundle.templates.entries()) {
           const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
           const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
+          if (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
+              (existing && requiresProgramTargetsJson(existing.blocksJson)))) continue;
           const scheduleStr = JSON.stringify(tpl.scheduleDays);
           const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
           const archivedAt =
@@ -582,6 +597,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             await tx.workoutSession.update({
               where: { id: s.id },
               data: {
+                // A legacy server could previously have stored this session without its native routine.
+                ...(existing.templateId === null && existing.userId === s.userId && validTemplate
+                  ? { templateId: validTemplate.id } : {}),
                 completedAt:
                   existing.completedAt ??
                   (s.completedAt ? toSafeDate(null, s.completedAt) : null),
@@ -703,6 +721,18 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         for (const sid of volumeSessions) {
           await recomputeSessionVolume(tx, sid);
         }
+        // Each (lifter, exercise) in those workouts has its stored record checked after step 6.
+        const recordPairs = new Map<string, readonly [string, string]>();
+        const addRecordPair = (userId: string, exerciseId: string) =>
+          recordPairs.set(JSON.stringify([userId, exerciseId]), [userId, exerciseId]);
+        const touched = Array.from(volumeSessions);
+        for (let i = 0; i < touched.length; i += 500) {
+          const rows = await tx.setLog.findMany({
+            where: { sessionId: { in: touched.slice(i, i + 500) } },
+            select: { userId: true, exerciseId: true, session: { select: { userId: true } } },
+          });
+          for (const r of rows) addRecordPair(r.userId ?? r.session.userId, r.exerciseId);
+        }
 
         // 6. PersonalRecords (max envelope). A PR with no estimated 1RM came from a set with
         // no completed reps: skip that row (not the whole push, so its sessions and set logs
@@ -738,7 +768,13 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             });
           }
           acceptedCounts.personalRecords += 1;
+          addRecordPair(pr.userId, mappedExId);
         }
+        // A stored record whose counted sets are all deleted now (this push's deletions, or a record
+        // pushed by a device that still holds it) is removed, as the kiosk removes its own, so it
+        // stops showing and travelling. One with live sets is raised to them (put back if a workout
+        // came back), never lowered.
+        await reconcileStoredRecords(tx, recordPairs.values());
 
         // 7. Friends (LWW on unique [userId, pubkeyHex])
         for (const fr of bundle.friends) {
@@ -821,7 +857,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     }
   });
 
-  async function buildPullPayload(sinceMs: number, includeParentTombstones: boolean) {
+  async function buildPullPayload(sinceMs: number, includeParentTombstones: boolean, supportsProgramTargets: boolean, portableBackup = false) {
     const sinceDate = sinceMs > 0 ? new Date(sinceMs) : null;
     const serverTimeMs = Date.now();
     // Always include parent tombstones on full pulls/restore bundles so foreign-key integrity
@@ -898,7 +934,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     return {
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       serverTimeMs,
-      users: [...users, ...lifterUsers].map((u) => ({
+      users: [...users, ...lifterUsers]
+        .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()))
+        .map((u) => ({
         id: u.id,
         name: u.name,
         avatarColor: u.avatarColor,
@@ -942,19 +980,25 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         updatedAtMs: e.updatedAt.getTime(),
         deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
       })),
-      templates: templates.map((t) => ({
-        id: t.id,
-        userId: t.userId,
-        name: t.name,
-        description: t.description,
-        blocksJson: t.blocksJson,
-        scheduleDays: parseScheduleDays(t.scheduleDays),
-        createdAt: t.createdAt.toISOString(),
-        updatedAt: t.updatedAt.toISOString(),
-        updatedAtMs: t.updatedAt.getTime(),
-        deletedAtMs: t.deletedAt ? t.deletedAt.getTime() : null,
-        archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
-      })),
+      templates: templates.map((t) => {
+        const incompatible = !supportsProgramTargets && requiresProgramTargetsJson(t.blocksJson);
+        // A portable JSON backup can carry native targets without exposing them to older readers.
+        // A legacy sync pull still hides the template with a tombstone for history foreign keys.
+        return {
+          id: t.id,
+          userId: t.userId,
+          name: t.name,
+          description: t.description,
+          blocksJson: incompatible ? '[]' : t.blocksJson,
+          ...(portableBackup && incompatible ? { nativeBlocksJson: t.blocksJson } : {}),
+          scheduleDays: parseScheduleDays(t.scheduleDays),
+          createdAt: t.createdAt.toISOString(),
+          updatedAt: t.updatedAt.toISOString(),
+          updatedAtMs: t.updatedAt.getTime(),
+          deletedAtMs: incompatible && !portableBackup ? t.updatedAt.getTime() : t.deletedAt ? t.deletedAt.getTime() : null,
+          archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
+        };
+      }),
       sessions: sessions.map((s) => ({
         id: s.id,
         userId: s.userId,
@@ -1013,7 +1057,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         updatedAtMs: f.updatedAt.getTime(),
         deletedAtMs: f.deletedAt ? f.deletedAt.getTime() : null,
       })),
-      pendingQueuedWorkout,
+      pendingQueuedWorkout: supportsProgramTargets || !requiresProgramTargets(pendingQueuedWorkout?.blocks)
+        ? pendingQueuedWorkout : null,
     };
   }
 
@@ -1021,7 +1066,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     try {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
-      const payload = await buildPullPayload(sinceMs, sinceMs > 0);
+      const payload = await buildPullPayload(sinceMs, sinceMs > 0, req.get('X-Swonal-Program-Targets') === '1');
       res.json(payload);
     } catch (err) {
       next(err);
@@ -1039,9 +1084,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     }
   });
 
-  const handleRestoreBundle = async (_req: unknown, res: { json: (v: unknown) => void }, next: (e: unknown) => void) => {
+  const handleRestoreBundle = async (req: import('express').Request, res: { json: (v: unknown) => void }, next: (e: unknown) => void) => {
     try {
-      const bundle = await buildPullPayload(0, true);
+      const bundle = await buildPullPayload(0, true, req.get('X-Swonal-Program-Targets') === '1', req.method === 'GET');
       res.json({
         version: 1,
         exportedAt: new Date().toISOString(),

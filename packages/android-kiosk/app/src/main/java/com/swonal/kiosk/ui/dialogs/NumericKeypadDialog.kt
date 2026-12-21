@@ -53,6 +53,10 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     /** Optional content between the range hint and the quick presets (e.g. an AUTO choice). */
     protected open fun addAbovePresets(root: LinearLayout) = Unit
 
+    /** Whether the keypad closes after [value] was chosen ([KeypadEntry.closesOn]). */
+    protected fun closesOn(value: Double, set: Boolean, sameLifter: Boolean): Boolean =
+        entry.closesOn(value, set, sameLifter)
+
     /** A preset was tapped or the draft submitted. Return true to close the dialog. */
     protected abstract fun onValueChosen(value: Double): Boolean
 

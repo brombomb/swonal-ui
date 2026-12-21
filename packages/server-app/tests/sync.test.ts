@@ -759,6 +759,74 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(fs.statSync(snapPath).size).toBeGreaterThan(4096);
   });
 
+  it('hides native program prescriptions from legacy clients and refuses their lossy updates', async () => {
+    const exercise = await prisma.exercise.findFirstOrThrow({ where: { catalogKey: 'bench-press' } });
+    const blocks = [{ blockType: 'STRAIGHT_SET', restSeconds: 30, items: [{
+      exerciseId: exercise.id, sets: 2, targetReps: 12, targetWeightLb: 5, mode: 'standard', modifierPct: 0,
+      setTargets: [{ reps: 12 }, { reps: 10, seconds: 30 }],
+    }] }];
+    const template = await prisma.workoutTemplate.create({ data: {
+      userId: DEFAULT_USERS.USER_ONE_ID, name: 'Program prescription', blocksJson: JSON.stringify(blocks),
+    } });
+    createdTemplateIds.push(template.id);
+    const headers = { 'X-Swonal-Program-Targets': '1' };
+    const legacy = await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json();
+    const hidden = legacy.templates.find((row: { id: string }) => row.id === template.id);
+    expect(hidden.blocksJson).toBe('[]');
+    expect(hidden.deletedAtMs).toBe(template.updatedAt.getTime());
+    const compatible = await (await fetch(`${baseUrl}/api/sync/pull?since=0`, { headers })).json();
+    expect(JSON.parse(compatible.templates.find((row: { id: string }) => row.id === template.id).blocksJson)).toEqual(blocks);
+    const portable = await (await fetch(`${baseUrl}/api/sync/restore-bundle`)).json();
+    const backup = portable.templates.find((row: { id: string }) => row.id === template.id);
+    expect(backup.blocksJson).toBe('[]');
+    expect(JSON.parse(backup.nativeBlocksJson)).toEqual(blocks);
+    expect(backup.deletedAtMs).toBeNull();
+    const write = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        deviceId: 'legacy-kiosk', templates: [{ id: template.id, userId: template.userId,
+          name: 'Lossy rewrite', blocksJson: '[]', updatedAtMs: Date.now() + 1000 }],
+      }),
+    });
+    expect(write.ok).toBe(true);
+    expect((await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: template.id } })).blocksJson).toBe(template.blocksJson);
+    const start = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: template.userId, templateId: template.id }),
+    });
+    expect(start.status).toBe(409);
+    await expect(queueWorkoutForSession({ userId: template.userId, templateId: template.id })).rejects.toThrow('trainer');
+  });
+
+  it('relinks history synced without a native template when capability returns', async () => {
+    const template = await prisma.workoutTemplate.create({ data: {
+      userId: DEFAULT_USERS.USER_ONE_ID, name: 'Recovered template', blocksJson: '[]',
+    } });
+    createdTemplateIds.push(template.id);
+    const id = `recovered-session-${Date.now()}`;
+    createdSessionIds.push(id);
+    const session = {
+      id, userId: DEFAULT_USERS.USER_TWO_ID, templateId: null as string | null,
+      startedAt: new Date().toISOString(), totalVolume: 0, updatedAtMs: Date.now(),
+    };
+    const push = () => fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Swonal-Program-Targets': '1' },
+      body: JSON.stringify({ deviceId: 'recovering-kiosk', sessions: [session] }),
+    });
+    expect((await push()).ok).toBe(true);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id } })).templateId).toBeNull();
+    // A reference supplied by a different owner cannot modify the existing session.
+    session.templateId = template.id;
+    session.userId = template.userId;
+    expect((await push()).ok).toBe(true);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id } })).templateId).toBeNull();
+    session.userId = DEFAULT_USERS.USER_TWO_ID;
+    expect((await push()).ok).toBe(true);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id } })).templateId).toBe(template.id);
+    session.templateId = null;
+    expect((await push()).ok).toBe(true);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id } })).templateId).toBe(template.id);
+  });
+
   it('exposes syncProtocolVersion on /api/health, /api/sync/status, and /api/sync/pull', async () => {
     const healthRes = await fetch(`${baseUrl}/api/health`);
     expect(healthRes.status).toBe(200);

@@ -21,7 +21,7 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
   * **Either** `sedwardsnowden-hub/tonal-freedom` (for Linux/Raspberry Pi boot patching) **or** any Android phone/tablet + `scripts/patch-tonal-boot.py` from this repo (for macOS/Windows without Linux)
   * **Magisk v27.0 APK** (`Magisk-v27.0.apk`)
   * **Termux APK** (Android 5/6 legacy compatible build — bundled in `packages/device-assets/` and auto-downloaded/installed by `scripts/install-device.sh`)
-  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — includes built-in GeckoView browser engine & `:53013` embedded Companion server; Firefox/Bromite are no longer required)
+  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — 100% native Android UI with `:53013` embedded Companion server & QR-code Spotify pairing; Firefox/Bromite are no longer required)
 
 # **Phase 1: Dump Partitions & Root with `mtkclient` (`tonal-freedom`)**
 
@@ -197,11 +197,14 @@ python3 mtk.py w boot ~/magisk_patched_adb.img
   adb install -r Magisk-v27.0.apk
   adb shell am start -n com.topjohnwu.magisk/.ui.MainActivity
   ```
-  Tap **OK** on Magisk's **"Requires Additional Setup"** dialog when prompted — the Tonal will automatically reboot once to finalize `/data/adb` binaries.
-* After the reboot, verify persistent root works over ADB:
+  **Required, not optional:** when Magisk shows its **"Requires Additional Setup"** dialog, tap **OK**. Despite the dialog's name, this step installs Magisk's own files under `/data/adb/magisk`, which the boot scripts from Phase 3 depend on. Skip it and the daemon may never start on boot, even though root seems to work. The Tonal reboots once to finish.
+* After the reboot, verify persistent root works over ADB, and that the additional setup really ran:
   ```bash
   adb shell "su -c id"
   # Expect: uid=0(root) gid=0(root) context=u:r:magisk:s0
+  adb shell "su -c 'ls /data/adb/magisk'"
+  # Expect a list including busybox, magisk32 or magisk64, and util_functions.sh. "No such file or directory" means
+  # the additional setup didn't run: open Magisk on the Tonal again and accept the dialog.
   ```
   *(Note: Android 6.0 `adb shell` always exits `0` on the host even if the inner command fails, so always read the printed `uid=0(root)` line rather than relying solely on the shell return code.)*
 * **Fallback if booting with a plain patch that still has the stock Kiosk LockTask or unapproved ADB key:**
@@ -296,9 +299,24 @@ adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
 
 *(If Termux is already installed and bootstrapped on your Tonal, run a single pass without `--skip-librespot --skip-daemon`: `./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk`. Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
 
-This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
+This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and 100% native Kiosk screens), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
 The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service` and `pm enable com.tonal.apps.machineclient2.beta`, then reboot).
+
+### Verify the Install Survives a Reboot (Required)
+
+Don't go on to use the motor until this passes. The installer can finish without errors while the boot scripts never run (most often because Magisk's **"Requires Additional Setup"** step in Phase 1 was skipped), and then nothing starts the daemon after a reboot.
+
+1. Reboot the Tonal (`adb reboot`), wait about 60 seconds, and reconnect ADB.
+2. Confirm Magisk ran the daemon's boot script:
+   ```bash
+   adb shell "su -c 'grep -a service.d /cache/magisk.log'"
+   # Expect a line ending in: service.d: exec [98-swonal-daemon.sh]
+   ```
+   No `exec [98-swonal-daemon.sh]` line means Magisk didn't run it: check `ls /data/adb/magisk` (Phase 1, step 5) and that `/data/adb/service.d/98-swonal-daemon.sh` exists and is executable. An `exec` line with no daemon running means the script ran and something inside it failed: read `/data/swonal/daemon.log`.
+3. Confirm the daemon answers: `http://<TONAL_LAN_IP>:8765/health` returns `"status": "ok"` (on the first start of a new daemon it can also ask for one power cycle to verify the motor firmware: see the verification note at the end of Phase 4).
+
+Don't work around a failure here by starting the daemon from another computer or a script of your own: fix the boot step, or the daemon won't be running the next time the Tonal starts on its own.
 
 ### Post-Install Hardening (Optional — Recommended Once Setup Is Complete)
 
@@ -417,5 +435,6 @@ python3 \-m uvicorn src.main:app \--host 0.0.0.0 \--port 8765 \> /data/local/swo
 chmod 755 /data/adb/service.d/99-swonal.sh
 ````
 
-* **Verification:** Reboot the Tonal (`adb reboot`), wait 60 seconds, and visit `http://<TONAL_LAN_IP>:8765/health` from your laptop. Confirm it returns `{"status": "ok", "serial": "connected", "firmware": "5.2.18.0"}` and that `"Tonal Gym"` appears in your Spotify Connect device list.
+* **Verification:** Reboot the Tonal (`adb reboot`), wait 60 seconds, and visit `http://<TONAL_LAN_IP>:8765/health` from your laptop. Confirm it returns `"status": "ok"`, `"state": "IDLE_WEIGHT_OFF"`, `"firmware_verified_by": "announcement"` and `"firmware_version": "5.2.18.0"` (the motor board announces its firmware when it starts cold; a daemon restart without a power cycle reports `"last_cold_start"`. If it reports `"firmware_verified_by": "none"` with a `firmware_problem` asking to power-cycle the Tonal, for example on the first start after updating the daemon, switch the Tonal off at its power switch and on again) and that `"Tonal Gym"` appears in your Spotify Connect device list.
+* **Daemon logs:** with the current install (`98-swonal-daemon.sh` running the daemon under `supervise-daemon.sh`), the daemon writes `/data/swonal/daemon.log` and renames it to `daemon.log.1` (replacing the previous one) once it reaches 2.5 MiB (2621440 bytes, `SWONAL_LOG_ROTATE_BYTES`). It is checked every 30 s (`SWONAL_LOG_ROTATE_INTERVAL`), so it can pass 2.5 MiB by what the daemon writes in 30 s, and normally takes about 5 MiB with its `.1`. (`/data/local/swonal-librespot.log` is trimmed at boot once it passes 5 MiB, as before.) A rotation that keeps failing (a full disk, a filesystem without hard links, an SELinux denial; warned once in the log) leaves the log growing past that, beyond 5 MiB, until a rotation works again, and a `.1.prev` left by a failed or interrupted rotation can add one more file, a previous backup kept as it was (2.5 MiB or more), until the next rotation that completes removes it. Right after a rotation the recent history is in the `.1` file, so read both, older first: `adb shell "su -c 'cat /data/swonal/daemon.log.1 /data/swonal/daemon.log | tail -n 300'"`. If a rotation was interrupted, `daemon.log.1` can be a second name for `daemon.log` (`ls -li /data/swonal/daemon.log*` shows the same inode number for both) and the older lines are in `daemon.log.1.prev`: read that one instead of `daemon.log.1`. The kiosk's bug report includes the last 120 lines across `daemon.log.1` and `daemon.log` (older first), with lines from `daemon.log.1` only while `daemon.log` has fewer than 120 lines.
 

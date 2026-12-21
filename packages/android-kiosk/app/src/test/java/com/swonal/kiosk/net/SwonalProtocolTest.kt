@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.model.WsMessageParser
+import com.swonal.kiosk.util.loopbackUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -116,7 +117,7 @@ class SwonalProtocolTest {
         server.enqueue(MockResponse().setResponseCode(201).setBody("""{"id":"sess-1","userId":"u1"}"""))
 
         val client = SwonalApiClient(
-            baseUrlProvider = { server.url("/").toString().removeSuffix("/") },
+            baseUrlProvider = { server.loopbackUrl("/").toString().removeSuffix("/") },
             tokenProvider = { "secret-token-123" }
         )
 
@@ -153,7 +154,7 @@ class SwonalProtocolTest {
             otherServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
 
             val client = SwonalApiClient(
-                baseUrlProvider = { server.url("/").toString().removeSuffix("/") }
+                baseUrlProvider = { server.loopbackUrl("/").toString().removeSuffix("/") }
             )
 
             client.login("1234")
@@ -167,7 +168,7 @@ class SwonalProtocolTest {
             assertTrue(cookieHeaders.first().contains("swonal_session=abc.hmac123"))
 
             // Request to a third-party host via same client receives ZERO cookies
-            val thirdPartyReq = Request.Builder().url(otherServer.url("/album.jpg")).get().build()
+            val thirdPartyReq = Request.Builder().url(otherServer.loopbackUrl("/album.jpg")).get().build()
             client.okHttpClient.newCall(thirdPartyReq).execute().use { /* noop */ }
             val leakedReq = otherServer.takeRequest()
             assertNull(leakedReq.getHeader("Cookie"))
@@ -235,7 +236,7 @@ class SwonalProtocolTest {
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val failSafe = LocalDaemonFailSafeClient(
-            daemonBaseUrlProvider = { server.url("/").toString().removeSuffix("/") },
+            daemonBaseUrlProvider = { server.loopbackUrl("/").toString().removeSuffix("/") },
             scope = scope
         )
 
