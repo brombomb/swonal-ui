@@ -45,7 +45,11 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.net.Socket
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
@@ -353,4 +357,68 @@ class ThemeLibraryContractTest {
         // The API still lists both (the Companion shows what the library holds).
         assertEquals(listOf("glare", "moved"), call("GET", "").body.getValue("themes").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content })
     }
+
+    /**
+     * A body refused as too large (413 from its Content-Length, before any of it is read) must not
+     * stay on the connection: left there, the server parsed it as the next request and answered
+     * that in plain text, which a reused keep-alive connection handed to the client's next call
+     * (the contract's oversize step, then `list`, failed now and then on CI with a JSON decoding
+     * error). On one raw connection: the oversize PUT, then a GET, which must get the list.
+     */
+    @Test
+    fun `a refused oversize body leaves the keep-alive connection ready for the next request`() {
+        val pad = "x".repeat(2_200_000)
+        val body = "{\"json\":\"$pad\"}".toByteArray(Charsets.UTF_8)
+        Socket("127.0.0.1", server.listeningPort).use { socket ->
+            socket.soTimeout = 10_000
+            val out = socket.getOutputStream()
+            val input = BufferedInputStream(socket.getInputStream())
+            val writer = Thread {
+                runCatching {
+                    out.write(("PUT /api/themes/dusk HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                        "Content-Length: ${body.size}\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                    out.write(body)
+                    out.write("GET /api/themes HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    out.flush()
+                }
+            }.apply { start() }
+            val (status1, body1) = readResponse(input)
+            assertEquals(413, status1, body1)
+            assertEquals("too_large", Json.parseToJsonElement(body1).jsonObject.getValue("code").jsonPrimitive.content)
+            val (status2, body2) = readResponse(input)
+            assertEquals(200, status2, body2)
+            assertTrue(Json.parseToJsonElement(body2).jsonObject.containsKey("themes"), body2)
+            writer.join(10_000)
+        }
+    }
+
+    /** One HTTP/1.1 response with a Content-Length body: (status, body). */
+    private fun readResponse(input: InputStream): Pair<Int, String> {
+        fun line(): String {
+            val b = ByteArrayOutputStream()
+            while (true) {
+                val c = input.read()
+                if (c < 0) error("connection closed mid-response")
+                if (c == '\n'.code) break
+                if (c != '\r'.code) b.write(c)
+            }
+            return b.toString(Charsets.US_ASCII.name())
+        }
+        val status = line().split(' ')[1].toInt()
+        var length = 0
+        while (true) {
+            val h = line()
+            if (h.isEmpty()) break
+            if (h.substringBefore(':').trim().equals("content-length", ignoreCase = true)) length = h.substringAfter(':').trim().toInt()
+        }
+        val bytes = ByteArray(length)
+        var read = 0
+        while (read < length) {
+            val n = input.read(bytes, read, length - read)
+            if (n < 0) error("connection closed mid-body")
+            read += n
+        }
+        return status to String(bytes, Charsets.UTF_8)
+    }
+
 }
