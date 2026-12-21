@@ -151,3 +151,37 @@ The kiosk accepts one authenticated readiness request at a time. An overlapping
 authenticated request gets HTTP 503 with a one-second `Retry-After` header.
 Requests rejected by the kiosk's access policy receive HTTP 401. The dashboard
 keeps the last successful result visible if a refresh fails.
+
+## Program movements
+
+The shared library defines 331 exercises. The trainer and server install 146 core exercises at startup. The remaining keys in `program-import.json` are installed only when referenced by a catalog program. The importer uses the shared exercise definitions for hardware settings and keeps existing rows intact. The same JSON file defines the accepted version 3 SQLite schema and the merge queries used by both engines. The program additions include 123 timed bodyweight movements, 15 timed cable movements and 47 rep-tracked cable movements. The bodyweight lateral lunge has its own key because the existing lateral lunge uses resistance. For these additions the SVGs illustrate exercise categories. They are not movement-specific form demos. Imported day prescriptions retain their own timing and rep counts.
+
+The V1 library requires Classic-compatible schedules and movements mapped to supported exercises. Pilates loops and Aero movements are excluded.
+
+### Including new exercises in a version 3 program
+
+Both importers read only movements referenced by scheduled workouts. A known
+`movement_matches.catalog_key` uses the installed definition. For a new exercise,
+supply a unique lowercase slug and name. If the match or key is absent, the
+importer generates `imported-` followed by the lowercase hexadecimal bytes of
+the movement ID. Reuse that source ID across packages. Keep the same key and
+definition across workouts. A rest row is named `Rest` and has no exercise.
+
+- Supply `movements.name` (1–100 characters) and optional plain-text
+  `instructions` (up to 2,000 characters). Set `count_reps` to 1 for reps or
+  0 for time. Set both `two_sided` and `alternating` to 0 for simultaneous
+  reps, or set exactly one to 1 for separate sides or alternating reps.
+- For an unloaded exercise set `on_machine=0` and leave `accessory` empty or
+  use `BODYWEIGHT`. The default muscle group is Other.
+- For resistance set `on_machine=1`, provide a V1 accessory (Handles,
+  StraightBar, Rope or AnkleStraps) and set `movement_matches.method` to
+  `custom:<built-in-key>`. Pick a built-in with the same attachment, arm
+  positions and muscle groups. For example, a neutral curl can use
+  `custom:bicep-curl` with Handles. Unloaded exercises may also specify a
+  matching bodyweight setup. Missing cable setups and mismatches reject the
+  package before publication.
+- A variant receives its own exercise ID and weight history. The importer
+  takes no load, external media URL or arm coordinates from the movement.
+  Existing edits, deletions and name conflicts still take precedence.
+
+See [the import fixture](program-custom-test.sql) for example rows.

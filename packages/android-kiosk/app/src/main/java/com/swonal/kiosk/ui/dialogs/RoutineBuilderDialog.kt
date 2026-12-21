@@ -53,7 +53,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         var modifierPct: Int = 0,
         /** HANDLES / BAR / ROPE, or null to follow the lifter's default (then the exercise's own). */
         var accessory: String? = null,
-        var autoWeight: Boolean = false
+        var autoWeight: Boolean = false,
+        val setTargets: List<com.swonal.kiosk.model.SetTarget>? = null,
+        val note: String? = null,
+        val sourceSet: String? = null,
+        val programLoadPct: Double? = null,
+        val targetSeconds: Int? = null
     )
 
     private data class DraftBlock(
@@ -121,7 +126,11 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             // another client shows (and saves) as the cap, not as a % never lifted.
                             modifierPct = Units.effectiveModifierPct(item.mode, item.modifierPct),
                             accessory = Accessories.normalize(item.accessory),
-                            autoWeight = item.autoWeight
+                            autoWeight = item.autoWeight,
+                            setTargets = item.setTargets, note = item.note,
+                            sourceSet = item.sourceSet,
+                            programLoadPct = item.programLoadPct,
+                            targetSeconds = item.targetSeconds
                         )
                     }.toMutableList()
                 )
@@ -373,7 +382,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             }
             card.addView(topRow)
 
-            blk.items.forEachIndexed { iIdx, item ->
+            blk.items.forEachIndexed itemLoop@ { iIdx, item ->
                 val exName = exMap[item.exerciseId]?.name ?: "Pick Exercise"
                 val itemRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.VERTICAL
@@ -383,6 +392,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     }
                 }
 
+                // A single reps/mode picker would silently overwrite a variable prescription.
+                if (item.setTargets != null) {
+                    itemRow.addView(makeSectionLabel("$exName · ${item.sets} sets"))
+                    item.setTargets.forEachIndexed { n, target ->
+                        val seconds = target.seconds ?: item.targetSeconds.takeIf { target.reps == null }
+                        val reps = target.reps ?: if (target.seconds != null) 1 else item.targetReps
+                        val details = listOfNotNull(
+                            "$reps reps".takeIf { seconds == null || reps != 1 || target.reps != null },
+                            seconds?.let { "$it sec" },
+                            (target.programLoadPct ?: item.programLoadPct)?.let { "$it%" },
+                            target.mode ?: item.mode, target.note ?: item.note)
+                        itemRow.addView(makeSectionLabel("${n+1}. " + details.joinToString(" · ")))
+                    }
+                    card.addView(itemRow)
+                    return@itemLoop
+                }
                 val nameRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -711,7 +736,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { item ->
                 WorkoutBlockItem(
                     exerciseId = item.exerciseId,
-                    sets = item.sets.coerceIn(1, 20),
+                    sets = item.setTargets?.size ?: item.sets.coerceIn(1, 20),
+                    setTargets = item.setTargets, note = item.note,
                     targetReps = item.targetReps.coerceIn(1, 200),
                     mode = item.mode,
                     modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),
@@ -719,12 +745,15 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     // first-time weight for lifters with Auto-Adjust OFF (and for clients that don't
                     // know the flag).
                     targetWeightLb = if (item.autoWeight) {
-                        AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
+                        if (item.programLoadPct != null) Units.MIN_WEIGHT_LB else AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
                     } else {
                         Units.routineStepWeightLbToSave(item.targetWeightDisplay, unit, item.savedWeightLb)
                     },
                     accessory = Accessories.normalize(item.accessory),
-                    autoWeight = item.autoWeight
+                    autoWeight = item.autoWeight,
+                    sourceSet = item.sourceSet,
+                    programLoadPct = item.programLoadPct.takeIf { item.autoWeight },
+                    targetSeconds = item.targetSeconds
                 )
             }
             if (validItems.isEmpty()) null else WorkoutBlock(blk.blockType, blk.restSeconds, validItems)

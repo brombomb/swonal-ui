@@ -3,11 +3,13 @@ package com.swonal.kiosk.model
 import java.util.Locale
 
 /**
- * The resistance range the kiosk lets you dial: the daemon's configured
- * `safety.minimum_resistance_lb` / `safety.maximum_resistance_lb` (reported on its `/health`),
- * so the dial, steppers, keypad and routine builder match what the daemon accepts on
- * `set_weight`. Without a reported range (an older daemon, or no daemon reachable) it is the
- * kiosk's own 5–200 lb.
+ * A weight range, per cable. The kiosk's motor range ([KioskUiState.weightLimits], from [fromDaemon]) is the
+ * daemon's `/health` `minimum_resistance_lb` / `maximum_resistance_lb` (its configured range, capped by the Tonal
+ * model's own limit), so the dial, steppers, keypad and routine builder match what the daemon accepts on
+ * `set_weight`. A mode's extra load counts toward [maxLb]. It is never above [Units.MAX_PER_CABLE_LB] (a Tonal 2's
+ * 125 lb), and without the model's limit from the daemon (an older daemon, or none reachable) never above
+ * [Units.DEFAULT_MAX_PER_CABLE_LB] (a Tonal 1's 100: [MACHINE_DEFAULT]). [DEFAULT] (5–200 lb) is what stored
+ * weights (routines, templates, history) can hold, not what goes to the motor.
  *
  * The daemon still enforces its range on its own; this only keeps the kiosk from offering
  * weights it would refuse.
@@ -54,27 +56,85 @@ data class WeightLimits(
     /** Highest weight as the dial shows it in [unit] (kg: [Units.lbToKg]). */
     fun maxDisplay(unit: String): Double = Units.formatDisplayWeight(maxLb, unit)
 
+    /**
+     * What the lifter is told when a load they or the kiosk asked for ([askedLb] in [mode] at [askedPct]) goes out as
+     * [sentLb] at [sentPct] because of this range, or null when nothing they could see changed. The base over the top
+     * per cable: "185 LB is over the 100 LB per cable limit. Set to 100 LB." (not with [includeBase] false: the
+     * dial's own steps stop at the range). The mode's extra trimmed so the peak fits ([Units.capModifierPct], Tonal's
+     * own rule: the base is kept): "Eccentric trimmed to 25% to keep the peak within 100 LB per cable." Both, when
+     * both happened. The dial's half pounds, a weight raised to the minimum, or a lowering that doesn't show in
+     * [unit] (100.5 lb and 100 lb both read 45.5 KG) say nothing.
+     */
+    fun loweredLoadMessage(
+        askedLb: Double,
+        sentLb: Double,
+        mode: String,
+        askedPct: Int,
+        sentPct: Int,
+        unit: String,
+        includeBase: Boolean = true
+    ): String? {
+        val suffix = if (Units.isKg(unit)) "KG" else "LB"
+        val top = "${Units.formatCompactWeight(maxLb, unit)} $suffix per cable"
+        val parts = mutableListOf<String>()
+        if (includeBase && askedLb.isFinite() && sentLb.isFinite()) {
+            val askedOnDial = kotlin.math.round(askedLb * 2.0) / 2.0
+            // Only a weight over this top (a top that rose since a load was owed doesn't explain a lower one).
+            if (sentLb < askedOnDial - 1e-9 && askedLb > maxLb + 1e-9 &&
+                Units.formatCompactWeight(askedLb, unit) != Units.formatCompactWeight(sentLb, unit)
+            ) {
+                parts += "${Units.formatCompactWeight(askedLb, unit)} $suffix is over the $top limit. " +
+                    "Set to ${Units.formatCompactWeight(sentLb, unit)} $suffix."
+            }
+        }
+        val asked = Units.effectiveModifierPct(mode, askedPct)
+        // Only a trim this range makes: one picked under another range (a send never goes heavier than its pick)
+        // isn't explained by this top, so it isn't said against it.
+        if (sentPct < asked && sentPct == Units.capModifierPct(sentLb, mode, askedPct, this)) {
+            parts += "${ModeCombos.label(mode)} trimmed to $sentPct% to keep the peak within $top."
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
+
+    /**
+     * The range that explains a load sized under [sizedUnderMaxLb]: this one, or that lower top when the range rose
+     * since (an owed load still goes out as first sized, never heavier), so its notice names the top that lowered it.
+     */
+    fun explainingLowering(sizedUnderMaxLb: Double): WeightLimits =
+        if (sizedUnderMaxLb < maxLb) copy(maxLb = sizedUnderMaxLb) else this
+
     private fun format(value: Double): String =
         String.format(Locale.US, "%.1f", value).removeSuffix(".0")
 
     companion object {
+        /**
+         * What a stored or remote weight may hold (a routine, a template, a web client's `set_weight`): 5–200 lb.
+         * Not what goes to the motor ([MACHINE_DEFAULT], [fromDaemon]): a heavier weight is lowered as it loads.
+         */
         val DEFAULT = WeightLimits()
+
+        /** The motor range before the daemon reports one: 5 lb to a Tonal 1's 100 lb per cable. */
+        val MACHINE_DEFAULT = WeightLimits(Units.MIN_WEIGHT_LB, Units.DEFAULT_MAX_PER_CABLE_LB)
 
         /**
          * Range from the daemon's `/health` fields. A missing or unusable end keeps the kiosk
-         * default for that end; the result never goes outside 5–200 lb. A one-value range
-         * (min == max, e.g. a first light-weight motor test) is kept; an empty one (min above
-         * max) falls back to the default entirely.
+         * default for that end. The top never goes above the model's limit the daemon reports
+         * ([modelMaxLb], itself never above [Units.MAX_PER_CABLE_LB]), or a Tonal 1's
+         * [Units.DEFAULT_MAX_PER_CABLE_LB] when it reports none (a daemon older than per-model
+         * limits, which still says 200). A one-value range (min == max, e.g. a first light-weight
+         * motor test) is kept; an empty one (min above max) falls back to [MACHINE_DEFAULT] entirely.
          */
-        fun fromDaemon(minimumLb: Double?, maximumLb: Double?): WeightLimits {
+        fun fromDaemon(minimumLb: Double?, maximumLb: Double?, modelMaxLb: Double? = null): WeightLimits {
+            val ceiling = modelMaxLb?.takeIf { it.isFinite() && it > 0.0 }
+                ?.coerceAtMost(Units.MAX_PER_CABLE_LB) ?: Units.DEFAULT_MAX_PER_CABLE_LB
             val lo = minimumLb?.takeIf { it.isFinite() && it > 0.0 }
                 ?.coerceAtLeast(Units.MIN_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB
             val hi = maximumLb?.takeIf { it.isFinite() && it > 0.0 }
-                ?.coerceAtMost(Units.MAX_WEIGHT_LB) ?: Units.MAX_WEIGHT_LB
-            return if (lo <= hi) WeightLimits(lo, hi) else DEFAULT
+                ?.coerceAtMost(ceiling) ?: ceiling
+            return if (lo <= hi) WeightLimits(lo, hi) else MACHINE_DEFAULT
         }
 
         fun fromDaemon(health: DaemonHealth): WeightLimits =
-            fromDaemon(health.minimumResistanceLb, health.maximumResistanceLb)
+            fromDaemon(health.minimumResistanceLb, health.maximumResistanceLb, health.modelMaxPerCableLb)
     }
 }

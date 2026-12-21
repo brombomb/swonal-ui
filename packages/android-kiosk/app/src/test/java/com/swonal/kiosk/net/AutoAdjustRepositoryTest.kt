@@ -1561,10 +1561,12 @@ class AutoAdjustRepositoryTest {
         awaitTrue("read", timeoutMs = 10_000) { repo.rememberedReadForTest() }
         awaitTrue("told") { AUTO_WEIGHT_READ_NOT_LOADED in messages }
         assertEquals(lowestLb(), telemetry().targetWeightLb)
-        // They lift that set at the lowest weight and log it: it adjusts nothing, and the next set gets the saved one.
+        // They lift that set at the lowest weight: it adjusts nothing, and the next set gets the saved one. With the
+        // Auto-Complete timer off, its release at the rep goal logs it. No tap: one made once that log has counted the
+        // set is for the next set, and would log that one too, so the set below would be the routine's last.
+        assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
         frame(on = true, reps = 10, lb = lowestLb())
         frame(on = false, lb = lowestLb())
-        repo.logCompletedSet(10)
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
         awaitTrue("saved weight") { telemetry().targetWeightLb == 30.0 }
         drainSaves()

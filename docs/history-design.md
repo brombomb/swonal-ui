@@ -26,6 +26,12 @@ This project also lays the data groundwork for a future achievements system (not
 - **All-time means all-time.** History is queried by date range with each workout's sets, reps and
   volume summed in SQL (one grouped query); period totals add those up in Kotlin, because time needs
   each workout's duration rule — no more "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
+- **Lighter reps count in rep totals, not records.** Reps an assist made lighter (`assisted_reps`, as many
+  as the 500-rep cap leaves after the full reps) count in every rep total (History, Calendar, Lifetime,
+  Summary, Exercise History, awards, the post-workout summary, the shared workout). A set with only
+  lighter reps still counts in volume, the chart's volume and set count, and muscle readiness (a workout
+  with no full-weight rep of the exercise has no chart point). Best sets, PRs, records, the chart's best,
+  estimate and most reps, and Last Time use full-weight reps only.
 - **Server copy.** server-app stores the same synced data (set lifter, week start, edits and
   deletion marks) so sync keeps working. No web screens yet. Today sync treats sets as
   append-only on both sides, so edits/deletes need sync changes (PR 14b).
@@ -80,6 +86,13 @@ comparisons, and the exercise chart.
 - Muscle groups: Chest, Back, Shoulders, Arms, Core, Legs (squat), Legs (hinge), Other (any custom
   group). "Legs (squat)"/"Legs (hinge)" are display labels for the catalog's "Legs" and
   "Legs / Posterior".
+- **Muscle Recovery & Readiness** opens by default in the Tonal's **History → Summary**.
+  It is the Companion dashboard reproduced as a native Kotlin view (no embedded browser engine,
+  so the APK stays small): four stat cards, the front/back muscle map shaded by 72-hour load
+  (tap a muscle or use the picker), a ranked muscle table with load pills, and a training
+  recommendation. It reads on-device workout data for the selected lifter, refreshes every
+  minute, and works fully offline.
+  Use **Period totals** for the date filters, period body map and set-count bars.
 - **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
   levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
   "Lighter → More" legend. The levels go mint, yellow, orange, pink-red (the web muscle map's
@@ -94,6 +107,7 @@ comparisons, and the exercise chart.
 
 - Header: routine name or "Free Lift", date and start time, duration, volume, sets, PR count.
 - One card per exercise in the order done; each set as weight × reps with a mode tag if not Standard.
+  A set with lighter reps (reps an assist such as Burnout made lighter) adds a second line, "+ 12 Burnout".
 - Best set highlighted; PR sets badged.
 - Comparison "Last: 60×10 → Today: 65×10 ▲": a routine vs the last time you did that routine;
   a Free Lift vs the last time you did each exercise.
@@ -139,7 +153,8 @@ No achievements are built in this project.
 
 ## 13. Editing and deleting
 
-- From workout detail: edit a set's weight or reps, delete a set, delete a whole workout.
+- From workout detail: edit a set's weight or reps, delete a set, delete a whole workout. Editing reps
+  changes the full-weight reps; a set's lighter reps stay as logged, and raising reps can't take full plus lighter reps past 500.
 - Confirm first, then a few-second **Undo**.
 - After any change, totals update and that exercise's PR log is recalculated (deleting a PR set
   restores the earlier record).

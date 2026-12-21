@@ -1,8 +1,24 @@
 package com.swonal.kiosk.db.history
 
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.SetVolume
 import java.util.Locale
 import java.util.TimeZone
+
+/**
+ * A set's lighter reps in SQL (alias `sl`), as [SetVolume.assistedReps]: NULL (not measured) and a corrupt
+ * negative value read as 0, and only what the rep cap ([SetRepsPolicy.MAX_REPS]) leaves after the full reps counts.
+ */
+internal const val LIGHTER_REPS_SQL =
+    "MIN(MAX(COALESCE(sl.assisted_reps, 0), 0), MAX(${SetRepsPolicy.MAX_REPS} - sl.reps_completed, 0))"
+
+/**
+ * A set's reps for rep totals in SQL (alias `sl`), as [HistoryRules.totalReps]: its full-weight reps plus
+ * [LIGHTER_REPS_SQL].
+ */
+internal const val TOTAL_REPS_SQL = "(sl.reps_completed + $LIGHTER_REPS_SQL)"
 
 /** One workout as History lists it: only the selected lifter's own, non-deleted sets count. */
 data class WorkoutSummary(
@@ -15,6 +31,7 @@ data class WorkoutSummary(
     /** True when [endMs] is the last set's time because the workout wasn't finished promptly (see [HistoryRules.workoutTimes]). */
     val approximate: Boolean,
     val sets: Int,
+    /** Full-weight and lighter reps ([HistoryRules.totalReps]). */
     val reps: Int,
     val volumeLb: Double,
     val exerciseCount: Int
@@ -33,14 +50,18 @@ data class HistorySet(
     val setNumber: Int,
     val mode: String,
     val weightLb: Double,
+    /** Full-weight reps only (records and best sets read these). */
     val reps: Int,
     val volumeLb: Double,
-    val timestampMs: Long
+    val timestampMs: Long,
+    /** Lighter reps an assist gave the set, apart from [reps], as [LIGHTER_REPS_SQL] counts them; 0 when none or not measured (older sets). */
+    val assistedReps: Int = 0
 )
 
 data class HistoryTotals(
     val workouts: Int = 0,
     val sets: Int = 0,
+    /** Full-weight and lighter reps, as [WorkoutSummary.reps]. */
     val reps: Int = 0,
     val volumeLb: Double = 0.0,
     val durationMs: Long = 0L
@@ -103,6 +124,24 @@ object HistoryRules {
             merged[display] = (merged[display] ?: 0) + n
         }
         return MUSCLE_GROUP_ORDER.filter { (merged[it] ?: 0) > 0 }.associateWith { merged.getValue(it) }
+    }
+
+    /**
+     * A set's reps for rep totals: its full-weight reps plus the lighter reps an assist gave it, as
+     * [SetVolume.assistedReps] counts them (null = not measured and a corrupt negative value add none; only
+     * what the rep cap leaves after the full reps counts). Records, 1RM and best sets use the full reps alone.
+     */
+    fun totalReps(repsCompleted: Int, assistedReps: Int?): Int =
+        repsCompleted + (SetVolume.assistedReps(assistedReps, repsCompleted) ?: 0)
+
+    /**
+     * "12 Burnout" for a set with lighter reps, named by its mode's assist ("12 lighter" when the mode
+     * has none); null when the set has no lighter reps.
+     */
+    fun lighterRepsLabel(assistedReps: Int, mode: String): String? {
+        if (assistedReps <= 0) return null
+        val assist = ModeCombos.assistPart(mode.trim())
+        return "$assistedReps ${if (assist != null) ModeCombos.label(assist) else "lighter"}"
     }
 
     fun totalsOf(workouts: List<WorkoutSummary>): HistoryTotals = workouts.fold(HistoryTotals()) { t, w -> t + w }

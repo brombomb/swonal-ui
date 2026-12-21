@@ -54,6 +54,14 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
  */
 class SwonalPreferences(context: Context) {
+    internal fun legacyShelf(user: String): com.swonal.kiosk.db.ProgramShelf {
+        val prefs = appContext.getSharedPreferences("program_shelf", 0)
+        return com.swonal.kiosk.db.ProgramShelf(user,
+            prefs.getStringSet("stars_$user",emptySet()).orEmpty().toList(),
+            prefs.getString("recent_$user","").orEmpty().split(",").filter { it.isNotEmpty() }.take(20),
+            com.swonal.kiosk.db.shelfFilters(Array(8) { prefs.getString("filter_${user}_$it", "").orEmpty() }))
+    }
+
     private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences =
         context.getSharedPreferences("swonal_kiosk_prefs", Context.MODE_PRIVATE)
@@ -554,6 +562,21 @@ class SwonalPreferences(context: Context) {
             if (key.startsWith(KEY_THEME_PACK_PREFIX) && userId.isNotEmpty() && !id.isNullOrBlank()) userId to id else null
         }.toMap()
 
+    // --- Silent Mode (per profile, kiosk-only, never synced) ---
+
+    /** Whether [userId] keeps the Tonal's device volume at 0 while active. Off unless turned on. */
+    fun isSilentMode(userId: String): Boolean =
+        prefs.getBoolean("$KEY_SILENT_MODE_PREFIX$userId", false)
+
+    /** Stores [userId]'s Silent Mode choice; Off removes the key so the default applies. */
+    fun setSilentMode(userId: String, enabled: Boolean) {
+        val key = "$KEY_SILENT_MODE_PREFIX$userId"
+        if (enabled) {
+            prefs.edit().putBoolean(key, true).apply()
+        } else {
+            prefs.edit().remove(key).apply()
+        }
+    }
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:3000"
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
@@ -601,6 +624,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
         private const val KEY_THEME_PACK_PREFIX = "theme_pack_"
+        private const val KEY_SILENT_MODE_PREFIX = "silent_mode:"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
         private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"

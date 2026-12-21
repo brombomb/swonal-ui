@@ -16,13 +16,19 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.server.LocalHttpsListener
+import com.swonal.kiosk.SwonalApp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -37,17 +43,18 @@ class CompanionQrDialog : BaseSwonalDialog() {
     override val maxDialogWidthDp: Int = 430
 
     private var selectedUrl: String = ""
+    private var preferTrainerHttps = false
     private var qrJob: Job? = null
     private lateinit var qrImage: ImageView
     private lateinit var urlLabel: TextView
     private lateinit var chipsContainer: LinearLayout
+    private lateinit var caFingerprint: TextView
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        val ui = repo.uiStateFlow.value
         val p = palette
         val d = resources.displayMetrics.density
 
@@ -131,37 +138,63 @@ class CompanionQrDialog : BaseSwonalDialog() {
             ).apply { topMargin = dp(10) }
         })
 
-        val discoveredIps = com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
-        val effectivePort = repo.embeddedServerPort.takeIf { it > 0 } ?: 53013
-        val localPublicUrl = if (ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE) {
-            ui.networkInfo?.publicUrl
-        } else {
-            null
+        caFingerprint = TextView(requireContext()).apply {
+            visibility = View.GONE
+            textSize = 12f
+            typeface = SwonalFonts.monoBold(requireContext())
+            setTextColor(p.textPrimary)
+            setTextIsSelectable(true)
+            setPadding(0, dp(12), 0, 0)
         }
+        root.addView(caFingerprint)
+        return root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        val app = requireContext().applicationContext as SwonalApp
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.localHttpsConnection.collectLatest { https ->
+                    val discoveredIps = withContext(Dispatchers.IO) { EmbeddedSwonalServer.discoverLanIpv4s() }
+                    if (isAdded) renderConnections(discoveredIps, https)
+                }
+            }
+        }
+    }
+
+    private fun renderConnections(ips: List<String>, https: LocalHttpsListener.Connection?) {
+        val ui = repo.uiStateFlow.value
         val candidates = buildCandidateUrls(
-            publicUrl = localPublicUrl,
-            ips = discoveredIps,
-            port = effectivePort,
+            publicUrl = ui.networkInfo?.publicUrl.takeIf { ui.syncMode == com.swonal.kiosk.net.SyncMode.STANDALONE },
+            ips = ips,
+            port = repo.embeddedServerPort.takeIf { it > 0 } ?: 53013,
+            https = https,
             activeSessionId = ui.sessionState.activeSessionId
         )
-        selectedUrl = candidates.firstOrNull()?.second.orEmpty()
+        selectedUrl = selectedUrl.takeIf { selected -> candidates.any { it.second == selected } }
+            ?: candidates.firstOrNull { !preferTrainerHttps || it.first.startsWith(HTTPS_LABEL_PREFIX) }?.second.orEmpty()
         renderCandidates(candidates)
         if (selectedUrl.isNotBlank()) {
             qrImage.alpha = 1f
             updateQr(selectedUrl)
         } else {
-            qrImage.alpha = 0.2f
+            qrJob?.cancel()
             qrImage.setImageDrawable(null)
-            urlLabel.text = "Connect Tonal to Wi-Fi for Phone Companion"
+            urlLabel.text = if (preferTrainerHttps) "Waiting for the trainer’s HTTPS address"
+                else "Connect Tonal to Wi-Fi for Phone Companion"
         }
-
-        return root
+        caFingerprint.visibility = if (https == null) View.GONE else View.VISIBLE
+        caFingerprint.text = https?.let {
+            "Root CA file SHA-256\n${it.caFileSha256.chunked(32).joinToString("\n")}\nMatch this before installing the CA."
+        }.orEmpty()
     }
 
     private fun buildCandidateUrls(
         publicUrl: String?,
         ips: List<String>,
         port: Int,
+        https: LocalHttpsListener.Connection?,
         activeSessionId: String?
     ): List<Pair<String, String>> {
         val suffix = if (!activeSessionId.isNullOrBlank()) {
@@ -175,6 +208,9 @@ class CompanionQrDialog : BaseSwonalDialog() {
         }
         ips.filter { it != "127.0.0.1" && it != "localhost" }.forEach { ip ->
             list += "LAN $ip" to "http://$ip:$port$suffix"
+            if (https != null && ip in https.lanIps) {
+                list += "$HTTPS_LABEL_PREFIX$ip" to "https://$ip:${https.port}$suffix"
+            }
         }
         return list.distinctBy { it.second }
     }
@@ -184,13 +220,14 @@ class CompanionQrDialog : BaseSwonalDialog() {
         candidates.forEach { (label, url) ->
             chipsContainer.addView(makePillButton(label, active = url == selectedUrl) {
                 selectedUrl = url
+                preferTrainerHttps = label.startsWith(HTTPS_LABEL_PREFIX)
                 renderCandidates(candidates)
                 updateQr(url)
             }.apply {
                 textSize = 11f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(32)
+                    dp(48)
                 ).apply { marginEnd = dp(6) }
             })
         }
@@ -199,6 +236,7 @@ class CompanionQrDialog : BaseSwonalDialog() {
     private fun updateQr(url: String) {
         urlLabel.text = "$url  (tap to copy)"
         qrJob?.cancel()
+        qrImage.setImageDrawable(null)
         qrJob = viewLifecycleOwner.lifecycleScope.launch {
             val bmp = withContext(Dispatchers.Default) { encodeQr(url, 512) }
             if (isAdded) {
@@ -227,4 +265,8 @@ class CompanionQrDialog : BaseSwonalDialog() {
             setPixels(pixels, 0, dim, 0, 0, dim, dim)
         }
     }
+    private companion object {
+        const val HTTPS_LABEL_PREFIX = "HTTPS · "
+    }
+
 }

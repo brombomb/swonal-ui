@@ -17,13 +17,15 @@ import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.combine
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
-import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.RestTimerSettings
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.net.AppUpdateManager
@@ -32,7 +34,6 @@ import com.swonal.kiosk.net.BugReportSender
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
 import com.swonal.kiosk.net.UpdateCheckResult
-import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.theme.ThemeColorKey
@@ -84,8 +85,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     // Live values of the active profile's Rest Timer and Default Rest rows (Tab 0)
     private var liveRestTimerTv: TextView? = null
     private var liveDefaultRestTv: TextView? = null
+    /** The Silent Mode row's value label and the lifter whose setting it shows (the card's lifter). */
+    private var liveSilentModeTv: TextView? = null
+    private var silentModeCardUserId: String? = null
     // The Workout Screen card's Coach row (Tab 0): follows a coach saved while Settings is open
     private var liveCoachRow: CoachRowSync? = null
+
+    private var localTlsStatus: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,6 +101,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     override fun onDestroyView() {
         // A save finishing later must not sync the row of a view that is gone.
         weekStartRow = null
+        localTlsStatus = null
         super.onDestroyView()
     }
 
@@ -258,9 +265,17 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private fun autoAdjustLabel(on: Boolean) = if (on) "On" else "Off"
 
+    /** The Silent Mode setting of the lifter the Settings card was drawn for (Off when never set). */
+    private fun silentModeShown(st: com.swonal.kiosk.net.KioskUiState): Boolean =
+        silentModeCardUserId?.let { st.silentModeByUser[it] } ?: false
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    combine(app.localHttpsConnection, app.localLanIp, app.localHttpsFailed) { _, _, _ -> Unit }
+                        .collect { updateNetworkTlsStatus() }
+                }
                 launch {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
@@ -283,6 +298,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         }
                         liveDefaultRestTv?.let { tv ->
                             val label = RestTimerSettings.label(st.restTimerPrefs.defaultSec)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
+                        liveSilentModeTv?.let { tv ->
+                            val label = SilentMode.label(silentModeShown(st))
                             if (tv.text.toString() != label) tv.text = label
                         }
                         syncAccessoryRow(st)
@@ -363,12 +382,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
+        localTlsStatus = null
         liveOutdatedDaemonBanner = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
         firstSetOnlyRow = null
         liveRestTimerTv = null
         liveDefaultRestTv = null
+        liveSilentModeTv = null
+        silentModeCardUserId = null
         liveCoachRow = null
         bodyContainer.removeAllViews()
         when (activeTab) {
@@ -394,7 +416,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, theme pack, and accent color"
+            "Units, theme, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, Silent Mode, theme pack, and accent color"
         ))
 
         // Toggle rows: Theme, Units, VBT & Symmetry (Form Demo Video is in the Workout Screen card)
@@ -602,6 +624,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         prefsCard.addView(firstSetNote)
         firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
         syncFirstSetOnlyRow(ui.autoAdjustWeights)
+
+        // Silent Mode (per profile, kiosk-only, Off by default): holds the Tonal's device volume at 0.
+        silentModeCardUserId = cardUserId
+        val (silentRow, silentValTv) = makeLargeToggleRow("Silent Mode", SilentMode.label(silentModeShown(ui)))
+        liveSilentModeTv = silentValTv
+        silentRow.setOnClickListener {
+            // Bound to the lifter this card was drawn for: the repository refuses if another lifter is active now
+            if (repo.setSilentMode(!silentModeShown(repo.uiStateFlow.value), cardUserId)) {
+                silentValTv.text = SilentMode.label(silentModeShown(repo.uiStateFlow.value))
+            } else {
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing Silent Mode"
+                    now.activeUser == null -> "Silent Mode wasn't changed: no lifter is active"
+                    cardUserId == null -> "Silent Mode wasn't changed: no lifter was active when Settings opened"
+                    else -> "Silent Mode wasn't changed: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+        }
+        prefsCard.addView(silentRow)
+        prefsCard.addView(makeRowNote(
+            "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent (the safety-cutout alarm still sounds). In Work-In, the Tonal stays silent if any partner has it on."
+        ))
 
         // Theme Pack (colors only, this kiosk only): light/dark mode and the accent still apply on top
         prefsCard.addView(makeSectionLabel("Theme Pack"))
@@ -1386,7 +1432,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         ))
         mcpCard.addView(TextView(requireContext()).apply {
             text = "Streamable HTTP (2025-03-26):  $mcpBase/mcp\n" +
-                "Legacy SSE (2024-11-05):       $mcpBase/mcp/sse\n" +
                 "Host Status:                   ${if (ui.syncServerUrl.isNotBlank()) (if (ui.syncConnected) "Paired & Online" else "Paired (Offline)") else "Set Home Server URL in Admin & System"}"
             textSize = 13.5f
             typeface = SwonalFonts.monoBold(requireContext())
@@ -1405,8 +1450,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private fun renderNetworkTlsTab() {
         val p = palette
         val d = resources.displayMetrics.density
-        val ui = repo.uiStateFlow.value
-        val lanIp = EmbeddedSwonalServer.discoverLanIpv4s().firstOrNull()
         val port = app.prefs.embeddedPort
         val httpsPort = SwonalPreferences.DEFAULT_EMBEDDED_HTTPS_PORT
 
@@ -1416,16 +1459,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "Enable HTTPS (:53443) so mobile browsers allow Phone Companion microphone/voice commands without a reverse proxy"
         ))
 
-        tlsCard.addView(TextView(requireContext()).apply {
-            text = "Companion HTTP:  ${lanIp?.let { "http://$it:$port/companion" } ?: ui.localWebServerUrl}\n" +
-                "Companion HTTPS: ${when (app.localHttpsStatus()) {
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.OFF -> "Off (opt-in)"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.STARTING -> "Starting… (waits up to 90 s for the clock and Wi-Fi)"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.FAILED -> "Couldn't start (:$httpsPort), retrying every minute"
-                    com.swonal.kiosk.SwonalApp.LocalHttpsStatus.RUNNING -> lanIp?.let { "https://$it:$httpsPort/companion" } ?: "Running (:$httpsPort)"
-                }}\n" +
-                (if (app.prefs.localHttpsEnabled && lanIp != null) "Root CA Cert:    http://$lanIp:$port/api/tls/ca.crt\n" else "") +
-                "Passcode Lock:   ${if (app.prefs.lastKnownAuthEnabled) "Enabled" else "Off"}"
+        localTlsStatus = TextView(requireContext()).apply {
             textSize = 14f
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
@@ -1436,7 +1470,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
-        })
+        }
+        localTlsStatus?.let(tlsCard::addView)
+        updateNetworkTlsStatus()
 
         tlsCard.addView(makeAccentButton(
             if (app.prefs.localHttpsEnabled) "Disable On-Device HTTPS (:$httpsPort)" else "Enable On-Device HTTPS (:$httpsPort)"
@@ -1458,8 +1494,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         if (app.prefs.localHttpsEnabled) {
             tlsCard.addView(TextView(requireContext()).apply {
-                text = "One-time phone setup: Visit the Root CA Cert URL above on your phone to install Swonal Local Root CA. " +
-                    "On iOS, also enable it under Settings → General → About → Certificate Trust Settings. Then open the Companion HTTPS URL."
+                text = "Before installing the Root CA, compare the downloaded file’s SHA-256 with the value on this trainer " +
+                    "using a trusted local hash tool. Install only an exact match. On iOS, then enable full trust under " +
+                    "Settings → General → About → Certificate Trust Settings."
                 textSize = 13f
                 setTextColor(p.textMuted)
                 setLineSpacing(dpf(3f), 1f)
@@ -1619,6 +1656,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         secCard.addView(secBtnRow)
         bodyContainer.addView(secCard)
+    }
+
+    private fun updateNetworkTlsStatus() {
+        val label = localTlsStatus ?: return
+        val ui = repo.uiStateFlow.value
+        val https = app.localHttpsConnection.value
+        val lanIp = https?.lanIps?.firstOrNull()
+        val httpIp = app.localLanIp.value
+        label.text = buildString {
+            val httpPort = app.prefs.embeddedPort
+            appendLine("Companion HTTP: ${httpIp?.let { "http://$it:$httpPort/companion" } ?: ui.localWebServerUrl}")
+            appendLine("Companion HTTPS: " + when {
+                !app.prefs.localHttpsEnabled -> "Off (opt-in)"
+                app.localHttpsFailed.value -> "Couldn’t start (retrying automatically)"
+                https == null || lanIp == null -> "Waiting for local HTTPS (clock and Wi-Fi)"
+                else -> "https://$lanIp:${https.port}/companion"
+            })
+            if (https != null && lanIp != null) {
+                appendLine("Root CA Cert: http://$lanIp:$httpPort/api/tls/ca.crt")
+                appendLine("Root CA file SHA-256")
+                https.caFileSha256.chunked(32).forEach { appendLine(it) }
+            }
+            append("Passcode Lock: ${if (app.prefs.lastKnownAuthEnabled) "Enabled" else "Off"}")
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2110,18 +2171,48 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).show()
             return
         }
+        val context = requireContext()
+        val appContext = context.applicationContext
+        val scope = viewLifecycleOwner.lifecycleScope
+        // A forced deploy can delete tonal-daemon.bak: refused while an update runs, or while the
+        // previous tonal-daemon may need recovering from it (see AppUpdateManager.beginDaemonSync).
+        com.swonal.kiosk.net.AppUpdateManager.beginDaemonSync()?.let { refusal ->
+            Toast.makeText(context, refusal, Toast.LENGTH_LONG).show()
+            return
+        }
         val originalText = button.text
         button.isEnabled = false
         button.text = "Syncing daemon…"
-        val appContext = requireContext().applicationContext
-        viewLifecycleOwner.lifecycleScope.launch {
-            val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemon(appContext, force = true)
+        var timedOut = false
+        var recordRefusal: String? = null
+        // Undispatched: its try is entered now, so the finally below always releases the claim.
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val outcome = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // Read under the claim, so no update can write a record meanwhile: an install of this
+                    // boot that hasn't settled may keep the previous tree only in tonal-daemon.bak.
+                    recordRefusal = com.swonal.kiosk.net.AppUpdateManager.installRecordSyncRefusal(
+                        com.swonal.kiosk.net.PendingInstall.store(appContext)
+                    )
+                    if (recordRefusal != null) return@withContext null
+                    val run = com.swonal.kiosk.receiver.BootReceiver.deployBundledDaemonRun(
+                        appContext,
+                        force = true,
+                        stageName = com.swonal.kiosk.receiver.BootReceiver.SYNC_STAGE_NAME
+                    )
+                    timedOut = run.timedOut
+                    run.outcome
+                }
+            } finally {
+                // After the deploy's root command has ended or been given up on (withContext waits for
+                // it, also when cancelled). Given up on, Magisk may still run it: endDaemonSync keeps
+                // syncs and updates refused until the kiosk restarts.
+                com.swonal.kiosk.net.AppUpdateManager.endDaemonSync(timedOut)
             }
             if (!isAdded) return@launch
             button.isEnabled = true
             button.text = originalText
-            val msg = when (outcome) {
+            val msg = recordRefusal ?: when (outcome) {
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ->
                     "Motor daemon updated and restarting — wait a few seconds for reconnect"
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.BOOT_SCRIPT_INSTALLED ->
@@ -2132,7 +2223,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Termux Python 3 not found — run install-device.sh first"
                 com.swonal.kiosk.receiver.DaemonDeployer.Outcome.MISSING_DEPENDENCIES ->
                     "Termux Python dependencies missing — run install-device.sh --sync"
-                else -> "Daemon sync failed (check Root / Magisk permissions)"
+                else -> if (timedOut) com.swonal.kiosk.net.AppUpdateManager.DAEMON_SYNC_TIMED_OUT_MESSAGE
+                else "Daemon sync failed (check Root / Magisk permissions)"
             }
             Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
             if (outcome == com.swonal.kiosk.receiver.DaemonDeployer.Outcome.DEPLOYED ||
@@ -2818,8 +2910,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             viewLifecycleOwner.lifecycleScope.launch {
                 val res = repo.restoreFromSyncServer()
                 if (!isAdded) return@launch
-                res.onSuccess {
-                    Toast.makeText(requireContext(), "Restored routines & history from server", Toast.LENGTH_SHORT).show()
+                res.onSuccess { restored ->
+                    if (!isAdded) return@onSuccess
+                    val message = if (restored.includesProgramState) "Restored routines, history & program state from server"
+                        else "Restored routines & history. Program schedules and preferences require a local backup with this server."
+                    Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
                 }.onFailure { err ->
                     Toast.makeText(requireContext(), err.message ?: "Restore failed", Toast.LENGTH_LONG).show()
                 }
