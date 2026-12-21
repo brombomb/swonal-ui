@@ -274,6 +274,62 @@ class SummaryModelTest {
     }
 
     @Test
+    fun `a PR card says the record it beat before the estimated 1RM`() {
+        val hit = PrHit("Bench Press", oneRepMaxEst = 185.8, weightLb = 155.0, reps = 6, prevWeightLb = 150.0, prevReps = 6)
+        val card = prCardText(hit, listOf(set("bench", "Bench Press", "Chest", 155.0, 6)), "LB")
+        assertEquals(PrCardText(
+            "Bench Press", "155 × 6", "lb", "was 150 × 6 · est. 1RM 185.8",
+            "Bench Press, new personal record, 155 lb for 6 reps, was 150 lb for 6 reps, estimated one rep max 185.8 lb"
+        ), card)
+        assertEquals("was 68 × 6 · est. 1RM 84.5", prCardText(hit, emptyList(), "KG").detail)
+    }
+
+    @Test
+    fun `two weights that read the same in 0_5 kg steps are shown to 0_1 kg on that card only`() {
+        val bench = listOf(set("bench", "Bench Press", "Chest", 157.0, 5))
+        val close = PrHit("Bench Press", oneRepMaxEst = 183.2, weightLb = 157.0, reps = 5, prevWeightLb = 156.0, prevReps = 6)
+        assertEquals(PrCardText(
+            "Bench Press", "71.2 × 5", "kg", "was 70.8 × 6 · est. 1RM 83",
+            "Bench Press, new personal record, 71.2 kg for 5 reps, was 70.8 kg for 6 reps, estimated one rep max 83 kg"
+        ), prCardText(close, bench, "KG"))
+        // The breakdown keeps 0.5 kg steps.
+        assertEquals("71 × 5", exerciseBreakdown(bench, listOf(close), "KG").single().best)
+        // Weights that read apart stay in 0.5 kg steps.
+        val apart = prCardText(close.copy(weightLb = 154.5, reps = 6, prevWeightLb = 152.0), bench, "KG")
+        assertEquals("70 × 6", apart.headline)
+        assertEquals("was 69 × 6 · est. 1RM 83", apart.detail)
+        // The same weight for more reps reads the same on purpose.
+        val moreReps = prCardText(close.copy(reps = 6, prevWeightLb = 157.0, prevReps = 5), bench, "KG")
+        assertEquals("71 × 6", moreReps.headline)
+        assertEquals("was 71 × 5 · est. 1RM 83", moreReps.detail)
+        // lb is unaffected: exact changes nothing there.
+        val lb = prCardText(close, bench, "LB")
+        assertEquals("157 × 5", lb.headline)
+        assertEquals("was 156 × 6 · est. 1RM 183.2", lb.detail)
+    }
+
+    @Test
+    fun `a bodyweight PR card's record is its reps, whatever weight it carried`() {
+        val hit = PrHit("Push-up", oneRepMaxEst = 0.0, weightLb = 0.0, reps = 15, prevWeightLb = 20.0, prevReps = 12)
+        val card = prCardText(hit, listOf(set("pushup", "Push-up", "Chest", 0.0, 15, accessory = "BODYWEIGHT")), "LB")
+        assertEquals(PrCardText("Push-up", "15", "reps", "was 12 reps", "Push-up, new personal record, 15 reps, was 12 reps"), card)
+        val noWeight = prCardText(hit.copy(prevWeightLb = null, prevReps = 1), listOf(set("pushup", "Push-up", "Chest", 0.0, 15, accessory = "BODYWEIGHT")), "LB")
+        assertEquals("was 1 rep", noWeight.detail)
+    }
+
+    @Test
+    fun `a PR with no record before it, or only part of one, has no was`() {
+        val bench = listOf(set("bench", "Bench Press", "Chest", 155.0, 6))
+        val first = PrHit("Bench Press", oneRepMaxEst = 185.8, weightLb = 155.0, reps = 6)
+        assertEquals("est. 1RM 185.8", prCardText(first, bench, "LB").detail)
+        assertEquals("est. 1RM 185.8", prCardText(first.copy(prevWeightLb = 150.0), bench, "LB").detail)
+        assertEquals("est. 1RM 185.8", prCardText(first.copy(prevReps = 6), bench, "LB").detail)
+        assertEquals("Bench Press, new personal record, 155 lb for 6 reps, estimated one rep max 185.8 lb", prCardText(first.copy(prevReps = 6), bench, "LB").spoken)
+        val pushUps = listOf(set("pushup", "Push-up", "Chest", 0.0, 15, accessory = "BODYWEIGHT"))
+        assertNull(prCardText(PrHit("Push-up", 0.0, 0.0, 15, prevWeightLb = 0.0), pushUps, "LB").detail)
+    }
+
+    @Test
     fun `the dominant heart-rate zone is the one with the most time`() {
         assertEquals("Mostly Zone 3 · 37% of the time", dominantZoneText(listOf(9L, 20L, 37L, 26L, 9L)))
         assertEquals("Mostly Zone 2 · 50% of the time", dominantZoneText(listOf(0L, 5L, 5L, 0L, 0L)))

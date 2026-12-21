@@ -68,9 +68,10 @@ data class ExerciseWorkoutEntry(
     val routineName: String?,
     val startMs: Long,
     val sets: Int,
+    /** Full-weight and lighter reps ([HistoryRules.totalReps]). */
     val reps: Int,
     val volumeLb: Double,
-    /** The best set by [ExerciseHistoryRules.bestSet]; null if no set had a rep. */
+    /** The best set by [ExerciseHistoryRules.bestSet]; null if no set had a full-weight rep. */
     val best: PrRule.Best?,
     val bestMode: String?,
     /** True when the PR log has a PR (not a "first") from this workout. */
@@ -251,7 +252,8 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val rows = ArrayList<Row>()
     c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0),
+               COALESCE(SUM(sl.volume_lb), 0.0),
                EXISTS(SELECT 1 FROM pr_events pe JOIN set_logs ps ON ps.id = pe.set_log_id
                       WHERE pe.session_id = ws.id AND pe.user_id = ? AND pe.exercise_id = sl.exercise_id
                         AND pe.kind = '${PrLog.KIND_PR}' AND ps.deleted_at_ms IS NULL)
