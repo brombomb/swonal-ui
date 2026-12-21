@@ -80,11 +80,8 @@ internal class MuscleRecoveryFigures(
     private val captionHeight = caption.fontMetrics.let { it.descent - it.ascent }
     private val captionAscent = caption.fontMetrics.ascent
     private val gap = 16f * density
-    private val bodyFill = palette.bgElevated
-    private val bodyStroke = 0xFF607895.toInt()
-    private val neutralFill = 0xFF304056.toInt()
-    private val neutralStroke = 0xFF1D2B40.toInt()
-    private val separator = 0xFF1E2B40.toInt()
+    private val colors = BodyMapShading.colors(palette)
+    private val selectionStroke = palette.textPrimary
 
     private var selected: String? = null
 
@@ -138,15 +135,15 @@ internal class MuscleRecoveryFigures(
         if (figureH <= 0f) return
         val line = maxOf(scale, 1f)
         for (f in 0..1) {
-            fill.color = bodyFill
-            stroke.color = bodyStroke
+            fill.color = colors.body
+            stroke.color = colors.outline
             stroke.strokeWidth = line
             for (p in outlineDst[f]) {
                 canvas.drawPath(p, fill)
                 canvas.drawPath(p, stroke)
             }
-            fill.color = neutralFill
-            stroke.color = neutralStroke
+            fill.color = colors.muscleTone
+            stroke.color = colors.separator
             stroke.strokeWidth = .8f * line
             for (p in neutralDst[f]) {
                 canvas.drawPath(p, fill)
@@ -154,7 +151,7 @@ internal class MuscleRecoveryFigures(
             }
         }
         stroke.strokeWidth = .85f * line
-        stroke.color = separator
+        stroke.color = colors.separator
         for (i in regionSrc.indices) {
             fill.color = regionColor[i]
             for (k in 0..1) {
@@ -164,7 +161,7 @@ internal class MuscleRecoveryFigures(
         }
         val chosen = selected
         if (chosen != null) {
-            stroke.color = 0xFFFFFFFF.toInt()
+            stroke.color = selectionStroke
             stroke.strokeWidth = 1.8f * line
             for (i in regionSrc.indices) {
                 if (regionSrc[i].muscle != chosen) continue

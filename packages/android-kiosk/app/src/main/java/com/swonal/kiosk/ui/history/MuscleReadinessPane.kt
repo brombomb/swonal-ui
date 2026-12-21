@@ -49,6 +49,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
     private var selected: String? = null
     private var pickerOpen = false
     private var refreshJob: Job? = null
+    private var scrollToRow: View? = null
 
     val view: View = FrameLayout(context).apply {
         setBackgroundColor(palette.bgCanvas)
@@ -74,19 +75,27 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
     }
 
     private suspend fun load() {
+        if (host.repo.uiStateFlow.value.authRequired) return
+        val permit = host.repo.readinessReadMutex
+        if (!permit.tryLock()) return
         try {
             val result = withContext(Dispatchers.IO) { host.repo.localDb.muscleReadiness(lifterId, System.currentTimeMillis()) }
+            if (host.repo.uiStateFlow.value.authRequired) return
             estimate = result
             failed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            if (host.repo.uiStateFlow.value.authRequired) return
             failed = true
+        } finally {
+            permit.unlock()
         }
         render()
     }
 
     private fun retry() {
+        if (host.repo.uiStateFlow.value.authRequired) return
         failed = false
         render()
         host.scope.launch { load() }
@@ -103,8 +112,10 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
 
     // ---- rendering ----
 
-    private fun render() {
-        val scrollY = (content.parent as? ScrollView)?.scrollY ?: 0
+    private fun render(scrollToGroup: String? = null) {
+        val scrollView = content.parent as? ScrollView
+        val scrollY = scrollView?.scrollY ?: 0
+        scrollToRow = null
         content.removeAllViews()
         content.addView(header())
         val current = estimate
@@ -112,17 +123,31 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         if (current == null) {
             if (!failed) content.addView(text("Loading muscle recovery…", 15f, palette.textMuted, bold = false))
         } else {
-            body(current)
+            body(current, scrollToGroup)
         }
         content.addView(text(
             "Recent load fades over 72 hours. Each mapped muscle gets its own load estimate. " +
                 "Broad tags on custom exercises stay in the table. Unmapped areas remain neutral.",
             12f, palette.textMuted, bold = false
         ).apply { setPadding(0, host.dp(10), 0, 0) })
-        (content.parent as? ScrollView)?.post { (content.parent as? ScrollView)?.scrollTo(0, scrollY) }
+        val targetRow = scrollToRow
+        scrollToRow = null
+        scrollView?.post {
+            if (targetRow != null) {
+                var top = targetRow.top
+                var parent = targetRow.parent
+                while (parent is View && parent !== content) {
+                    top += parent.top
+                    parent = parent.parent
+                }
+                scrollView.smoothScrollTo(0, (top - host.dp(16)).coerceAtLeast(0))
+            } else {
+                scrollView.scrollTo(0, scrollY)
+            }
+        }
     }
 
-    private fun body(current: MuscleReadiness.Estimate) {
+    private fun body(current: MuscleReadiness.Estimate, scrollToGroup: String?) {
         val ranked = MuscleReadinessRules.ranked(current.muscles)
         val byGroup = ranked.associateBy { it.group }
         val chosen = selected ?: ranked.firstOrNull()?.group
@@ -142,7 +167,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         }
 
         content.addView(figuresCard(byGroup, current, chosen))
-        content.addView(tableCard(ranked, chosen), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT)
+        content.addView(tableCard(ranked, chosen, scrollToGroup), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = host.dp(12) })
         content.addView(insightCard(MuscleReadinessRules.insight(ranked)), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = host.dp(12) })
@@ -246,7 +271,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    private fun tableCard(ranked: List<MuscleReadiness.Muscle>, chosen: String?): View = LinearLayout(context).apply {
+    private fun tableCard(ranked: List<MuscleReadiness.Muscle>, chosen: String?, scrollToGroup: String?): View = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = palette.surfaceCardDrawable(density, 18f)
         setPadding(host.dp(12), host.dp(12), host.dp(12), host.dp(12))
@@ -262,10 +287,11 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         }
         ranked.forEach { muscle ->
             val load = MuscleReadinessRules.load(muscle)
-            addView(LinearLayout(context).apply {
+            val row = LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = host.dp(56)
                 isClickable = true
+                isFocusable = true
                 isSelected = muscle.group == chosen
                 contentDescription = "${muscle.group}, ${load.label}"
                 background = palette.elevatedPillDrawable(
@@ -300,7 +326,9 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                         setPadding(host.dp(12), host.dp(4), host.dp(12), host.dp(4))
                     }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
                 }, LinearLayout.LayoutParams(host.dp(130), ViewGroup.LayoutParams.WRAP_CONTENT))
-            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = host.dp(6) })
+            }
+            if (muscle.group == scrollToGroup) scrollToRow = row
+            addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = host.dp(6) })
         }
     }
 
@@ -322,9 +350,10 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                 gravity = Gravity.CENTER
                 background = palette.accentPillDrawable(density, 24f)
                 setPadding(host.dp(18), 0, host.dp(18), 0)
+                isFocusable = true
                 setOnClickListener {
                     selected = group
-                    render()
+                    render(scrollToGroup = group)
                 }
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)).apply { topMargin = host.dp(10) })
         }
@@ -346,6 +375,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         typeface = SwonalFonts.interSemiBold(context)
         setTextColor(palette.textPrimary)
         isClickable = true
+        isFocusable = true
         minHeight = host.dp(48)
         setPadding(host.dp(12), 0, host.dp(12), 0)
         background = palette.elevatedPillDrawable(density, 10f, if (active) palette.accentPrimary else palette.borderSubtle)
