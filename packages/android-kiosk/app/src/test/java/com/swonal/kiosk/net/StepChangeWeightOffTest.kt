@@ -6724,6 +6724,13 @@ class StepChangeWeightOffTest {
                 repo.setAutoAdjustWeights(false)
                 val off = stepLoadWeight(ws, received, "a6", autoStepLoad("a6", 50.0, bench.id, 12, userId("Bea")))
                 assertEquals(50.0, off["weight_lb"]!!.jsonPrimitive.double)
+                // Program recall remains per lifter when progression is disabled.
+                val warm = autoStepLoad("p1", 5.0, bench.id, 8, userId("Bea"), "eccentric+spotter", 25)
+                    .dropLast(1) + ""","programLoadPct":60}"""
+                val loaded = stepLoadWeight(ws, received, "p1", warm)
+                assertEquals(43.0, loaded["weight_lb"]!!.jsonPrimitive.double)
+                assertEquals("eccentric+spotter", loaded.str("profile")?.lowercase())
+                assertTrue(loaded.requiresDisengaged())
             }
             ws.close(1000, null)
         }

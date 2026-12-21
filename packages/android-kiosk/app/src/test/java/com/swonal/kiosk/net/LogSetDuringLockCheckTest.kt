@@ -137,6 +137,17 @@ class LogSetDuringLockCheckTest {
         assertFalse(repo.uiStateFlow.value.authRequired)
     }
 
+    @Test
+    fun `a background data refresh never unlocks the trainer`() {
+        runBlocking { repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false) }
+        repo.start()
+        awaitTrue("startup lock check running") { repo.uiStateFlow.value.authChecking }
+        lockCheckGate.complete(Unit)
+        awaitTrue("trainer locked") { repo.uiStateFlow.value.authRequired && !repo.uiStateFlow.value.authChecking }
+        runBlocking { repo.refreshAppState() }
+        assertTrue(repo.uiStateFlow.value.authRequired)
+    }
+
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {

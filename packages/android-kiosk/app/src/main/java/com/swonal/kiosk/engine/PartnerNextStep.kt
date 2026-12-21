@@ -17,6 +17,7 @@ class PartnerNextStep(
     val exerciseId: String,
     val mode: String,
     val modifierPct: Int,
+    val program: Boolean = false,
     val prescribedWeightLb: suspend (userId: String) -> Double
 ) {
     /**
@@ -25,7 +26,7 @@ class PartnerNextStep(
      * with it whether the partner's weight for this step is worked out too.
      */
     fun differsFrom(loggedExerciseId: String, loggedMode: String, loggedModifierPct: Int): Boolean =
-        exerciseId != loggedExerciseId ||
+        program || exerciseId != loggedExerciseId ||
             !mode.equals(loggedMode, ignoreCase = true) ||
             Units.effectiveModifierPct(mode, modifierPct) != Units.effectiveModifierPct(loggedMode, loggedModifierPct)
 }

@@ -642,6 +642,18 @@ class EmbeddedSwonalServerTest {
                     .map { it["modifierPct"]!!.jsonPrimitive.int }
                 assertEquals(List(16) { 35 }, modifierPcts)
             }
+            // Creating a custom plan from a companion invalidates the trainer calendar
+            // even when the lifter, session and list of templates have not changed.
+            val calendarVersion = repo.setsLoggedFlow.value
+            val routineId = repo.uiStateFlow.value.templates.first { it.userId == "u-alex" }.id
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"userId":"u-alex","name":"Calendar","weeks":[["$routineId"]]}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r ->
+                assertEquals(201, r.code)
+                assertTrue(repo.setsLoggedFlow.value > calendarVersion)
+            }
             val createdUserId: String
             http.newCall(
                 Request.Builder().url("$baseUrl/api/users")

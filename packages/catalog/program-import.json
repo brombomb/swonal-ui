@@ -1,0 +1,707 @@
+{
+  "demoUpgrades": {
+    "alternating-bench-press": {
+      "legacy": "b2ec4bae018692d4c55205b5dd915c2bb65a5d9a5134f37e93b04acdb8f0b111",
+      "approved": "9c0ab17bdb424af8a49b423ef40237391f774019eb3b524bc98a6b2f28ec1666"
+    },
+    "alternating-biceps-curl": {
+      "legacy": "87a180aea553c8edcc14398a9dcf7727c0de1f2d702ffa63627ff9bb38eb595d",
+      "approved": "4d8c029a34c5350706773294df2078052718f0e222352ffaf468e454205f228b"
+    },
+    "alternating-goblet-reverse-lunge": {
+      "legacy": "7a652647fc57d18d888223bfb59c1ebc766c2981e97dce91b54cdc5d33eddd45",
+      "approved": "f389f603db95931f10be43ea52d1f469a4782122f70c6310c2dff09e94d583d8"
+    },
+    "alternating-neutral-grip-lat-pulldown": {
+      "legacy": "76b916f416b4a019eb0deebef65f945fdc05f3ed2ca5502e2c7e7f25b0c22b55",
+      "approved": "e659b61ad78f1699606e8151ea6c3adb204f07423e9bb93fd9b55c8de11b2790"
+    },
+    "barbell-bench-press": {
+      "legacy": "dd8b06c7e86e44a693cb730e2c818259c5d3e21904fb9e39fc01a59bfec953f7",
+      "approved": "712e696e733852b9a15d75a7e895e7a354da8c2add273904202e724e11c4d41e"
+    },
+    "barbell-bicep-curl": {
+      "legacy": "2f71777ef53a35c28d001ddb741bd2ef42d0b39cff6b0928e103e33a7afb7884",
+      "approved": "878f3fed6bbfe9668e212065f80077504faeea830496743fcf039989178f7ea4"
+    },
+    "barbell-chinup": {
+      "legacy": "52654ea081b7fda9364be3b518cd2c2721e26228cf4055e6cfadac3b0312be9f",
+      "approved": "e4e94d5f22b56d3c98a36dd684306aa37545235fb01f0a780b0b73d0d84174b0"
+    },
+    "barbell-deadlift": {
+      "legacy": "8eccd4a86f9c9f048bef5350d926b351504b9db610cd055b52bf2d63b9057f3b",
+      "approved": "e19e5a5e7b38e3bb53ea6dd40624e1731be53fbbc1b7718aee0f9ffa1598ae52"
+    },
+    "barbell-front-racked-reverse-lunge": {
+      "legacy": "3bddeebc44aa01fe3c8a79f11d3d8405724cf8d826311dfa6df7ea7dec3a1975",
+      "approved": "9406c3f58a9e983e4c9b9b88e049dd04f7a04bae006f24c1fecddb70703fb78a"
+    },
+    "barbell-front-racked-split-squat": {
+      "legacy": "2b8ebd9e59eaa80e6357d5bb212833061e93d20346cc7a9e32afcff866d8ee7f",
+      "approved": "8913a24c13062325a47ae32cf984ea483b9350c8bc1957785ebe9ec2aafff45f"
+    },
+    "barbell-front-squat": {
+      "legacy": "72898279322cba686dcc0bdb1932f7f1465edf86cbdc003ae03f9e7b29866686",
+      "approved": "abe337ec9f5e0e3a91ce6155858c1272a47d147f34eee923a5805fd65a139485"
+    },
+    "barbell-hip-thrust": {
+      "legacy": "3de0173039da0332217f173e77283360529db8753bcb6bde99563d36e96a526d",
+      "approved": "da14214d2a145518179ef288d048b0a0ae0ca3339c8633335afbe6f4d0efd07f"
+    },
+    "barbell-lying-glute-bridge": {
+      "legacy": "60550e4b2a153fa47f77f667cb277c7e1a663e3147230c0fd7d38962a53650e1",
+      "approved": "224b5e4ef0a92debdd1d06a7030c600b24135ec50daa8628354af7acea110896"
+    },
+    "barbell-pullover": {
+      "legacy": "0ce5cf957ba0934947816586fa176acad852ca1686561e849721008c13d6675c",
+      "approved": "4862c2256d332f885b1c464d7dae44952821fa2fe7e43d3e42060a95a79b9094"
+    },
+    "barbell-seated-overhead-press": {
+      "legacy": "6826429f06642edf2f05f15a039c7e16211851eae5ded8c5730b290dab83dedf",
+      "approved": "9a580bc58a7c4a79198063eabb4c05f5fa625998c2ef4a7d3e1103d4ba17e2e8"
+    },
+    "barbell-single-leg-rdl": {
+      "legacy": "9e843a552881704a13bc2f508f2e59bddaf0e0f012c2ecb97e11d58bdc37ea9a",
+      "approved": "242da6d98e8aed2ae60de44c2cb3a035815f6dd2c64b3f766f79d58d9cfc68f2"
+    },
+    "barbell-skull-crusher": {
+      "legacy": "25dc8e5097613bda082e3732d79cb093e6b3706c4ee9882a142b085a7ce4510d",
+      "approved": "444091fd364aedb9ef88a0506a3822b5e5058bff46873e4c43a8e2e5c2e680c9"
+    },
+    "barbell-squat-to-press": {
+      "legacy": "1ea94081e3b639e682f10ed56dd878c16265cede0afb5cbc7e0d04cf0a397230",
+      "approved": "2b84ad3eede84e0027a091189f4726ff8a390aa2ee7ee196e2465af84c5adc8a"
+    },
+    "barbell-straight-arm-pulldown": {
+      "legacy": "52ddf66cffd0e7bf1263267aaa4eef8e2cbf4c71bfc959d3c85af59c4b15e2ed",
+      "approved": "40d3acef031393c268f802e1aa29a557746d89460a06e48eefb805b2133f3d91"
+    },
+    "bench-chest-fly": {
+      "legacy": "7d5c6ca9572fd59f20a1f86d5ca54ebec41a09c7106674b5e6932232a3830bdc",
+      "approved": "e57bb63ef1c9a0c302ffbdbdf84077b19b5e88b6150cdea5d8886ebc3df9e12a"
+    },
+    "bench-press": {
+      "legacy": "307fc18074b38c3ae4de5d4e86e9ca5270c3bd13be737718d1c2ea886ced297d",
+      "approved": "38284d1751e9e2ba0bea7ea8988926bf93996c643b88917fc19aaadacea1790b"
+    },
+    "bent-over-barbell-row": {
+      "legacy": "0b880b50b898522f4423a06f5de4114dca943e39db7c25cc1538a87126fb9051",
+      "approved": "916b921e83199a927bf60a621264ad990465198df517c8dcb0e53b5014a28c5b"
+    },
+    "bent-over-row": {
+      "legacy": "7e287446086cebd0d6d7e6a4dd3e24e9c4b617674e6d1f58a3865da07810d49f",
+      "approved": "94a47cab325a26487570e1a5150b6103cee3f576e75bcf9d5076256e9601fdc6"
+    },
+    "bicep-curl": {
+      "legacy": "6719f4b7b000bd4a87f3ef52b29e1495f5416c00a1bb8b68e8e444290d66c541",
+      "approved": "f0c120cf0a92032a0c91fdf25541cbda04742f7bfee72b801deffc84e0c17038"
+    },
+    "bird-dog-with-row": {
+      "legacy": "fc7d45022c1502a86e76feec1a16b1081c0f8d5e0706822363aebc7b2c96b512",
+      "approved": "a78a4d00c80c8380ca4bf4133e1fc4fc06f674a61a5c0010bb323df4efb8ecb7"
+    },
+    "bulgarian-split-squat": {
+      "legacy": "4fcba2c6dd600b8c27102dd23ff9a24dbb7a8b7ac5c9cfc666b89d4abec2ee6b",
+      "approved": "c319972eb2d7e863dca811a2155e07f10948b491323f305adbc5e8799af00fe9"
+    },
+    "bulgarian-split-squat-with-hip-internal-rotation": {
+      "legacy": "a4b29db7f30ed506d59575e1c1b7676826d70f1c3bf8547a2f00f8284d4cc68d",
+      "approved": "0275d12acc9d9ac07bbaabea21099ea0b45cf47e9fbedb47fb8b3d4bffaeadcd"
+    },
+    "cable-pull-through": {
+      "legacy": "9ba71b8e0330062c18066f45fdbed45f31c01b1ca03c9db66f6ff8068b7216d7",
+      "approved": "2cdc9a575c9bdaa653bd2dab870d1dbd89b01dd80c918b3768917f5b701543e6"
+    },
+    "cable-shrug": {
+      "legacy": "a9f21343434991c21ae7b17296c4b08deb0795460627ab2a7649fca7a0d58e1b",
+      "approved": "25372e1c0409668d15f8edb51920e37951483032806185dd81c5c2a3e453cf0a"
+    },
+    "close-grip-bench-press": {
+      "legacy": "e31e95b4dd564305978ba10d0d150c56cab9ed4b77d771b65b26c7b29deab4e8",
+      "approved": "142a502a3f0c547c66e62c518986d010f88b6fa27ec1b799392bc1332d81e966"
+    },
+    "crossover-pulldown": {
+      "legacy": "01578911ef51bd08bbdac9d8cf18d45c300ba7074b9ac6a8d88ff8ea0c9d685e",
+      "approved": "168c8bff07a5696815b0343d7559e1fca15befc1d232c9b8cf46c60dff81dfd9"
+    },
+    "crossover-pulldown-with-triceps-extension": {
+      "legacy": "e1b1471f2e998e7cbe25c8988c6d01ecb6465e51bba75969c27f480f270692ff",
+      "approved": "7e0276853ab3ac3f85620c7407761ebc0812e66f1ee78b1028c237c101aa67f2"
+    },
+    "decline-cable-fly": {
+      "legacy": "3997fedba2b17d812097e19ebfbdf02df3efb7efe5caf2f63523c3c7eb221ae6",
+      "approved": "3929e6fcfde89b23ea51c934b635578b31a95f392a09286d1b66c92d819d924e"
+    },
+    "face-pull": {
+      "legacy": "f232fb9628335db918bbc20b0d180b28201ccd4ccba7aca46205bfe2ef9302aa",
+      "approved": "dcc7c60e8fb3dd278582041a6ab48e7ea4beddace681cceb262160c38e4f20e8"
+    },
+    "front-rack-reverse-lunge": {
+      "legacy": "7e20da3f61d27d13be949e74364564ccb851d2e1ee843c911f412d0667f151b3",
+      "approved": "9f340df90af5b6ec357b9b3583e91c695644f8cd30995c58b1c8a38779b62160"
+    },
+    "front-rack-squat": {
+      "legacy": "7225535e3b77da05c5d6924b6428de301f92f2124ae7d49b5bc2267f862d52ba",
+      "approved": "6b0cc52947aa6bd3f0585951b793552739d874e421ef7cb304301e8729e0fa4e"
+    },
+    "front-raise": {
+      "legacy": "184f4e409b6dc43c93fbe910b08de7d5e9dc58375ab27f745ad65f51e655d10e",
+      "approved": "8dbd62814c3d9d42ab02f2f27f5346d9662071403dc062bf074bb1d6628cd99d"
+    },
+    "goblet-curtsey-lunge": {
+      "legacy": "bc55c6a5d1834570e064cf447d3be3b7213aab7486f105dec95544d525141281",
+      "approved": "067090a9182a5bbdcfcb9801924115cb5774192649cfa8550e2463ee7930985c"
+    },
+    "goblet-reverse-lunge": {
+      "legacy": "46f59c082981eed100304ad20bf77109bc4ac62b69dacc71bfeb28b784c274b1",
+      "approved": "d545c7814179d8bcc223e7b61a34b2483cc049a9c971ade210e3004900f452f3"
+    },
+    "goblet-squat": {
+      "legacy": "f349539dbf3d0d2a8e94c2df56f33112539193f69dfbbbacd496e25faaa29c76",
+      "approved": "aed7b455e78065a4af76a63b26419c699fcd2dcabc965ea82ea6bf76676c59bc"
+    },
+    "goblet-squat-to-bench": {
+      "legacy": "a88581aea2b2cd841aff0c59350834163aa80b34937b4299282407cad9c1240a",
+      "approved": "7278c39f7a93f102f3e076abf591efa7f198f8482cdd0cb7696d8effa9cdb107"
+    },
+    "half-kneeling-alternating-overhead-press": {
+      "legacy": "33c79964187e098e4eb69183c4159cd1d2782bb969ff18ceb1dcd9ec0f56d8b4",
+      "approved": "bf9117d67b257a5ba185429f403cd7ff2e61c3ccbd8c32b67b87494d44b4a557"
+    },
+    "half-kneeling-chop": {
+      "legacy": "c682bfe2feff6f42f35507f9a79d98310b82e1f142d35ce5364bb73a9ce17fd0",
+      "approved": "65747810b5925f1810831ce607f5f885063e4fe5e8d19d81bdd55cd6457bdbe5"
+    },
+    "half-kneeling-lift": {
+      "legacy": "bdad59e2e54f375f0d5f9507dcd3a29f1fa79a26f8c6f5f538c9f57d86f3239f",
+      "approved": "3a09378ee0cf80c38caf65c7056f8c69a27ef61932a032b50d863720768ba43e"
+    },
+    "half-kneeling-overhead-press": {
+      "legacy": "ec9d2e325f16885e6a65d0b2d898bc1cb5078de724090cd71ff42d055926446a",
+      "approved": "39ebe2a98cf1b11c28d4d13d3e7eb3a581d7fbac95aba103abae386b74296732"
+    },
+    "half-kneeling-pallof-press": {
+      "legacy": "f546dee0630269d45c2effcebed203f16d6c0ed18ea698c7337012f3764c6330",
+      "approved": "30711de8698a75c412a12afdca8a9895e24da6d401e5bef4bca6a171009b86f8"
+    },
+    "half-kneeling-single-arm-overhead-press": {
+      "legacy": "e9d91f7d53f11fa129cd198971249e632d766f0102749d3d40216110b92f573e",
+      "approved": "c8f9dd9696fc423f179fb953692915559ccc5e6efb0e3d15667a774f44da35ed"
+    },
+    "hammer-curl": {
+      "legacy": "48321e66f88ce7b8026ba95990fc16c8be7f74bb498e8a135af2a31ae2a8d23d",
+      "approved": "947861b164ec7c0de515ac11bd013872d9bad752e3eea5558c3c9aaedc8b9dcf"
+    },
+    "handle-romanian-deadlift": {
+      "legacy": "4749084cb084da03c768572be5c6547729c43a479435cc1517dad8cc3b9dd4b8",
+      "approved": "bbfaa413fcba9546220ef6a2a5f3b7bbabcbaff974d97b7c5fe6ba8aa8a2b8df"
+    },
+    "incline-cable-fly": {
+      "legacy": "7ca46e85935b29282c5b6c9d7b2392e1af67136536277b5e8b18868b0cec4aef",
+      "approved": "58635918be4e79840bce0d9e9518582f5dfd9ede68998020b8ca48573446fa1e"
+    },
+    "isometric-split-squat-lift": {
+      "legacy": "14f2c6894157c0d9f584ebaba5fadedefed68b07c91e38019b707f72f18d6a5b",
+      "approved": "7525b666c6adabc517c154837fa1566b2b788b38c8fc2b68044f3339fe55ec80"
+    },
+    "lat-pulldown": {
+      "legacy": "6088cf0cccfaa1d10eb075d2468e5a00b2012e581b541dbe959392f72e5db44b",
+      "approved": "7041d42e515170f340ec8691dbf59f1ce7dca20cb3086b067f0331f9ea27f99f"
+    },
+    "lateral-bridge-with-row": {
+      "legacy": "5f9a8a70ba6f00740022b68069e99f500135ff84cd75c2cc9d56149e9713a1e5",
+      "approved": "c6ce450bb0c3f2e81d44c19267fb9207977beb51f74dbb74baea990eba541ba0"
+    },
+    "lateral-lunge": {
+      "legacy": "1b525cf34ba7724d0c0f3996bbbbf89d342a05d7cbdc6dc068ba9fc5ed661e8e",
+      "approved": "2ea90b5087bdbb16414cda03f6d8ae9700a593bd1e14b70369cac8ae62c7a4b3"
+    },
+    "lateral-raise": {
+      "legacy": "f0ada6fa8785c6cb70deeb1b6c348c97376de42eeee0672e0d21cc84793f59f7",
+      "approved": "0b047a8cb44ea144cc7fd5cd2ce8aa1a82d3da4c0d6be6c1f08bf7af74b4258a"
+    },
+    "lying-biceps-curl": {
+      "legacy": "00830481842ec0d1caa11cf155a368f4c30867983d0364c5af93b367bc07c05c",
+      "approved": "8ec49de3b0f74619881d0895099560581bc4ce96778e2bbd03cbfd72ebbf70c1"
+    },
+    "lying-cable-curl": {
+      "legacy": "c9673e8ba041f2cdd1460ec46708130208008c3c9a7ea527a6b3a4fa1b23a006",
+      "approved": "e4d39ffa05befe42405fac9d8a37b659691610cc06a53ead93f774a2109b579a"
+    },
+    "middle-chest-fly": {
+      "legacy": "3b8b25871b1c0ea09c37cf41ec54797bfea3391726bbb54562f4d7b74a95f142",
+      "approved": "f8a57764341cce1643566f07105f32cf90e49f479f02b7add54a8bb32405a155"
+    },
+    "mini-sumo-squat": {
+      "legacy": "98fce6526cceae3bb6060358417759501f80d9a8586819612cb3ff0c39d7fef6",
+      "approved": "f6289442f9f6a6a7626ee0a80af3238a88814f9baa7d5b9e8ba09dc7a31f7d6c"
+    },
+    "neutral-grip-deadlift": {
+      "legacy": "a089ad9138bf70ace120cf662ab805db5b3f859be3925adcf54db16573b8abd5",
+      "approved": "932ab921af60e55466c081125a28b84affd2c3329a5bd382f2ed851deb50fe89"
+    },
+    "neutral-grip-lat-pulldown": {
+      "legacy": "a947e11f81388449169da96bbe7440852323064aaa7448e1929c80143a8c9e2f",
+      "approved": "bba1fa7c6df9675ebbc4e08b214c1a61f7098b9ed367211139f01f667c2937c7"
+    },
+    "neutral-single-arm-straight-arm-pulldown": {
+      "legacy": "45dde286e5118c48b2d0d62c0b05ac8bd9e2e10fad91e5b572f94ce3834147ee",
+      "approved": "85e018f59866b117feea383197f2ec25c17b3af686da6980487540266f3b4f98"
+    },
+    "offset-front-rack-squat": {
+      "legacy": "522ab5540ea6db5e97bf02812a37a1ef66296b8a7392ee99dad44cc71a37a9db",
+      "approved": "deac519c96a60007fe4b13101c4212649fbffce3d691d8994d8f2650f6d3e909"
+    },
+    "offset-split-squat-with-rotation": {
+      "legacy": "0f0d9b2b9923fd4e487979c7dcafc44caef5260cfa9e614ee5a2749e66d7dbb1",
+      "approved": "f39314dd4d061352c76250b14e9e6e703ac54d9ddb6ec3542dd877736b827b83"
+    },
+    "pallof-press": {
+      "legacy": "304951b9e746498f7dbe5a505965d3b8637276c2bb72c1b79b53cb610f9354b1",
+      "approved": "62b667c3cc320554a8dec5539cadfba2e0b6e3a7a7df4c76b4b92e0c63e5e4c0"
+    },
+    "pullover-crunch": {
+      "legacy": "d1c5f55a4108f96ccd764144c8b76dc97c935d4f3d9d4f629196320ed2ec7241",
+      "approved": "41c75e7d1c9e05207edb8506cd9f49f44f40c6705ca7059b90ad2361ef3daca4"
+    },
+    "push-up": {
+      "legacy": "25470245a780eb139cdcce05f532c923e530a870af2f2085bfd03a90e61a1a44",
+      "approved": "3c0a7a6e7f19081b76d947bdf665925424a003131521a6d93998ada2ca7a8be9"
+    },
+    "quadruped-donkey-kick": {
+      "legacy": "e40f57d818613ffe5de3ba1beb76b5eca8ef5b6677733c2ea69b4d337a11a9e0",
+      "approved": "3c23b2fb0bf465885d1a882ec35827f87e23399b58fc26631cc4ad3409b8ab3d"
+    },
+    "resisted-alternating-lunge": {
+      "legacy": "e00337abbff1dfb294c20441e7d6a52e1ee10e9bcd65b94940bddb9815205ad8",
+      "approved": "85c57dab5396fce6bc64874bc92911fe154e5aad1f267e9f8f00f73e71d08da8"
+    },
+    "resisted-calf-raise": {
+      "legacy": "2b5dff482cc540128d27b2887c189f8aa1e1777a6ebdbea63cfca49177ca2125",
+      "approved": "b7159af00946ba2a15c031985aa93b583e3ebc3b61cf6da7ab1d9a39c90c801d"
+    },
+    "resisted-dead-bug": {
+      "legacy": "c3ef2d86240389fa03c5b701060116253cd647e791d84e4d56058695278c61eb",
+      "approved": "f7cfb9271fad6b7088b25fef945e45bf3407e41b0787552961b8f54823b7c564"
+    },
+    "resisted-step-up": {
+      "legacy": "05370b13f02a4631ab9648ffc7a75ccd2ce7dac5880830874cefda042770d3dc",
+      "approved": "f288147d1953cdf65af7917b15d8fd30ce0ecd339b7adc4a85ffbe81bec0679d"
+    },
+    "reverse-grip-barbell-biceps-curl": {
+      "legacy": "30e09f96786410f3fc8cb4617e5ff3eeb9f66e8b39370f5bebba5299a9026dca",
+      "approved": "7117ed94bc59979b9f97f0042fc25fee325a8d8a19a840aa7701d92e029e7a8a"
+    },
+    "reverse-grip-barbell-triceps-extension": {
+      "legacy": "e11cc0cae18af6e480dd9c38abade1482cc95a015c188a994d20cef20b7a3cf1",
+      "approved": "4ffb589f419778c2924d90702138a57fa0ac0c2221b375a0518c3bef00237ef9"
+    },
+    "reverse-grip-biceps-curl": {
+      "legacy": "ad38deb1e3f76dad883087b7a8ad51437c2101d2deda4f55af00d8d1fc73c6cd",
+      "approved": "29f35ad4adb09ee59edb8f047e8326a4a0544d3c9e733016c92fd2bb77a5ae79"
+    },
+    "reverse-grip-triceps-extension": {
+      "legacy": "614e6a952f30f09855d66caf33753708d8c6476b8151886b517468bcd0accb69",
+      "approved": "7faa729c5f9f9dfe0e4aa35a94ddf04493e04ddbd5d13e0ee6ea1291c6b6f88d"
+    },
+    "romanian-deadlift": {
+      "legacy": "70c61c5953cf812ea5bc96ae78016d16cb8c3a18486984930f70f363f8784bb9",
+      "approved": "d0fa491a04aeb22617638698ce3d0adb40f2ded45629c113db0bba85908d8e41"
+    },
+    "rotational-chop": {
+      "legacy": "de1ebd5ab3c1a651dc21dfb1df06fdad0dd0ba5a782250ef33c83536c113f02a",
+      "approved": "8440377e62a433e63ab1bd7ce1125f05ede7a4cf6c4ac9ecee8cab0118e4b16b"
+    },
+    "rotational-lift": {
+      "legacy": "2fbf59aa0ff5e842a71818f5e4dbf9b4c1b316a2eebb0fb1c6041cfd34640bff",
+      "approved": "5cd277d336e76db6da1bac7b1e585beaff9a5c1641064ee0c67628aba330732e"
+    },
+    "rotational-row": {
+      "legacy": "057247377d0564a9bbe8e82812ae96f11d65c51bd5083051ce62217a2fd44ae4",
+      "approved": "4715514cf1f7b394a31913dcbd2e3c9287da8c123270be4e18e4a9310895ebd9"
+    },
+    "seated-alternating-biceps-curl": {
+      "legacy": "c4843478b6430d14324c7271893b00f72edc15c5afcc4dd0d507e549bf7ce7da",
+      "approved": "17fa6575b38da725c87c16368210f07215a7a0f5f6fd6e38ea1004e545f1a34a"
+    },
+    "seated-alternating-row": {
+      "legacy": "a10979fc0c4364d578a82ee838fd0cf5268fe1db8d87c4a01c3c9c8a5b74129d",
+      "approved": "9e5f3ce42f5b109524f6194ad50ed46579c5b14a7811159406eb1027e11dc5a1"
+    },
+    "seated-biceps-curl": {
+      "legacy": "621248500ae656773b7ec8df887cacfc61e2a2658f4e3a73bdd73c5c3f55f76a",
+      "approved": "4ce195e981ebf1151cead54808c2c6fd268a0eba0e03a01341b2c3a4e563e7d2"
+    },
+    "seated-overhead-press": {
+      "legacy": "f6078f3bbbf3c189e6641ba31db1c75427d90c1e8ce57c94292184ce6fab7d1d",
+      "approved": "41dc77a7ae53771f80ca18cac79183cd1813987ff9e4937baf161b9cdb6d1989"
+    },
+    "seated-single-arm-overhead-press": {
+      "legacy": "e33148c5cf23f6d8fbab7daf30fe9eb7baf95e13955516a13f1f32ed7e7ec4f4",
+      "approved": "f32901387b685422f5881d3a6bba67735a2e64ba14a03064e138f7d271e30041"
+    },
+    "single-arm-bench-press": {
+      "legacy": "7ef3555cef56a2730d09d5950c63a345ca26ca765d7d71b634e86805e8bca202",
+      "approved": "b68c38052db368e87a35d964eb7a2815964d21bb21fd5760363f615f6fd3ed6c"
+    },
+    "single-arm-bent-over-row": {
+      "legacy": "e178f09c97d4eaa98152b17ff96ca2927f28882974c9029aa8c64576b2364762",
+      "approved": "75165497ba51eaabddd0d704d17dc5d052547265f741942c05abb8ac1bbaf6ca"
+    },
+    "single-arm-decline-chest-fly": {
+      "legacy": "c76bf295c1fea7df5c91c145da3bfb97eff34abb0be3e73fa082448795ded80f",
+      "approved": "7ce4c85be2eb5ea02527e8e563a11d772d862f587dd9676955b96a3b493ab8c1"
+    },
+    "single-arm-pullover-with-single-leg-hip-thrust": {
+      "legacy": "3ae228470c603a5730e7419f07c6f1440f63047a9b7b6ecd80b83d06b1838aa2",
+      "approved": "0bbe528d1ca5633ef71aeac8fc47cf3f89616e77277fa927d7257a3c3ebb2a5e"
+    },
+    "single-arm-squat-with-row": {
+      "legacy": "ff8f682e9af69fd49527b329888f2c1a4ec174207c610752b47a0565e95e1e3e",
+      "approved": "3bef6df82142ede912bcea2c4ca5230a0a460245a7b2fb25a942ef015ad8091c"
+    },
+    "single-arm-triceps-extension": {
+      "legacy": "6647706f793c62c8649cf4a6ebc2f947726f57bac9b0370d4caa04aa1703b595",
+      "approved": "9084c69067eb6d6ef451db078fde28e7ef68d2c8a52f4626281c4c1eb2b1f846"
+    },
+    "single-leg-rdl": {
+      "legacy": "f8cb7312b242d1b3b2b2b97fee772c7b36ff7c25e073f9d13134ac2bf03194de",
+      "approved": "101e2df8f4d8521f9e754a84aabcf9965e51a456103ffddd058abc2bf0ca5e23"
+    },
+    "skull-crusher": {
+      "legacy": "058bfdd091b3a98f7d35b872ee88ad45348980980abbb76fba39999061ac9a9e",
+      "approved": "6dcc094a4803e0c88e327025985426d10bb7ab94fb639111a7389c52294ceaa9"
+    },
+    "squat-to-bench": {
+      "legacy": "8ce71d46ffeb17d4b7df9d806ebc008b051e0f64f25dc77faffc7bdc6b168d9b",
+      "approved": "be2ad3953e3baa8df8b7dcb72b69eabebb90b69fdc08a705e0ec6e85fbfb49c5"
+    },
+    "squat-to-press": {
+      "legacy": "100ef148124e028f2890251856ad0da6b7e6b1b127e3463d7b1133533747f5d5",
+      "approved": "38820b9a25c44786c0874867dc804b0760ccd6018dddeb94a16b27a19761ca2b"
+    },
+    "squat-with-row": {
+      "legacy": "d609aa6c823b5b49f52e9de8dd38c1200211ea77639f1d284b8df746429dd226",
+      "approved": "6719603791627ce471268b6072adb35722f6bb6579a27f3ba482ca3b26b2e4f3"
+    },
+    "standing-alternating-push-pull": {
+      "legacy": "1925087162797a3e13b1cd53f35a0d84146875c0618441799bcd58d183051d34",
+      "approved": "42a4aeac2544bfb861a89e6f1d110357d967728aebf033aa14b7204fc1ad760b"
+    },
+    "standing-calf-raise": {
+      "legacy": "255bf633eee625667cde507dcb93cfd35f058e603a2a727cef63cab62a6de8d2",
+      "approved": "a0faea0d69a277047b51b2447d0db3400ec28da73b332f4029df5e9748c1da8d"
+    },
+    "standing-chest-press": {
+      "legacy": "5d9c52f8a4c1df9c12e927824baab58298050ef4794009bc571bf8bf9affb819",
+      "approved": "3eb79736d59cc7e2acb9b68f8ddf0e769023e4f76d8606460b1f256b9d34984b"
+    },
+    "standing-decline-chest-press": {
+      "legacy": "18e2f92780e9e46977bdf9162269bd83b9da9910fc26da2e199fd84b9488d9f2",
+      "approved": "750fcc840a02ece19e15d9e2a263d6570a411d558ea7c0e9fa2f939977930eba"
+    },
+    "standing-diagonal-glute-kickback": {
+      "legacy": "9e979bddca7bb130557db6fc9e04fbf8757f0cdf7feeb4fc85b786b402c8ccfb",
+      "approved": "ba56b0eaf6d023e572faf3db79697aca73841fe4517a19a9dae81bd8c7b0abaf"
+    },
+    "standing-hip-abduction": {
+      "legacy": "4a60b184ac55ad13074eb9c33cdd0094cd654f6905850e5e744e9c46ced7fb0b",
+      "approved": "048686765d48a366ebd18686276d68315dc5bc80845ffaa1b96265a4ca4935a1"
+    },
+    "standing-incline-press": {
+      "legacy": "21419049b39f668bb9dbf9517e548cd3c7b46f4d8849a92ffcca14886d01b391",
+      "approved": "d18941c4d3e0f3278e58ce181348a6029ba122bfe28e9d997c2b90f2c228d799"
+    },
+    "standing-overhead-press": {
+      "legacy": "74644da8d600745ae353d5af1c50d4c5e9c70a4bb55fc45cd7f24f90f5b600bd",
+      "approved": "e1843b1eb6535438ac7db60f5f019ac40d6907dbc55c9e1797785eb73ab2c08a"
+    },
+    "standing-reverse-fly": {
+      "legacy": "aec6ae4708a3024c9dc6c09e388266680c4d4a85184c2bdae6e51f28a5b08dc3",
+      "approved": "f75bd65fd32e882c27568542f434f1240b21f186a1ca8fa4a1c0f495d058314c"
+    },
+    "standing-single-arm-row": {
+      "legacy": "05170c0d776b0fe497014ba316521212cff063f5ceefea3375da8d05d344a925",
+      "approved": "6f8aebefe1b8d53550265bbbd0e449dcab83233660c44310f9e93af2b4b940d7"
+    },
+    "standing-straight-leg-glute-kickback": {
+      "legacy": "a1e34602e415e256affcf532908d36f2f392c17174e86829de3201cc411eae8d",
+      "approved": "7837b11be62e466547584b5f5b004ee0974e62f02f4544a8f16c0ec47680df95"
+    },
+    "standing-woodchopper": {
+      "legacy": "89011a861a478f79aaaa8252682ec0dd929828cfc6276c4926f5e6b35a31ad5c",
+      "approved": "30ded54781ccae84cd9d8cf369ba85cc3f9aabb28ba159efa6f9aeb5edb7bc03"
+    },
+    "straight-arm-pulldown": {
+      "legacy": "b8141922fbda4f4540e403662af240fe29885a9013876b9ff575d505c709e8e4",
+      "approved": "664126aa42c61a9af671d4a3fa5b29328e37758b965cb9d0c6d3e9cc39218369"
+    },
+    "straight-line-chop": {
+      "legacy": "9c1590df40eac074a96051d69342e2a9edcef4893739ee3b390f3b5a0ec92b5b",
+      "approved": "80b776507660f7b949bda232a1978e76a429c333b2be925ffede1c3095040858"
+    },
+    "suitcase-deadlift": {
+      "legacy": "72c0e05d0b1dea7918b78679cbc28c01ef52b46d483f9878bb207b9a0a36ce60",
+      "approved": "538e512662bcbc273c249f353d34d8d9fc6de9a99dcaebde15a724cd24021e41"
+    },
+    "suitcase-reverse-lunge": {
+      "legacy": "4255f47442238a69ccf484e72207c5ec56897df0e612d9ffca626adb93835782",
+      "approved": "ba18bb4833a30c84f35247b92b5b2acc8f22a3df6156dece260a48e1c8996852"
+    },
+    "sumo-deadlift": {
+      "legacy": "6977a4ab91855ba73bb1d9ebb11ea9743cec4550b42719fe968fd05eb5d7e03f",
+      "approved": "7b22e8b58843637e4c1905ea7e00a0b459282998d722c9de01b7621cbbd2bdf4"
+    },
+    "tall-kneeling-single-arm-chest-press": {
+      "legacy": "4c3f443767785ac5293eb2beb355850a5fcfac41a6b0fd15b80cb5782c3ab911",
+      "approved": "91134c43723e63aea41ba28cc66791b3d7bad84cca0b13c539c5380a54f30e3f"
+    },
+    "tricep-extension": {
+      "legacy": "e50f4eacd5cc493facaa126ef91eff4528e743bb061423a7b796d5609457b3d9",
+      "approved": "ea79a9dae520b83c715843a684735a3b59f1d0809e0d7909b3d5e7a4a3325fe3"
+    },
+    "triceps-kickback": {
+      "legacy": "6e3e7c45ef28fc4b0010b8b2ea8d0a62b7ac40853379487d3db62ed261f1ebd2",
+      "approved": "757e15a69c1f0fd42bc8e42b0d74a13be8ed3b819b55ff00cf2d45b9f0076af6"
+    },
+    "upright-row": {
+      "legacy": "6c28093a5b06a70af11f7805fa075e8d69529147f70a325f32a38e65e1e7f0b5",
+      "approved": "5fa3610388237d53a416ad1efbc872d491bc510f15f2d757e0e555d4ecd6013d"
+    },
+    "wide-grip-barbell-bench-press": {
+      "legacy": "d4b2e8306e353366c6a9b12287e544ea67235395aa26fd39478c1f46478674d4",
+      "approved": "aa244f3a5f0e821fa7a8a1db69d3a4deba74ab7272ce7804634f8c820080db75"
+    },
+    "y-pull": {
+      "legacy": "3cf8b9899d5a268ac8e329f7fc7a831d3265182385d8a5862126e70c9da685c4",
+      "approved": "f4b069a6ebe76e1247b31fa8a2113da7ebc1b289b65f2f67fc841780d1fd0e76"
+    }
+  },
+  "programKeys": [
+    "iso-split-squat-chop",
+    "single-leg-chop",
+    "middle-chop",
+    "resisted-leg-lowering",
+    "dead-bug",
+    "bent-hollow-rocking",
+    "single-leg-dead-bug",
+    "single-limb-bird-dog",
+    "bird-dog",
+    "leopard-crawl",
+    "w-hold",
+    "hollow-body-rocking",
+    "lateral-crawl",
+    "superhero-iso-hold",
+    "sprinter-crunch",
+    "spiderman-crawl",
+    "suitcase-march",
+    "farmer-march",
+    "waiter-march",
+    "resisted-leg-raise",
+    "single-arm-resisted-leg-raise",
+    "single-arm-lateral-leg-swing",
+    "resisted-hip-raise",
+    "hip-raise",
+    "v-up",
+    "crunch",
+    "lateral-walk-out",
+    "half-turkish-get-up",
+    "standing-bicycle",
+    "rolling-pillar-bridge",
+    "heel-drop",
+    "bench-reverse-crunch",
+    "racked-offset-march",
+    "seated-cable-crunch",
+    "seated-oblique-cable-crunch",
+    "barbell-lateral-leg-raise",
+    "barbell-straight-arm-march",
+    "mountain-climber",
+    "lateral-bench-jump",
+    "mountain-climber-twist",
+    "lateral-mountain-climber",
+    "plank-jack",
+    "incline-mountain-climber",
+    "inline-lift",
+    "standing-lift",
+    "iso-split-squat-pallof-press",
+    "single-leg-pallof-press",
+    "tall-kneeling-pallof-press",
+    "seated-pallof-press",
+    "pallof-hold",
+    "pillar-bridge",
+    "pillar-bridge-with-row",
+    "lateral-bridge",
+    "foot-elevated-lateral-bridge",
+    "shoulder-tap-plank",
+    "plank-with-reach",
+    "lateral-bridge-with-rotation",
+    "pushup-to-plank",
+    "plank-to-toe-tap",
+    "resisted-dns-star",
+    "bear-hold",
+    "incline-pillar-bridge",
+    "plank-walk-out",
+    "copenhagen-plank",
+    "lateral-bridge-hip-dip",
+    "bent-knee-copenhagen-plank",
+    "incline-plank-with-shoulder-tap",
+    "bear-hold-with-shoulder-tap",
+    "dns-star",
+    "kneeling-lateral-bridge",
+    "lying-hamstring-stretch",
+    "quadruped-hip-stretch",
+    "runners-lunge",
+    "sumo-squat-stretch",
+    "90-90-hip-stretch",
+    "quadruped-hip-circle",
+    "quadruped-hip-stretch-with-bench",
+    "bretzel-stretch",
+    "incline-burp-to-alternating-step-up",
+    "frogger",
+    "jump-lunge",
+    "skater-bound",
+    "butt-kicker",
+    "high-knee",
+    "jumping-jack",
+    "broad-jump-to-backpedal",
+    "heisman-shuffle",
+    "single-leg-bench-step-over",
+    "donkey-kick",
+    "rotational-squat-jack",
+    "180-jump-squat",
+    "lateral-lunge-to-hop",
+    "lateral-hop-over",
+    "resisted-glute-bridge",
+    "single-leg-glute-bridge",
+    "elevated-glute-bridge",
+    "elevated-single-leg-glute-bridge",
+    "marching-glute-bridge",
+    "hamstring-walkout",
+    "glute-bridge",
+    "single-arm-single-leg-rdl",
+    "bodyweight-single-leg-rdl",
+    "bench-reverse-hyper",
+    "bodyweight-good-morning",
+    "kickstand-single-arm-rdl",
+    "kickstand-rdl",
+    "single-handle-rdl",
+    "barbell-sumo-squat-to-upright-row",
+    "bent-knee-calf-raise",
+    "clamshell",
+    "reverse-nordic-curl",
+    "side-lying-hip-abduction",
+    "fire-hydrant",
+    "bodyweight-lateral-lunge",
+    "step-up",
+    "reverse-lunge",
+    "assisted-reverse-lunge",
+    "reverse-lunge-with-hop",
+    "reverse-lunge-with-rotation",
+    "resisted-deep-lunge",
+    "bodyweight-alternating-reverse-lunge",
+    "bodyweight-alternating-step-up",
+    "bodyweight-alternating-curtsey-lunge",
+    "reverse-lunge-to-step-up",
+    "bodyweight-alternating-lateral-lunge",
+    "reverse-lunge-to-single-arm-overhead-press",
+    "single-arm-squat-to-press",
+    "squat-to-alternating-rotational-press",
+    "iso-squat-hold",
+    "bodyweight-squat",
+    "iso-split-squat",
+    "bodyweight-bulgarian-split-squat",
+    "bodyweight-split-squat",
+    "assisted-squat",
+    "jump-squat",
+    "squat-jack",
+    "bodyweight-alternating-lateral-squat",
+    "pistol-squat-to-bench",
+    "bodyweight-squat-to-bench-with-calf-raise",
+    "bodyweight-squat-to-calf-raise",
+    "bodyweight-squat-to-bench",
+    "suitcase-split-squat",
+    "alternating-goblet-lateral-squat",
+    "suitcase-bulgarian-split-squat",
+    "low-squat-walk-out",
+    "barbell-back-squat",
+    "reach-and-rotate-opener",
+    "reach-and-rotate-closer",
+    "floor-slide",
+    "prone-shoulder-sweep",
+    "90-90-arm-sweep",
+    "scapular-pushup",
+    "cat-cow",
+    "standing-shoulder-cars",
+    "floor-press",
+    "burp",
+    "burpee",
+    "incline-burp",
+    "single-leg-standing-chest-press",
+    "single-arm-rotational-punch",
+    "beast-pushup",
+    "single-arm-incline-chest-fly",
+    "internal-shoulder-rotation",
+    "external-shoulder-rotation",
+    "bent-over-iyt-raise",
+    "triceps-bench-dip",
+    "barbell-front-raise",
+    "barbell-lying-face-curl",
+    "half-kneeling-vertical-push-pull",
+    "half-kneeling-single-arm-incline-press",
+    "standing-barbell-overhead-press",
+    "seated-lat-pulldown",
+    "seated-single-arm-lat-pulldown",
+    "half-kneeling-single-arm-pulldown-ipsilateral",
+    "half-kneeling-single-arm-pulldown-contralateral",
+    "incline-pushup",
+    "foot-elevated-pushup",
+    "kneeling-pushup",
+    "traveling-pushup",
+    "alternating-staggered-pushup",
+    "triceps-pushup",
+    "prone-bench-hamstring-curl",
+    "prone-bench-single-leg-hamstring-curl",
+    "standing-donkey-kick",
+    "standing-leg-extension"
+  ],
+  "schema": [
+    "CREATE TABLE programs (\n        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, level TEXT NOT NULL,\n        weeks INTEGER NOT NULL, workouts_per_week INTEGER NOT NULL, source TEXT NOT NULL, training_type TEXT\n      )",
+    "CREATE TABLE coaches (id TEXT PRIMARY KEY, name TEXT)",
+    "CREATE TABLE program_coaches (\n        program_id TEXT NOT NULL REFERENCES programs(id), coach_id TEXT NOT NULL REFERENCES coaches(id),\n        PRIMARY KEY(program_id, coach_id)\n      )",
+    "CREATE TABLE program_goals (\n        program_id TEXT NOT NULL REFERENCES programs(id), goal_id TEXT NOT NULL, name TEXT,\n        PRIMARY KEY(program_id, goal_id)\n      )",
+    "CREATE TABLE program_accessories (\n        program_id TEXT NOT NULL REFERENCES programs(id), accessory TEXT NOT NULL,\n        PRIMARY KEY(program_id, accessory)\n      )",
+    "CREATE TABLE program_cadence (\n        program_id TEXT NOT NULL REFERENCES programs(id), weekday INTEGER NOT NULL CHECK(weekday BETWEEN 1 AND 7),\n        PRIMARY KEY(program_id, weekday)\n      )",
+    "CREATE TABLE workouts (\n        id TEXT PRIMARY KEY, title TEXT NOT NULL, duration_seconds INTEGER, level TEXT, coach_id TEXT REFERENCES coaches(id), target_area TEXT\n      )",
+    "CREATE TABLE movements (\n        id TEXT PRIMARY KEY, name TEXT NOT NULL, on_machine INTEGER, accessory TEXT,\n        two_sided INTEGER, alternating INTEGER, count_reps INTEGER, instructions TEXT, short_name TEXT\n      )",
+    "CREATE TABLE movement_matches (\n        movement_id TEXT PRIMARY KEY REFERENCES movements(id), catalog_key TEXT, swonal_name TEXT, method TEXT NOT NULL\n      )",
+    "CREATE TABLE program_workouts (\n        program_id TEXT NOT NULL REFERENCES programs(id), number INTEGER NOT NULL,\n        week INTEGER NOT NULL, day INTEGER NOT NULL, mapping_id TEXT NOT NULL,\n        workout_id TEXT NOT NULL REFERENCES workouts(id), title TEXT NOT NULL, duration_seconds INTEGER,\n        PRIMARY KEY(program_id, number), UNIQUE(program_id, mapping_id), UNIQUE(program_id,week,day)\n      )",
+    "CREATE INDEX schedule ON program_workouts(program_id, week, day)",
+    "CREATE INDEX workout_programs ON program_workouts(workout_id)",
+    "CREATE TABLE workout_sets (\n        workout_id TEXT NOT NULL REFERENCES workouts(id), position INTEGER NOT NULL,\n        source_id TEXT, movement_id TEXT REFERENCES movements(id), block_id TEXT, block_number INTEGER,\n        set_group INTEGER, round INTEGER, repetition INTEGER, repetition_total INTEGER, side TEXT,\n        reps INTEGER, seconds INTEGER, weight_percentage REAL, warm_up INTEGER, practice INTEGER,\n        prescription_json TEXT NOT NULL,\n        PRIMARY KEY(workout_id,position)\n      )",
+    "CREATE INDEX movement_sets ON workout_sets(movement_id)",
+    "CREATE TABLE set_modes (\n        workout_id TEXT NOT NULL, position INTEGER NOT NULL, mode TEXT NOT NULL,\n        PRIMARY KEY(workout_id,position,mode),\n        FOREIGN KEY(workout_id,position) REFERENCES workout_sets(workout_id,position)\n      )",
+    "CREATE VIEW program_summary AS\n      SELECT p.id,p.name,p.description,p.level,p.weeks,p.workouts_per_week AS workoutsPerWeek,\n        (SELECT count(*) FROM program_workouts d WHERE d.program_id=p.id) AS workouts,\n        (SELECT group_concat(c.name, ', ') FROM program_coaches pc JOIN coaches c ON pc.coach_id=c.id\n         WHERE pc.program_id=p.id) AS coaches,\n        p.training_type AS trainingType,\n        (SELECT group_concat(name) FROM program_goals g WHERE g.program_id=p.id) AS goals,\n        (SELECT max(duration_seconds) FROM program_workouts d WHERE d.program_id=p.id) AS maxSeconds,\n        (SELECT group_concat(accessory) FROM program_accessories a WHERE a.program_id=p.id) AS equipment,\n        (SELECT group_concat(DISTINCT w.target_area) FROM program_workouts d JOIN workouts w ON w.id=d.workout_id\n          WHERE d.program_id=p.id AND w.target_area IN ('CORE','UPPER BODY','LOWER BODY','FULL BODY')) AS regions\n      FROM programs p",
+    "CREATE VIEW set_details AS\n      SELECT s.workout_id AS workoutId,s.position,s.block_number AS block,\n        coalesce(m.name,'Unknown movement') AS movement,s.reps,s.seconds,s.side,\n        (SELECT group_concat(mode,', ') FROM set_modes sm WHERE sm.workout_id=s.workout_id AND sm.position=s.position) AS modes,\n        s.weight_percentage AS weightPercentage,s.warm_up AS warmUp,\n        x.catalog_key AS catalogKey,x.method AS matchMethod\n      FROM workout_sets s LEFT JOIN movements m ON m.id=s.movement_id\n      LEFT JOIN movement_matches x ON x.movement_id=m.id"
+  ],
+  "merge": [
+    "CREATE TEMP TABLE new_programs AS SELECT id FROM incoming.programs EXCEPT SELECT id FROM main.programs",
+    "CREATE TEMP TABLE new_workouts AS SELECT workout_id AS id FROM incoming.program_workouts WHERE program_id IN new_programs EXCEPT SELECT id FROM main.workouts",
+    "CREATE TEMP TABLE new_movements AS SELECT movement_id AS id FROM incoming.workout_sets WHERE workout_id IN new_workouts EXCEPT SELECT id FROM main.movements",
+    "INSERT INTO programs SELECT * FROM incoming.programs WHERE id IN new_programs",
+    "INSERT OR IGNORE INTO coaches SELECT * FROM incoming.coaches WHERE id IN (SELECT coach_id FROM incoming.program_coaches WHERE program_id IN new_programs UNION SELECT coach_id FROM incoming.workouts WHERE id IN new_workouts)",
+    "INSERT INTO movements SELECT * FROM incoming.movements WHERE id IN new_movements",
+    "INSERT INTO movement_matches\nSELECT m.id, CASE WHEN m.name='Rest' THEN NULL ELSE coalesce(nullif(x.catalog_key,''),'imported-'||lower(hex(m.id))) END,\n coalesce(x.swonal_name,m.name), CASE WHEN m.name='Rest' THEN 'rest' ELSE coalesce(x.method,'custom') END\nFROM incoming.movements m LEFT JOIN incoming.movement_matches x ON x.movement_id=m.id WHERE m.id IN new_movements",
+    "INSERT INTO workouts SELECT * FROM incoming.workouts WHERE id IN new_workouts",
+    "INSERT INTO workout_sets SELECT * FROM incoming.workout_sets WHERE workout_id IN new_workouts",
+    "INSERT INTO set_modes SELECT * FROM incoming.set_modes WHERE workout_id IN new_workouts",
+    "INSERT INTO program_coaches SELECT * FROM incoming.program_coaches WHERE program_id IN new_programs",
+    "INSERT INTO program_goals SELECT * FROM incoming.program_goals WHERE program_id IN new_programs",
+    "INSERT INTO program_accessories SELECT * FROM incoming.program_accessories WHERE program_id IN new_programs",
+    "INSERT INTO program_cadence SELECT * FROM incoming.program_cadence WHERE program_id IN new_programs",
+    "INSERT INTO program_workouts SELECT * FROM incoming.program_workouts WHERE program_id IN new_programs"
+  ],
+  "validate": "SELECT (SELECT count(*) FROM programs), (SELECT count(*) FROM workouts)\nWHERE NOT EXISTS (SELECT 1 FROM programs p WHERE length(id) NOT BETWEEN 1 AND 128\n OR length(trim(name)) NOT BETWEEN 1 AND 100 OR length(description)>2000\n OR level NOT IN ('Beginner','Intermediate','Advanced','All levels')\n OR weeks NOT BETWEEN 1 AND 52 OR workouts_per_week NOT BETWEEN 1 AND 7\n OR (SELECT count(*) FROM program_workouts WHERE program_id=p.id) != weeks*workouts_per_week)\nAND NOT EXISTS (SELECT 1 FROM program_workouts d JOIN programs p ON p.id=d.program_id\n WHERE d.week NOT BETWEEN 1 AND p.weeks OR d.day NOT BETWEEN 1 AND p.workouts_per_week\n OR d.number != (d.week-1)*p.workouts_per_week+d.day OR length(d.title)>256)\nAND NOT EXISTS (SELECT 1 FROM workouts w WHERE EXISTS (SELECT 1 FROM program_workouts WHERE workout_id=w.id) AND ( length(w.id) NOT BETWEEN 1 AND 128\n OR length(trim(title)) NOT BETWEEN 1 AND 256\n OR (SELECT count(*) FROM workout_sets WHERE workout_id=w.id) NOT BETWEEN 1 AND 1000\n OR (SELECT min(position) FROM workout_sets WHERE workout_id=w.id) != 1\n OR (SELECT max(position) FROM workout_sets WHERE workout_id=w.id) != (SELECT count(*) FROM workout_sets WHERE workout_id=w.id)))\nAND NOT EXISTS (SELECT 1 FROM workout_sets s LEFT JOIN movement_matches m ON s.movement_id=m.movement_id\n WHERE EXISTS (SELECT 1 FROM program_workouts WHERE workout_id=s.workout_id) AND (typeof(s.position)!='integer' OR (m.method='rest' AND (s.position=1 OR s.seconds IS NULL OR s.seconds NOT BETWEEN 1 AND 600)) OR (s.reps IS NULL AND s.seconds IS NULL) OR s.reps NOT BETWEEN 1 AND 500\n OR s.seconds NOT BETWEEN 1 AND 3600 OR s.weight_percentage NOT BETWEEN 1 AND 100\n OR (m.catalog_key IS NULL AND NOT EXISTS (SELECT 1 FROM movements WHERE id=s.movement_id AND (name='Rest' OR (on_machine IN (0,1) AND length(CAST(id AS BLOB)) BETWEEN 1 AND 128))))))",
+  "keys": "SELECT DISTINCT x.catalog_key, trim(m.name) AS name, coalesce(m.instructions,'') AS notes,\n CASE WHEN m.on_machine=0 AND upper(coalesce(m.accessory,'')) IN ('','BODYWEIGHT') THEN 'BODYWEIGHT'\n WHEN m.on_machine=1 THEN CASE upper(m.accessory) WHEN 'HANDLES' THEN 'HANDLES' WHEN 'ROPE' THEN 'ROPE'\n WHEN 'BAR' THEN 'BAR' WHEN 'STRAIGHTBAR' THEN 'BAR' WHEN 'ANKLESTRAPS' THEN 'ANKLE_STRAPS' WHEN 'ANKLE_STRAPS' THEN 'ANKLE_STRAPS' END END AS attachment,\n CASE WHEN m.two_sided=1 AND m.alternating=0 THEN 'one-side' WHEN m.two_sided=0 AND m.alternating=1 THEN 'alternating'\n WHEN m.two_sided=0 AND m.alternating=0 THEN 'together' END AS sides,\n CASE m.count_reps WHEN 1 THEN 'reps' WHEN 0 THEN 'time' END AS tracking,\n CASE WHEN x.method LIKE 'custom:%' THEN substr(x.method,8) ELSE '' END AS setup\nFROM movements m JOIN movement_matches x ON m.id=x.movement_id\nWHERE x.catalog_key IS NOT NULL AND m.id IN (SELECT s.movement_id FROM workout_sets s JOIN program_workouts d ON s.workout_id=d.workout_id)",
+  "workouts": "SELECT w.id, w.title, w.duration_seconds AS seconds, w.level, w.target_area AS area,\n group_concat(DISTINCT p.name) AS programs\nFROM workouts w JOIN program_workouts d ON w.id=d.workout_id JOIN programs p ON d.program_id=p.id\nGROUP BY w.id ORDER BY programs COLLATE NOCASE, w.title COLLATE NOCASE",
+  "animationKeys": "SELECT DISTINCT coalesce(nullif(x.catalog_key,''),'imported-'||lower(hex(m.id))) FROM movements m\nLEFT JOIN movement_matches x ON x.movement_id=m.id WHERE m.name!='Rest'\nAND m.id IN (SELECT s.movement_id FROM workout_sets s JOIN program_workouts d ON s.workout_id=d.workout_id)"
+}

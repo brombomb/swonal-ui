@@ -127,8 +127,7 @@ object StrengthMoves {
     private fun String?.equalsTrimmedIgnoreCase(value: String): Boolean = this?.trim().equals(value, ignoreCase = true)
 
     /**
-     * The movement type of every catalog move, by catalog key: all 146 library moves except Push-Up,
-     * which is bodyweight and never scored. A test pins this table to `packages/catalog/exercises.json`.
+     * Only rep-tracked cable exercises contribute to the strength score. A test pins this table to `packages/catalog/exercises.json`.
      */
     internal val TYPES: Map<String, StrengthMoveType> = mapOf(
         "bench-press" to StrengthMoveType.HORIZONTAL_PRESS,
@@ -275,6 +274,53 @@ object StrengthMoves {
         "resisted-star-reach" to StrengthMoveType.CORE_STABILITY,
         "single-arm-pullover-with-single-leg-hip-thrust" to StrengthMoveType.CORE_STABILITY,
         "rotational-chop" to StrengthMoveType.CORE_CHOP,
-        "barbell-bench-press" to StrengthMoveType.HORIZONTAL_PRESS
+        "barbell-bench-press" to StrengthMoveType.HORIZONTAL_PRESS,
+        "iso-split-squat-chop" to StrengthMoveType.CORE_CHOP,
+        "single-leg-chop" to StrengthMoveType.CORE_CHOP,
+        "middle-chop" to StrengthMoveType.CORE_CHOP,
+        "half-turkish-get-up" to StrengthMoveType.CORE_STABILITY,
+        "seated-cable-crunch" to StrengthMoveType.CORE_CRUNCH,
+        "seated-oblique-cable-crunch" to StrengthMoveType.CORE_CRUNCH,
+        "inline-lift" to StrengthMoveType.CORE_CHOP,
+        "standing-lift" to StrengthMoveType.CORE_CHOP,
+        "iso-split-squat-pallof-press" to StrengthMoveType.CORE_ANTI_ROTATION,
+        "single-leg-pallof-press" to StrengthMoveType.CORE_ANTI_ROTATION,
+        "tall-kneeling-pallof-press" to StrengthMoveType.CORE_ANTI_ROTATION,
+        "seated-pallof-press" to StrengthMoveType.CORE_ANTI_ROTATION,
+        "pillar-bridge-with-row" to StrengthMoveType.CORE_STABILITY,
+        "resisted-dns-star" to StrengthMoveType.CORE_STABILITY,
+        "single-arm-single-leg-rdl" to StrengthMoveType.HINGE_SINGLE,
+        "kickstand-single-arm-rdl" to StrengthMoveType.HINGE_SINGLE,
+        "kickstand-rdl" to StrengthMoveType.HINGE,
+        "single-handle-rdl" to StrengthMoveType.HINGE_SINGLE,
+        "barbell-sumo-squat-to-upright-row" to StrengthMoveType.SQUAT,
+        "reverse-lunge-with-rotation" to StrengthMoveType.SPLIT_SQUAT,
+        "resisted-deep-lunge" to StrengthMoveType.SPLIT_SQUAT,
+        "reverse-lunge-to-single-arm-overhead-press" to StrengthMoveType.SQUAT_PRESS,
+        "single-arm-squat-to-press" to StrengthMoveType.SQUAT_PRESS,
+        "squat-to-alternating-rotational-press" to StrengthMoveType.SQUAT_PRESS,
+        "suitcase-split-squat" to StrengthMoveType.SPLIT_SQUAT,
+        "alternating-goblet-lateral-squat" to StrengthMoveType.SQUAT,
+        "suitcase-bulgarian-split-squat" to StrengthMoveType.SPLIT_SQUAT,
+        "barbell-back-squat" to StrengthMoveType.SQUAT,
+        "floor-press" to StrengthMoveType.HORIZONTAL_PRESS,
+        "single-leg-standing-chest-press" to StrengthMoveType.HORIZONTAL_PRESS_SINGLE,
+        "single-arm-rotational-punch" to StrengthMoveType.CORE_STABILITY,
+        "single-arm-incline-chest-fly" to StrengthMoveType.CHEST_FLY_SINGLE,
+        "internal-shoulder-rotation" to StrengthMoveType.SHOULDER_RAISE_SINGLE,
+        "external-shoulder-rotation" to StrengthMoveType.SHOULDER_RAISE_SINGLE,
+        "barbell-front-raise" to StrengthMoveType.SHOULDER_RAISE,
+        "barbell-lying-face-curl" to StrengthMoveType.CURL,
+        "half-kneeling-vertical-push-pull" to StrengthMoveType.VERTICAL_PULL_SINGLE,
+        "half-kneeling-single-arm-incline-press" to StrengthMoveType.HORIZONTAL_PRESS_SINGLE,
+        "standing-barbell-overhead-press" to StrengthMoveType.OVERHEAD_PRESS,
+        "seated-lat-pulldown" to StrengthMoveType.VERTICAL_PULL,
+        "seated-single-arm-lat-pulldown" to StrengthMoveType.VERTICAL_PULL_SINGLE,
+        "half-kneeling-single-arm-pulldown-ipsilateral" to StrengthMoveType.VERTICAL_PULL_SINGLE,
+        "half-kneeling-single-arm-pulldown-contralateral" to StrengthMoveType.VERTICAL_PULL_SINGLE,
+        "prone-bench-hamstring-curl" to StrengthMoveType.ANKLE_STRAP,
+        "prone-bench-single-leg-hamstring-curl" to StrengthMoveType.ANKLE_STRAP,
+        "standing-donkey-kick" to StrengthMoveType.ANKLE_STRAP,
+        "standing-leg-extension" to StrengthMoveType.ANKLE_STRAP
     )
 }

@@ -1,6 +1,11 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.upgradeLibrarySlots
+
 import com.swonal.kiosk.db.BuiltInExerciseCatalog
+import com.swonal.kiosk.db.ProgramImport
+import com.swonal.kiosk.db.addProgramMovements
+import com.swonal.kiosk.db.recoverPendingCatalogImport
 import com.swonal.kiosk.db.CatalogReconcileReport
 import com.swonal.kiosk.db.LOCAL_AUTH_API_TOKEN_SETTING
 import com.swonal.kiosk.db.LOCAL_AUTH_HASH_SETTING
@@ -144,7 +149,32 @@ class LocalWorkoutEngine(
         /** Server sync configured: catalog writes are queued for the push. */
         catalogInsertsDirty: Boolean = false
     ): CatalogReconcileReport? {
-        val report = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, catalog, catalogInsertsDirty)
+        val report = db.programLibrary.importing.withLock {
+            try {
+                db.recoverPendingCatalogImport()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the journal for retry. ProgramLibrary hides the interrupted catalog;
+                // core exercises and standalone sessions must still initialize.
+            }
+            val core = catalog?.let {
+                db.programLibrary.definitions = it.entries
+                BuiltInExerciseCatalog(it.entries.filterNot { e -> e.key in ProgramImport.rules.programKeys }, it.legacy)
+            }
+            val seeded = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, core, catalogInsertsDirty)
+            if (catalog != null && !db.programLibrary.recoveryPending) {
+                try {
+                    db.addProgramMovements(db.programLibrary.movementEntries(), catalogInsertsDirty)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // An unavailable optional catalog must never block lifting.
+                }
+            }
+            if (!db.programLibrary.recoveryPending) db.upgradeLibrarySlots(db.listTemplates(archived = ArchivedFilter.ONLY))
+            seeded
+        }
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }
@@ -863,7 +893,9 @@ class LocalWorkoutEngine(
          * [repsCompleted] alone, the volume counts both.
          */
         assistedReps: Int? = null,
-        assistedVolumeLb: Double? = null
+        assistedVolumeLb: Double? = null,
+        /** Called once the set transaction commits, before rotation or other follow-up work. */
+        onCommitted: (SwonalDatabase.DbLoggedSetOutcome) -> Unit = {}
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
@@ -908,7 +940,8 @@ class LocalWorkoutEngine(
             oneRepMaxEst = oneRepMaxEst,
             plan = plan.sanitized(),
             assistedReps = safeAssistedReps,
-            assistedVolumeLb = safeAssistedVolumeLb
+            assistedVolumeLb = safeAssistedVolumeLb,
+            onCommitted = onCommitted
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
@@ -1060,7 +1093,9 @@ class LocalWorkoutEngine(
     ): Double? =
         try {
             beforeLookup?.invoke()
-            partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+            // Program steps already account for this partner's records, rep goal and warm-up percentage.
+            if (next.program) Units.clampWeightForDynamicMode(next.prescribedWeightLb(userId), next.mode, next.modifierPct)
+            else partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
