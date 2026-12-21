@@ -278,15 +278,17 @@ class BarTotalRepositoryTest {
             awaitSetWeights(1)
             assertEquals(listOf(125.0), sentWeights())
             assertEquals(125.0 to 250.0, dial())
-            // The keypad's 300 total is the bar's top there: 125 per cable, never 150.
-            assertTrue(
-                repo.enterWeight(
-                    BarWeight.perArmFromShown(300.0, "LB", bar = true, repo.uiStateFlow.value.weightLimits),
-                    typedAsBarTotal = true
-                )
+            // The keypad's 300 total from 120 total: the bar's top there, 125 per cable (250 total), never 150.
+            barAt(60.0)
+            assertEquals(
+                125.0,
+                BarWeight.perArmFromShown(300.0, "LB", bar = true, repo.uiStateFlow.value.weightLimits)
             )
-            settle()
-            assertTrue(sentWeights().all { it <= 125.0 }, "${sentWeights()}")
+            // And the repository holds a weight handed in past it (not through perArmFromShown) to the same top.
+            assertTrue(repo.enterWeight(150.0, typedAsBarTotal = true))
+            awaitSetWeights(1)
+            assertEquals(listOf(125.0), sentWeights())
+            assertEquals(125.0 to 250.0, dial())
         }
 
     @Test
