@@ -1453,13 +1453,16 @@ object AppUpdateManager {
             candidateDeltaSize > 0L &&
             (sizeBytes <= 0L || candidateDeltaSize < sizeBytes)
 
-        // Look for optional SHA-256 checksum manifest
+        // Require the SHA-256 checksum manifest (uploaded last by release.yml) so the
+        // kiosk never reports an update available while the APK, deltas, or daemon bundle
+        // are still being published.
         val manifestAsset = assets.firstOrNull { asset ->
             val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
             name == CHECKSUM_MANIFEST_ASSET
-        }
-        val manifestUrl = manifestAsset?.get("browser_download_url").stringOrNull()
+        } ?: return UpdateCheckResult.Error("Release $tag is still publishing (missing $CHECKSUM_MANIFEST_ASSET)")
+        val manifestUrl = manifestAsset["browser_download_url"].stringOrNull()
             ?.takeIf { isAllowedDownloadUrl(it) }
+            ?: return UpdateCheckResult.Error("Blocked untrusted checksum manifest host")
 
         // Look for optional tonal-daemon bundle so OTA updates keep the motor daemon in sync
         val daemonAsset = assets.firstOrNull { asset ->
