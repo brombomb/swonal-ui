@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.46.0](https://github.com/brombomb/swonal-ui/compare/v2.45.0...v2.46.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** count only full-weight reps toward the rep goal ([#312](https://github.com/brombomb/swonal-ui/issues/312)) ([4c28d9b](https://github.com/brombomb/swonal-ui/commit/4c28d9b05d5811917ea7f258387ef339dface71a))
+
 ## [2.45.0](https://github.com/brombomb/swonal-ui/compare/v2.44.0...v2.45.0) (2026-12-21)
 
 
