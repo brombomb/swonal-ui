@@ -170,11 +170,14 @@ class SafetySpineFontsTest {
             val b = body(activity, fn)
             for (id in spineIds) assertFalse(Regex("""binding\.$id\b""").containsMatchIn(b), "$fn names $id")
         }
-        // No helper walks a view tree setting fonts (it could reach a banner).
+        // No helper walks a view tree setting fonts (it could reach a banner). A walk sets the font of the
+        // view it found, so through a receiver (`child.typeface =`, `(v as TextView).setTypeface(`); a
+        // `typeface =` inside a new view's `apply {}` (a dialog building its own rows) isn't a walk.
+        val setsFontOnAView = Regex("""[\w)\]]\s*\.\s*(typeface\s*=|setTypeface\(|setTextAppearance\()""")
         for ((path, text) in sources) {
             for ((name, b) in functions(text)) {
                 val walks = b.contains("getChildAt(") || Regex("""\.children\b""").containsMatchIn(b)
-                assertFalse(walks && Regex("""typeface|setTypeface\(|setTextAppearance\(""").containsMatchIn(b), "$path $name")
+                assertFalse(walks && setsFontOnAView.containsMatchIn(b), "$path $name")
             }
         }
         // Banner backgrounds, anywhere in MainActivity: a safety drawable, or (in applyPaletteToAllViews,
