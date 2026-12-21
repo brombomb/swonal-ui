@@ -50,6 +50,11 @@ class BarTotalHistoryTest {
         assertEquals(250.0, HistoryEditRules.stepWeight(248.0, 5.0, "LB", bar = true, machine = tonal2))
         assertEquals(125.0, HistoryEditRules.toLb(400.0, "LB", bar = true, machine = tonal2))
         assertEquals(113.3, HistoryEditRules.maxWeight("KG", bar = true, machine = tonal2))
+        // A + tap at or above the top changes nothing (Neon 12-20): a set saved above the cap, and a Tonal 2's 250
+        // total shown as 113.4 kg (the top in kg is 113.3).
+        assertEquals(240.0, HistoryEditRules.stepWeight(240.0, 1.0, "LB", bar = true, machine = tonal1))
+        assertEquals(113.4, HistoryEditRules.stepWeight(113.4, 0.5, "KG", bar = true, machine = tonal2))
+        assertEquals(200.0, HistoryEditRules.stepWeight(240.0, -1.0, "LB", bar = true, machine = tonal1))
         // A set saved above the cap (240 total on a Tonal 1) is not rewritten while its weight is left as shown.
         assertNull(HistoryEditRules.change(120.0, 240.0, 10, 11, "LB", bar = true, machine = tonal1)!!.first)
         // A handle set is unchanged.

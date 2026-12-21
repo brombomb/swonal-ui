@@ -35,8 +35,11 @@ class SetEditDialog : HistoryModalDialog() {
     /** A Smart Bar move: the weight shows and is edited as the bar total, and saves per arm ([BarWeight]). */
     private val bar: Boolean get() = args.getBoolean(ARG_BAR_TOTAL)
 
-    /** The motor's range: a bar set is edited up to the machine's bar total ([HistoryEditRules.maxWeight]). */
-    private val machine get() = repo.uiStateFlow.value.weightLimits
+    /**
+     * The motor's range: a bar set is edited up to the machine's bar total ([HistoryEditRules.maxWeight]). Read once,
+     * so the steppers, the preview and the save use the same top even if a /health reply changes it meanwhile.
+     */
+    private val machine by lazy(LazyThreadSafetyMode.NONE) { repo.uiStateFlow.value.weightLimits }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         draftWeight = savedInstanceState?.getDouble(STATE_WEIGHT) ?: HistoryEditRules.toDisplay(origWeightLb, unit, bar)

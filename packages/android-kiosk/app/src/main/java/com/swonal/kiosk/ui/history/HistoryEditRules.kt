@@ -70,13 +70,22 @@ internal object HistoryEditRules {
         return (lb / BarWeight.factor(bar)).coerceIn(0.0, maxTotalLb(bar, machine) / BarWeight.factor(bar))
     }
 
+    /**
+     * [display] after a stepper tap of [delta], within 0 and [maxWeight]. A + tap at or above the top changes nothing:
+     * a bar set saved above this machine's bar total (logged on a Tonal 2, or before an owner lowered the top), or
+     * shown rounded just above it in kg, isn't lowered by a tap that points up.
+     */
     fun stepWeight(
         display: Double,
         delta: Double,
         unit: String,
         bar: Boolean = false,
         machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
-    ): Double = round1(display + delta).coerceIn(0.0, maxWeight(unit, bar, machine))
+    ): Double {
+        val max = maxWeight(unit, bar, machine)
+        if (delta > 0 && display >= max) return display
+        return round1(display + delta).coerceIn(0.0, max)
+    }
 
     fun stepReps(reps: Int, delta: Int): Int = (reps + delta).coerceIn(1, MAX_EDIT_REPS)
 
