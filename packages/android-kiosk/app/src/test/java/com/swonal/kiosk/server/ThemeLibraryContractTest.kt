@@ -392,8 +392,34 @@ class ThemeLibraryContractTest {
         }
     }
 
-    /** One HTTP/1.1 response with a Content-Length body: (status, body). */
-    private fun readResponse(input: InputStream): Pair<Int, String> {
+    /**
+     * A refused body too large to read (or one the client holds back for `Expect: 100-continue`) is
+     * answered 413 with `Connection: close`, and the server closes the connection: nothing of the
+     * body is ever parsed as a request.
+     */
+    @Test
+    fun `a refused body too large to read closes the connection after the 413`() {
+        for (extra in listOf("Content-Length: ${16L * 1024 * 1024}\r\n", "Content-Length: 3000000\r\nExpect: 100-continue\r\n")) {
+            Socket("127.0.0.1", server.listeningPort).use { socket ->
+                socket.soTimeout = 10_000
+                socket.getOutputStream().apply {
+                    write(("PUT /api/themes/dusk HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n$extra\r\n")
+                        .toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                val input = BufferedInputStream(socket.getInputStream())
+                val headers = mutableListOf<String>()
+                val (status, body) = readResponse(input, headers)
+                assertEquals(413, status, body)
+                assertEquals("too_large", Json.parseToJsonElement(body).jsonObject.getValue("code").jsonPrimitive.content)
+                assertTrue(headers.any { it.equals("connection: close", ignoreCase = true) }, "$extra: $headers")
+                assertEquals(-1, input.read(), "$extra: the server closes the connection")
+            }
+        }
+    }
+
+    /** One HTTP/1.1 response with a Content-Length body: (status, body); its header lines go to [headers]. */
+    private fun readResponse(input: InputStream, headers: MutableList<String> = mutableListOf()): Pair<Int, String> {
         fun line(): String {
             val b = ByteArrayOutputStream()
             while (true) {
@@ -409,6 +435,7 @@ class ThemeLibraryContractTest {
         while (true) {
             val h = line()
             if (h.isEmpty()) break
+            headers += h
             if (h.substringBefore(':').trim().equals("content-length", ignoreCase = true)) length = h.substringAfter(':').trim().toInt()
         }
         val bytes = ByteArray(length)

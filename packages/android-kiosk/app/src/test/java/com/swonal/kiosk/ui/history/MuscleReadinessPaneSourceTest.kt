@@ -28,7 +28,7 @@ class MuscleReadinessPaneSourceTest {
             assertFalse(Regex("""SwonalFonts\.(inter|mono)\w*\(""").containsMatchIn(text), "$name uses a fixed font")
             assertFalse(Regex("""Typeface\.(create|DEFAULT)""").containsMatchIn(text), "$name uses a system font")
         }
-        assertEquals(3, Regex("""SwonalFonts\.sans\w+\(context\)""").findAll(source("MuscleReadinessPane.kt")).count())
+        assertEquals(4, Regex("""SwonalFonts\.sans\w+\(context\)""").findAll(source("MuscleReadinessPane.kt")).count())
         assertEquals(1, Regex("""SwonalFonts\.sans\w+\(context\)""").findAll(source("MuscleRecoveryFigures.kt")).count())
     }
 
@@ -36,6 +36,8 @@ class MuscleReadinessPaneSourceTest {
     fun `the readiness pane's rounded shapes follow the corner style`() {
         for (name in files) {
             val text = source(name)
+            // Per-corner radii and canvas-drawn round rects would bypass the palette's corner style.
+            assertFalse(Regex("""cornerRadii|RoundRect\(""").containsMatchIn(text), "$name draws rounded shapes outside cornerRadius")
             for (m in Regex("""cornerRadius\s*=\s*([^;\n}]+)""").findAll(text)) {
                 val value = m.groupValues[1].trim()
                 assertTrue(value.startsWith("palette.cornerRadiusPx("), "$name: fixed corner radius `$value`")
