@@ -287,7 +287,7 @@ class EmbeddedApiRouter(
         }
         val status = Status.values().firstOrNull { it.requestStatus == r.status } ?: Status.INTERNAL_ERROR
         return server.jsonResponse(status, SwonalJson.encodeToString(JsonObject.serializer(), r.body))
-            .apply { if (closeAfter) addHeader("Connection", "close") }
+            .apply { if (closeAfter) closeConnection(true) }
     }
 
     /**
@@ -295,10 +295,13 @@ class EmbeddedApiRouter(
      * declared Content-Length over the limit before reading any of it, so the whole body is still
      * unread; left there, the server would parse it as the connection's next request and answer that
      * in plain text, which the client could take as its next reply. False (close the connection)
-     * for a chunked body, whose rest is unknown, or one too large to be worth reading.
+     * for a body framed any other way than by Content-Length (its rest is unknown), one too large to
+     * be worth reading, or a client waiting on `Expect: 100-continue` (NanoHTTPD never sends the 100,
+     * so it would sit out its expect timer before sending a body that is only dropped).
      */
     private fun discardRefusedBody(session: IHTTPSession): Boolean {
-        if (session.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) return false
+        if (!session.headers["transfer-encoding"].isNullOrBlank()) return false
+        if (session.headers["expect"]?.contains("100-continue", ignoreCase = true) == true) return false
         val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: return false
         if (declared < 0 || declared > REFUSED_BODY_DRAIN_MAX_BYTES) return false
         val buf = ByteArray(8192)
