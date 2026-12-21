@@ -11,7 +11,9 @@ import com.swonal.kiosk.achievements.TopSetTally
 import com.swonal.kiosk.achievements.addExplorerModes
 import com.swonal.kiosk.achievements.awardWorkoutOf
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.history.LIGHTER_REPS_SQL
 import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.TOTAL_REPS_SQL
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Accessories
@@ -309,14 +311,15 @@ private val LIFTED_LB = "CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.we
 /**
  * [awardWorkoutsUnlocked]'s query, one row per (workout, exercise, mode, [LIFTED_LB]); bind the lifter as
  * ?1. Columns: session, start, exercise, mode, the lifted weight (NULL for sets without reps or with a
- * non-finite weight), sets, reps, finite volume, the most reps among them, and the most reps among those
- * with reps ≥ 1 (NULL when none has reps). Splitting by weight is what gives each exercise its top set
+ * non-finite weight), sets, reps (full-weight plus lighter, [TOTAL_REPS_SQL]), finite volume, the most
+ * full-weight reps among them, and the most full-weight reps among those with reps ≥ 1 (NULL when none has
+ * reps). Splitting by weight is what gives each exercise its top set
  * (the most reps at its heaviest weight) in one sorted pass; most groups hold one or a few weights.
  */
 internal val AWARD_WORKOUTS_SQL = """
     $LIVE_WORKOUTS
     SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode, $LIFTED_LB AS lifted_lb,
-           COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
+           COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0),
            COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
            MAX(sl.reps_completed),
            MAX(CASE WHEN sl.reps_completed >= 1 THEN sl.reps_completed END)
@@ -468,7 +471,7 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
     c.prepare(
         """
         SELECT sl.id, sl.exercise_id, sl.weight_lb, sl.reps_completed, COALESCE(sl.volume_lb, 0.0), sl.mode,
-               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL
+               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, $LIGHTER_REPS_SQL
         $AWARD_OWN_SETS
           AND sl.session_id = ?2
         ORDER BY ${awardUtcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -487,7 +490,8 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
                 mode = if (s.isNull(5)) null else s.getText(5),
                 catalogGroup = if (s.isNull(6)) null else s.getText(6),
                 bodyweight = s.getLong(7) != 0L,
-                isPr = s.getLong(8) != 0L
+                isPr = s.getLong(8) != 0L,
+                assistedReps = s.getInt(9)
             )
         }
         out
