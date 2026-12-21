@@ -68,6 +68,22 @@ class OffTonalEntryTest {
     }
 
     @Test
+    fun `the prefill left as shown logs its own weight, a changed entry is converted`() {
+        // KG lifter, 40 lb prefill shown as 18: changing only the reps logs 40, not 18 kg converted back (39.5).
+        assertEquals(40.0, RepCountDialog.loggedWeightLb("18", "KG", 40.0))
+        // 5 lb shown as 3 kg (the lowest whole kg that can be logged) logs 5 lb, not 6.5.
+        assertEquals(5.0, RepCountDialog.loggedWeightLb("3", "KG", 5.0))
+        // A different entry is converted as before.
+        assertEquals(RepCountDialog.enteredWeightLb("19", "KG"), RepCountDialog.loggedWeightLb("19", "KG", 40.0))
+        // LB lifters see no difference; no prefill falls back to the entry.
+        assertEquals(40.0, RepCountDialog.loggedWeightLb("40", "LB", 40.0))
+        assertEquals(25.0, RepCountDialog.loggedWeightLb("25", "LB", null))
+        assertNull(RepCountDialog.loggedWeightLb("", "KG", null))
+        // A prefill outside what a set can be logged at isn't kept: the shown (coerced) number is converted.
+        assertEquals(RepCountDialog.enteredWeightLb("90", "KG"), RepCountDialog.loggedWeightLb("90", "KG", 250.0))
+    }
+
+    @Test
     fun `the selected box's number and unit use the accent's text color, the other box the usual ones`() {
         // Unit tests can't build the dialog's views (no Robolectric), so this guards the source of refreshDraft.
         val src = File("src/main/java/com/swonal/kiosk/ui/dialogs/RepCountDialog.kt").readText()

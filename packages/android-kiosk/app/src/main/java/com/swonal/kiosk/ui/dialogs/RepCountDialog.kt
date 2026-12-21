@@ -287,8 +287,15 @@ class RepCountDialog : BaseSwonalDialog() {
         return prefillWeight(args.getDouble(ARG_SUGGESTED_WEIGHT_LB), args.getString(ARG_UNIT).orEmpty()).toString()
     }
 
-    /** The weight entered, in lb (on the dial's 0.5 lb grid), or null if none is or it is outside 5-200 lb. */
-    private fun enteredWeightLb(): Double? = enteredWeightLb(weightText, arguments?.getString(ARG_UNIT).orEmpty())
+    /**
+     * The weight entered, in lb (on the dial's 0.5 lb grid), or null if none is or it is outside 5-200 lb. The prefill
+     * left as shown logs its own weight ([loggedWeightLb]), not the shown whole number converted back.
+     */
+    private fun enteredWeightLb(): Double? {
+        val args = arguments
+        val prefillLb = args?.takeIf { it.containsKey(ARG_SUGGESTED_WEIGHT_LB) }?.getDouble(ARG_SUGGESTED_WEIGHT_LB)
+        return loggedWeightLb(weightText, args?.getString(ARG_UNIT).orEmpty(), prefillLb)
+    }
 
     private fun selectBox(weight: Boolean) {
         editingWeight = weight
@@ -388,6 +395,21 @@ class RepCountDialog : BaseSwonalDialog() {
             val rawLb = if (Units.isKg(unit)) shown * Units.KG_TO_LB else shown.toDouble()
             val lb = kotlin.math.round(rawLb * 2.0) / 2.0 // as Units.parseDisplayWeightToLb, without its clamp
             return lb.takeIf { it >= Units.MIN_WEIGHT_LB && it <= Units.MAX_WEIGHT_LB }
+        }
+
+        /**
+         * The weight Log Set logs for [text] in [unit]: the prefill's own weight [prefillLb] while [text] still shows
+         * its prefill ([prefillWeight]) and it can be logged, so a kg lifter who changes only the reps logs 40 lb, not
+         * 18 kg converted back (39.5 lb), and a 5 lb prefill shown as 3 kg logs 5 lb, not 6.5; otherwise
+         * [enteredWeightLb] (a changed entry is converted and checked against the range as before).
+         */
+        internal fun loggedWeightLb(text: String, unit: String, prefillLb: Double?): Double? {
+            if (prefillLb != null && prefillLb >= Units.MIN_WEIGHT_LB && prefillLb <= Units.MAX_WEIGHT_LB &&
+                text.trim() == prefillWeight(prefillLb, unit).toString()
+            ) {
+                return prefillLb
+            }
+            return enteredWeightLb(text, unit)
         }
 
         /**
