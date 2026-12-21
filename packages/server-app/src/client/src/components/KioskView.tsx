@@ -347,8 +347,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [coachPrompt, setCoachPrompt] = useState('');
   // Typed coach text: whether a Smart Bar move showed when typing began, so a move changed before Send or Enter
   // doesn't reinterpret the number (the action keeps it, and its bar check refuses it on the other move), as
-  // speech keeps the move its first words were heard on. Null: nothing typed.
+  // speech keeps the move its first words were heard on. Null: nothing typed since the last send (a send again,
+  // as the refusal asks, reads the move then).
   const coachTypedBarRef = useRef<boolean | null>(null);
+  /** Sends the typed prompt with the move it was typed on; the next keystroke or send reads the move then. */
+  const sendTypedCoachPrompt = () => {
+    const typedBar = coachTypedBarRef.current ?? undefined;
+    coachTypedBarRef.current = null;
+    void askCoach(coachPrompt, typedBar);
+  };
   const [coachReply, setCoachReply] = useState<string>(
     'Tap AirPods Voice or say "Add 5 pounds", "Chains mode", "Weight on", or "Next exercise".'
   );
@@ -2515,7 +2522,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     setCoachPrompt(text);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void askCoach(coachPrompt, coachTypedBarRef.current ?? undefined);
+                    if (e.key === 'Enter') sendTypedCoachPrompt();
                   }}
                   placeholder="Ask PRs or say 'Add 5 lbs'..."
                   className="flex-1 min-w-0 px-3.5 py-3 rounded-xl elevated-pill text-sm outline-none"
@@ -2523,7 +2530,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <button
                   type="button"
                   disabled={coachBusy}
-                  onClick={() => void askCoach(coachPrompt, coachTypedBarRef.current ?? undefined)}
+                  onClick={sendTypedCoachPrompt}
                   aria-label="Send to Coach"
                   className="elevated-pill px-4 py-3 rounded-xl font-bold"
                 >

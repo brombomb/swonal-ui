@@ -491,12 +491,15 @@ describe('Smart Bar wiring in the web views', () => {
   });
 
   it('typed coach text keeps the move it was typed on, through Send and Enter (CodeRabbit #380)', () => {
-    // Captured with the first character typed (cleared with the text), passed by both Send and Enter.
+    // Captured with the first character typed (cleared with the text or by a send), passed by both Send and Enter.
     expect(kiosk).toContain('if (!text.trim()) coachTypedBarRef.current = null;');
     expect(kiosk).toContain(
       'else if (coachTypedBarRef.current === null || !coachPrompt.trim()) coachTypedBarRef.current = activeBar;'
     );
-    expect(kiosk.split('askCoach(coachPrompt, coachTypedBarRef.current ?? undefined)').length - 1).toBe(2);
+    expect(kiosk).toContain('const typedBar = coachTypedBarRef.current ?? undefined;');
+    expect(kiosk).toContain('coachTypedBarRef.current = null;\n    void askCoach(coachPrompt, typedBar);');
+    expect(kiosk).toContain("if (e.key === 'Enter') sendTypedCoachPrompt();");
+    expect(kiosk).toContain('onClick={sendTypedCoachPrompt}');
     expect(kiosk).not.toMatch(/askCoach\(coachPrompt\)/);
   });
 
