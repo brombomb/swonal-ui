@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.43.1](https://github.com/brombomb/swonal-ui/compare/v2.43.0...v2.43.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **kiosk:** avoid adjacent '((' in relaunch command for mksh ([#404](https://github.com/brombomb/swonal-ui/issues/404)) ([a7b9be0](https://github.com/brombomb/swonal-ui/commit/a7b9be0aecd7f5b1aba5b33cef05fecd8868025e))
+
 ## [2.43.0](https://github.com/brombomb/swonal-ui/compare/v2.42.0...v2.43.0) (2026-12-21)
 
 
