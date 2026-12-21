@@ -2082,6 +2082,10 @@ class MotorBridge:
         # the telemetry-loop fail-safe's own FAULT then still counts as a fault event (see
         # _telemetry_loop_failsafe()).
         self._held_press_fault_provisional = False
+        # Meanwhile, until when frames may mark its FAULT as only the press's own
+        # (_held_press_fault_only()): its cap's deadline, or 0.0 once the confirmation failed or gave
+        # up. Display only: the flags above stay set until the drain after it has finished.
+        self._held_press_display_until = 0.0
         # Meanwhile, the WEIGHT OFF write waiting to follow the one in flight, which every WEIGHT
         # OFF arriving until it starts shares (see _held_press_off_to_join()).
         self._held_press_follow_up: Optional[asyncio.Future] = None
@@ -5497,6 +5501,7 @@ class MotorBridge:
             epoch = self._off_epoch
             self._held_press_confirming = True  # only this confirmation clears weight_enabled
             self._held_press_fault_provisional = was_state != "FAULT"
+            self._held_press_display_until = deadline
             self._held_press_follow_up = None
             self._bring_up_offs = []
             # Unlike a bring-up that owns the disengage, this press doesn't silence the
@@ -5505,6 +5510,7 @@ class MotorBridge:
             self._bring_up_sends_disengage = False
             self._bring_up_active = True  # WEIGHT OFF bypasses _cmd_lock once the link is usable
             watches: list = []  # the latch watch, started before the press's write
+            confirmed = False
             try:
                 try:
                     if self._link_lost:
@@ -5537,7 +5543,13 @@ class MotorBridge:
                             f"{HELD_PRESS_CONFIRM_CAP_SEC:.1f} s of the press"
                         )
                     epoch = confirming.result()  # raises what the confirmation raised
+                    confirmed = True
                 finally:
+                    if not confirmed:
+                        # Past the cap, failed or cancelled: the frames stop marking this FAULT as
+                        # only the press's own now, not after the drain below (which can outlast
+                        # the cap), so the kiosk shows the fault and Recover Motor at once.
+                        self._held_press_display_until = 0.0
                     # Close the bypass first: a WEIGHT OFF from here on waits for the lock and runs
                     # right after this press, so the drain below waits only for the writes already
                     # sent; new ones arriving faster than they finish can't keep it going past the
@@ -5556,6 +5568,7 @@ class MotorBridge:
             finally:
                 self._held_press_confirming = False
                 self._held_press_fault_provisional = False
+                self._held_press_display_until = 0.0
                 latch_on = [self._end_latch_watch(watch) for watch in watches]  # end each one
             latch_seen_on = any(latch_on)
             if off_error is not None:
@@ -7452,11 +7465,15 @@ class MotorBridge:
         """The FAULT reported now is only a refused button press's provisional one, while it confirms
         its disengage (TelemetryFrame.held_press_confirming): the press began outside FAULT and no
         fault has been decided since (the telemetry-loop fail-safe clears
-        _held_press_fault_provisional when it enters FAULT meanwhile)."""
+        _held_press_fault_provisional when it enters FAULT meanwhile). Only until the press's cap
+        (_held_press_display_until), and no longer once its confirmation failed: the drain after it
+        can outlast the cap, and the fault must show then, not when the drain ends. Display only:
+        fault accounting reads the flags themselves."""
         return (
             self.state == "FAULT"
             and self._held_press_confirming
             and self._held_press_fault_provisional
+            and time.monotonic() < self._held_press_display_until
         )
 
     async def _mock_telemetry_loop(self) -> None:

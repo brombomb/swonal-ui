@@ -8132,6 +8132,93 @@ async def test_a_fault_a_held_press_did_not_cause_is_never_marked_as_its_confirm
         await _stop_loop(bridge)
 
 
+@pytest.mark.asyncio
+async def test_a_held_press_fault_shows_at_the_cap_while_a_slow_disengage_write_still_runs(
+    monkeypatch, tmp_path
+):
+    """CodeRabbit (#339, 4996058830): the press's flags are cleared only after its own disengage
+    write returns (and the drain after it), which can outlast the cap. The frames stop marking the
+    FAULT as only the press's own at the cap, so the kiosk shows it and Recover Motor then, while
+    the flags (and fault accounting) stay as they were until the press ends."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "HELD_PRESS_CONFIRM_CAP_SEC", 0.4)
+    writing, release = _slow_first_disable(first)
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(writing.is_set)
+        assert bridge._build_frame_from_swolectl().held_press_confirming is True
+        await asyncio.sleep(0.6)  # past the cap; the write is still blocked in its worker thread
+        assert not press.done()
+        assert bridge._held_press_confirming is True  # the flags stay until the write returns
+        assert bridge._held_press_fault_provisional is True
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        release.set()
+        with pytest.raises(OffTonalStepRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True
+        assert bridge._build_frame_from_swolectl().held_press_confirming is False
+    finally:
+        release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_a_held_press_whose_confirmation_fails_early_shows_its_fault_before_the_drain_ends(
+    monkeypatch, tmp_path
+):
+    """The same, when the confirmation raises before the cap: the frames read the FAULT as real at
+    once, while the drain of WEIGHT OFF writes sent past the lock still waits."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    draining = asyncio.Event()
+    drain_release = asyncio.Event()
+    seen: list = []
+
+    async def failing_confirmation(epoch, watches):
+        seen.append(bridge._build_frame_from_swolectl().held_press_confirming)
+        raise RuntimeError("disengage write failed")
+
+    real_end = bridge._end_bring_up_offs
+
+    async def slow_drain():
+        draining.set()
+        await drain_release.wait()
+        return await real_end()
+
+    monkeypatch.setattr(bridge, "_send_and_confirm_held_press_off", failing_confirmation)
+    monkeypatch.setattr(bridge, "_end_bring_up_offs", slow_drain)
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.wait_for(draining.wait(), 3.0)
+        assert seen == [True]  # marked while it confirmed
+        assert bridge._held_press_confirming is True  # still draining
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        drain_release.set()
+        with pytest.raises(OffTonalStepRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True
+    finally:
+        drain_release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("first_hold", ["step_load", "attachment"])
 async def test_a_press_waiting_for_the_lock_reports_the_app_hold_that_applies_once_it_has_it(
     monkeypatch, first_hold
