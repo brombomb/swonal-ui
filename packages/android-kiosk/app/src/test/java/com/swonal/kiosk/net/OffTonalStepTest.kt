@@ -177,6 +177,10 @@ class OffTonalStepTest {
             autoWeight: Boolean = false
         ) {
             awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
+            // An off-Tonal move shown before the start has its own load (the lowest weight put back over the motor's
+            // first 25 lb): it lands first, so it can't pass for the routine's.
+            if (repo.offTonalShown()) awaitLoadLanded(0)
+            val sentBefore = weightsSent().size
             repo.startWorkoutTemplate(
                 WorkoutTemplate(
                     id = "",
@@ -198,7 +202,27 @@ class OffTonalStepTest {
             )
             awaitTrue("the routine started and its first step loaded") {
                 repo.uiStateFlow.value.routineSteps.size == items.size &&
-                    repo.uiStateFlow.value.sessionState.activeSessionId != null && weightsSent().isNotEmpty()
+                    repo.uiStateFlow.value.sessionState.activeSessionId != null
+            }
+            awaitLoadLanded(sentBefore)
+        }
+
+        /**
+         * Waits until the daemon has taken more than [sentBefore] loads and the kiosk has a frame reading the last one.
+         * The dial shows every frame as it comes, so until then an older frame still on its way puts the old weight
+         * back on it. Frames arrive in the order they were built: once one reads the load, no older one follows.
+         */
+        private suspend fun awaitLoadLanded(sentBefore: Int) {
+            awaitTrue("a load went out") { weightsSent().size > sentBefore }
+            val arrived = AtomicReference<Double?>(null)
+            repo.afterFrameArrivedForTest = { arrived.set(it.targetWeightLb) }
+            try {
+                awaitTrue("a frame reads the load sent: ${weightsSent()}") {
+                    val sent = weightsSent().last()
+                    arrived.get() == sent && repo.latestTelemetryFrame().targetWeightLb == sent
+                }
+            } finally {
+                repo.afterFrameArrivedForTest = null
             }
         }
 
