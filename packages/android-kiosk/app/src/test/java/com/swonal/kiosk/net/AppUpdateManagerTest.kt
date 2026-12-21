@@ -231,9 +231,10 @@ class AppUpdateManagerTest {
         val withRestart = AppUpdateManager.buildInstallCommand("/x.apk", restartDaemon = true)
         assertTrue(
             withRestart.contains("if [ \"\$st\" -eq 0 ]; then if mkdir ") &&
-                withRestart.contains("then (${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; sleep 1 && am start"),
+                withRestart.contains("then ( ${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; sleep 1 && am start"),
             withRestart
         )
+        assertFalse(withRestart.contains("(("), "must not emit adjacent '((' that mksh lexes as arithmetic eval: $withRestart")
         assertTrue(withRestart.contains(AppUpdateManager.buildRelaunchCommand(restartDaemon = true)), withRestart)
     }
 

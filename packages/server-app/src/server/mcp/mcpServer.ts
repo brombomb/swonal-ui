@@ -1,3 +1,4 @@
+import { requiresProgramTargets, requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
@@ -362,7 +363,10 @@ export async function updateCustomWorkoutTemplate(params: {
     include: { user: true },
   });
   if (!existing) throw new Error(`Workout template not found: ${params.templateId}`);
-  if (params.blocks) await assertExercisesExist(params.blocks);
+  if (params.blocks) {
+    if (requiresProgramTargetsJson(existing.blocksJson)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
+    await assertExercisesExist(params.blocks);
+  }
 
   const effectiveUnit: WeightUnit =
     params.unit ?? (existing.user.weightUnit === 'KG' ? 'KG' : 'LB');
@@ -423,6 +427,7 @@ export async function queueWorkoutForSession(params: {
     }
 
     const blocks = JSON.parse(template.blocksJson);
+    if (requiresProgramTargets(blocks)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
     // The template may predate validation, or one of its exercises was deleted since it was saved.
     // Refuse before it reaches the Tonal rather than leave a step with no exercise mid-workout.
     await assertExercisesExist(

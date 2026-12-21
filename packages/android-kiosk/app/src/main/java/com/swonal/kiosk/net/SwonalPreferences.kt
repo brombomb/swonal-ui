@@ -53,6 +53,14 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
  */
 class SwonalPreferences(context: Context) {
+    internal fun legacyShelf(user: String): com.swonal.kiosk.db.ProgramShelf {
+        val prefs = appContext.getSharedPreferences("program_shelf", 0)
+        return com.swonal.kiosk.db.ProgramShelf(user,
+            prefs.getStringSet("stars_$user",emptySet()).orEmpty().toList(),
+            prefs.getString("recent_$user","").orEmpty().split(",").filter { it.isNotEmpty() }.take(20),
+            com.swonal.kiosk.db.shelfFilters(Array(8) { prefs.getString("filter_${user}_$it", "").orEmpty() }))
+    }
+
     private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences =
         context.getSharedPreferences("swonal_kiosk_prefs", Context.MODE_PRIVATE)

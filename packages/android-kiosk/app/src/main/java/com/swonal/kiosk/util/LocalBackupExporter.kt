@@ -372,7 +372,9 @@ object LocalBackupExporter {
                 sessions = bundle.sessions,
                 setLogs = bundle.setLogs,
                 personalRecords = bundle.personalRecords,
-                friends = bundle.friends
+                friends = bundle.friends,
+                programs = bundle.programs,
+                programShelves = bundle.programShelves
             )
             db.applyPulledSync(pull, rebuildWholePrLog = true) { engine.inProgressSessionIds() }
             Result.success(
