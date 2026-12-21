@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.43.0](https://github.com/brombomb/swonal-ui/compare/v2.42.0...v2.43.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** schedule and track training programs on Tonal ([#364](https://github.com/brombomb/swonal-ui/issues/364)) ([7a45811](https://github.com/brombomb/swonal-ui/commit/7a45811f76a3a0b14805d3e0daee4ba85a4aef40))
+
 ## [2.42.0](https://github.com/brombomb/swonal-ui/compare/v2.41.8...v2.42.0) (2026-12-20)
 
 
