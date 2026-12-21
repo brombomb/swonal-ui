@@ -1243,7 +1243,6 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         notifyTonalSyncPoke: deps.notifyTonalSyncPoke,
         disableResistance: deps.disableResistance,
       });
-      });
 
       res.json({
         ok: true,
