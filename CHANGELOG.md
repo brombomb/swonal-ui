@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.43.2](https://github.com/brombomb/swonal-ui/compare/v2.43.1...v2.43.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **kiosk,ci:** gate update prompt on swonal-kiosk-checksums.json ([#406](https://github.com/brombomb/swonal-ui/issues/406)) ([b6a4693](https://github.com/brombomb/swonal-ui/commit/b6a469315b4f62b9ffaf31ad5952057df3ed3a2e))
+* **kiosk:** replace GeckoView readiness dashboard with native Kotlin view ([#402](https://github.com/brombomb/swonal-ui/issues/402)) ([e0ce6ef](https://github.com/brombomb/swonal-ui/commit/e0ce6ef5f17efdcb090e584239b6f32557023489))
+
 ## [2.43.1](https://github.com/brombomb/swonal-ui/compare/v2.43.0...v2.43.1) (2026-12-21)
 
 
