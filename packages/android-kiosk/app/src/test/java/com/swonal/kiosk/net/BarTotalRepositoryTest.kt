@@ -232,6 +232,35 @@ class BarTotalRepositoryTest {
     }
 
     @Test
+    fun `SAFETY a coach step is cleared when the move changes between its check and the send`() = withCoachRepo(seed = seed) {
+        // The move check comes before the dial check (Neon review): a change of move usually moves the dial too.
+        barAt(40.0)
+        repo.askCoach("add 10 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        assertTrue(action.barTotal)
+        clear()
+        repo.beforeCoachLoadLockForTest = {
+            repo.beforeCoachLoadLockForTest = null
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-bench" })
+            kotlinx.coroutines.runBlocking {
+                withTimeout(CoachRepoHarness.AWAIT_MS) {
+                    while (repo.uiStateFlow.value.activeExercise?.id != "ex-bench") delay(10)
+                }
+            }
+            // The handle move's own load moves the dial, as a switch would.
+            frame(25.0)
+        }
+        repo.executeCoachAction(action)
+        awaitMessage(SwonalRepository.COACH_ACTION_MOVE_CHANGED)
+        settle()
+        assertFalse(SwonalRepository.COACH_STEP_DIAL_MOVED in messages())
+        // Nothing stepped from the bar's 40 per cable went out on the handle move, and the button is gone.
+        assertEquals(emptyList<Double>(), sentWeights().filter { it == 45.0 || it == 30.0 })
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
     fun `a lowered load's notice counts in the move it loads, sent before that move shows`() =
         withCoachRepo(seed = seed, legacyWeightRange = false) {
             // CodeRabbit #380: a change's load goes out before its move is shown. A Tonal 1 (100 lb per cable); each move

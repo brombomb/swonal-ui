@@ -13348,16 +13348,17 @@ class SwonalRepository(
                             } != true
                         ) return@synchronized null
                     }
+                    // Checked again here: a step or exercise change publishes its move under this lock, and one that
+                    // landed since the check above would get a load worked out for the other kind of move (a bar
+                    // total's half on a handle move, or a handle load on a bar move). Before the dial check: such a
+                    // change usually moves the dial too, and the suggestion is cleared, not kept to retry.
+                    if (action.barTotal != _uiStateFlow.value.activeBarMove) {
+                        moveChanged = true
+                        return@synchronized null
+                    }
                     // After the lifter checks: a switch moves the dial too, and its tap was for another lifter.
                     if (stepTo != null && _telemetryFlow.value.targetWeightLb != stepFromLb) {
                         dialMoved = true
-                        return@synchronized null
-                    }
-                    // Checked again here: a step or exercise change publishes its move under this lock, and one that
-                    // landed since the check above would get a load worked out for the other kind of move (a bar
-                    // total's half on a handle move, or a handle load on a bar move).
-                    if (action.barTotal != _uiStateFlow.value.activeBarMove) {
-                        moveChanged = true
                         return@synchronized null
                     }
                     val scopeTo = lifter.takeIf { it.isNotBlank() && (answeredFor == null || answeredFor == it) }
