@@ -44,6 +44,8 @@ class RepCountDialog : BaseSwonalDialog() {
     /** "Done off the Tonal": the weight entered (display unit, whole numbers), and whether the keypad edits it. */
     private var weightText: String = ""
     private var replaceWeightOnNextDigit: Boolean = true
+    /** True once the lifter changed the weight box (any key on it): the prefill's own weight no longer applies. */
+    private var weightEdited: Boolean = false
     private var editingWeight: Boolean = false
     private var weightDisplay: TextView? = null
     private var repsBox: LinearLayout? = null
@@ -71,6 +73,7 @@ class RepCountDialog : BaseSwonalDialog() {
         val askWeight = offTonal && arguments?.getBoolean(ARG_ASK_WEIGHT, false) == true
         weightText = savedInstanceState?.getString(STATE_WEIGHT_DRAFT) ?: suggestedWeightText()
         replaceWeightOnNextDigit = savedInstanceState?.getBoolean(STATE_WEIGHT_REPLACE, true) ?: true
+        weightEdited = savedInstanceState?.getBoolean(STATE_WEIGHT_EDITED, false) ?: false
         // Nothing to prefill (nothing entered or logged for the move, no step weight, no best): the keypad starts on
         // the weight box, which is blank, and Log Set waits for a weight.
         editingWeight = askWeight &&
@@ -270,6 +273,7 @@ class RepCountDialog : BaseSwonalDialog() {
         outState.putBoolean(STATE_REPLACE, replaceOnNextDigit)
         outState.putString(STATE_WEIGHT_DRAFT, weightText)
         outState.putBoolean(STATE_WEIGHT_REPLACE, replaceWeightOnNextDigit)
+        outState.putBoolean(STATE_WEIGHT_EDITED, weightEdited)
         outState.putBoolean(STATE_EDITING_WEIGHT, editingWeight)
     }
 
@@ -289,12 +293,12 @@ class RepCountDialog : BaseSwonalDialog() {
 
     /**
      * The weight entered, in lb (on the dial's 0.5 lb grid), or null if none is or it is outside 5-200 lb. The prefill
-     * left as shown logs its own weight ([loggedWeightLb]), not the shown whole number converted back.
+     * the lifter didn't touch logs its own weight ([loggedWeightLb]), not the shown whole number converted back.
      */
     private fun enteredWeightLb(): Double? {
         val args = arguments
         val prefillLb = args?.takeIf { it.containsKey(ARG_SUGGESTED_WEIGHT_LB) }?.getDouble(ARG_SUGGESTED_WEIGHT_LB)
-        return loggedWeightLb(weightText, args?.getString(ARG_UNIT).orEmpty(), prefillLb)
+        return loggedWeightLb(weightText, args?.getString(ARG_UNIT).orEmpty(), prefillLb.takeUnless { weightEdited })
     }
 
     private fun selectBox(weight: Boolean) {
@@ -307,6 +311,7 @@ class RepCountDialog : BaseSwonalDialog() {
         if (editingWeight) {
             weightText = editedText(weightText, key, replaceWeightOnNextDigit)
             replaceWeightOnNextDigit = false
+            weightEdited = true
             refreshDraft()
             return
         }
@@ -361,6 +366,7 @@ class RepCountDialog : BaseSwonalDialog() {
         private const val ARG_UNIT = "unit"
         private const val STATE_WEIGHT_DRAFT = "weight_draft"
         private const val STATE_WEIGHT_REPLACE = "replace_weight_on_next_digit"
+        private const val STATE_WEIGHT_EDITED = "weight_edited"
         private const val STATE_EDITING_WEIGHT = "editing_weight"
 
         /** The most a weight entry takes, in the lifter's unit (more than any dumbbell; logged sets stop at 200 lb). */
@@ -398,7 +404,8 @@ class RepCountDialog : BaseSwonalDialog() {
         }
 
         /**
-         * The weight Log Set logs for [text] in [unit]: the prefill's own weight [prefillLb] while [text] still shows
+         * The weight Log Set logs for [text] in [unit]: the prefill's own weight [prefillLb] (null once the lifter
+         * edited the box, even back to the same number: a 3 kg dumbbell then logs as 3 kg) while [text] still shows
          * its prefill ([prefillWeight]) and it can be logged, so a kg lifter who changes only the reps logs 40 lb, not
          * 18 kg converted back (39.5 lb), and a 5 lb prefill shown as 3 kg logs 5 lb, not 6.5; otherwise
          * [enteredWeightLb] (a changed entry is converted and checked against the range as before).

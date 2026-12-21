@@ -81,14 +81,18 @@ class OffTonalDialSourceTest {
         // The dial no longer reads ui.activeAccessory, which misses the lifter's own pick (HANDLES on a Bodyweight move).
         assertFalse(activity.replace(Regex("\\s+"), " ").contains("ui.currentStep, ui.activeAccessory, ui.activeUnit"))
         assertTrue(
-            repo.contains("fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentOwedFor(ex, ui)"),
-            "the dial's resolver must be the card's own"
+            repo.contains("fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentWithPick(ui.shownAttachmentPick, ex, ui)"),
+            "the dial reads the pick as the UI state mirrors it"
+        )
+        assertTrue(
+            repo.contains("attachmentWithPick(lifterAttachmentPick?.let { it.exerciseId to it.accessory }, ex, ui)"),
+            "the card's resolver and the dial's share one rule"
         )
         assertTrue(
             repo.contains("val bodyweight = attachmentOwedFor(exercise, ui).equals(Accessories.BODYWEIGHT, ignoreCase = true)"),
             "the card asks for reps only from the same resolver"
         )
-        // Read on the main thread without the lock: the pick must be volatile.
-        assertTrue(repo.contains("@Volatile private var lifterAttachmentPick: PendingAttachment?"))
+        // Every pick and clearing is mirrored into the UI state, so the dial redraws on it.
+        assertTrue(repo.contains("_uiStateFlow.update { it.copy(shownAttachmentPick = shown) }"))
     }
 }

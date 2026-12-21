@@ -121,6 +121,12 @@ data class KioskUiState(
     /** Each lifter's default attachment (user id -> HANDLES / BAR / ROPE); absent = exercise's own. */
     val preferredAccessories: Map<String, String> = emptyMap(),
     /**
+     * The attachment the lifter picked on the kiosk for the exercise shown (exercise id to attachment), the
+     * repository's own pick mirrored for the screen, so a pick redraws the off-Tonal dial
+     * ([SwonalRepository.shownAttachmentFor]); null with none.
+     */
+    val shownAttachmentPick: Pair<String, String>? = null,
+    /**
      * The attachment each lifter last used per exercise, in Free Lift or a routine
      * ([ExerciseSettingsPolicy.rememberedAccessoryKey]), which [accessoryFor] uses before their default.
      */
@@ -7810,8 +7816,13 @@ class SwonalRepository(
      * ([noteChangeAttachment]), by one the accessory gate applies for it ([noteGateAttachment]) and
      * by Finish. Guarded by [telemetryLock].
      */
-    @Volatile
     private var lifterAttachmentPick: PendingAttachment? = null
+        set(value) {
+            field = value
+            // Mirrored for the screen, so a pick (or its clearing) redraws what reads it.
+            val shown = value?.let { it.exerciseId to it.accessory }
+            if (_uiStateFlow.value.shownAttachmentPick != shown) _uiStateFlow.update { it.copy(shownAttachmentPick = shown) }
+        }
 
     /**
      * Under [telemetryLock]: the attachment [ex] should have on the motor as [ui] shows it: the
@@ -7820,16 +7831,20 @@ class SwonalRepository(
      * their default, then the exercise's own).
      */
     private fun attachmentOwedFor(ex: Exercise, ui: KioskUiState = _uiStateFlow.value): String =
-        lifterAttachmentPick?.takeIf { it.exerciseId == ex.id }?.accessory
-            ?: ui.accessoryFor(ex, ui.currentStep?.takeIf { it.exerciseId == ex.id })
+        attachmentWithPick(lifterAttachmentPick?.let { it.exerciseId to it.accessory }, ex, ui)
 
     /**
-     * The attachment [ex] shows as [ui] has it, for the screen: the same resolver as the "Done off the Tonal" card
-     * ([attachmentOwedFor]: the lifter's pick first), so the off-Tonal dial and the card agree on a Bodyweight move.
-     * Display only: it reads the pick without [telemetryLock] (a single volatile reference), so the main thread never
-     * waits on a send.
+     * The attachment [ex] shows as [ui] has it, for the screen: the "Done off the Tonal" card's rule
+     * ([attachmentOwedFor]: the lifter's pick first), from the pick as [ui] mirrors it
+     * ([KioskUiState.shownAttachmentPick]), so a pick redraws the off-Tonal dial and the main thread never takes
+     * [telemetryLock].
      */
-    fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentOwedFor(ex, ui)
+    fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentWithPick(ui.shownAttachmentPick, ex, ui)
+
+    /** [pick] (exercise id to attachment) when it is [ex]'s, else the one its step resolves to ([KioskUiState.accessoryFor]). */
+    private fun attachmentWithPick(pick: Pair<String, String>?, ex: Exercise, ui: KioskUiState): String =
+        pick?.takeIf { it.first == ex.id }?.second
+            ?: ui.accessoryFor(ex, ui.currentStep?.takeIf { it.exerciseId == ex.id })
 
     /**
      * The attachment of the exercise shown, still to be sent once a link is up and a frame reads

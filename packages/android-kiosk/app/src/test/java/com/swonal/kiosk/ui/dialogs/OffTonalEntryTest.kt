@@ -79,8 +79,19 @@ class OffTonalEntryTest {
         assertEquals(40.0, RepCountDialog.loggedWeightLb("40", "LB", 40.0))
         assertEquals(25.0, RepCountDialog.loggedWeightLb("25", "LB", null))
         assertNull(RepCountDialog.loggedWeightLb("", "KG", null))
+        // Edited back to the same number (the dialog then passes no prefill): logs the entry, e.g. a 3 kg dumbbell.
+        assertEquals(RepCountDialog.enteredWeightLb("3", "KG"), RepCountDialog.loggedWeightLb("3", "KG", null))
         // A prefill outside what a set can be logged at isn't kept: the shown (coerced) number is converted.
         assertEquals(RepCountDialog.enteredWeightLb("90", "KG"), RepCountDialog.loggedWeightLb("90", "KG", 250.0))
+    }
+
+    @Test
+    fun `the dialog drops the prefill's own weight once the weight box is edited, and keeps that across a rotation`() {
+        val src = File("src/main/java/com/swonal/kiosk/ui/dialogs/RepCountDialog.kt").readText()
+        assertTrue(src.contains("prefillLb.takeUnless { weightEdited }"))
+        assertTrue(src.contains("replaceWeightOnNextDigit = false\n            weightEdited = true"))
+        assertTrue(src.contains("outState.putBoolean(STATE_WEIGHT_EDITED, weightEdited)"))
+        assertTrue(src.contains("weightEdited = savedInstanceState?.getBoolean(STATE_WEIGHT_EDITED, false) ?: false"))
     }
 
     @Test
