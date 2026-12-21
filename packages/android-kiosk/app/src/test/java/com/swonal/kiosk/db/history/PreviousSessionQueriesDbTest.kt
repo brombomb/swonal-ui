@@ -194,4 +194,15 @@ class PreviousSessionQueriesDbTest {
         session("now", t0, startedAt = "2026-12-04T10:00:00.000-05:00")
         assertEquals(400.0, previous())
     }
+
+    @Test
+    fun `unparseable start times are excluded from the comparison`() {
+        routine("push")
+        session("valid", t0 - 30 * min, startedAt = "2026-12-04T14:30:00.000Z"); set("v1", "valid", weight = 100.0, reps = 10)
+        session("malformed", t0 - min, startedAt = "2026-12-04T14:59:BAD"); set("m1", "malformed", weight = 200.0, reps = 10)
+        session("now", t0, startedAt = "2026-12-04T15:00:00.000Z")
+        assertEquals(1000.0, previous())
+        session("badNow", t0 + min, startedAt = "2026-12-04T15:01:BAD")
+        assertNull(previous(current = "badNow"))
+    }
 }

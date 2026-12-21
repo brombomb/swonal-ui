@@ -3,8 +3,8 @@ package com.swonal.kiosk.db.history
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 
-/** A start time as canonical UTC, so stored offset and UTC timestamps compare as times (as in [LastTimeQueries]). */
-private fun utcStart(column: String) = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', $column), $column)"
+/** A start time as canonical UTC, or NULL if unparseable so malformed timestamps are excluded from comparisons. */
+private fun utcStart(column: String) = "strftime('%Y-%m-%dT%H:%M:%fZ', $column)"
 
 /**
  * The lifter's (?1) own volume the last time they did the routine (?2). Sets are attributed as

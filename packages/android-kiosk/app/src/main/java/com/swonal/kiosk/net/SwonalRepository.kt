@@ -818,9 +818,13 @@ class SwonalRepository(
         beforeWorkoutPrReadForTest?.invoke(sessionId)
         val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
         return runCatching {
+            val snapshotNames = completed.setLogs.mapNotNull { s ->
+                val name = s.exercise?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                s.exerciseId to name
+            }.toMap()
             val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
             localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
-                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                val name = snapshotNames[ev.exerciseId] ?: names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
                 PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId,
                     prevWeightLb = ev.prevWeightLb, prevReps = ev.prevReps)
             }
