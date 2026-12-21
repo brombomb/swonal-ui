@@ -394,7 +394,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
                 // A single reps/mode picker would silently overwrite a variable prescription.
                 if (item.setTargets != null) {
-                    itemRow.addView(makeSectionLabel("$exName · ${item.sets} sets"))
+                    val heading = makeSectionLabel("$exName · ${item.sets} sets")
+                    if (blk.items.size > 1) {
+                        // Its sets can't be edited here, but the item can still leave the block.
+                        itemRow.addView(LinearLayout(requireContext()).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                topMargin = dp(10)
+                                bottomMargin = dp(6)
+                                marginEnd = dp(6)
+                            })
+                            addView(makeRemoveItemPill(blk, iIdx))
+                        })
+                    } else {
+                        itemRow.addView(heading)
+                    }
                     item.setTargets.forEachIndexed { n, target ->
                         val seconds = target.seconds ?: item.targetSeconds.takeIf { target.reps == null }
                         val reps = target.reps ?: if (target.seconds != null) 1 else item.targetReps
@@ -434,14 +449,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     })
                 }
                 if (blk.items.size > 1) {
-                    nameRow.addView(makePillButton("Remove") {
-                        blk.items.removeAt(iIdx)
-                        renderBlocks()
-                    }.apply {
-                        textSize = 10.5f
-                        setTextColor(p.criticalText)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
-                    })
+                    nameRow.addView(makeRemoveItemPill(blk, iIdx))
                 }
                 itemRow.addView(nameRow)
 
@@ -534,6 +542,19 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     }
 
     /** Inserts a deep copy of the block directly below the original, so it can be tweaked in place. */
+    /** Takes the item at [iIdx] out of [blk]. For blocks of two or more items: the last one leaves with its block (✕). */
+    private fun makeRemoveItemPill(blk: DraftBlock, iIdx: Int): TextView = makePillButton("Remove") {
+        // Two Removes tapped at once: the second runs after the first already redrew the rows.
+        if (blk.items.size > 1 && iIdx in blk.items.indices) {
+            blk.items.removeAt(iIdx)
+            renderBlocks()
+        }
+    }.apply {
+        textSize = 10.5f
+        setTextColor(palette.criticalText)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+    }
+
     private fun duplicateBlock(bIdx: Int) {
         val src = draftBlocks.getOrNull(bIdx) ?: return
         draftBlocks.add(
