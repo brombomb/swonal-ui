@@ -170,14 +170,17 @@ class SafetySpineFontsTest {
             val b = body(activity, fn)
             for (id in spineIds) assertFalse(Regex("""binding\.$id\b""").containsMatchIn(b), "$fn names $id")
         }
-        // No helper walks a view tree setting fonts (it could reach a banner). A walk sets the font of the
-        // view it found, so through a receiver (`child.typeface =`, `(v as TextView).setTypeface(`); a
-        // `typeface =` inside a new view's `apply {}` (a dialog building its own rows) isn't a walk.
-        val setsFontOnAView = Regex("""[\w)\]]\s*\.\s*(typeface\s*=|setTypeface\(|setTextAppearance\()""")
+        // No helper walks a view tree setting fonts (it could reach a banner): no function both walks
+        // children and sets a font. A dialog is its own window and can't reach the main screen's banners,
+        // and builds its rows with `typeface =` inside a new view's `apply {}`, so there only a font set on
+        // a found view counts (`child.typeface =`, `(v as? TextView)?.setTypeface(`, `it!!.typeface =`).
+        val setsFont = Regex("""typeface|setTypeface\(|setTextAppearance\(""")
+        val setsFontOnAView = Regex("""[\w)\]?!]\s*\.\s*(typeface\s*=|setTypeface\(|setTextAppearance\()""")
         for ((path, text) in sources) {
+            val rule = if (path.startsWith("ui/dialogs/")) setsFontOnAView else setsFont
             for ((name, b) in functions(text)) {
                 val walks = b.contains("getChildAt(") || Regex("""\.children\b""").containsMatchIn(b)
-                assertFalse(walks && setsFontOnAView.containsMatchIn(b), "$path $name")
+                assertFalse(walks && rule.containsMatchIn(b), "$path $name")
             }
         }
         // Banner backgrounds, anywhere in MainActivity: a safety drawable, or (in applyPaletteToAllViews,
