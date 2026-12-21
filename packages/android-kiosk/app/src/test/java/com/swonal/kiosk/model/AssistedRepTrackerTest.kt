@@ -598,6 +598,26 @@ class AssistedRepTrackerTest {
     }
 
     @Test
+    fun `a frame reading 0 mid-set starts a new count, so the lighter reps before it count as full, never the whole set lighter`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.lighterReps(12, base = 70.0)
+        // Rep 21 under way reads lighter, then a glitch frame at 0 and the count again: a new count (SetRepTracker's rule)
+        repeat(4) { s.frame(base = 70.0) }
+        s.boardReps = 0
+        s.frame(base = 70.0)
+        s.boardReps = 20
+        s.frame(base = 70.0)
+        // The new count's first frame credits its rep under way only (erring lighter), not all 20 reps
+        assertEquals(20, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        s.lighterReps(2, base = 70.0)
+        assertEquals(22, s.reps.setReps)
+        assertEquals(3, s.lighter)
+    }
+
+    @Test
     fun `a -1 tapped while a stale frame shows a lower count takes one lighter rep at most`() {
         val s = Sim()
         s.engage()

@@ -16,9 +16,9 @@ import kotlin.math.min
  *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
- *   latest engagement wins) starts at 0; a count that drops (a stale frame, a board restart) keeps it and judges the reps counted
- *   again, and a jump (a dropped frame) counts each as the rep under way. Readers cap it at the count ([shownLighter], [split]); a −1 trims one
- *   ([trimTo]): it only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates nothing (30 Hz).
+ *   latest engagement wins, or a frame at 0) starts at 0, crediting its first frame's rep under way only; a count that drops without 0 (a stale
+ *   frame, a board restart) keeps it and judges the reps counted again, and a jump counts each as the rep under way. Readers cap it at the count
+ *   ([shownLighter], [split]); a −1 trims at most one ([trimTo]): never above counting every rep. [onFrame] allocates nothing (30 Hz).
  *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
 class AssistedRepTracker {
@@ -116,7 +116,7 @@ class AssistedRepTracker {
         if (countedReps > lastCounted) {
             if (weightOn) engagementRepSeen = true
             if (repLighter && lighterReps < countedReps) {
-                val n = min(countedReps - lastCounted, countedReps - lighterReps)
+                val n = if (lastCounted == 0) 1 else min(countedReps - lastCounted, countedReps - lighterReps)
                 lighterReps += n
                 lighterVolumeLb += n * repLowestLb.coerceIn(0.0, max(targetLb, 0.0))
                 lighterAssist = repAssist
