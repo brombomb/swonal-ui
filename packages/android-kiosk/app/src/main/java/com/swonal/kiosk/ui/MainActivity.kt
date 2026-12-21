@@ -127,6 +127,8 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
+    private val programStrip by lazy { ProgramStrip(binding.programStrip, app.repository, { currentPalette },
+        open = ::showProgram) }
     private lateinit var floatingTrainerCamera: FloatingTrainerCamera
     private lateinit var app: SwonalApp
 
@@ -249,6 +251,7 @@ class MainActivity : AppCompatActivity() {
         // A summary closed: the next waiting one (if any) may show now.
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
             override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (f is WorkoutLibraryDialog && !isFinishing && !isDestroyed) programStrip.invalidate()
                 if (f.tag == SUMMARY_TAG && !isFinishing && !isDestroyed && !isChangingConfigurations) {
                     window.decorView.post { if (!isFinishing && !isDestroyed) maybeShowPendingWorkoutSummary() }
                 }
@@ -320,6 +323,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        binding.btnCalendar.setOnClickListener { showProgram(null, null) }
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -965,6 +969,7 @@ class MainActivity : AppCompatActivity() {
         val sansBlack = SwonalFonts.sans(this, family, FontRole.BLACK)
 
         // Display & label weights
+        binding.btnCalendar.typeface = sansBold
         binding.tvExerciseTitle.typeface = sansBlack
         binding.tvRoutinePill.typeface = sansExtraBold
         binding.tvMuscleGroup.typeface = sansBold
@@ -1161,6 +1166,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Rest Timer Controls
+        binding.tvTargetReps.setOnClickListener { repo.toggleInterval() }
+        binding.tvRestCountdown.setOnClickListener { repo.toggleRestPause() }
         binding.btnRestAdd15.setOnClickListener { repo.addRestSeconds(15) }
         binding.btnRestSkip.setOnClickListener { repo.skipRestTimer() }
 
@@ -1592,6 +1599,7 @@ class MainActivity : AppCompatActivity() {
         val repo = app.repository
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { programStrip.observe() }
                 // 0. Main-thread watchdog heartbeat (stops automatically if UI thread freezes or stops)
                 launch {
                     while (isActive) {
@@ -2370,7 +2378,7 @@ class MainActivity : AppCompatActivity() {
             releaseFormDemoVideo()
             if (ui.activeTemplateName != null && ui.routineSteps.isNotEmpty()) {
                 binding.tvCenteredStepStatus.visibility = View.VISIBLE
-                binding.tvCenteredStepStatus.text = "${ui.activeTemplateName} • Step ${ui.currentStepIdx + 1} / ${ui.routineSteps.size}"
+                binding.tvCenteredStepStatus.text = "${ui.currentStep?.note ?: ui.currentStep?.sourceSet ?: ui.activeTemplateName} • Step ${ui.currentStepIdx + 1} / ${ui.routineSteps.size}"
             } else {
                 binding.tvCenteredStepStatus.visibility = View.GONE
             }
@@ -2396,7 +2404,7 @@ class MainActivity : AppCompatActivity() {
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.restTimerOverlay.visibility = View.VISIBLE
-            binding.tvRestCountdown.text = Units.formatCountdown(restSec)
+            binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
         } else {
             binding.restTimerOverlay.visibility = View.GONE
         }
@@ -2432,7 +2440,12 @@ class MainActivity : AppCompatActivity() {
         // 12. Set Control Deck
         if (step != null) {
             binding.tvTargetReps.visibility = View.VISIBLE
-            binding.tvTargetReps.text = "/ ${step.targetReps}"
+            binding.tvTargetReps.text = when {
+                step.targetSeconds == null -> "/ ${step.targetReps}"
+                ui.intervalSeconds==null -> "▶ ${step.targetLabel()}"
+                ui.intervalSeconds==0 -> "Time · Release"
+                else -> (if(ui.intervalPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(ui.intervalSeconds)
+            }
         } else {
             binding.tvTargetReps.visibility = View.GONE
         }
@@ -2454,7 +2467,7 @@ class MainActivity : AppCompatActivity() {
                 if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides) else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}"
         } else {
             binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
@@ -2511,6 +2524,7 @@ class MainActivity : AppCompatActivity() {
     private fun onWeightObserved(engagedNow: Boolean) {
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
         if (!engagedNow) applyHeldThemeStyle()
+        if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
         if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
@@ -2897,6 +2911,20 @@ class MainActivity : AppCompatActivity() {
                 container.addView(profilePill(user, user.id == ui.activeUser?.id) { app.repository.switchUser(user.id) })
             }
         }
+        binding.btnCalendar.visibility = if (ui.activeUser == null) View.GONE else View.VISIBLE
+        binding.btnCalendar.setTextColor(currentPalette.textPrimary)
+    }
+
+    private fun showProgram(planId: String?, date: Long?) {
+        val r = app.repository
+        if (r.isWeightCurrentlyEngaged() || r.uiStateFlow.value.authRequired) return
+        showDialogOnce("library") { WorkoutLibraryDialog().apply {
+            arguments = android.os.Bundle().apply {
+                putBoolean("calendar", true)
+                putString("planId", planId)
+                if (date != null) putLong("date", date)
+            }
+        } }
     }
 
     private fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {

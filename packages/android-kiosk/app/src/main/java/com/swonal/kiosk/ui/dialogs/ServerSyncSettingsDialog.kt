@@ -135,8 +135,11 @@ class ServerSyncSettingsDialog : BaseSwonalDialog() {
         syncActionRow.addView(makePillButton("Pull / Restore from Server") {
             viewLifecycleOwner.lifecycleScope.launch {
                 val res = repo.restoreFromSyncServer()
-                res.onSuccess {
-                    Toast.makeText(requireContext(), "Restored routines & history from server", Toast.LENGTH_SHORT).show()
+                res.onSuccess { restored ->
+                    if (!isAdded) return@onSuccess
+                    val message = if (restored.includesProgramState) "Restored routines, history & program state from server"
+                        else "Restored routines & history. Program schedules and preferences require a local backup with this server."
+                    Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
                 }.onFailure { err ->
                     Toast.makeText(requireContext(), err.message ?: "Restore failed", Toast.LENGTH_SHORT).show()
                 }
