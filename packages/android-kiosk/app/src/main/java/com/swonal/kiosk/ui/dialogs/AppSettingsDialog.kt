@@ -623,30 +623,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             // Bound to the lifter this card was drawn for: the repository refuses if another lifter is active now
             if (repo.setSilentMode(!silentModeShown(repo.uiStateFlow.value), cardUserId)) {
                 silentValTv.text = SilentMode.label(silentModeShown(repo.uiStateFlow.value))
-            } else if (!repo.uiStateFlow.value.authRequired) {
+            } else {
+                val now = repo.uiStateFlow.value
                 val reason = when {
-                    repo.uiStateFlow.value.activeUser == null -> "no lifter is active"
-                    cardUserId == null -> "no lifter was active when Settings opened"
-                    else -> "another lifter is active now"
+                    now.authRequired -> "Unlock Swonal before changing Silent Mode"
+                    now.activeUser == null -> "Silent Mode wasn't changed: no lifter is active"
+                    cardUserId == null -> "Silent Mode wasn't changed: no lifter was active when Settings opened"
+                    else -> "Silent Mode wasn't changed: another lifter is active now"
                 }
-                Toast.makeText(requireContext(), "Silent Mode wasn't changed: $reason", Toast.LENGTH_SHORT).show()
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
             }
         }
         prefsCard.addView(silentRow)
-        prefsCard.addView(TextView(requireContext()).apply {
-            text = "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent (the safety-cutout alarm still sounds). In Work-In, the Tonal stays silent if any partner has it on."
-            textSize = 12f
-            setTextColor(p.textMuted)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = -dp(4)
-                bottomMargin = dp(10)
-                marginStart = dp(4)
-                marginEnd = dp(4)
-            }
-        })
+        prefsCard.addView(makeRowNote(
+            "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent (the safety-cutout alarm still sounds). In Work-In, the Tonal stays silent if any partner has it on."
+        ))
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))

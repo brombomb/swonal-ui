@@ -294,6 +294,28 @@ class DeviceVolumeSilentHoldTest {
     }
 
     @Test
+    fun `a system volume raise alone is undone while held, without touching the music stream`() {
+        controller.setSilentHold(true)
+        assertEquals(0, streams.system, "the hold puts system clicks at 0 too")
+        val writesBefore = memory.writes
+        streams.system = 5 // another app, or a key Swonal didn't see, raised only STREAM_SYSTEM
+        streams.musicWrites.clear()
+
+        controller.undoHeldVolumeChange(AudioManager.STREAM_SYSTEM, 5)
+        assertEquals(0, streams.system, "undone")
+        assertTrue(streams.musicWrites.isEmpty(), "the music stream was already at 0: not written")
+        controller.undoHeldVolumeChange(AudioManager.STREAM_SYSTEM, 0) // the undo's own broadcast
+        assertEquals(0, streams.system)
+        assertEquals(writesBefore, memory.writes, "nothing saved")
+        assertEquals(9, controller.state.value.savedIndex)
+
+        controller.setSilentHold(false)
+        streams.system = 6
+        controller.undoHeldVolumeChange(AudioManager.STREAM_SYSTEM, 6)
+        assertEquals(6, streams.system, "left alone without the hold")
+    }
+
+    @Test
     fun `a refused reply puts back a 0 something raised while held, and never writes when the hold is off`() {
         controller.setSilentHold(true)
         val writesBefore = memory.writes

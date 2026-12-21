@@ -60,9 +60,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
 
     /**
      * Process-lifetime side effects on the main thread (main process only). Not bound to an activity's
-     * lifecycle on purpose: see [followSilentMode].
+     * lifecycle on purpose: see [followSilentMode]. Immediate, like MainActivity's lifecycleScope, so a state
+     * change made on the main thread reaches Silent Mode's hold before a cue emitted after it plays.
      */
-    private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+    private val appScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
     override fun onCreate() {
         super.onCreate()

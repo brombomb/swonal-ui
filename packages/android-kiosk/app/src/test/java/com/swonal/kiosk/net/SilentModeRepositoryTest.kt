@@ -228,12 +228,13 @@ class SilentModeRepositoryTest {
     }
 
     private class InMemorySharedPreferences : SharedPreferences {
-        private val data = mutableMapOf<String, Any?>()
+        /** The repository's IO scope and the test thread use it at once: every access is synchronized. */
+        private val data: MutableMap<String, Any?> = java.util.Collections.synchronizedMap(mutableMapOf())
 
         /** Run around each boolean read, to place another thread's step between a read and its publication. */
         @Volatile var beforeBooleanRead: ((String?) -> Unit)? = null
         @Volatile var afterBooleanRead: ((String?) -> Unit)? = null
-        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getAll(): MutableMap<String, *> = synchronized(data) { HashMap(data) }
         override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
         override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
         override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
@@ -260,7 +261,7 @@ class SilentModeRepositoryTest {
             override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
             override fun clear() = apply { clearAll = true }
             override fun commit(): Boolean { apply(); return true }
-            override fun apply() {
+            override fun apply() = synchronized(data) {
                 if (clearAll) data.clear()
                 pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
             }

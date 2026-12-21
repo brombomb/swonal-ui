@@ -63,7 +63,7 @@ class SilentModeHoldTest {
     }
 
     @Test
-    fun `a music volume change is undone while held, and only then`() {
+    fun `a music or system volume change is undone while held, and only then`() {
         assertTrue(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_MUSIC, index = 5))
         assertTrue(raisesHeldVolume(held = true, streamType = NO_EXTRA, index = NO_EXTRA), "extras missing")
         assertFalse(raisesHeldVolume(held = false, streamType = AudioManager.STREAM_MUSIC, index = 5), "not held")
@@ -71,8 +71,11 @@ class SilentModeHoldTest {
             raisesHeldVolume(held = true, streamType = AudioManager.STREAM_MUSIC, index = 0),
             "Silent Mode's own 0: nothing to undo"
         )
-        assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_SYSTEM, index = 5), "other streams")
-        assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_RING, index = 5))
+        // The hold puts STREAM_SYSTEM at 0 too (system clicks follow the music level), so a raise of it alone is undone.
+        assertTrue(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_SYSTEM, index = 5), "system stream")
+        assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_SYSTEM, index = 0), "the hold's own 0")
+        assertFalse(raisesHeldVolume(held = false, streamType = AudioManager.STREAM_SYSTEM, index = 5), "not held")
+        assertFalse(raisesHeldVolume(held = true, streamType = AudioManager.STREAM_RING, index = 5), "other streams")
         assertFalse(
             raisesHeldVolume(held = true, streamType = AudioManager.STREAM_ALARM, index = 4),
             "the safety cue's alarm stream, raised while held, is left alone"

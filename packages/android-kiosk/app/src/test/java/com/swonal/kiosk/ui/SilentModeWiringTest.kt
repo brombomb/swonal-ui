@@ -19,6 +19,7 @@ class SilentModeWiringTest {
     private val main = source("ui/MainActivity.kt")
     private val picker = source("ui/dialogs/MusicPickerDialog.kt")
     private val dialogs = source("ui/dialogs/DialogUiHelper.kt")
+    private val settings = source("ui/dialogs/AppSettingsDialog.kt")
 
     @Test
     fun `Silent Mode adds no gate of its own to the safety cue's route`() {
@@ -60,7 +61,10 @@ class SilentModeWiringTest {
     @Test
     fun `the hold follows the kiosk state app-wide, not under an activity's lifecycle`() {
         val scope = app.substringAfter("private val appScope by lazy").substringBefore("\n")
-        assertTrue("Dispatchers.Main" in scope && "SupervisorJob()" in scope, "a lazy main-thread app scope")
+        assertTrue("SupervisorJob()" in scope, "a lazy app scope")
+        // Immediate, like the kiosk screen's cue collector, so a main-thread state change reaches the hold before
+        // a cue emitted after it plays.
+        assertTrue("Dispatchers.Main.immediate" in scope, "on Dispatchers.Main.immediate")
         val create = member(app, "override fun onCreate()")
         val restore = create.indexOf(".apply { restore() }")
         val repository = create.indexOf("repository = SwonalRepository(")
@@ -130,6 +134,18 @@ class SilentModeWiringTest {
                 .containsMatchIn(entry),
             "the agent's first check (before any synthesis) doesn't read Silent Mode from the kiosk state, or doesn't put the hold's 0 back"
         )
+    }
+
+    @Test
+    fun `a refused Silent Mode tap in Settings always says why, the lock included`() {
+        val click = block(settings, "silentRow.setOnClickListener")
+        val refused = click.substringAfter("} else {", missingDelimiterValue = "")
+        assertTrue(refused.isNotEmpty(), "a refusal has its own branch")
+        assertTrue("now.authRequired -> \"Unlock Swonal before changing Silent Mode\"" in refused, "locked: says to unlock")
+        assertTrue("Toast.makeText(" in refused, "every refusal shows its reason")
+        assertFalse("!repo.uiStateFlow.value.authRequired" in click, "a locked tap isn't silent")
+        // The help text under the row uses the shared row-note style.
+        assertTrue("prefsCard.addView(makeRowNote(\n            \"On: while this lifter is active" in settings)
     }
 
     @Test

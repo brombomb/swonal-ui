@@ -158,9 +158,8 @@ class DeviceVolumeController(
      * A hardware volume key changed the stream itself: keep that level as the lifter's choice. Call it
      * only for a key that changed the stream ([VolumeKeyAdoption] decides). A stream already at the
      * effective level changes nothing, so it can't turn a mute into a level of 0 that the coach would
-     * raise. While Silent Mode holds the Tonal silent, any change (a key, or a raise the volume-changed
-     * receiver reports) is undone instead: 0 goes back on the stream, even before a level is known, and
-     * nothing is saved.
+     * raise. While Silent Mode holds the Tonal silent, the key's change is undone instead: 0 goes back on
+     * the stream, even before a level is known, and nothing is saved.
      *
      * Returns false when Android refused a read, so nothing was saved and the caller may try again;
      * true once the stream's level is the saved one. While held it returns false: nothing is adopted (the
@@ -235,9 +234,10 @@ class DeviceVolumeController(
 
     /**
      * Silent Mode on ([hold] true) holds the stream at 0, even before a level is known; off puts back the
-     * saved level (or 0 while muted). Never changes the saved level, the mute or the last audible level;
-     * the only save is a drag the hold interrupted (see [levelUnsaved]), which keeps the level that drag
-     * reached.
+     * saved level (or 0 while muted). Never changes the saved level, the mute or the last audible level.
+     * It saves in two cases only: a drag the hold interrupted (see [levelUnsaved]) keeps the level that drag
+     * reached, and while no level is known yet it runs [restore], which on a first run saves the stream's
+     * current level as the lifter's (before the hold's 0 goes on the stream).
      */
     fun setSilentHold(hold: Boolean) {
         val current = _state.value
@@ -267,7 +267,8 @@ class DeviceVolumeController(
      * Puts Silent Mode's 0 back on the stream if something raised it (writes only when it drifted); does
      * nothing while the hold is off. The coach's and agent's mute / Silent Mode refusals, which return
      * before [ensureAudibleForSpeech], call it, so those refusals re-enforce the hold as a speech check
-     * would. Never raises the volume, and never saves or adopts a level.
+     * would, and so does the volume-changed receiver ([undoHeldVolumeChange]). Never raises the volume,
+     * and never saves or adopts a level.
      */
     fun reapplySilentHold() {
         val current = _state.value

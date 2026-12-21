@@ -18,9 +18,10 @@ import kotlinx.coroutines.launch
  * Keeps Silent Mode's hold on the Tonal's DEVICE volume in step with the kiosk state: on while
  * [KioskUiState.silentModeActive] (the active lifter, or a Work-In partner, has Silent Mode on), off otherwise.
  *
- * Run in a process-lifetime scope on the main thread, not under an activity's lifecycle: the hold is a side
- * effect on the Tonal's volume, not UI, so a Companion lifter switch applies or releases it whatever screen
- * (another kiosk activity, or the stock Tonal UI) is in front.
+ * Run in a process-lifetime scope on `Dispatchers.Main.immediate`, not under an activity's lifecycle: the hold is
+ * a side effect on the Tonal's volume, not UI, so a Companion lifter switch applies or releases it whatever screen
+ * (another kiosk activity, or the stock Tonal UI) is in front. Immediate, like the kiosk screen's cue collector: a
+ * state change made on the main thread reaches the hold before a cue emitted after it is played, not after.
  */
 internal fun CoroutineScope.followSilentMode(states: Flow<KioskUiState>, setHold: (Boolean) -> Unit): Job =
     launch {
@@ -44,20 +45,22 @@ internal const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREA
 internal const val NO_EXTRA = -1
 
 /**
- * Whether a volume change must be undone: Silent Mode holds the Tonal silent ([held]) and `STREAM_MUSIC` (or a
- * stream the broadcast didn't name) changed to something other than 0. Silent Mode's own write is a 0, so it
- * asks for nothing more.
+ * Whether a volume change must be undone: Silent Mode holds the Tonal silent ([held]) and `STREAM_MUSIC`,
+ * `STREAM_SYSTEM` (the hold puts both at 0) or a stream the broadcast didn't name changed to something other
+ * than 0. Silent Mode's own writes are 0s, so they ask for nothing more.
  */
 internal fun raisesHeldVolume(held: Boolean, streamType: Int, index: Int): Boolean =
-    held && (streamType == AudioManager.STREAM_MUSIC || streamType == NO_EXTRA) && index != 0
+    held && (
+        streamType == AudioManager.STREAM_MUSIC || streamType == AudioManager.STREAM_SYSTEM || streamType == NO_EXTRA
+    ) && index != 0
 
 /**
- * One volume-changed broadcast: while Silent Mode holds, a raise is undone ([DeviceVolumeController.adoptCurrentLevel]
- * then only puts 0 back, writing a stream only where it differs). Otherwise nothing: no level is adopted or saved,
- * so the kiosk never fights other apps over the volume when Silent Mode is off.
+ * One volume-changed broadcast: while Silent Mode holds, a raise is undone ([DeviceVolumeController.reapplySilentHold]
+ * puts 0 back, writing a stream only where it differs). Otherwise nothing: no level is adopted or saved, so the
+ * kiosk never fights other apps over the volume when Silent Mode is off.
  */
 internal fun DeviceVolumeController.undoHeldVolumeChange(streamType: Int, index: Int) {
-    if (raisesHeldVolume(state.value.silentHold, streamType, index)) adoptCurrentLevel()
+    if (raisesHeldVolume(state.value.silentHold, streamType, index)) reapplySilentHold()
 }
 
 /**
@@ -66,7 +69,7 @@ internal fun DeviceVolumeController.undoHeldVolumeChange(streamType: Int, index:
  * another app. The kiosk screen and Swonal dialogs consume the keys first; this covers everything else.
  *
  * Exported on purpose: the sender is the system's audio service, and a forged broadcast can only make
- * [DeviceVolumeController.adoptCurrentLevel] re-apply the hold, which reads the real stream.
+ * [DeviceVolumeController.reapplySilentHold] re-apply the hold, which reads the real stream.
  * Registered once, from [com.swonal.kiosk.SwonalApp.onCreate] in the main process, for the app's lifetime (so
  * never unregistered); it runs on the main thread (no handler given), as the controller requires.
  */
