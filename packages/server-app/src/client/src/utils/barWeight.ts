@@ -156,7 +156,38 @@ export function perArmFromShown(
   if (!bar) return lb;
   if (!Number.isFinite(lb)) return NaN;
   const totalLb = Math.floor(lb + 1e-9);
-  return clamp(totalLb / 2, barPerArmLimits(limits));
+  return clamp(totalLb / 2, onGrid(barPerArmLimits(limits)));
+}
+
+/**
+ * [range] with its ends moved inward onto the 0.5 lb per-arm grid, so a weight clamped to it stays on the grid: a
+ * machine's per-cable top is on the motor's 0.1 lb grid (60.3), and a bar entry clamped to it would store 60.3.
+ * [range] itself when its ends are on the grid already, or when no grid point lies inside it. Same as the kiosk's
+ * `BarWeight.onGrid`.
+ */
+export function onGrid(range: WeightLimits): WeightLimits {
+  const lo = Math.ceil(range.minLb * 2 - 1e-9) / 2;
+  const hi = Math.floor(range.maxLb * 2 + 1e-9) / 2;
+  return lo > hi ? range : { minLb: lo, maxLb: hi };
+}
+
+/**
+ * The per-arm lb a routine step stores for [value], typed in [unit] as the builder field shows it (the bar total on a
+ * bar move). A bar move: [currentPerArmLb] (the step's weight, null for none) while [value] is still the number the
+ * field showed, so an untouched weight is kept exactly (20 lb per arm shows as 18 KG TOTAL; 18 again keeps 20, not
+ * 19.5); else [perArmFromShown] within the stored bar range ([storedBarPerArmLimits]). Not a bar move: null, the
+ * caller's own conversion. Same as the kiosk's `BarWeight.routineStepPerArmFromEntry`.
+ */
+export function routineStepBarPerArmFromEntry(
+  value: number,
+  unit: WeightUnit,
+  currentPerArmLb: number | null | undefined,
+  machineMax: number = machineMaxLb()
+): number {
+  if (currentPerArmLb != null && Number.isFinite(currentPerArmLb) && shownWeight(currentPerArmLb, unit, true) === value) {
+    return currentPerArmLb;
+  }
+  return perArmFromShown(value, unit, true, storedBarPerArmLimits(machineMax));
 }
 
 /**
@@ -164,7 +195,9 @@ export function perArmFromShown(
  *
  * Not a bar move: exactly stepDisplayWeight. Bar move: the step moves the shown total (as the dial shows it, kg to
  * 0.5), the result goes back through perArmFromShown, and a press always moves the way it points (kg rounding can
- * leave an up step where it was: then +0.5 lb per arm), within the bar's per-arm range ([barPerArmLimits]).
+ * leave an up step where it was: then +0.5 lb per arm), within the bar's per-arm range ([barPerArmLimits]) on the
+ * 0.5 lb grid ([onGrid]); a weight above that grid's top (60.3 under a 60.3 machine top) comes down to it (60) on
+ * any press, as one above the bar's top does.
  */
 export function stepPerArm(
   currentPerArmLb: number,
@@ -178,7 +211,7 @@ export function stepPerArm(
   let next = perArmFromShown(shown + delta, unit, true, { minLb: -Infinity, maxLb: Infinity });
   if (delta > 0 && next <= currentPerArmLb) next = Math.floor(currentPerArmLb * 2) / 2 + 0.5;
   if (delta < 0 && next >= currentPerArmLb) next = Math.ceil(currentPerArmLb * 2) / 2 - 0.5;
-  return clamp(next, barPerArmLimits(limits));
+  return clamp(next, onGrid(barPerArmLimits(limits)));
 }
 
 function clamp(lb: number, limits: WeightLimits): number {

@@ -8,7 +8,9 @@ import {
   factor,
   isBarExerciseId,
   isBarMove,
+  onGrid,
   perArmFromShown,
+  routineStepBarPerArmFromEntry,
   shownLb,
   shownLimits,
   shownWeight,
@@ -463,7 +465,9 @@ describe('Smart Bar wiring in the web views', () => {
     expect(companion).toContain('if ((draft.bar ?? false) !== bar) {');
     expect(companion).toContain('const bar = isBarExerciseId(exercises, blocks[blockIdx]?.items[itemIdx]?.exerciseId);');
     // Stored weights: a bar step within the machine's bar total (Kevin 12-20), a handle step within 5-200 per arm.
-    expect(companion).toContain('? perArmFromShown(val, draft.unit, true, storedBarPerArmLimits())');
+    expect(companion).toContain(
+      '? routineStepBarPerArmFromEntry(val, draft.unit, item && !item.autoWeight ? item.targetWeightLb : null)'
+    );
     expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
   });
 
@@ -480,10 +484,94 @@ describe('Smart Bar wiring in the web views', () => {
     // Companion: captured with the first result, used for the ask and its actions.
     expect(companion).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
     expect(companion).toContain('const askedBar = heardAt.bar ?? activeBar;');
-    // Kiosk view: captured when an utterance starts, passed through the pause; typed prompts use the move now.
+    // Kiosk view: captured when an utterance starts, passed through the pause.
     expect(kiosk).toContain('if (!voicePendingRef.current) voicePendingBarRef.current = activeBarRef.current;');
     expect(kiosk).toContain('void askCoachRef.current(query, heardBar);');
     expect(kiosk).toContain('const askedBar = heardBar ?? activeBar;');
+  });
+
+  it('typed coach text keeps the move it was typed on, through Send and Enter (CodeRabbit #380)', () => {
+    // Captured with the first character typed (cleared with the text), passed by both Send and Enter.
+    expect(kiosk).toContain('if (!text.trim()) coachTypedBarRef.current = null;');
+    expect(kiosk).toContain(
+      'else if (coachTypedBarRef.current === null || !coachPrompt.trim()) coachTypedBarRef.current = activeBar;'
+    );
+    expect(kiosk.split('askCoach(coachPrompt, coachTypedBarRef.current ?? undefined)').length - 1).toBe(2);
+    expect(kiosk).not.toMatch(/askCoach\(coachPrompt\)/);
+  });
+
+  it('SAFETY a typed bar total sent after the move became a handle move is refused, weight off is not', async () => {
+    // Typed "set weight to 80 pounds" on a bar move: the action is a bar total (40 per arm, marked bar).
+    const typed = matchClientVoiceCommand('set weight to 80 pounds', 'LB', true);
+    expect(typed?.bar).toBe(true);
+    const sent: number[] = [];
+    const handlers = {
+      activeUnit: 'LB' as WeightUnit,
+      currentWeightLb: 20,
+      bar: false,
+      setTargetWeight: (lb: number) => {
+        sent.push(lb);
+        return true;
+      },
+    } as unknown as VoiceActionHandlers;
+    // Now on a handle move: refused, nothing sent.
+    expect(await executeCoachSuggestedAction(typed!, handlers)).toBe(VOICE_BAR_CHANGED_REPLY);
+    expect(sent).toEqual([]);
+    expect(voiceActionBarChanged({ type: 'weight_off', bar: true } as unknown as CoachSuggestedAction, false)).toBe(
+      false
+    );
+  });
+
+  it('the Companion keeps a routine step weight whose shown number is typed again (CodeRabbit #380)', () => {
+    // 20 lb per arm shows as 18 KG TOTAL: 18 again keeps 20 (not 19.5).
+    expect(routineStepBarPerArmFromEntry(18, 'KG', 20, 100)).toBe(20);
+    // A changed number converts as before, within the stored bar range.
+    expect(routineStepBarPerArmFromEntry(17, 'KG', 20, 100)).toBe(perArmFromShown(17, 'KG', true, storedBarPerArmLimits(100)));
+    expect(routineStepBarPerArmFromEntry(40, 'LB', 20, 100)).toBe(20);
+    expect(routineStepBarPerArmFromEntry(50, 'LB', 20, 100)).toBe(25);
+    // No weight yet (AUTO): converted.
+    expect(routineStepBarPerArmFromEntry(18, 'KG', null, 100)).toBe(perArmFromShown(18, 'KG', true, storedBarPerArmLimits(100)));
+    expect(companion).toContain(
+      'routineStepBarPerArmFromEntry(val, draft.unit, item && !item.autoWeight ? item.targetWeightLb : null)'
+    );
+  });
+
+  it('PR cards classify from the catalog first, else from the move the record kept (CodeRabbit #380)', () => {
+    expect(companion).toContain('const bar = isBarExerciseId(exercises, pr.exerciseId, pr.exercise);');
+    expect(companion).not.toContain('const bar = isBarMove(pr.exercise);');
+  });
+
+  it('SAFETY bar entries and steps stay on the 0.5 lb grid under an off-grid machine top (CodeRabbit #380)', () => {
+    const top = { minLb: 5, maxLb: 60.3 };
+    expect(onGrid(top)).toEqual({ minLb: 5, maxLb: 60 });
+    expect(onGrid({ minLb: 5, maxLb: 100 })).toEqual({ minLb: 5, maxLb: 100 });
+    expect(perArmFromShown(200, 'LB', true, top)).toBe(60);
+    for (const total of sweep(1, 200, 0.5)) {
+      const perArm = perArmFromShown(total, 'LB', true, top);
+      expect(perArm * 2).toBe(Math.round(perArm * 2));
+      expect(perArm).toBeLessThanOrEqual(60.3);
+    }
+    for (const kg of sweep(0.5, 90, 0.5)) {
+      const perArm = perArmFromShown(kg, 'KG', true, top);
+      expect(perArm * 2).toBe(Math.round(perArm * 2));
+    }
+    // Steps: at the grid's top an up press stays; above it (an older 60.3) any press comes down onto the grid.
+    expect(stepPerArm(60, 1, 'LB', true, top)).toBe(60);
+    expect(stepPerArm(60.3, 1, 'LB', true, top)).toBe(60);
+    const down = stepPerArm(60.3, -1, 'LB', true, top);
+    expect(down).toBeLessThan(60.3);
+    expect(down * 2).toBe(Math.round(down * 2));
+    for (const start of sweep(5, 60, 0.5)) {
+      for (const d of [1, 5, -1, -5]) {
+        const next = stepPerArm(start, d, 'LB', true, top);
+        expect(next * 2).toBe(Math.round(next * 2));
+        expect(next).toBeLessThanOrEqual(60);
+        if (d > 0) expect(next).toBeGreaterThanOrEqual(start);
+        else expect(next).toBeLessThanOrEqual(start);
+      }
+    }
+    // The step keeps an untouched weight as it was (the unchanged-weight exception).
+    expect(routineStepBarPerArmFromEntry(120.6, 'LB', 60.3, 60.3)).toBe(60.3);
   });
 
   it("SAFETY a stored bar weight (a routine step) is held to the machine's bar total", () => {

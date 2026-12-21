@@ -89,11 +89,10 @@ import {
 import {
   isBarExerciseId,
   isBarMove,
-  perArmFromShown,
+  routineStepBarPerArmFromEntry,
   shownWeight,
   stepPerArm,
   storedBarInputRange,
-  storedBarPerArmLimits,
   totalSuffix,
   unitLabel,
 } from '../utils/barWeight';
@@ -1341,9 +1340,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
     // Stored as entered, 5-200 lb: the machine's top applies only to what is sent to the motor. A bar move's total
     // is halved (rounded down) to the per-arm weight the step stores, within the bar's stored range: the machine's
-    // bar total (storedBarPerArmLimits: 200 lb on a Tonal 1, 250 on a Tonal 2).
+    // bar total (storedBarPerArmLimits: 200 lb on a Tonal 1, 250 on a Tonal 2). The number the field showed, typed
+    // again, keeps the step's weight exactly (20 lb per arm shows as 18 KG TOTAL; 18 again stays 20, not 19.5).
+    const item = blocks[blockIdx]?.items[itemIdx];
     const lb = bar
-      ? perArmFromShown(val, draft.unit, true, storedBarPerArmLimits())
+      ? routineStepBarPerArmFromEntry(val, draft.unit, item && !item.autoWeight ? item.targetWeightLb : null)
       : routineStepWeightLb(val, draft.unit);
     updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
   };
@@ -3257,8 +3258,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {personalRecords.map((pr) => {
-                  // Smart Bar moves show the bar total (per arm x 2).
-                  const bar = isBarMove(pr.exercise);
+                  // Smart Bar moves show the bar total (per arm x 2): the catalog's move first (another client may
+                  // have made it a bar move since the records were read), else the one the record kept.
+                  const bar = isBarExerciseId(exercises, pr.exerciseId, pr.exercise);
                   return (
                   <div
                     key={pr.id}

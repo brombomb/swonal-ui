@@ -345,6 +345,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     void fetchTicker();
   }, [restSecondsRemaining > 0, activeUser?.id]);
   const [coachPrompt, setCoachPrompt] = useState('');
+  // Typed coach text: whether a Smart Bar move showed when typing began, so a move changed before Send or Enter
+  // doesn't reinterpret the number (the action keeps it, and its bar check refuses it on the other move), as
+  // speech keeps the move its first words were heard on. Null: nothing typed.
+  const coachTypedBarRef = useRef<boolean | null>(null);
   const [coachReply, setCoachReply] = useState<string>(
     'Tap AirPods Voice or say "Add 5 pounds", "Chains mode", "Weight on", or "Next exercise".'
   );
@@ -562,7 +566,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     executeVoiceActionRef.current = executeVoiceAction;
   });
 
-  /** [heardBar]: for speech, whether a Smart Bar move showed as its first words were heard (typed: the move now). */
+  /**
+   * [heardBar]: whether a Smart Bar move showed as the words began: speech's first words heard, or typing's first
+   * character (coachTypedBarRef); left out: the move now.
+   */
   const askCoach = async (promptText: string, heardBar?: boolean) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
@@ -2501,9 +2508,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <input
                   type="text"
                   value={coachPrompt}
-                  onChange={(e) => setCoachPrompt(e.target.value)}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    if (!text.trim()) coachTypedBarRef.current = null;
+                    else if (coachTypedBarRef.current === null || !coachPrompt.trim()) coachTypedBarRef.current = activeBar;
+                    setCoachPrompt(text);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void askCoach(coachPrompt);
+                    if (e.key === 'Enter') void askCoach(coachPrompt, coachTypedBarRef.current ?? undefined);
                   }}
                   placeholder="Ask PRs or say 'Add 5 lbs'..."
                   className="flex-1 min-w-0 px-3.5 py-3 rounded-xl elevated-pill text-sm outline-none"
@@ -2511,7 +2523,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <button
                   type="button"
                   disabled={coachBusy}
-                  onClick={() => void askCoach(coachPrompt)}
+                  onClick={() => void askCoach(coachPrompt, coachTypedBarRef.current ?? undefined)}
                   aria-label="Send to Coach"
                   className="elevated-pill px-4 py-3 rounded-xl font-bold"
                 >

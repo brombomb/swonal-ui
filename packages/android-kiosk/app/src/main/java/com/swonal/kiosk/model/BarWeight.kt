@@ -1,5 +1,6 @@
 package com.swonal.kiosk.model
 
+import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
@@ -78,20 +79,33 @@ object BarWeight {
      * The per-arm lb for a weight [value] the lifter typed in [unit]. Not a bar move: exactly
      * [Units.parseDisplayWeightToLb]. A bar move: the total in lb, rounded DOWN to a whole lb, halved (so the
      * per-arm weight is on the 0.5 lb grid and twice it never exceeds what was typed), within the bar's per-arm range
-     * ([WeightLimits.barPerArm] of [limits]). A total below twice the minimum goes up to the minimum, as a per-arm
-     * value below it does; one above the bar's top comes down to it.
+     * ([WeightLimits.barPerArm] of [limits], its ends on the 0.5 lb grid: [onGrid]). A total below twice the minimum
+     * goes up to the minimum, as a per-arm value below it does; one above the bar's top comes down to it.
      */
     fun perArmFromShown(value: Double, unit: String, bar: Boolean, limits: WeightLimits = WeightLimits.DEFAULT): Double {
         if (!bar) return Units.parseDisplayWeightToLb(value, unit, limits)
         val totalLb = if (Units.isKg(unit)) value * Units.KG_TO_LB else value
-        return limits.barPerArm.clamp(floor(totalLb + EPSILON) / FACTOR)
+        return onGrid(limits.barPerArm).clamp(floor(totalLb + EPSILON) / FACTOR)
+    }
+
+    /**
+     * [range] with its ends moved inward onto the 0.5 lb per-arm grid, so a weight clamped to it stays on the grid: a
+     * machine's per-cable top is on the motor's 0.1 lb grid (60.3), and a bar entry clamped to it would store 60.3.
+     * [range] itself when its ends are on the grid already, or when no grid point lies inside it.
+     */
+    internal fun onGrid(range: WeightLimits): WeightLimits {
+        val lo = ceil(range.minLb * 2.0 - EPSILON) / 2.0
+        val hi = floor(range.maxLb * 2.0 + EPSILON) / 2.0
+        return if (lo > hi || (lo == range.minLb && hi == range.maxLb)) range else WeightLimits(lo, hi)
     }
 
     /**
      * The per-arm lb after one stepper tap of [deltaDisplay] (in [unit]) from [currentPerArmLb]. Not a bar
      * move: exactly [Units.stepWeightLb]. A bar move: the step moves the total as it is shown (kg rounded like
      * the dial), converted by [perArmFromShown]; a step up that the round-down would leave in place moves up
-     * 0.5 lb per arm, so a tap always moves the way it points (until a range end).
+     * 0.5 lb per arm, so a tap always moves the way it points (until a range end), within the bar range on the 0.5
+     * lb grid ([onGrid]). A weight above that grid's top (60.3 under a 60.3 machine top) comes down to it (60) on any
+     * tap, as one above the bar's top does.
      */
     fun stepPerArm(
         currentPerArmLb: Double,
@@ -103,9 +117,9 @@ object BarWeight {
         if (!bar) return Units.stepWeightLb(currentPerArmLb, deltaDisplay, unit, limits)
         val shownTotal = Units.formatDisplayWeight(shownLb(currentPerArmLb, true), unit)
         var next = perArmFromShown(shownTotal + deltaDisplay, unit, true, limits)
-        val range = limits.barPerArm
+        val range = onGrid(limits.barPerArm)
         if (deltaDisplay > 0 && next <= currentPerArmLb) next = range.clamp(floor(currentPerArmLb * 2.0) / 2.0 + 0.5)
-        if (deltaDisplay < 0 && next >= currentPerArmLb) next = range.clamp(Math.ceil(currentPerArmLb * 2.0) / 2.0 - 0.5)
+        if (deltaDisplay < 0 && next >= currentPerArmLb) next = range.clamp(ceil(currentPerArmLb * 2.0) / 2.0 - 0.5)
         return next
     }
 

@@ -349,4 +349,33 @@ class BarWeightTest {
         // Nothing lowered: nothing said, on the bar too.
         assertNull(tonal1.loweredLoadMessage(90.0, 90.0, "standard", 0, 0, "LB", bar = true))
     }
+
+    @Test
+    fun `SAFETY bar entries and steps stay on the 0_5 lb grid under an off-grid machine top (CodeRabbit #380)`() {
+        val top = WeightLimits(5.0, 60.3)
+        assertEquals(WeightLimits(5.0, 60.0), BarWeight.onGrid(top))
+        assertEquals(v1, BarWeight.onGrid(v1))
+        assertEquals(60.0, BarWeight.perArmFromShown(200.0, "LB", true, top))
+        for (total in halfSteps(1.0, 200.0)) {
+            val perArm = BarWeight.perArmFromShown(total, "LB", true, top)
+            assertEquals(Math.round(perArm * 2).toDouble(), perArm * 2, "lb $total")
+            assertTrue(perArm <= 60.3)
+        }
+        for (kg in halfSteps(0.5, 90.0)) {
+            val perArm = BarWeight.perArmFromShown(kg, "KG", true, top)
+            assertEquals(Math.round(perArm * 2).toDouble(), perArm * 2, "kg $kg")
+        }
+        // Steps: at the grid's top an up tap stays; above it (an older 60.3) any tap comes down onto the grid.
+        assertEquals(60.0, BarWeight.stepPerArm(60.0, 1.0, "LB", true, top))
+        assertEquals(60.0, BarWeight.stepPerArm(60.3, 1.0, "LB", true, top))
+        for (start in halfSteps(5.0, 60.0)) for (d in listOf(1.0, 5.0, -1.0, -5.0)) {
+            val next = BarWeight.stepPerArm(start, d, "LB", true, top)
+            assertEquals(Math.round(next * 2).toDouble(), next * 2, "step $start $d")
+            assertTrue(next <= 60.0)
+            if (d > 0) assertTrue(next >= start) else assertTrue(next <= start)
+        }
+        // A routine step: a new bar entry is held to the grid under the machine top; an untouched weight is kept.
+        assertEquals(60.0, BarWeight.routineStepPerArmFromEntry(200.0, "LB", null, true, top))
+        assertEquals(60.3, BarWeight.routineStepPerArmFromEntry(120.6, "LB", 60.3, true, top))
+    }
 }
