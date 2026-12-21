@@ -605,16 +605,21 @@ class AssistedRepTrackerTest {
         s.lighterReps(12, base = 70.0)
         // Rep 21 under way reads lighter, then a glitch frame at 0 and the count again: a new count (SetRepTracker's rule)
         repeat(4) { s.frame(base = 70.0) }
+        val countId = s.reps.countId
         s.boardReps = 0
         s.frame(base = 70.0)
         s.boardReps = 20
         s.frame(base = 70.0)
-        // The new count's first frame credits its rep under way only (erring lighter), not all 20 reps
+        assertEquals(countId + 1, s.reps.countId)
+        // The new count's first frame credits its rep under way only, not all 20 reps. A known limit: the 12 lighter reps
+        // before the 0 count as full now (as on main, never above counting every rep); crediting rep 21's frames here errs lighter
         assertEquals(20, s.reps.setReps)
         assertEquals(1, s.lighter)
+        assertEquals(70.0, s.volume, 1e-9)
         s.lighterReps(2, base = 70.0)
         assertEquals(22, s.reps.setReps)
         assertEquals(3, s.lighter)
+        assertEquals(210.0, s.volume, 1e-9)
     }
 
     @Test

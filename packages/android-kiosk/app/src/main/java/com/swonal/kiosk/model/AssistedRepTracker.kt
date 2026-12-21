@@ -16,7 +16,7 @@ import kotlin.math.min
  *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
- *   latest engagement wins, or a frame at 0) starts at 0, crediting its first frame's rep under way only; a count that drops without 0 (a stale
+ *   latest engagement wins, or the count after a 0) starts at 0, crediting its first frame's rep under way only; a count that drops without 0 (a stale
  *   frame, a board restart) keeps it and judges the reps counted again, and a jump counts each as the rep under way. Readers cap it at the count
  *   ([shownLighter], [split]); a −1 trims at most one ([trimTo]): never above counting every rep. [onFrame] allocates nothing (30 Hz).
  *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
@@ -66,8 +66,8 @@ class AssistedRepTracker {
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
         countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long
     ) {
-        // A new set or a new count (a later engagement's first rep replaces the held one): nothing held. A count that dropped
-        // keeps them (readers cap at the count; reps counted again can only add lighter ones). The rep under way keeps its frames
+        // A new set or a new count (a later engagement's first rep, or the count after a 0, replaces the held one): nothing held. A count
+        // that dropped without 0 keeps them (readers cap at the count; reps counted again only add lighter ones). The rep under way keeps its frames
         if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
