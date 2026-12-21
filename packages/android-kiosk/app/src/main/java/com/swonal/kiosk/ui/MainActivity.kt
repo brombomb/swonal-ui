@@ -3008,7 +3008,7 @@ class MainActivity : AppCompatActivity() {
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
-        val cameraBold = SwonalFonts.interBold(this)
+        val cameraBold = SwonalFonts.sansBold(this)
         listOf(
             binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
             binding.trainerCameraLive, binding.trainerCameraJoint, binding.trainerCameraCue
@@ -3018,7 +3018,7 @@ class MainActivity : AppCompatActivity() {
         binding.trainerCameraMetrics.background = p.elevatedPillDrawable(d, 14f, interactive = false)
         binding.trainerCameraVideo.background = GradientDrawable().apply {
             setColor(p.bgCanvas)
-            cornerRadius = 13f * d
+            cornerRadius = p.cornerRadiusPx(13f, d)
         }
         listOf(
             binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,

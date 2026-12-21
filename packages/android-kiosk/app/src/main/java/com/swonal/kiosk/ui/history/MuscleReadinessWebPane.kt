@@ -36,7 +36,7 @@ internal class MuscleReadinessWebPane(private val host: HistoryHost, private val
         text = "Loading muscle recovery…"
         textSize = 16f
         setTextColor(palette.textMuted)
-        typeface = SwonalFonts.interSemiBold(context)
+        typeface = SwonalFonts.sansSemiBold(context)
         gravity = Gravity.CENTER
     }
     private var openJob: Job? = null

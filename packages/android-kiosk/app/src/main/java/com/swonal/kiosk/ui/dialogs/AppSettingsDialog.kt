@@ -40,6 +40,8 @@ import com.swonal.kiosk.theme.ThemeColorKey
 import com.swonal.kiosk.theme.ThemeContrast
 import com.swonal.kiosk.theme.ThemeCorners
 import com.swonal.kiosk.theme.ThemePackValidator
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
@@ -159,8 +161,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         return rootView
     }
 
+    /** The pack font and corners shown ([ThemeStyleGate]) that the header and page were drawn with. */
+    private var chromeStyle: ThemeStyle? = null
+
     private fun refreshChromeAndBody() {
         if (!isAdded) return
+        chromeStyle = ThemeStyleGate.shown
         val p = palette
         val d = resources.displayMetrics.density
         dialog?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.bgCanvas))
@@ -269,6 +275,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 launch {
                     combine(app.localHttpsConnection, app.localLanIp, app.localHttpsFailed) { _, _, _ -> Unit }
                         .collect { updateNetworkTlsStatus() }
+                }
+                // A telemetry frame can release a held pack font / corners while Settings is open
+                // (after a Theme Pack tap's own redraw, say): redraw the header and page with it.
+                launch {
+                    ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) refreshChromeAndBody() }
                 }
                 launch {
                     repo.uiStateFlow.collect { st ->

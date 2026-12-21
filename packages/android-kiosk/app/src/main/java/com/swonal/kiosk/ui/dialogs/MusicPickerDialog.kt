@@ -26,10 +26,12 @@ import com.swonal.kiosk.model.MusicProviderInfo
 import com.swonal.kiosk.model.MusicTrack
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -51,7 +53,9 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val musicError: String?,
         val themeMode: String,
         val accentHex: String,
-        val themePackId: String
+        val themePackId: String,
+        /** The pack font and corners the screens show ([ThemeStyleGate]). */
+        val themeStyle: ThemeStyle
     )
 
     override val maxDialogWidthDp: Int = 580
@@ -64,8 +68,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private lateinit var bodyContainer: LinearLayout
     private lateinit var root: LinearLayout
 
-    /** The theme (mode, accent, pack) the picker's card and header were drawn with. */
-    private var chromeThemeKey: Triple<String, String, String>? = null
+    /** The theme (mode, accent, pack) and the pack font / corners shown that the card and header were drawn with. */
+    private var chromeThemeKey: Pair<Triple<String, String, String>, ThemeStyle>? = null
 
     // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
     private var devVolSeek: SeekBar? = null
@@ -79,7 +83,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) } to
+            ThemeStyleGate.shown
         root = createCardRoot(18)
         root.addView(createDialogHeader("Speakers & Playlists"))
 
@@ -94,8 +99,9 @@ class MusicPickerDialog : BaseSwonalDialog() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Volume keys, the bottom bar or the coach can change the level while the picker is open.
                 launch { app.deviceVolume.state.collect { renderDeviceVolume(it) } }
+                // A telemetry frame can release a held pack font / corners while the picker is open.
                 repo.uiStateFlow
-                    .map { st ->
+                    .combine(ThemeStyleGate.shownFlow) { st, style ->
                         MusicPickerSlice(
                             activeUserId = st.activeUser?.id,
                             preferredProvider = st.preferredMusicProvider,
@@ -107,7 +113,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
                             accentHex = st.activeAccentHex,
-                            themePackId = st.activeThemePackId
+                            themePackId = st.activeThemePackId,
+                            themeStyle = style
                         )
                     }
                     .distinctUntilChanged()
@@ -119,7 +126,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             trackErrors.clear()
                             expandedPlaylistId = null
                         }
-                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))
+                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId) to slice.themeStyle)
                         renderBody(slice)
                     }
             }
@@ -131,7 +138,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
      * A lifter switch (on the Companion, say) can change the theme while the picker is open: the card and
      * its header are redrawn with the body, so the picker doesn't show two themes at once.
      */
-    private fun renderChrome(themeKey: Triple<String, String, String>) {
+    private fun renderChrome(themeKey: Pair<Triple<String, String, String>, ThemeStyle>) {
         if (!isAdded || themeKey == chromeThemeKey) return
         chromeThemeKey = themeKey
         root.background = palette.dialogCardDrawable(resources.displayMetrics.density, 20f)
@@ -198,7 +205,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
             accentHex = st.activeAccentHex,
-            themePackId = st.activeThemePackId
+            themePackId = st.activeThemePackId,
+            themeStyle = ThemeStyleGate.shown
         )
 
         val p = palette
