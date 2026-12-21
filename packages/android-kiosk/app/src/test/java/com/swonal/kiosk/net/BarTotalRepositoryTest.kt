@@ -248,34 +248,66 @@ class BarTotalRepositoryTest {
             assertEquals(47.5 to 95.0, dial())
         }
 
-    @Test
-    fun `SAFETY a +5 tap on a bar move at the top stops at 200 lb total, 100 per cable`() = withCoachRepo(seed = seed) {
-        // main's daemon range is 200 lb per cable; the bar is held to 200 lb total on a V1 (BarWeight.V1_MAX_TOTAL_LB).
-        assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
-        barAt(98.0) // 196 total
-        repo.stepWeight(5.0)
-        awaitSetWeights(1)
-        assertEquals(listOf(100.0), sentWeights())
-        assertEquals(100.0 to 200.0, dial())
+    /** Has the daemon's /health report a Tonal 2 (125 lb per cable) and waits for the kiosk to take it. */
+    private suspend fun CoachRepoHarness.reportTonal2() {
+        healthJson.set(
+            """{"status":"ok","minimum_resistance_lb":5,"maximum_resistance_lb":125,"machine_model":"tonal2","model_max_per_cable_lb":125}"""
+        )
+        repo.refreshDiagnostics()
+        withTimeout(CoachRepoHarness.AWAIT_MS) { while (repo.uiStateFlow.value.weightLimits.maxLb != 125.0) delay(10) }
     }
 
     @Test
-    fun `SAFETY the keypad on a bar move takes the bar total and sends half per cable`() = withCoachRepo(seed = seed) {
+    fun `SAFETY a +5 tap on a bar move at the top stops at 200 lb total on a Tonal 1, 100 per cable`() =
+        withCoachRepo(seed = seed, legacyWeightRange = false) {
+            // A Tonal 1's 100 lb per cable: twice it on the bar.
+            assertEquals(WeightLimits.MACHINE_DEFAULT, repo.uiStateFlow.value.weightLimits)
+            barAt(98.0) // 196 total
+            repo.stepWeight(5.0)
+            awaitSetWeights(1)
+            assertEquals(listOf(100.0), sentWeights())
+            assertEquals(100.0 to 200.0, dial())
+        }
+
+    @Test
+    fun `SAFETY a +5 tap on a bar move at the top stops at 250 lb total on a Tonal 2, 125 per cable`() =
+        withCoachRepo(seed = seed, legacyWeightRange = false) {
+            reportTonal2()
+            barAt(123.0) // 246 total
+            repo.stepWeight(5.0)
+            awaitSetWeights(1)
+            assertEquals(listOf(125.0), sentWeights())
+            assertEquals(125.0 to 250.0, dial())
+            // The keypad's 300 total is the bar's top there: 125 per cable, never 150.
+            assertTrue(
+                repo.enterWeight(
+                    BarWeight.perArmFromShown(300.0, "LB", bar = true, repo.uiStateFlow.value.weightLimits),
+                    typedAsBarTotal = true
+                )
+            )
+            settle()
+            assertTrue(sentWeights().all { it <= 125.0 }, "${sentWeights()}")
+        }
+
+    @Test
+    fun `SAFETY the keypad on a bar move takes the bar total and sends half per cable`() =
+        withCoachRepo(seed = seed, legacyWeightRange = false) {
         barAt(50.0)
-        // The keypad (WeightKeypadDialog) halves what was typed and says it was typed as a total.
-        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(120.0, "LB", bar = true), typedAsBarTotal = true))
+        // The keypad (WeightKeypadDialog) halves what was typed, within the motor's range, and says it was typed as a total.
+        val limits = repo.uiStateFlow.value.weightLimits
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(120.0, "LB", bar = true, limits), typedAsBarTotal = true))
         awaitSetWeights(1)
         assertEquals(listOf(60.0), sentWeights())
         assertEquals(60.0 to 120.0, dial())
-        // Past the bar's top: 200 total, 100 per cable, never 150 (300 halved) or 200 per cable.
-        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(300.0, "LB", bar = true), typedAsBarTotal = true))
+        // Past the bar's top on a Tonal 1: 200 total, 100 per cable, never 150 (300 halved).
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(300.0, "LB", bar = true, limits), typedAsBarTotal = true))
         awaitSetWeights(2)
         assertEquals(listOf(60.0, 100.0), sentWeights())
         // kg: 40 kg total is 88.18 lb, 88 lb total on the whole-lb grid, 44 per cable.
-        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(40.0, "KG", bar = true), typedAsBarTotal = true))
+        assertTrue(repo.enterWeight(BarWeight.perArmFromShown(40.0, "KG", bar = true, limits), typedAsBarTotal = true))
         awaitSetWeights(3)
         assertEquals(listOf(60.0, 100.0, 44.0), sentWeights())
-    }
+        }
 
     @Test
     fun `SAFETY a keypad weight typed for one kind of move is never set on the other`() = withCoachRepo(seed = seed) {
@@ -319,17 +351,17 @@ class BarTotalRepositoryTest {
         }
 
     @Test
-    fun `SAFETY a mode pill or the modifier on a bar move keeps each cable's peak within 100 lb`() =
-        withCoachRepo(seed = seed) {
-            // The tests' 5-200 lb range per cable (legacyWeightRange). The bar's top still holds each cable's peak to 100 (V1).
-            assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
+    fun `SAFETY a mode pill or the modifier on a bar move keeps each cable's peak within 100 lb on a Tonal 1`() =
+        withCoachRepo(seed = seed, legacyWeightRange = false) {
+            // A Tonal 1's 100 lb per cable holds each cable's peak to 100, 200 on the bar.
+            assertEquals(WeightLimits.MACHINE_DEFAULT, repo.uiStateFlow.value.weightLimits)
             barAt(90.0) // 180 total
             // Eccentric's 25% on 90 per cable would peak at 112.5. #388 (stock's rule): the base stays 90 (180 on the
-            // bar) and the mode's extra is trimmed to 11% (peak 99.9), said per cable.
+            // bar) and the mode's extra is trimmed to 11% (peak 99.9), said as the bar total the dial shows.
             repo.setDynamicMode("eccentric")
             awaitSetWeights(1)
             assertEquals(listOf("90.0 eccentric 11"), sentLoads())
-            awaitMessage("Eccentric trimmed to 11% to keep the peak within 100 LB per cable.")
+            awaitMessage("Eccentric trimmed to 11% to keep the peak within 200 LB total.")
             assertEquals(90.0 to 180.0, dial())
             // The modifier up and + at the cap: each cable's peak never over 100.
             frame(90.0, "eccentric", 11)
@@ -363,13 +395,28 @@ class BarTotalRepositoryTest {
     }
 
     @Test
+    fun `a handle move's trim notice stays per cable`() = withCoachRepo(seed = seed, legacyWeightRange = false) {
+        select("ex-bench")
+        frame(90.0)
+        settle()
+        clear()
+        repo.setDynamicMode("eccentric")
+        awaitSetWeights(1)
+        assertEquals(listOf("90.0 eccentric 11"), sentLoads())
+        awaitMessage("Eccentric trimmed to 11% to keep the peak within 100 LB per cable.")
+    }
+
+    @Test
     fun `SAFETY the repository holds a keypad weight on a bar move to the bar's top whatever it is given`() =
         withCoachRepo(seed = seed) {
+            // The tests' 5-200 lb range per cable (legacyWeightRange), above any model's: the bar is still held to the
+            // most any Tonal takes per cable, 125 (250 total).
+            assertEquals(WeightLimits.DEFAULT, repo.uiStateFlow.value.weightLimits)
             barAt(50.0)
-            // 150 per cable handed in directly (not through BarWeight.perArmFromShown): still 100 per cable, 200 total.
+            // 150 per cable handed in directly (not through BarWeight.perArmFromShown): still 125 per cable, 250 total.
             assertTrue(repo.enterWeight(150.0, typedAsBarTotal = true))
             awaitSetWeights(1)
-            assertEquals(listOf(100.0), sentWeights())
+            assertEquals(listOf(125.0), sentWeights())
             // On a handle move 150 stays 150 (the daemon's 200 per cable).
             select("ex-bench")
             assertTrue(repo.enterWeight(150.0, typedAsBarTotal = false))

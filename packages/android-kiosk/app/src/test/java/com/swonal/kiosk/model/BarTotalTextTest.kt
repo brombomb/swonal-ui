@@ -78,13 +78,17 @@ class BarTotalTextTest {
         val half = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 81.5", "LB", barTotal = true)!!, "LB")
         assertEquals(40.5, half.targetLb, "81.5 total rounds down to 81")
 
-        // Up to the bar total's range, which a V1 holds to 200 lb total: 300 said is 100 per arm (not 150), and
-        // marked as cut down.
-        val big = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 300", "LB", barTotal = true)!!, "LB")
+        // Up to the bar total's range, twice the motor's per-cable top: on a Tonal 1 (200 lb total) 300 said is 100
+        // per arm (not 150), and marked as cut down; on a Tonal 2 (250 total) 125 per arm.
+        val said300 = LocalAiCoachEngine.detectVoiceCommand("set weight to 300", "LB", barTotal = true)!!
+        val big = LocalAiCoachEngine.barTotalCommand(said300, "LB", WeightLimits.MACHINE_DEFAULT)
         assertEquals(100.0, big.targetLb)
         assertTrue(big.capped)
+        val big2 = LocalAiCoachEngine.barTotalCommand(said300, "LB", WeightLimits.fromDaemon(5.0, 125.0, 125.0))
+        assertEquals(125.0, big2.targetLb)
+        assertTrue(big2.capped)
         // 180 said is under that top: 90 per arm, as said.
-        val under = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 180", "LB", barTotal = true)!!, "LB")
+        val under = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("set weight to 180", "LB", barTotal = true)!!, "LB", WeightLimits.MACHINE_DEFAULT)
         assertEquals(90.0, under.targetLb)
 
         val add = LocalAiCoachEngine.barTotalCommand(LocalAiCoachEngine.detectVoiceCommand("add 5 pounds", "LB", barTotal = true)!!, "LB")

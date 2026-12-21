@@ -6564,7 +6564,7 @@ class SwonalRepository(
                 // for the mode). Only the trim is said here: the dial's own steps already stop at the range.
                 val trimMessage = sentLimits.loweredLoadMessage(
                     weightLb, sentCommand.weightLb, sentCommand.mode, sentCommand.askedModifierPct,
-                    sentCommand.modifierPct, ui.activeUnit, includeBase = false
+                    sentCommand.modifierPct, ui.activeUnit, includeBase = false, bar = ui.activeBarMove
                 )
                 if (trimMessage == null) {
                     handCapNoticedMessage = null
@@ -6825,8 +6825,8 @@ class SwonalRepository(
 
     /**
      * The per-cable range the lifter's own weight buttons (+/-, keypad, mode pills, modifier, overload pill) work in on
-     * the move [ui] shows: the daemon's, held on a Smart Bar move to [BarWeight.V1_MAX_TOTAL_LB] on the bar
-     * ([BarWeight.perArmLimits]), so no button there sends a load (a mode's peak included) past 100 lb per cable.
+     * the move [ui] shows: the daemon's, which on a Smart Bar move is the bar's too ([BarWeight.perArmLimits]: twice
+     * the model's per-cable top on the bar), so no button there sends a load (a mode's peak included) past it.
      */
     private fun handLimits(ui: KioskUiState = _uiStateFlow.value): WeightLimits =
         BarWeight.perArmLimits(ui.weightLimits, ui.activeBarMove)
@@ -7025,9 +7025,11 @@ class SwonalRepository(
             return
         }
         // Against the top that lowered it: one sized under 100 lb and delivered after the range rose to 125 says 100.
+        // In bar totals on a Smart Bar move, as the dial shows the load there.
+        val ui = _uiStateFlow.value
         val message = limits.explainingLowering(command.sizedUnderMaxLb).loweredLoadMessage(
             askedLb, command.weightLb, command.mode, command.askedModifierPct, command.modifierPct,
-            _uiStateFlow.value.activeUnit
+            ui.activeUnit, bar = ui.activeBarMove
         )
         if (message == null) {
             loweredLoadNoticed = null
@@ -13799,7 +13801,7 @@ class SwonalRepository(
                     CoachSuggestedAction(type = "set_weight_delta", deltaLb = delta, label = "Adjust $sign$amount", barTotal = barTotal)
                 }
                 "set_weight_target" -> {
-                    // On a bar move within the bar's per-arm range ([BarWeight.perArmLimits]: 100 lb on a V1).
+                    // On a bar move within the bar's per-arm range ([BarWeight.perArmLimits]: 100 lb on a Tonal 1).
                     val range = BarWeight.perArmLimits(limits, barTotal)
                     val target = raw.weightLb?.takeIf { it.isFinite() }?.let(range::clamp) ?: return null
                     // Labeled with the load a tap sends, not the target before the dial's rounding.

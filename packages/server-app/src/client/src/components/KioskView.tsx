@@ -1096,8 +1096,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     );
     return false;
   };
-  // Per cable over the machine's per-cable top; on a bar move the bar's (barPerArmLimits: at most 100 per cable, 200
-  // shown), so the ring fills at its top.
+  // Per cable over the machine's per-cable top; on a bar move the bar's (barPerArmLimits: the same top, 200 shown on a
+  // Tonal 1, 250 on a Tonal 2), so the ring fills at its top.
   const progress = Math.min(
     Math.max(shownWeightLb / (activeBar ? barPerArmLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }).maxLb : machineMaxLb), 0.025),
     1

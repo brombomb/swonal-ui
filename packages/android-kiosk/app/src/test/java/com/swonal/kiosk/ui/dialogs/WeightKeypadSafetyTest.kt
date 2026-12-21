@@ -101,7 +101,8 @@ class WeightKeypadSafetyTest {
         // ... and repo.enterWeight sends nothing if the move changed since (BarTotalRepositoryTest covers that side).
         assertTrue("typedAsBarTotal = barTotal" in src)
         assertTrue("forLifterId = openedFor" in src)
-        // The range and presets are the bar's on a bar move: twice the per-cable range, held to 200 lb total.
+        // The range and presets are the bar's on a bar move: twice the motor's per-cable range (200 lb total
+        // on a Tonal 1, 250 on a Tonal 2).
         assertTrue("BarWeight.shownLimits(limits, barTotal)" in src)
     }
 }

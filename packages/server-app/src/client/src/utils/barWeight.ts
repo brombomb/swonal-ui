@@ -11,7 +11,15 @@
  */
 import type { Exercise } from '../types';
 import { sidesOf } from './sidesLabel';
-import { formatDisplayWeight, KG_TO_LB, MIN_WEIGHT_LB, motorTopLb, stepDisplayWeight, type WeightUnit } from './units';
+import {
+  ABSOLUTE_MAX_PER_CABLE_LB,
+  formatDisplayWeight,
+  KG_TO_LB,
+  MIN_WEIGHT_LB,
+  motorTopLb,
+  stepDisplayWeight,
+  type WeightUnit,
+} from './units';
 
 /** Per-arm weight limits in lb. */
 export interface WeightLimits {
@@ -32,16 +40,17 @@ export function machinePerArmLimits(): WeightLimits {
 }
 
 /**
- * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar. Same as the kiosk's
- * `BarWeight.V1_MAX_TOTAL_LB`. The stored range ([PER_ARM_LIMITS]) is 200 lb per arm, which alone would offer 400 on
- * the bar. It holds a Tonal 2 (125 lb per cable, machineMaxLb) at 200 total too, the safe side. TODO: with the
- * per-model top in (#388), twice machineMaxLb is the bar's top on its own; drop this in a follow-up.
+ * The most a Smart Bar move may total on any Tonal: twice the most any model takes per cable (ABSOLUTE_MAX_PER_CABLE_LB,
+ * a Tonal 2's 125 lb), 250 lb. Same as the kiosk's `BarWeight.MAX_TOTAL_LB`. The bar's range is twice the per-cable
+ * range it is given, and the machine's range ([machinePerArmLimits]) follows the model's own top, so what goes to the
+ * motor tops out at twice the model's: 200 lb on a Tonal 1, 250 on a Tonal 2. This only holds the stored range
+ * ([PER_ARM_LIMITS], 200 lb per arm) to 250 on the bar instead of 400.
  */
-export const V1_MAX_TOTAL_LB = 200;
+export const MAX_BAR_TOTAL_LB = 2 * ABSOLUTE_MAX_PER_CABLE_LB;
 
-/** The per-arm range on a bar move: [limits] (by default the machine's), its top held to half of [V1_MAX_TOTAL_LB]. */
+/** The per-arm range on a bar move: [limits] (by default the machine's), its top held to half of [MAX_BAR_TOTAL_LB]. */
 export function barPerArmLimits(limits: WeightLimits = machinePerArmLimits()): WeightLimits {
-  const top = Math.min(limits.maxLb, V1_MAX_TOTAL_LB / 2);
+  const top = Math.min(limits.maxLb, MAX_BAR_TOTAL_LB / 2);
   return { minLb: Math.min(limits.minLb, top), maxLb: top };
 }
 
@@ -91,7 +100,7 @@ export function unitLabel(unit: WeightUnit, bar: boolean): string {
 
 /**
  * The range a lifter sees (labels, keypad, builder): on a bar move the bar's per-arm range ([barPerArmLimits]) x 2,
- * so 10-200 lb total on a V1.
+ * so 10-200 lb total on a Tonal 1, 10-250 on a Tonal 2.
  */
 export function shownLimits(limits: WeightLimits, bar: boolean): WeightLimits {
   if (!bar) return limits;
@@ -110,7 +119,7 @@ export function barRangeLabel(unit: WeightUnit, limits: WeightLimits = machinePe
  *
  * Not a bar move: exactly what was sent before (kg converted to lb; the send path rounds and clamps).
  * Bar move: the total in lb, rounded down to a whole lb, halved (so the 0.5 lb per-arm grid), then kept within
- * the bar's per-arm range ([barPerArmLimits] of [limits]: 100 lb per arm on a V1). 2 x the result never exceeds the typed total, except a total under 2 x the minimum, which goes up to
+ * the bar's per-arm range ([barPerArmLimits] of [limits]: the machine's per-cable top, 100 lb on a Tonal 1). 2 x the result never exceeds the typed total, except a total under 2 x the minimum, which goes up to
  * the minimum as any typed weight does. A value that is not a finite number gives NaN: callers check value > 0.
  */
 export function perArmFromShown(

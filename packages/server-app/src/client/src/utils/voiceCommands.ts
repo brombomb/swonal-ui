@@ -130,7 +130,8 @@ function labelWeight(weightLb: number, unit: WeightUnit, exact: boolean, bar = f
 
 /**
  * The per-cable top a voice weight goes up to: the machine's (motorTopLb: 100 on a Tonal 1), or on a bar move the
- * bar's ([barPerArmLimits] of the machine's range: at most 100, 200 lb total).
+ * bar's ([barPerArmLimits] of the machine's range: the same per-cable top, so 200 lb total on a Tonal 1, 250 on a
+ * Tonal 2).
  */
 function voiceTopLb(bar: boolean): number {
   return bar ? barPerArmLimits().maxLb : motorTopLb();
@@ -221,7 +222,7 @@ export function offeredVoiceAction(
  * [modifierPct]: a weight, or the current one plus a step (at most 20 lb), on the dial's half pounds and within its
  * range ([safeBaseWeightLb]; a mode's extra trims its %, not the weight); for a mode change, the weight its button
  * named ([CoachSuggestedAction.offeredLb]), or, if it named none, the current weight, kept by the new mode.
- * On a bar move ([bar]) the range's top is the bar's per-arm top ([voiceTopLb]: 200 lb total on a V1).
+ * On a bar move ([bar]) the range's top is the bar's per-arm top ([voiceTopLb]: 200 lb total on a Tonal 1).
  * Anything else always is.
  */
 export function voiceActionFitsDial(
@@ -264,7 +265,7 @@ export function voiceDialRangeReply(
   modeName?: string,
   bar = false
 ): string {
-  // On a bar move the bar's per-arm top ([voiceTopLb]: 200 lb total on a V1), shown as bar totals.
+  // On a bar move the bar's per-arm top ([voiceTopLb]: 200 lb total on a Tonal 1), shown as bar totals.
   const top = voiceTopLb(bar);
   const range = `${formatDisplayWeight(shownLb(MIN_WEIGHT_LB, bar), unit)}–${formatDisplayWeight(shownLb(top, bar), unit)} ${
     unit === 'KG' ? 'kg' : 'lb'

@@ -7,6 +7,7 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { aiCoachService } from '../src/server/services/aiCoach';
 import { invalidateRuntimeSettingsCache } from '../src/server/services/runtimeSettings';
+import { noteDaemonHealth } from '../src/server/utils/units';
 
 describe('Hands-Free AirPods Voice Agent & Audio Coaching Commands', () => {
   let settingsFile: string;
@@ -285,6 +286,18 @@ describe('Hands-Free AirPods Voice Agent & Audio Coaching Commands', () => {
       expect((await ask('add 10 pounds', true, 98)).reply).toBe('Adding 10 LB total. Target is now 200 LB total.');
       // Without barTotal: 98 + 10 per arm, as before.
       expect((await ask('add 10 pounds', false, 98)).reply).toBe('Adding 10 LB. Target is now 108 LB.');
+    });
+
+    it('follows the machine\'s per-cable top: 250 lb total on a Tonal 2', async () => {
+      noteDaemonHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125 });
+      try {
+        expect((await ask('add 10 pounds', true, 123)).reply).toBe('Adding 10 LB total. Target is now 250 LB total.');
+        expect((await ask('set weight to 400', true)).suggestedAction?.targetLb).toBe(125);
+      } finally {
+        noteDaemonHealth(null);
+      }
+      // Back on a Tonal 1's 100 lb per cable: 200 total.
+      expect((await ask('set weight to 400', true)).suggestedAction?.targetLb).toBe(100);
     });
 
     it('is exactly the old behaviour without barTotal (or with false)', async () => {

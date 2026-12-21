@@ -1333,7 +1333,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
     // Stored as entered, 5-200 lb: the machine's top applies only to what is sent to the motor. A bar move's total
     // is halved (rounded down) to the per-arm weight the step stores, within the bar's stored range (PER_ARM_LIMITS
-    // held to 100 per arm, 200 total).
+    // held to 125 per arm, 250 total: the most any Tonal takes; the machine's top applies when it is sent).
     const lb = bar ? perArmFromShown(val, draft.unit, true, PER_ARM_LIMITS) : routineStepWeightLb(val, draft.unit);
     updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
   };

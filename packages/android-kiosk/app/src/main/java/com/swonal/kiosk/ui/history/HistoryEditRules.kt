@@ -36,7 +36,8 @@ internal object HistoryEditRules {
     /**
      * Highest weight in the lifter's unit (200 lb, or 90.7 kg: never above 200 lb once converted); on a Smart Bar
      * move ([bar]), whose sets show and are edited as the bar total ([BarWeight]), twice that held to the bar's top
-     * ([BarWeight.V1_MAX_TOTAL_LB]: 200 lb total on a V1).
+     * ([BarWeight.MAX_TOTAL_LB]: 250 lb total, twice the most any Tonal takes per cable; a stored weight, like the
+     * 200 lb per arm a handle set may hold, not the motor's top).
      */
     fun maxWeight(unit: String, bar: Boolean = false): Double {
         val lb = maxTotalLb(bar)
@@ -45,7 +46,7 @@ internal object HistoryEditRules {
 
     /** [maxWeight] in lb: 200 per arm, or on a bar move the bar's top. */
     private fun maxTotalLb(bar: Boolean): Double =
-        if (bar) minOf(Units.MAX_WEIGHT_LB * BarWeight.FACTOR, BarWeight.V1_MAX_TOTAL_LB) else Units.MAX_WEIGHT_LB
+        if (bar) minOf(Units.MAX_WEIGHT_LB * BarWeight.FACTOR, BarWeight.MAX_TOTAL_LB) else Units.MAX_WEIGHT_LB
 
     /** A stored (per-arm) weight in the lifter's unit, to one decimal: the bar total on a bar move. */
     fun toDisplay(weightLb: Double, unit: String, bar: Boolean = false): Double {
@@ -54,7 +55,7 @@ internal object HistoryEditRules {
     }
 
     /**
-     * A weight in the lifter's unit back to per-arm lb within 0–200 lb (0–100 on a bar move, [maxWeight]): to one
+     * A weight in the lifter's unit back to per-arm lb within 0–200 lb (0–125 on a bar move, [maxWeight]): to one
      * decimal, or on a bar move the total to one decimal, halved (so twice the weight stored is exactly the total
      * shown).
      */

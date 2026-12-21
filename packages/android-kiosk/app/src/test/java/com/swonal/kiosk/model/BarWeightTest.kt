@@ -2,6 +2,7 @@ package com.swonal.kiosk.model
 
 import com.swonal.kiosk.db.ExerciseCatalogTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -97,8 +98,8 @@ class BarWeightTest {
                     assertEquals(WeightLimits.DEFAULT.minLb, perArm, "below the range goes up to its minimum")
                 }
                 assertEquals(0.0, (perArm * 2) % 1.0, "per arm on the 0.5 lb grid: $perArm")
-                // Never over the bar's top: 100 lb per arm, 200 on the bar, on a V1.
-                assertTrue(perArm in WeightLimits.DEFAULT.minLb..BarWeight.V1_MAX_TOTAL_LB / 2, "$total $unit gave $perArm")
+                // Never over the bar's top: 125 lb per arm, 250 on the bar, the most any Tonal takes.
+                assertTrue(perArm in WeightLimits.DEFAULT.minLb..BarWeight.MAX_TOTAL_LB / 2, "$total $unit gave $perArm")
             }
         }
     }
@@ -225,21 +226,27 @@ class BarWeightTest {
         assertEquals(10.0, shown.minLb)
         assertEquals(200.0, shown.maxLb)
         assertEquals("10–200 LB", shown.rangeLabel("LB"))
-        // main's daemon range is 200 lb per cable: the bar is still held to 200 lb total on a V1, not 400.
-        assertEquals("10–200 LB", BarWeight.shownLimits(WeightLimits.DEFAULT, true).rangeLabel("LB"))
-        assertEquals("10–200 LB TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("LB"))
-        assertEquals("4.5–90.5 KG TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("KG"))
+        // A stored range (200 lb per cable) is held to 250 lb total on the bar, the most any Tonal takes, not 400.
+        assertEquals("10–250 LB", BarWeight.shownLimits(WeightLimits.DEFAULT, true).rangeLabel("LB"))
+        assertEquals("10–250 LB TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("LB"))
+        assertEquals("4.5–113.5 KG TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("KG"))
+        // The motor's range follows the model: 200 total on a Tonal 1, 250 on a Tonal 2.
+        assertEquals("10–200 LB TOTAL", WeightLimits.fromDaemon(5.0, 100.0, 100.0).barTotalRangeLabel("LB"))
+        assertEquals("4.5–90.5 KG TOTAL", WeightLimits.MACHINE_DEFAULT.barTotalRangeLabel("KG"))
+        assertEquals("10–250 LB TOTAL", WeightLimits.fromDaemon(5.0, 125.0, 125.0).barTotalRangeLabel("LB"))
     }
 
     @Test
     fun `the dial's bar range label fits its slot on two lines`() {
         // The slot between -1 and +1 (tvWeightCenterInfo) is a fixed width: on one line "10–120 LB TOTAL" read
-        // "10–120 LB TO…" on a V1 with a 60 lb per cable config. Each line is no wider than the widest per-arm
-        // label the slot already shows in full ("2.5–90.5 KG", the monospace font makes width = characters).
-        assertEquals("10–200 LB\nTOTAL", WeightLimits.DEFAULT.barTotalDialLabel("LB"))
-        assertEquals("4.5–90.5 KG\nTOTAL", WeightLimits.DEFAULT.barTotalDialLabel("KG"))
+        // "10–120 LB TO…" on a V1 with a 60 lb per cable config, so it shows 13 characters (the monospace font makes
+        // width = characters). Each line fits that, a Tonal 2's in kg too ("4.5–113.5 KG", 12).
+        assertEquals("10–200 LB\nTOTAL", WeightLimits.MACHINE_DEFAULT.barTotalDialLabel("LB"))
+        assertEquals("4.5–90.5 KG\nTOTAL", WeightLimits.MACHINE_DEFAULT.barTotalDialLabel("KG"))
+        assertEquals("10–250 LB\nTOTAL", WeightLimits.fromDaemon(5.0, 125.0, 125.0).barTotalDialLabel("LB"))
+        assertEquals("4.5–113.5 KG\nTOTAL", WeightLimits.DEFAULT.barTotalDialLabel("KG"))
         assertEquals("10–120 LB\nTOTAL", WeightLimits(5.0, 60.0).barTotalDialLabel("LB"))
-        val slot = WeightLimits.DEFAULT.rangeLabel("KG").length
+        val slot = "10–120 LB TO…".length
         for (min in halfSteps(5.0, 10.0)) for (max in halfSteps(20.0, 200.0)) for (unit in listOf("LB", "KG")) {
             val limits = WeightLimits(min, max)
             val lines = limits.barTotalDialLabel(unit).split("\n")
@@ -258,24 +265,62 @@ class BarWeightTest {
     }
 
     @Test
-    fun `SAFETY the bar range is twice the per-cable range, never over 200 lb total`() {
-        // main's 5–200 lb per cable: 100 per arm on the bar (the V1 cap), and handle moves keep 200.
-        assertEquals(WeightLimits(5.0, 100.0), WeightLimits.DEFAULT.barPerArm)
-        assertEquals(WeightLimits(10.0, 200.0), WeightLimits.DEFAULT.barTotal)
+    fun `SAFETY the bar range is twice the model's per-cable range, never over 250 lb total`() {
+        val tonal1 = WeightLimits.fromDaemon(5.0, 100.0, 100.0)
+        val tonal2 = WeightLimits.fromDaemon(5.0, 125.0, 125.0)
+        // The motor's range on a Tonal 1 (100 lb per cable): 100 per arm on the bar, 200 total, as before.
+        assertEquals(WeightLimits(5.0, 100.0), tonal1.barPerArm)
+        assertEquals(WeightLimits(10.0, 200.0), tonal1.barTotal)
+        assertEquals(WeightLimits(10.0, 200.0), WeightLimits.MACHINE_DEFAULT.barTotal)
+        // A Tonal 2 (125 lb per cable): 125 per arm, 250 total.
+        assertEquals(WeightLimits(5.0, 125.0), tonal2.barPerArm)
+        assertEquals(WeightLimits(10.0, 250.0), tonal2.barTotal)
+        // A stored range (200 lb per cable): held to 125 per arm on the bar, and handle moves keep 200.
+        assertEquals(WeightLimits(5.0, 125.0), WeightLimits.DEFAULT.barPerArm)
+        assertEquals(WeightLimits(10.0, 250.0), WeightLimits.DEFAULT.barTotal)
         assertEquals(WeightLimits.DEFAULT, BarWeight.perArmLimits(WeightLimits.DEFAULT, bar = false))
-        // A daemon reporting the V1's own 100 lb per cable (feat/model-weight-limits): 2 x maxLb, the same 200.
-        assertEquals(WeightLimits(10.0, 200.0), WeightLimits(5.0, 100.0).barTotal)
         // A lower range is just doubled.
         assertEquals(WeightLimits(10.0, 120.0), WeightLimits(5.0, 60.0).barTotal)
-        // Typed, stepped or spoken past the top: 100 per arm, never more.
-        assertEquals(100.0, BarWeight.perArmFromShown(400.0, "LB", true))
-        assertEquals(100.0, BarWeight.perArmFromShown(201.0, "LB", true))
-        assertEquals(100.0, BarWeight.stepPerArm(98.0, 5.0, "LB", true))
-        assertEquals(100.0, BarWeight.stepPerArm(100.0, 1.0, "LB", true))
-        // A per-arm weight above the bar's top from before (a handle-era number): any press brings it down to it.
-        assertEquals(100.0, BarWeight.stepPerArm(150.0, 5.0, "LB", true))
-        assertEquals(100.0, BarWeight.stepPerArm(150.0, -5.0, "LB", true))
-        // The keypad's presets and range follow it.
-        assertEquals(200.0, BarWeight.shownLimits(WeightLimits.DEFAULT, true).maxDisplay("LB"))
+        // Typed, stepped or spoken past the top: the model's per-cable top per arm, never more.
+        for ((limits, top) in listOf(tonal1 to 100.0, tonal2 to 125.0, WeightLimits.DEFAULT to 125.0)) {
+            assertEquals(top, BarWeight.perArmFromShown(400.0, "LB", true, limits))
+            assertEquals(top, BarWeight.perArmFromShown(top * 2 + 1.0, "LB", true, limits))
+            assertEquals(top, BarWeight.stepPerArm(top - 2.0, 5.0, "LB", true, limits))
+            assertEquals(top, BarWeight.stepPerArm(top, 1.0, "LB", true, limits))
+            // A per-arm weight above the bar's top from before (a handle-era number): any press brings it down to it.
+            assertEquals(top, BarWeight.stepPerArm(150.0, 5.0, "LB", true, limits))
+            assertEquals(top, BarWeight.stepPerArm(150.0, -5.0, "LB", true, limits))
+            // The keypad's presets and range follow it.
+            assertEquals(top * 2, BarWeight.shownLimits(limits, true).maxDisplay("LB"))
+        }
+        // Nothing for any model goes past 250 on the bar.
+        assertEquals(250.0, BarWeight.MAX_TOTAL_LB)
+    }
+
+    @Test
+    fun `a lowered load on a bar move is told in bar totals, a handle move's per cable`() {
+        val tonal1 = WeightLimits.MACHINE_DEFAULT
+        // 120 per arm asked (240 on the bar), sent at the Tonal 1's 100 per cable.
+        assertEquals(
+            "240 LB total is over the 200 LB total limit. Set to 200 LB total.",
+            tonal1.loweredLoadMessage(120.0, 100.0, "standard", 0, 0, "LB", bar = true)
+        )
+        assertEquals(
+            "120 LB is over the 100 LB per cable limit. Set to 100 LB.",
+            tonal1.loweredLoadMessage(120.0, 100.0, "standard", 0, 0, "LB")
+        )
+        // The mode's extra trimmed so the peak fits: the top as the bar total.
+        assertEquals(
+            "Eccentric trimmed to 11% to keep the peak within 200 LB total.",
+            tonal1.loweredLoadMessage(90.0, 90.0, "eccentric", 25, 11, "LB", includeBase = false, bar = true)
+        )
+        // A Tonal 2 and kg: 125 per cable is 250 lb total, 113.5 kg as the dial rounds it.
+        val tonal2 = WeightLimits.fromDaemon(5.0, 125.0, 125.0)
+        assertEquals(
+            "136 KG total is over the 113.5 KG total limit. Set to 113.5 KG total.",
+            tonal2.loweredLoadMessage(150.0, 125.0, "standard", 0, 0, "KG", bar = true)
+        )
+        // Nothing lowered: nothing said, on the bar too.
+        assertNull(tonal1.loweredLoadMessage(90.0, 90.0, "standard", 0, 0, "LB", bar = true))
     }
 }

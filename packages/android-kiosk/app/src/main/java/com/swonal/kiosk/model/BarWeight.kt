@@ -23,14 +23,14 @@ object BarWeight {
     const val FACTOR = 2.0
 
     /**
-     * The most a Smart Bar move may total on a Tonal V1: 100 lb per arm, 200 on the bar (Kevin, 12-18). The bar's
-     * range is twice the per-cable range it is given ([WeightLimits.barPerArm]), held to this: a stored weight's range
-     * ([WeightLimits.DEFAULT]) is 200 lb per cable, which alone would offer 400 on the bar.
-     * It holds a Tonal 2 (125 lb per cable) at 200 total too, the safe side. TODO: with #388 in, the motor range
-     * ([WeightLimits.fromDaemon]) follows the model's per-cable cap (100 on a V1, 125 on a Tonal 2), so twice it is
-     * the bar's top on its own; drop this in a follow-up.
+     * The most a Smart Bar move may total on any Tonal: twice the most any model takes per cable
+     * ([Units.MAX_PER_CABLE_LB], a Tonal 2's 125 lb), 250 lb. The bar's range is twice the per-cable range it is
+     * given ([WeightLimits.barPerArm]), and the motor's range ([WeightLimits.fromDaemon]) follows the model's own
+     * per-cable cap, so what goes to the motor tops out at twice the model's: 200 lb on a Tonal 1 (stock's 100 per
+     * arm, Kevin 12-18), 250 on a Tonal 2. This only holds a stored weight's range ([WeightLimits.DEFAULT], 200 lb
+     * per cable) to 250 on the bar instead of 400.
      */
-    const val V1_MAX_TOTAL_LB = 200.0
+    const val MAX_TOTAL_LB = Units.MAX_PER_CABLE_LB * FACTOR
 
     /** Word after the unit on a bar move: "40 lb total", "TARGET LB TOTAL". */
     const val TOTAL_WORD = "total"
@@ -106,10 +106,10 @@ object BarWeight {
         }
     }
 
-    /** The per-arm range a move takes: [WeightLimits.barPerArm] (held to [V1_MAX_TOTAL_LB]) on a bar move. */
+    /** The per-arm range a move takes: [WeightLimits.barPerArm] (held to half of [MAX_TOTAL_LB]) on a bar move. */
     fun perArmLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barPerArm else limits
 
-    /** The range to offer in shown numbers: twice the per-arm range on a bar move, held to [V1_MAX_TOTAL_LB]. */
+    /** The range to offer in shown numbers: twice the per-arm range on a bar move, held to [MAX_TOTAL_LB]. */
     fun shownLimits(limits: WeightLimits, bar: Boolean): WeightLimits = if (bar) limits.barTotal else limits
 
     /** "LB" / "KG", with " TOTAL" on a bar move (dial and keypad headings). */
