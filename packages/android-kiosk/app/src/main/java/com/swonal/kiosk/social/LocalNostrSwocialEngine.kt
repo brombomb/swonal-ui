@@ -8,6 +8,7 @@ import com.swonal.kiosk.db.deleteFriendActivitiesByEventIds
 import com.swonal.kiosk.db.existingSessionIds
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.db.getNostrCredentials
+import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.db.listFriendActivities
 import com.swonal.kiosk.db.listFriendActivitiesBy
 import com.swonal.kiosk.db.listNostrDeletions
@@ -244,7 +245,7 @@ class LocalNostrSwocialEngine(
         // Partner mode: share only this lifter's sets (no lifter = older peer, counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
         val setsCount = ownSets.size
-        val repsCount = ownSets.sumOf { it.repsCompleted }
+        val repsCount = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val ownVolumeLb = if (ownSets.size == session.setLogs.size) session.totalVolume else ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         val startedMs = IsoTime.parseUtcMs(session.startedAt, System.currentTimeMillis())
         val completedMs = session.completedAt?.let { IsoTime.parseUtcMs(it, System.currentTimeMillis()) } ?: System.currentTimeMillis()

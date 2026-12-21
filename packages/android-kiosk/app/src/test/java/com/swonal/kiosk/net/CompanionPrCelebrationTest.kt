@@ -585,6 +585,18 @@ class CompanionPrCelebrationTest {
         }
 
     @Test
+    fun `the kiosk's summary and the publish give each PR the record it beat`() =
+        withWorkout("kiosk-finish-previous-record") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            // The workout's first set (100 x 8) is the record this one beats.
+            assertTrue(companionSet(110.0).newPr)
+            val expected = listOf(Triple(110.0, 100.0, 8))
+            assertEquals(expected, kioskFinish().prHits.map { Triple(it.weightLb, it.prevWeightLb, it.prevReps) })
+            assertEquals(expected, withTimeout(10_000) { published.await() }.map { Triple(it.weightLb, it.prevWeightLb, it.prevReps) })
+        }
+
+    @Test
     fun `a companion PR saved to a workout after it completed is in neither its summary nor its publish`() =
         withWorkout("after-completion") {
             val published = CompletableDeferred<List<PrHit>>()
