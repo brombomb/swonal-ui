@@ -15,6 +15,7 @@ import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.localDay
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.theme.SwonalPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +53,8 @@ internal class ProgramStrip(
             State(ui.activeUser?.id?.takeUnless { ui.authRequired || ui.authChecking },
                 ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty(), ui.activeThemeMode, ui.activeAccentHex)
         }.distinctUntilChanged()
-        combine(states, repo.setsLoggedFlow, StreakFlame.dayTicks(), refresh) { state, _, _, _ -> state }
+        // The theme pack's font, once released (ThemeStyleGate): the strip's text is built in it.
+        combine(states, repo.setsLoggedFlow, StreakFlame.dayTicks(), refresh, ThemeStyleGate.shownFlow) { state, _, _, _, _ -> state }
             .collectLatest { state ->
                 if (state.user != current?.state?.user) {
                     current = null
