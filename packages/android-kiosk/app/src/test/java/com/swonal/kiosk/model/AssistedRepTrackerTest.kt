@@ -556,7 +556,9 @@ class AssistedRepTrackerTest {
         assertEquals(2, AssistedRepTracker.releasedFullReps(2, 2, 2))
         // Nothing logged before: every lighter rep in the set counts
         assertEquals(4, AssistedRepTracker.releasedFullReps(8, 4, 0))
-        // 5 lighter reps, -1 by hand, logged (4 reps, 5 lighter then), then 1 full rep: that rep is full
+        // 5 lighter reps, a stale frame showing 4 when a mid-lift log takes 4 of them, then the 5th: it stays lighter
+        // (the log stores what it took, capped at its count; the 5 held would count the 5th as full)
+        assertEquals(0, AssistedRepTracker.releasedFullReps(1, 5, AssistedRepTracker.shownLighter(4, 5)))
         assertEquals(1, AssistedRepTracker.releasedFullReps(1, 5, 5))
         // Never below 0 or above the release's own reps
         assertEquals(0, AssistedRepTracker.releasedFullReps(1, 4, 0))
@@ -603,6 +605,8 @@ class AssistedRepTrackerTest {
         s.lighterReps(12, base = 70.0)
         s.boardReps = 5
         s.frame(base = 100.0)
+        // Not the 8 of 12 a trim to the count shown took. A known limit: full reps hidden above the dip mean the rep
+        // taken away may have been a full one (one lighter rep at most counts as full; never above counting every rep)
         assertEquals(true, s.reps.adjust(-1))
         assertEquals(1, s.assisted.trimTo(s.reps.generation, s.reps.setReps))
         assertEquals(11, s.lighter)

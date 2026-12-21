@@ -168,7 +168,7 @@ class AssistedRepTracker {
             return Split(logged - lighter, lighter, Math.round(volume * 10.0 + 1e-9) / 10.0)
         }
 
-        /** The full reps among a release's [ownReps]: the set's [lighterReps] less its uncapped lighter count at a mid-lift log ([loggedLighter]). */
+        /** The full reps among a release's [ownReps]: the set's [lighterReps] less those a mid-lift log took ([loggedLighter], capped at its count). */
         fun releasedFullReps(ownReps: Int, lighterReps: Int, loggedLighter: Int): Int = split(ownReps, lighterReps - loggedLighter, 0.0).fullReps
 
         /** What COMPLETED REPS shows for [setReps] with [lighterReps] held: never more than the count. */
