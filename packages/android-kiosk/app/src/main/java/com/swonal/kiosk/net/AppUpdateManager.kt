@@ -1072,8 +1072,9 @@ object AppUpdateManager {
      */
     internal fun buildRelaunchCommand(restartDaemon: Boolean): String {
         val restartPrefix = if (restartDaemon) "${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; " else ""
+        // Keep a space after '(' so Android 6.0's mksh doesn't lex "((" as arithmetic evaluation.
         return "if mkdir \"$RELAUNCH_ONCE_DIR\" 2>/dev/null || [ ! -d \"$RELAUNCH_ONCE_DIR\" ]; then " +
-            "(${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &); fi"
+            "( ${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &); fi"
     }
 
     /**
@@ -1452,13 +1453,16 @@ object AppUpdateManager {
             candidateDeltaSize > 0L &&
             (sizeBytes <= 0L || candidateDeltaSize < sizeBytes)
 
-        // Look for optional SHA-256 checksum manifest
+        // Require the SHA-256 checksum manifest (uploaded last by release.yml) so the
+        // kiosk never reports an update available while the APK, deltas, or daemon bundle
+        // are still being published.
         val manifestAsset = assets.firstOrNull { asset ->
             val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
             name == CHECKSUM_MANIFEST_ASSET
-        }
-        val manifestUrl = manifestAsset?.get("browser_download_url").stringOrNull()
+        } ?: return UpdateCheckResult.Error("Release $tag is still publishing (missing $CHECKSUM_MANIFEST_ASSET)")
+        val manifestUrl = manifestAsset["browser_download_url"].stringOrNull()
             ?.takeIf { isAllowedDownloadUrl(it) }
+            ?: return UpdateCheckResult.Error("Blocked untrusted checksum manifest host")
 
         // Look for optional tonal-daemon bundle so OTA updates keep the motor daemon in sync
         val daemonAsset = assets.firstOrNull { asset ->

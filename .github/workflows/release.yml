@@ -785,6 +785,30 @@ jobs:
               print(m.group(1).strip())
           PY
 
+      # On a rerun for an existing tag, drop any previously uploaded kiosk checksum
+      # manifest before replacing the APK, deltas, or daemon bundle so kiosks never
+      # see a stale readiness marker pointing at mismatched assets.
+      - name: Clear Previous Kiosk Checksum Manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+          if asset_ids=$(gh api "repos/${GH_REPO}/releases/tags/${RELEASE_TAG}" \
+            --jq '.assets[] | select(.name == "swonal-kiosk-checksums.json") | .id' 2>"$err_file"); then
+            for asset_id in $asset_ids; do
+              gh api --method DELETE "repos/${GH_REPO}/releases/assets/${asset_id}"
+            done
+          elif grep -qiE "HTTP 404|Not Found" "$err_file"; then
+            echo "Release ${RELEASE_TAG} does not exist yet; nothing to clear."
+          else
+            cat "$err_file" >&2
+            exit 1
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -793,7 +817,6 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/swonal-kiosk-${{ github.ref_name }}.apk
-            release-artifacts/swonal-kiosk-checksums.json
             release-artifacts/swonal-kiosk-delta-from-*.bsdiff
             release-artifacts/swonal-wear-${{ github.ref_name }}.apk
             release-artifacts/swonal-wear-mobile-${{ github.ref_name }}.apk
@@ -802,6 +825,18 @@ jobs:
             release-artifacts/swonal-server-bundle.tar.gz
             release-artifacts/swonal-tonal-daemon.tar.gz
             release-artifacts/SHA256SUMS.txt
+
+      # Upload the kiosk checksum manifest last so the kiosk updater treats it as a
+      # readiness marker and never prompts while the APK, deltas, or daemon bundle
+      # are still uploading in parallel above.
+      - name: Publish Kiosk Checksum Manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "${RELEASE_TAG}" \
+            release-artifacts/swonal-kiosk-checksums.json \
+            --clobber
 
       - name: Notify Discord (if configured)
         continue-on-error: true

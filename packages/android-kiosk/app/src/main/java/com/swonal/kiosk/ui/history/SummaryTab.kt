@@ -41,7 +41,7 @@ class SummaryTab : HistoryPage {
                 override val scope = scopes.next(host.scope)
             }
             val child = if (showReadiness) {
-                MuscleReadinessWebPane(paneHost, lifterId).view
+                MuscleReadinessPane(paneHost, lifterId).view
             } else {
                 PeriodSummaryPanel(paneHost, lifterId, kind, anchorMs, showKindToggle = true,
                     restoreScrollY = panel?.scrollY ?: 0
