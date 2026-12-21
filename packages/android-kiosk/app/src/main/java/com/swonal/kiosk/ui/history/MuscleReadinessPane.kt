@@ -68,37 +68,39 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         refreshJob?.cancel()
         refreshJob = host.scope.launch {
             while (isActive) {
-                load()
-                delay(REFRESH_INTERVAL_MS)
+                val nextDelayMs = if (load()) REFRESH_INTERVAL_MS else CONTENTION_RETRY_MS
+                delay(nextDelayMs)
             }
         }
     }
 
-    private suspend fun load() {
-        if (host.repo.uiStateFlow.value.authRequired) return
+    /** Returns false if the shared readiness mutex was busy so the caller can retry sooner. */
+    private suspend fun load(): Boolean {
+        if (host.repo.uiStateFlow.value.authRequired) return true
         val permit = host.repo.readinessReadMutex
-        if (!permit.tryLock()) return
+        if (!permit.tryLock()) return false
         try {
             val result = withContext(Dispatchers.IO) { host.repo.localDb.muscleReadiness(lifterId, System.currentTimeMillis()) }
-            if (host.repo.uiStateFlow.value.authRequired) return
+            if (host.repo.uiStateFlow.value.authRequired) return true
             estimate = result
             failed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (host.repo.uiStateFlow.value.authRequired) return
+            if (host.repo.uiStateFlow.value.authRequired) return true
             failed = true
         } finally {
             permit.unlock()
         }
         render()
+        return true
     }
 
     private fun retry() {
         if (host.repo.uiStateFlow.value.authRequired) return
         failed = false
         render()
-        host.scope.launch { load() }
+        startRefreshing()
     }
 
     private val unit: String
@@ -115,6 +117,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
     private fun render(scrollToGroup: String? = null) {
         val scrollView = content.parent as? ScrollView
         val scrollY = scrollView?.scrollY ?: 0
+        val focusedTag = content.findFocus()?.tag as? String
         scrollToRow = null
         content.removeAllViews()
         content.addView(header())
@@ -130,20 +133,30 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                 "Broad tags on custom exercises stay in the table. Unmapped areas remain neutral.",
             12f, palette.textMuted, bold = false
         ).apply { setPadding(0, host.dp(10), 0, 0) })
+        val focusTarget = focusedTag?.let { tag ->
+            content.findViewWithTag<View>(tag)
+                ?: selected?.let { content.findViewWithTag<View>("$TAG_ROW_PREFIX$it") }
+                ?: content.findViewWithTag<View>(TAG_PICKER)
+        }
         val targetRow = scrollToRow
         scrollToRow = null
-        scrollView?.post {
-            if (targetRow != null) {
-                var top = targetRow.top
-                var parent = targetRow.parent
-                while (parent is View && parent !== content) {
-                    top += parent.top
-                    parent = parent.parent
+        if (scrollView != null) {
+            scrollView.post {
+                if (targetRow != null) {
+                    var top = targetRow.top
+                    var parent = targetRow.parent
+                    while (parent is View && parent !== content) {
+                        top += parent.top
+                        parent = parent.parent
+                    }
+                    scrollView.smoothScrollTo(0, (top - host.dp(16)).coerceAtLeast(0))
+                } else {
+                    scrollView.scrollTo(0, scrollY)
                 }
-                scrollView.smoothScrollTo(0, (top - host.dp(16)).coerceAtLeast(0))
-            } else {
-                scrollView.scrollTo(0, scrollY)
+                focusTarget?.requestFocus()
             }
+        } else {
+            focusTarget?.requestFocus()
         }
     }
 
@@ -188,7 +201,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         gravity = Gravity.CENTER_VERTICAL
         setPadding(0, 0, 0, host.dp(10))
         addView(text(if (hasData) "Couldn’t refresh muscle recovery." else "Couldn’t load muscle recovery.", 14f, palette.textPrimary, bold = false))
-        addView(button("Retry") { retry() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
+        addView(button("Retry") { retry() }.apply { tag = TAG_RETRY }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
             .apply { marginStart = host.dp(12) })
     }
 
@@ -224,7 +237,10 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
             addView(button("$label ▾") {
                 pickerOpen = !pickerOpen
                 render()
-            }.apply { contentDescription = "Inspect a muscle" }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)))
+            }.apply {
+                tag = TAG_PICKER
+                contentDescription = "Inspect a muscle"
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)))
         })
         if (pickerOpen) {
             MuscleReadinessRules.ANATOMICAL_GROUPS.chunked(3).forEach { row ->
@@ -234,7 +250,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                             selected = group
                             pickerOpen = false
                             render()
-                        }, LinearLayout.LayoutParams(0, host.dp(48), 1f).apply { topMargin = host.dp(6); marginEnd = host.dp(6) })
+                        }.apply { tag = "$TAG_PICKER_PREFIX$group" }, LinearLayout.LayoutParams(0, host.dp(48), 1f).apply { topMargin = host.dp(6); marginEnd = host.dp(6) })
                     }
                     repeat(3 - row.size) { addView(View(context), LinearLayout.LayoutParams(0, 1, 1f)) }
                 })
@@ -292,6 +308,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                 minimumHeight = host.dp(56)
                 isClickable = true
                 isFocusable = true
+                tag = "$TAG_ROW_PREFIX${muscle.group}"
                 isSelected = muscle.group == chosen
                 contentDescription = "${muscle.group}, ${load.label}"
                 background = palette.elevatedPillDrawable(
@@ -351,6 +368,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                 background = palette.accentPillDrawable(density, 24f)
                 setPadding(host.dp(18), 0, host.dp(18), 0)
                 isFocusable = true
+                tag = TAG_REVIEW
                 setOnClickListener {
                     selected = group
                     render(scrollToGroup = group)
@@ -419,5 +437,11 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val REFRESH_INTERVAL_MS = 60_000L
+        const val CONTENTION_RETRY_MS = 1_000L
+        const val TAG_RETRY = "readiness:retry"
+        const val TAG_PICKER = "readiness:picker"
+        const val TAG_PICKER_PREFIX = "readiness:picker:"
+        const val TAG_ROW_PREFIX = "readiness:row:"
+        const val TAG_REVIEW = "readiness:review"
     }
 }
