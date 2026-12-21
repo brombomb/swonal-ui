@@ -7810,6 +7810,7 @@ class SwonalRepository(
      * ([noteChangeAttachment]), by one the accessory gate applies for it ([noteGateAttachment]) and
      * by Finish. Guarded by [telemetryLock].
      */
+    @Volatile
     private var lifterAttachmentPick: PendingAttachment? = null
 
     /**
@@ -7821,6 +7822,14 @@ class SwonalRepository(
     private fun attachmentOwedFor(ex: Exercise, ui: KioskUiState = _uiStateFlow.value): String =
         lifterAttachmentPick?.takeIf { it.exerciseId == ex.id }?.accessory
             ?: ui.accessoryFor(ex, ui.currentStep?.takeIf { it.exerciseId == ex.id })
+
+    /**
+     * The attachment [ex] shows as [ui] has it, for the screen: the same resolver as the "Done off the Tonal" card
+     * ([attachmentOwedFor]: the lifter's pick first), so the off-Tonal dial and the card agree on a Bodyweight move.
+     * Display only: it reads the pick without [telemetryLock] (a single volatile reference), so the main thread never
+     * waits on a send.
+     */
+    fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentOwedFor(ex, ui)
 
     /**
      * The attachment of the exercise shown, still to be sent once a link is up and a frame reads

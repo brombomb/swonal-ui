@@ -62,9 +62,9 @@ class OffTonalDialSourceTest {
         val flat = activity.replace(Regex("\\s+"), " ")
         assertTrue(
             flat.contains(
-                "binding.loadDialView.setOffTonalTarget( " +
-                    "OffTonal.dialTarget(ui.activeExercise, ui.currentStep, ui.activeAccessory, ui.activeUnit, " +
-                    "ui.activeAutoAdjustSetting) )"
+                "binding.loadDialView.setOffTonalTarget( OffTonal.dialTarget( ui.activeExercise, ui.currentStep, " +
+                    "ui.activeExercise?.let { app.repository.shownAttachmentFor(it, ui) }, ui.activeUnit, " +
+                    "ui.activeAutoAdjustSetting ) )"
             ),
             "renderDiscreteUiState must set the dial's off-Tonal target"
         )
@@ -73,5 +73,22 @@ class OffTonalDialSourceTest {
         assertFalse(flat.contains("ui.activeUnit, ui.autoAdjustWeights)"), "the dial must not read a previous lifter's Auto-Adjust")
         assertFalse(activity.contains("OFF THE TONAL · TARGET"), "the range-label slot must not squeeze in the off-Tonal line")
         assertTrue(activity.contains("OffTonal.isOffTonal(ui.activeExercise) -> ui.weightLimits.rangeLabel(unit)"))
+    }
+
+    @Test
+    fun `the dial's attachment and the Done off the Tonal card's come from one resolver`() {
+        val repo = File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText().replace(Regex("\\s+"), " ")
+        // The dial no longer reads ui.activeAccessory, which misses the lifter's own pick (HANDLES on a Bodyweight move).
+        assertFalse(activity.replace(Regex("\\s+"), " ").contains("ui.currentStep, ui.activeAccessory, ui.activeUnit"))
+        assertTrue(
+            repo.contains("fun shownAttachmentFor(ex: Exercise, ui: KioskUiState): String = attachmentOwedFor(ex, ui)"),
+            "the dial's resolver must be the card's own"
+        )
+        assertTrue(
+            repo.contains("val bodyweight = attachmentOwedFor(exercise, ui).equals(Accessories.BODYWEIGHT, ignoreCase = true)"),
+            "the card asks for reps only from the same resolver"
+        )
+        // Read on the main thread without the lock: the pick must be volatile.
+        assertTrue(repo.contains("@Volatile private var lifterAttachmentPick: PendingAttachment?"))
     }
 }

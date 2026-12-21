@@ -2456,9 +2456,16 @@ class MainActivity : AppCompatActivity() {
         renderMusicDock(ui)
 
         // 14. Off the Tonal: the dial shows the move's target and an OFF THE TONAL badge while the weight is off
-        // (diffed in the view). Then re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
+        // (diffed in the view). Its attachment comes from the card's own resolver, so a lifter's pick (HANDLES on a
+        // Bodyweight move) changes both the same way. Then re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
         binding.loadDialView.setOffTonalTarget(
-            OffTonal.dialTarget(ui.activeExercise, ui.currentStep, ui.activeAccessory, ui.activeUnit, ui.activeAutoAdjustSetting)
+            OffTonal.dialTarget(
+                ui.activeExercise,
+                ui.currentStep,
+                ui.activeExercise?.let { app.repository.shownAttachmentFor(it, ui) },
+                ui.activeUnit,
+                ui.activeAutoAdjustSetting
+            )
         )
         renderTelemetryHotPath(telemetry, ui)
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
