@@ -1960,13 +1960,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** "+3 Burnout" beside COMPLETED REPS: a fixed-width slot, kept while the mode has an assist, so the deck never moves. */
+    /** "+3 Burnout" beside COMPLETED REPS: a fixed-width slot, kept while the mode has an assist or weight is engaged, so the deck never moves. */
     private fun renderLighterReps(shown: AssistedRepTracker.Shown) {
         val label = binding.tvLighterReps
         label.text = shown.text()
         label.visibility = when {
             shown.lighterReps > 0 -> View.VISIBLE
-            shown.slot -> View.INVISIBLE
+            shown.slot || app.repository.isWeightCurrentlyEngaged() -> View.INVISIBLE
             else -> View.GONE
         }
     }

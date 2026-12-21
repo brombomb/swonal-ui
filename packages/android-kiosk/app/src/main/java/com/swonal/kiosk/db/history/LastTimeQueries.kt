@@ -70,7 +70,7 @@ object LastTimeQueries {
             SELECT sl.weight_lb, sl.reps_completed
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?
-              AND sl.reps_completed >= 1$live
+              AND (sl.reps_completed >= 1 OR COALESCE(sl.assisted_reps, 0) >= 1)$live
             ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp), sl.set_number, sl.rowid
             """.trimIndent()
         ).useStmt { s ->
@@ -114,7 +114,7 @@ object LastTimeQueries {
                        COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at), ws.started_at) AS started_at
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
-                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
+                  AND ws.prepared = 0 AND (sl.reps_completed >= 1 OR COALESCE(sl.assisted_reps, 0) >= 1)$live
                 ORDER BY started_at DESC LIMIT 1
             )
             UNION ALL
@@ -123,7 +123,7 @@ object LastTimeQueries {
                        COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at), ws.started_at) AS started_at
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
-                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
+                  AND ws.prepared = 0 AND (sl.reps_completed >= 1 OR COALESCE(sl.assisted_reps, 0) >= 1)$live
                 ORDER BY started_at DESC LIMIT 1
             )
             ORDER BY started_at DESC LIMIT 1
