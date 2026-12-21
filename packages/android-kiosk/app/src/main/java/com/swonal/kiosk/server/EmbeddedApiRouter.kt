@@ -76,6 +76,9 @@ import java.io.File
 import java.net.URLDecoder
 import java.util.Locale
 
+/** A refused /api/themes body up to this size is read and dropped to keep the connection; larger ones close it. */
+private const val REFUSED_BODY_DRAIN_MAX_BYTES = 8L * 1024 * 1024
+
 /**
  * Modular REST dispatcher for [EmbeddedSwonalServer], providing 100% endpoint parity
  * with `packages/server-app` directly from on-device SQLite and native engines.
@@ -251,6 +254,7 @@ class EmbeddedApiRouter(
         }
         val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
         val id = segs.getOrNull(2)
+        var closeAfter = false
         val r: ThemeApiResponse = try { when {
             segs.size == 2 && m == Method.GET -> {
                 val list = ThemeLibraryApi.list(store)
@@ -270,6 +274,9 @@ class EmbeddedApiRouter(
             segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
             else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
         } } catch (tooBig: PayloadTooLargeException) {
+            // The refused body is still on the connection: read it (as express does) so a
+            // keep-alive connection's next request starts where it should, or close the connection.
+            closeAfter = !discardRefusedBody(session)
             // The same body as server-app's for /api/themes.
             ThemeLibraryApi.error(413, "too_large", "Body exceeds max limit")
         }
@@ -280,6 +287,30 @@ class EmbeddedApiRouter(
         }
         val status = Status.values().firstOrNull { it.requestStatus == r.status } ?: Status.INTERNAL_ERROR
         return server.jsonResponse(status, SwonalJson.encodeToString(JsonObject.serializer(), r.body))
+            .apply { if (closeAfter) addHeader("Connection", "close") }
+    }
+
+    /**
+     * Reads and drops a body [EmbeddedSwonalServer.readRequestBody] refused as too large. It refuses a
+     * declared Content-Length over the limit before reading any of it, so the whole body is still
+     * unread; left there, the server would parse it as the connection's next request and answer that
+     * in plain text, which the client could take as its next reply. False (close the connection)
+     * for a chunked body, whose rest is unknown, or one too large to be worth reading.
+     */
+    private fun discardRefusedBody(session: IHTTPSession): Boolean {
+        if (session.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) return false
+        val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: return false
+        if (declared < 0 || declared > REFUSED_BODY_DRAIN_MAX_BYTES) return false
+        val buf = ByteArray(8192)
+        var left = declared
+        return runCatching {
+            while (left > 0) {
+                val n = session.inputStream.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                if (n <= 0) return@runCatching false
+                left -= n
+            }
+            true
+        }.getOrDefault(false)
     }
 
     private fun handleTls(m: Method, segs: List<String>): Response {

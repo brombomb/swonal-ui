@@ -127,6 +127,11 @@ class DaemonBundleInstallerTest {
                   "name": "swonal-tonal-daemon.tar.gz",
                   "size": 98304,
                   "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.28.0/swonal-tonal-daemon.tar.gz"
+                },
+                {
+                  "name": "swonal-kiosk-checksums.json",
+                  "size": 512,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.28.0/swonal-kiosk-checksums.json"
                 }
               ]
             }
