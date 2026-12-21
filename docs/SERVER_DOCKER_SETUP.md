@@ -91,7 +91,7 @@ Instead, merge portable workout data into a running `server-app` instance using 
      -H "Content-Type: application/json" \
      --data-binary @swonal-restore-bundle.json
    ```
-   `server-app` also exposes `GET /api/admin/restore/json` to export a matching `swonal-restore-bundle.json` (which can be restored back to an Android Kiosk via `POST http://<TONAL_IP>:53013/api/admin/restore/json`). If a JSON export exceeds 10 MB, use the SQLite backup import below (up to 50 MB) or full `/data/swonal.db` volume backup/restore.
+   `server-app` also exposes `GET /api/admin/restore/json` to export a matching `swonal-restore-bundle.json` (which can be restored back to an Android Kiosk via `POST http://<TONAL_IP>:53013/api/admin/restore/json`). Bundles larger than 10 MiB are rejected with HTTP `413` so exports stay restorable; use the SQLite backup import below (up to 50 MiB) or full `/data/swonal.db` volume backup/restore if the SQLite database also exceeds 50 MiB.
 
 2. **Direct SQLite Backup Import (`POST /api/admin/restore/db`, up to 50 MB):**
    If you already have an Android APK `swonal-backup.db` (from `GET /api/admin/backup`) or a Prisma `swonal-backup-*.db` snapshot (from `GET /api/admin/backup/db`), upload it directly to `server-app` to auto-detect the schema and merge the 7 portable workout collections into Prisma:

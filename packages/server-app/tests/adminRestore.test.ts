@@ -497,6 +497,36 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     expect(dbBuf.subarray(0, 16).toString('ascii')).toBe('SQLite format 3\0');
   });
 
+  it('rejects GET /api/admin/restore/json with 413 when export exceeds 10 MiB', async () => {
+    const oversizedExId = `oversized-json-ex-${RUN_ID}`;
+    await prisma.exercise.create({
+      data: {
+        id: oversizedExId,
+        name: `Oversized Notes ${RUN_ID}`,
+        muscleGroup: 'CHEST',
+        accessory: 'HANDLES',
+        notes: 'x'.repeat(10 * 1024 * 1024 + 1024),
+      },
+    });
+    try {
+      const res = await fetch(`${baseUrl}/api/admin/restore/json`);
+      expect(res.status).toBe(413);
+      const body = (await res.json()) as {
+        error: string;
+        sizeBytes: number;
+        maxBytes: number;
+        maxSqliteBytes: number;
+      };
+      expect(body.sizeBytes).toBeGreaterThan(10 * 1024 * 1024);
+      expect(body.maxBytes).toBe(10 * 1024 * 1024);
+      expect(body.maxSqliteBytes).toBe(50 * 1024 * 1024);
+      expect(body.error).toContain('/api/admin/backup/db');
+      expect(body.error).toContain('50 MiB');
+    } finally {
+      await prisma.exercise.delete({ where: { id: oversizedExId } }).catch(() => {});
+    }
+  });
+
   it('restores an Android APK swonal-restore-bundle.json via POST /api/admin/restore/json idempotently', async () => {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();

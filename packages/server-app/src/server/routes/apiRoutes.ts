@@ -1576,11 +1576,27 @@ const PUBLIC_USER_SELECT = {
     'friends',
   ];
 
+  const MAX_JSON_RESTORE_BYTES = 10 * 1024 * 1024;
+  const MAX_SQLITE_RESTORE_BYTES = 50 * 1024 * 1024;
+
   router.get('/admin/restore/json', adminBackupRestoreRateLimit, async (_req, res, next) => {
     try {
       const bundle = await buildRestoreBundle();
+      const serialized = JSON.stringify(bundle);
+      const sizeBytes = Buffer.byteLength(serialized, 'utf8');
+      if (sizeBytes > MAX_JSON_RESTORE_BYTES) {
+        return res.status(413).json({
+          error:
+            `JSON restore bundle is ${sizeBytes} bytes, which exceeds the 10 MiB (${MAX_JSON_RESTORE_BYTES} bytes) JSON restore limit. ` +
+            'Use GET /api/admin/backup/db and POST /api/admin/restore/db instead (up to 50 MiB), or back up and restore /data/swonal.db directly if the SQLite database exceeds 50 MiB.',
+          sizeBytes,
+          maxBytes: MAX_JSON_RESTORE_BYTES,
+          maxSqliteBytes: MAX_SQLITE_RESTORE_BYTES,
+        });
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="swonal-restore-bundle.json"');
-      res.json(bundle);
+      res.send(serialized);
     } catch (err) {
       next(err);
     }
