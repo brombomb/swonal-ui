@@ -29,6 +29,7 @@ import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedExerciseRef
 import com.swonal.kiosk.model.SharedRoutineExercises
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
@@ -71,6 +72,7 @@ class SwonalDatabase(
     internal val cipher: SecretCipher = PlaintextTestCipher,
     loadReadinessProfiles: () -> Map<String, MuscleReadiness.MuscleProfile> = { emptyMap() }
 ) : Closeable {
+    val programLibrary = ProgramLibrary(File(dbPath).parentFile?.resolve("program-library.db"))
     private val driver = BundledSQLiteDriver()
     internal val dbMutex = Mutex()
 
@@ -289,8 +291,11 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        ensureProgramTables(c)
         // Existing installs: archived routines (NULL = not archived; hidden from the main list, not deleted).
         ensureColumnUnlocked(c, "workout_templates", "archived_at_ms", "INTEGER")
+        ensureColumnUnlocked(c, "workout_templates", "native_blocks_json", "TEXT")
+        migrateNativeTemplateBlocks(c)
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_sessions (
@@ -650,15 +655,16 @@ class SwonalDatabase(
                                 """
                                 INSERT OR IGNORE INTO workout_templates(
                                     id, user_id, name, description, blocks_json, schedule_days_json,
-                                    created_at, updated_at, updated_at_ms, dirty_sync
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                                    created_at, updated_at, updated_at_ms, dirty_sync, native_blocks_json
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
                                 """.trimIndent()
                             ).useStmt { s ->
                                 s.bindText(1, t.id)
                                 s.bindText(2, t.userId)
                                 s.bindText(3, t.name)
                                 bindNullableText(s, 4, t.description)
-                                s.bindText(5, SwonalJson.encodeToString(blocks))
+                                val blocksJson = SwonalJson.encodeToString(blocks)
+                                bindTemplateBlocks(s, 5, 10, blocksJson)
                                 s.bindText(6, SwonalJson.encodeToString(t.scheduleDays))
                                 s.bindText(7, seedIso)
                                 s.bindText(8, seedIso)
@@ -1033,14 +1039,15 @@ class SwonalDatabase(
         out
     }
 
-    suspend fun getExerciseById(exerciseId: String): Exercise? = withDb { c ->
+    suspend fun getExerciseById(exerciseId: String): Exercise? = withDb { c -> liveExerciseUnlocked(c, exerciseId) }
+
+    internal fun liveExerciseUnlocked(c: SQLiteConnection, exerciseId: String): Exercise? =
         c.prepare(
             "SELECT $EXERCISE_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, exerciseId)
             if (s.step()) readExerciseFromRow(s) else null
         }
-    }
 
     suspend fun createExercise(
         name: String,
@@ -1298,7 +1305,7 @@ class SwonalDatabase(
      * archive results come from here too, so a caller that puts one back in the list (a schedule
      * change, the embedded API's reply) keeps its "Recently done" time.
      */
-    private fun liveTemplateUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? =
+    internal fun liveTemplateUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? =
         c.prepare(
             "SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
         ).useStmt { s ->
@@ -1338,7 +1345,7 @@ class SwonalDatabase(
      * Inserts a new routine row as given, marked for sync (`dirty_sync = 1`), not archived. Callers
      * have already validated it; [blocksJson] and [daysJson] are stored as they are.
      */
-    private fun insertTemplateUnlocked(
+    internal fun insertTemplateUnlocked(
         c: SQLiteConnection,
         id: String,
         userId: String,
@@ -1347,24 +1354,26 @@ class SwonalDatabase(
         blocksJson: String,
         daysJson: String,
         nowMs: Long,
-        nowIso: String
+        nowIso: String,
+        archived: Boolean = false
     ) {
         c.prepare(
             """
             INSERT INTO workout_templates(
-                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, dirty_sync, archived_at_ms, native_blocks_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
             s.bindText(2, userId)
             s.bindText(3, name)
             bindNullableText(s, 4, description)
-            s.bindText(5, blocksJson)
+            bindTemplateBlocks(s, 5, 11, blocksJson)
             s.bindText(6, daysJson)
             s.bindText(7, nowIso)
             s.bindText(8, nowIso)
             s.bindLong(9, nowMs)
+            if (archived) s.bindLong(10, nowMs) else s.bindNull(10)
             s.step()
         }
     }
@@ -1400,7 +1409,7 @@ class SwonalDatabase(
     }
 
     /** Whether [userId] is a lifter that isn't deleted. */
-    private fun liveUserExistsUnlocked(c: SQLiteConnection, userId: String): Boolean =
+    internal fun liveUserExistsUnlocked(c: SQLiteConnection, userId: String): Boolean =
         c.prepare("SELECT 1 FROM users WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, userId)
             s.step()
@@ -1435,17 +1444,17 @@ class SwonalDatabase(
         c.prepare(
             """
             UPDATE workout_templates SET
-                name = ?, description = ?, blocks_json = ?, schedule_days_json = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1
+                name = ?, description = ?, blocks_json = ?, schedule_days_json = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1, native_blocks_json = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, updated.name)
             bindNullableText(s, 2, updated.description)
-            s.bindText(3, updated.blocksJson)
+            bindTemplateBlocks(s, 3, 7, updated.blocksJson)
             s.bindText(4, nextDaysJson)
             s.bindText(5, nowIso)
             s.bindLong(6, nowMs)
-            s.bindText(7, templateId)
+            s.bindText(8, templateId)
             s.step()
         }
         updated
@@ -1796,8 +1805,9 @@ class SwonalDatabase(
         plan: SetPlan = SetPlan.NONE,
         /** Lighter reps and their volume, already clamped ([com.swonal.kiosk.model.SetVolume]); null = not measured. */
         assistedReps: Int? = null,
-        assistedVolumeLb: Double? = null
-    ): DbLoggedSetOutcome? = withTx { c ->
+        assistedVolumeLb: Double? = null,
+        onCommitted: (DbLoggedSetOutcome) -> Unit = {}
+    ): DbLoggedSetOutcome? = withTx(afterCommit = { if (it != null) onCommitted(it) }) { c ->
         // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
         val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
@@ -2310,6 +2320,44 @@ class SwonalDatabase(
     internal fun queryLongUnlocked(c: SQLiteConnection, sql: String): Long =
         c.prepare(sql).useStmt { s -> if (s.step()) s.getLong(0) else 0L }
 
+    private fun nativeTemplateBlocks(blocksJson: String, validate: Boolean = false): String? {
+        val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrNull()
+        if (validate && blocks != null) require(Units.validProgramTargets(blocks)) { "Invalid native workout targets." }
+        return blocksJson.takeIf {
+            blocks?.any { block -> block.items.any { item ->
+                item.setTargets != null || item.targetSeconds != null || item.programLoadPct != null ||
+                    item.sourceSet != null || item.note != null
+            } } == true
+        }
+    }
+
+    // Older installations see an empty routine, which cannot be started on the trainer.
+    internal fun bindTemplateBlocks(s: SQLiteStatement, legacyIndex: Int, nativeIndex: Int, blocksJson: String, validate: Boolean = true) {
+        val native = nativeTemplateBlocks(blocksJson, validate = validate)
+        s.bindText(legacyIndex, if (native == null) blocksJson else "[]")
+        bindNullableText(s, nativeIndex, native)
+    }
+
+    private fun migrateNativeTemplateBlocks(c: SQLiteConnection) {
+        // A downgraded APK can replace the legacy placeholder without knowing about
+        // the native column. Honor that replacement before migrating native prescriptions.
+        c.execSQL("""
+            UPDATE workout_templates SET native_blocks_json=NULL
+            WHERE native_blocks_json IS NOT NULL AND blocks_json <> '[]'
+        """.trimIndent())
+        val native = c.prepare("SELECT id, blocks_json FROM workout_templates WHERE native_blocks_json IS NULL").useStmt { s ->
+            buildList { while (s.step()) nativeTemplateBlocks(s.getText(1))?.let { add(s.getText(0) to it) } }
+        }
+        c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=? WHERE id=?").useStmt { s ->
+            for ((id, blocks) in native) {
+                s.bindText(1, blocks)
+                s.bindText(2, id)
+                s.step()
+                s.reset()
+            }
+        }
+    }
+
     internal fun bindNullableText(s: SQLiteStatement, idx: Int, value: String?) {
         if (value == null) s.bindNull(idx) else s.bindText(idx, value)
     }
@@ -2436,7 +2484,7 @@ class SwonalDatabase(
         const val EXERCISE_COLUMN_COUNT = 19
         /** The workout_templates columns [readTemplateFromRow] reads, table aliased `wt`. */
         const val TEMPLATE_COLUMNS =
-            "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
+            "wt.id, wt.user_id, wt.name, wt.description, COALESCE(wt.native_blocks_json, wt.blocks_json), wt.schedule_days_json, " +
                 "wt.created_at, wt.updated_at, wt.archived_at_ms"
         /**
          * The latest completed_at of a finished session that used the routine `wt` (null: never done).

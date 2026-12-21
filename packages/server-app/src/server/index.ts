@@ -1,3 +1,4 @@
+import { requiresProgramTargets } from '../routineCompatibility';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
@@ -28,8 +29,7 @@ import { ZodError } from 'zod';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
-import { seedDatabase } from '../../prisma/seed';
-import { reconcileExerciseCatalog } from './services/exerciseCatalog';
+import { CORE_CATALOG_EXERCISES, reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { LiveHeartRateStore } from './services/heartRate';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
@@ -97,10 +97,11 @@ export const LOAD_ACK_ROUTE_MS = 60_000;
 
 /**
  * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
- * app's declared attachment isn't active, `expect_accessory`) and STEP_LOAD_PENDING (a kiosk holds button engages
- * while a step load waits). The weight stays off and nothing is cut.
+ * app's declared attachment isn't active, `expect_accessory`), STEP_LOAD_PENDING (a kiosk holds button engages
+ * while a step load waits) and MODE_SWITCH_IN_PROGRESS (a switch to Custom or Stock holds every engage until it
+ * finishes). The engage is held, not cut: the daemon answers the press with a weight off, best effort.
  */
-const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING']);
+const HELD_BUTTON_ENGAGE_REASONS = new Set(['ACCESSORY_PENDING', 'STEP_LOAD_PENDING', 'MODE_SWITCH_IN_PROGRESS']);
 
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
@@ -126,21 +127,13 @@ export async function createSwonalServer(
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
   // A failure is logged, not fatal: the server still runs on the exercises it already has.
   try {
-    await reconcileExerciseCatalog(prisma);
+    await reconcileExerciseCatalog(prisma, { entries: CORE_CATALOG_EXERCISES });
   } catch (err) {
     console.error('[catalog] exercise catalog reconcile failed:', err);
   }
 
-  // Auto-seed demo profiles only in standalone/kiosk server mode.
-  // In sync-hub mode (Docker Home/Cloud Sync Hub), keep the database clean with only the built-in
-  // exercise catalog (already reconciled above) so default demo users (Alex & Taylor) never
-  // pollute or overwrite real Tonal lifter profiles on first sync.
-  if (serverConfig.SWONAL_SERVER_MODE !== 'sync-hub') {
-    const existingUsers = await prisma.user.count();
-    if (existingUsers === 0) {
-      await seedDatabase(prisma);
-    }
-  }
+  // Never auto-seed dummy profiles (Alex & Taylor) on startup. Built-in exercises are already
+  // reconciled above via reconcileExerciseCatalog(); tests/dev can invoke prisma/seed.ts explicitly.
 
   await sessionCoordinator.selectFallbackIfMissing(prisma);
 
@@ -212,6 +205,7 @@ export async function createSwonalServer(
   const syncWss = new WebSocketServer({ noServer: true });
   const browserClients = new Set<WebSocket>();
   const tonalSyncClients = new Set<WebSocket>();
+  const programTargetSyncClients = new WeakSet<WebSocket>();
 
   httpServer.on('upgrade', (req, socket, head) => {
     const origin = req.headers.origin;
@@ -319,8 +313,10 @@ export async function createSwonalServer(
 
   const broadcastToSyncClients = (payload: Record<string, unknown>) => {
     const serialized = JSON.stringify(payload);
+    const workout = payload.workout as { blocks?: unknown } | undefined;
+    const nativeTargets = payload.type === 'workout_queued' && requiresProgramTargets(workout?.blocks);
     for (const client of tonalSyncClients) {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState === WebSocket.OPEN && (!nativeTargets || programTargetSyncClients.has(client))) {
         client.send(serialized);
       }
     }
@@ -908,7 +904,9 @@ export async function createSwonalServer(
             }
             const w = Number(msg.weight_lb);
             if (!Number.isFinite(w) || w < 5 || w > 200) {
-              client.send(JSON.stringify({ type: 'error', message: `Invalid weight_lb: ${msg.weight_lb}` }));
+              client.send(
+                JSON.stringify({ type: 'error', command: 'set_weight', message: `Invalid weight_lb: ${msg.weight_lb}` })
+              );
               return;
             }
             if (msg.profile !== undefined) {
@@ -933,13 +931,20 @@ export async function createSwonalServer(
                 'ECCENTRIC_REDUCTION',
               ];
               if (!standardProfiles.includes(p) && !experimentalProfiles.includes(p)) {
-                client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
+                client.send(
+                  JSON.stringify({
+                    type: 'error',
+                    command: 'set_weight',
+                    message: `Invalid weight profile: ${msg.profile}`,
+                  })
+                );
                 return;
               }
               if (experimentalProfiles.includes(p) && !getExperimentalModesEnabled()) {
                 client.send(
                   JSON.stringify({
                     type: 'error',
+                    command: 'set_weight',
                     message: 'Experimental resistance modes are disabled; opt in from Admin settings first',
                   })
                 );
@@ -1092,11 +1097,13 @@ export async function createSwonalServer(
       return;
     }
     tonalSyncClients.add(client);
+    if (req.headers['x-swonal-program-targets'] === '1') programTargetSyncClients.add(client);
     broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     client.send(JSON.stringify({ type: 'sync_hello', serverTimeMs: Date.now() }));
     void getPendingQueuedWorkout()
       .then((pending) => {
-        if (pending && client.readyState === WebSocket.OPEN) {
+        if (pending && client.readyState === WebSocket.OPEN &&
+            (programTargetSyncClients.has(client) || !requiresProgramTargets(pending.blocks))) {
           client.send(JSON.stringify({ type: 'workout_queued', workout: pending }));
         }
       })
@@ -1211,6 +1218,9 @@ export async function createSwonalServer(
   app.use('/api/daemon', createDaemonRouter(daemonHttpUrl));
   app.use('/api/friends', createFriendsRouter());
 
+  // A tool that adds or changes an exercise refreshes web clients and pokes the Tonal to sync, as REST does.
+  const mcpOptions = { onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }) };
+
   // Built-in MCP SSE Transport
   const sseTransports = new Map<
     string,
@@ -1229,7 +1239,7 @@ export async function createSwonalServer(
     req.socket.setNoDelay(true);
 
     const transport = new SSEServerTransport('/mcp/messages', res);
-    const mcp = createSwonalMcpServer();
+    const mcp = createSwonalMcpServer(mcpOptions);
     sseTransports.set(transport.sessionId, { transport, server: mcp });
 
     res.on('close', () => {
@@ -1295,7 +1305,7 @@ export async function createSwonalServer(
       return;
     }
 
-    const mcp = createSwonalMcpServer();
+    const mcp = createSwonalMcpServer(mcpOptions);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => crypto.randomUUID(),
       onsessioninitialized: (sid) => {

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,11 +38,16 @@ class SwonalNetworkClientTest {
         server.shutdown()
     }
 
+    // MockWebServer listens on "localhost" but names itself by the canonical host name, which a hosts-file entry
+    // (VMware Horizon maps 127.0.0.1 to "view-localhost") can turn into a name the client won't send a token to.
+    private fun loopbackBaseUrl(): String =
+        server.url("/").newBuilder().host(InetAddress.getByName("localhost").hostAddress).build().toString().trimEnd('/')
+
     @Test
     fun `pushHeartRate sends wear_os payload and Bearer token in Authorization header`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
 
-        val baseUrl = server.url("/").toString().trimEnd('/')
+        val baseUrl = loopbackBaseUrl()
         val res = client.pushHeartRate(
             baseUrl = baseUrl,
             apiToken = "secret-token-123",
@@ -90,7 +96,7 @@ class SwonalNetworkClientTest {
             }
         }
 
-        val baseUrl = server.url("/").toString().trimEnd('/')
+        val baseUrl = loopbackBaseUrl()
         client.connect(WearConnectionConfig(baseUrl = baseUrl, apiToken = "tok"))
 
         assertTrue(openLatch.await(5, TimeUnit.SECONDS))
@@ -140,7 +146,7 @@ class SwonalNetworkClientTest {
     @Test
     fun `pushHeartRate returns UnauthorizedException on 401`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
-        val baseUrl = server.url("/").toString().trimEnd('/')
+        val baseUrl = loopbackBaseUrl()
         val res = client.pushHeartRate(baseUrl = baseUrl, apiToken = "bad", bpm = 135)
         assertTrue(res.isFailure)
         assertTrue(res.exceptionOrNull() is SwonalNetworkClient.UnauthorizedException)
@@ -152,7 +158,7 @@ class SwonalNetworkClientTest {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 MockResponse().setResponseCode(401)
         }
-        val baseUrl = server.url("/").toString().trimEnd('/')
+        val baseUrl = loopbackBaseUrl()
         client.connect(WearConnectionConfig(baseUrl = baseUrl, apiToken = "bad"))
 
         val deadline = System.currentTimeMillis() + 3_000L
@@ -206,7 +212,7 @@ class SwonalNetworkClientTest {
 
         val fastTimeoutClient = SwonalNetworkClient(handshakeTimeoutMs = 250L)
         try {
-            val baseUrl = server.url("/").toString().trimEnd('/')
+            val baseUrl = loopbackBaseUrl()
             fastTimeoutClient.connect(WearConnectionConfig(baseUrl = baseUrl))
 
             // Must transition from CONNECTING -> ERROR after handshakeTimeoutMs instead of hanging forever
@@ -264,7 +270,7 @@ class SwonalNetworkClientTest {
             }
         }
 
-        val baseUrl = server.url("/").toString().trimEnd('/')
+        val baseUrl = loopbackBaseUrl()
         client.connect(WearConnectionConfig(baseUrl = baseUrl))
 
         val errorDeadline = System.currentTimeMillis() + 3_000L

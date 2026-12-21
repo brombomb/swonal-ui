@@ -41,8 +41,9 @@ class UnitsAndMathTest {
         assertEquals(5.0, Units.stepWeightLb(5.5, -2.5, "KG"), 0.001)
         assertEquals(200.0, Units.stepWeightLb(198.0, 2.5, "KG"), 0.001)
 
-        // Eccentric +25% multiplier = 1.25 -> max base load is 160.0 lb
-        assertEquals(160.0, Units.clampWeightForDynamicMode(180.0, "eccentric", 25), 0.001)
+        // Eccentric +25% at 180 within 200 lb: the base stays 180 and the extra is trimmed to 11% (Tonal's own rule)
+        assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "eccentric", 25), 0.001)
+        assertEquals(11, Units.capModifierPct(180.0, "eccentric", 25))
         assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "spotter", 25), 0.001)
         assertEquals(0, Units.effectiveModifierPct("spotter", 25))
         assertEquals(25, Units.effectiveModifierPct("chains", 25))
@@ -279,9 +280,40 @@ class UnitsAndMathTest {
             assertEquals(60, Units.effectiveModifierPct(mode, 90))
             assertEquals(5, Units.clampModifierPctForMode(mode, 1))
             assertEquals(60, Units.clampModifierPctForMode(mode, 90))
-            assertEquals(125.0, Units.clampWeightForDynamicMode(180.0, mode, 60), 0.001)
+            assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, mode, 60), 0.001)
+            assertEquals(11, Units.capModifierPct(180.0, mode, 60))
         }
         assertFalse(Units.isExperimentalMode("standard"))
         assertFalse(Units.isExperimentalMode("smart_flex"))
+    }
+
+    @Test
+    fun `motorPeakLb works in tenths of a pound as the daemon does`() {
+        // 365 + floor(91.25 + 0.5) = 456 tenths: above the half-pound total's 45.5.
+        assertEquals(45.6, Units.motorPeakLb(36.5, "eccentric", 25), 1e-9)
+        assertEquals(150.0, Units.motorPeakLb(120.0, "eccentric", 25), 1e-9)
+        // 1470 + floor(529.2 + 0.5) = 1999 tenths.
+        assertEquals(199.9, Units.motorPeakLb(147.0, "chains", 36), 1e-9)
+        // No modifier in Standard or Spotter.
+        assertEquals(45.5, Units.motorPeakLb(45.5, "standard", 25), 1e-9)
+        assertEquals(60.0, Units.motorPeakLb(60.0, "spotter", 25), 1e-9)
+        // Matches Python round(weight_lb, 1) before converting to tenths on fractional range ends.
+        assertEquals(60.5, Units.motorPeakLb(60.45, "standard", 0), 1e-9)
+        assertEquals(5.5, Units.motorPeakLb(5.45, "standard", 0), 1e-9)
+        assertEquals(60.1, Units.motorPeakLb(60.15, "standard", 0), 1e-9)
+        assertEquals(60.5, Units.motorPeakLb(60.55, "standard", 0), 1e-9)
+    }
+
+    @Test
+    fun `motorPeakLb matches daemon base-weight rounding at fractional limits and half-pound controls`() {
+        // Fractional endpoint 50.15 lb: Python's round(50.15, 1) rounds the binary float to 50.1 (501 tenths),
+        // not round(50.15 * 10) = 502.
+        assertEquals(50.1, Units.motorPeakLb(50.15, "standard", 0), 1e-9)
+        assertEquals(62.6, Units.motorPeakLb(50.15, "eccentric", 25), 1e-9)
+        assertEquals(50.0, Units.motorPeakLb(50.05, "standard", 0), 1e-9)
+        assertEquals(50.2, Units.motorPeakLb(50.25, "standard", 0), 1e-9)
+        // Half-pound control 50.5 lb: both roundings agree (505 tenths; 505 + floor(505 * 25 / 100 + 0.5) = 631).
+        assertEquals(50.5, Units.motorPeakLb(50.5, "standard", 0), 1e-9)
+        assertEquals(63.1, Units.motorPeakLb(50.5, "eccentric", 25), 1e-9)
     }
 }

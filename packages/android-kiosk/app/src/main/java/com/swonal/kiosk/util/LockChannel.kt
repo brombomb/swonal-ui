@@ -80,7 +80,11 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
     }
 
     /** Asks for [locked] (see the class comment). */
-    suspend fun request(url: String, locked: Boolean): LockAnswer {
+    suspend fun request(
+        url: String,
+        locked: Boolean,
+        sendOverride: (suspend (url: String, locked: Boolean) -> Sent)? = null
+    ): LockAnswer {
         val mine = next(locked)
         while (true) {
             owned.first { !it }
@@ -93,7 +97,7 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
             try {
                 // Superseded: a newer request asked for the other state. Never send a stale state.
                 if (synchronized(state) { newestLocked != locked }) return LockAnswer.NO_ANSWER
-                return sendNow(mine, url, locked, mayReconcile = true)
+                return sendNow(mine, url, locked, mayReconcile = true, sendOverride = sendOverride)
             } finally {
                 wire.unlock()
             }
@@ -153,8 +157,14 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
      * Sends one request (holding the wire), then, if [mayReconcile] (not while owned), reconciles
      * once if it is due (see the class comment), returning the worse of the two answers.
      */
-    private suspend fun sendNow(mine: Long, url: String, locked: Boolean, mayReconcile: Boolean): LockAnswer {
-        val sent = sendRecordingCancellation(mine, url, locked)
+    private suspend fun sendNow(
+        mine: Long,
+        url: String,
+        locked: Boolean,
+        mayReconcile: Boolean,
+        sendOverride: (suspend (url: String, locked: Boolean) -> Sent)? = null
+    ): LockAnswer {
+        val sent = sendRecordingCancellation(mine, url, locked, sendOverride)
         val reconcile = synchronized(state) {
             note(mine, locked, sent)
             if (mayReconcile && !sent.abandoned && sent.answer != LockAnswer.NO_ANSWER && reconcilePending) {
@@ -181,9 +191,14 @@ class LockChannel(private val send: suspend (url: String, locked: Boolean) -> Se
      * reached the daemon and still be applied there. A caller cancelled while it waited for the wire
      * never gets here, so it is never counted.
      */
-    private suspend fun sendRecordingCancellation(of: Long, url: String, locked: Boolean): Sent =
+    private suspend fun sendRecordingCancellation(
+        of: Long,
+        url: String,
+        locked: Boolean,
+        sendOverride: (suspend (url: String, locked: Boolean) -> Sent)? = null
+    ): Sent =
         try {
-            send(url, locked)
+            (sendOverride ?: send)(url, locked)
         } catch (e: kotlinx.coroutines.CancellationException) {
             synchronized(state) { note(of, locked, Sent(LockAnswer.NO_ANSWER, abandoned = true)) }
             throw e

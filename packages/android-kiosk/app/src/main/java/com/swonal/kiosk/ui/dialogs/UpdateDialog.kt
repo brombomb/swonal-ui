@@ -286,7 +286,10 @@ class UpdateDialog : BaseSwonalDialog() {
                             emergencyWeightOffBtn.visibility = View.GONE
                             laterBtn.isEnabled = true
                             laterBtn.alpha = 1f
-                            installBtn.isEnabled = true
+                            // Off when a retry won't help or could do harm (e.g. deploy again and delete
+                            // the previous daemon kept for recovery): see UpdateInstallResult.Failed.
+                            installBtn.isEnabled = result.retryable
+                            installBtn.alpha = if (result.retryable) 1f else 0.5f
                             installBtn.text = "Retry Install"
                             statusText.setTextColor(p.criticalText)
                             statusText.text = result.message

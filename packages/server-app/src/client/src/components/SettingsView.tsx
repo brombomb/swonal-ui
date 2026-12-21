@@ -848,15 +848,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     return 'http://localhost:3000';
   })();
 
-  const mcpSseUrl =
-    authEnabled && apiToken
-      ? `${effectiveMcpBaseUrl}/mcp/sse?token=${encodeURIComponent(apiToken)}`
-      : `${effectiveMcpBaseUrl}/mcp/sse`;
-  const mcpSseJson = JSON.stringify(
+  const isEmbeddedKioskServer = networkInfo !== null && !networkInfo.mcpStdioPath;
+  const mcpHttpUrl = `${effectiveMcpBaseUrl}/mcp`;
+  const mcpHttpJson = JSON.stringify(
     {
       mcpServers: {
         'swonal-ui': {
-          url: mcpSseUrl,
+          url: mcpHttpUrl,
+          ...(authEnabled
+            ? {
+                headers: {
+                  Authorization: `Bearer ${apiToken || '<YOUR_SWONAL_API_TOKEN>'}`,
+                },
+              }
+            : {}),
         },
       },
     },
@@ -1961,97 +1966,111 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </div>
           </div>
 
-          {/* SSE URL */}
-          <div className="elevated-pill rounded-2xl p-4 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold uppercase opacity-70">HTTP SSE Endpoint</span>
-              <div className="flex items-center gap-1.5">
-                {!isKioskTouchscreen && (
-                  <button
-                    type="button"
-                    onClick={() => copyText('mcp-url', mcpSseUrl)}
-                    className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                  >
-                    {copiedKey === 'mcp-url' ? <Check size={12} /> : <Copy size={12} />}
-                    <span>{copiedKey === 'mcp-url' ? 'Copied' : 'Copy URL'}</span>
-                  </button>
+          {isEmbeddedKioskServer ? (
+            <div className="elevated-pill rounded-2xl p-4 text-xs opacity-80 leading-relaxed">
+              MCP endpoints (<span className="font-mono">/mcp</span>) are hosted by the optional{' '}
+              <span className="font-bold">Swonal Sync &amp; MCP Server</span> (Docker / Node.js), not the on-device embedded Kiosk server. Pair a home server in Cloud &amp; Home Server Sync and open its Settings page to copy your MCP endpoint config.
+            </div>
+          ) : (
+            <>
+              {/* Streamable HTTP URL */}
+              <div className="elevated-pill rounded-2xl p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase opacity-70">Streamable HTTP Endpoint</span>
+                  <div className="flex items-center gap-1.5">
+                    {!isKioskTouchscreen && (
+                      <button
+                        type="button"
+                        onClick={() => copyText('mcp-url', mcpHttpUrl)}
+                        className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                      >
+                        {copiedKey === 'mcp-url' ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedKey === 'mcp-url' ? 'Copied' : 'Copy URL'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void openQrModal('MCP Endpoint URL', mcpHttpUrl)}
+                      className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                      title="Show QR code to scan & copy on your phone"
+                    >
+                      <QrCode size={12} />
+                      <span>{isKioskTouchscreen ? 'QR URL' : 'QR'}</span>
+                    </button>
+                  </div>
+                </div>
+                <p className="font-mono text-xs break-all">{mcpHttpUrl}</p>
+                {authEnabled && (
+                  <p className="text-[11px] opacity-70">
+                    Pass your API token via the <span className="font-mono">Authorization: Bearer &lt;token&gt;</span> HTTP header (included in the JSON config below).
+                  </p>
                 )}
-                <button
-                  type="button"
-                  onClick={() => void openQrModal('MCP SSE Endpoint URL', mcpSseUrl)}
-                  className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                  title="Show QR code to scan & copy on your phone"
-                >
-                  <QrCode size={12} />
-                  <span>{isKioskTouchscreen ? 'QR URL' : 'QR'}</span>
-                </button>
               </div>
-            </div>
-            <p className="font-mono text-xs break-all">{mcpSseUrl}</p>
-          </div>
 
-          {/* Copy-Paste JSON Snippets */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="elevated-pill rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase opacity-70">Remote SSE Config (JSON)</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!isKioskTouchscreen && (
-                    <button
-                      type="button"
-                      onClick={() => copyText('mcp-sse-json', mcpSseJson)}
-                      className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                    >
-                      {copiedKey === 'mcp-sse-json' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'mcp-sse-json' ? 'Copied' : 'Copy JSON'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void openQrModal('Remote SSE Config (JSON)', mcpSseJson)}
-                    className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                    title="Show QR code to scan & copy JSON on your phone"
-                  >
-                    <QrCode size={12} />
-                    <span>{isKioskTouchscreen ? 'QR JSON' : 'QR'}</span>
-                  </button>
+              {/* Copy-Paste JSON Snippets */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="elevated-pill rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase opacity-70">Remote HTTP Config (JSON)</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isKioskTouchscreen && (
+                        <button
+                          type="button"
+                          onClick={() => copyText('mcp-http-json', mcpHttpJson)}
+                          className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                        >
+                          {copiedKey === 'mcp-http-json' ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedKey === 'mcp-http-json' ? 'Copied' : 'Copy JSON'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void openQrModal('Remote HTTP Config (JSON)', mcpHttpJson)}
+                        className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                        title="Show QR code to scan & copy JSON on your phone"
+                      >
+                        <QrCode size={12} />
+                        <span>{isKioskTouchscreen ? 'QR JSON' : 'QR'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="text-[11px] font-mono overflow-x-auto opacity-90 leading-relaxed">
+                    {mcpHttpJson}
+                  </pre>
+                </div>
+
+                <div className="elevated-pill rounded-2xl p-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold uppercase opacity-70">Local Stdio Config (JSON)</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {!isKioskTouchscreen && (
+                        <button
+                          type="button"
+                          onClick={() => copyText('mcp-stdio-json', mcpStdioJson)}
+                          className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                        >
+                          {copiedKey === 'mcp-stdio-json' ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedKey === 'mcp-stdio-json' ? 'Copied' : 'Copy JSON'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void openQrModal('Local Stdio Config (JSON)', mcpStdioJson)}
+                        className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                        title="Show QR code to scan & copy JSON on your phone"
+                      >
+                        <QrCode size={12} />
+                        <span>{isKioskTouchscreen ? 'QR JSON' : 'QR'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre className="text-[11px] font-mono overflow-x-auto opacity-90 leading-relaxed">
+                    {mcpStdioJson}
+                  </pre>
                 </div>
               </div>
-              <pre className="text-[11px] font-mono overflow-x-auto opacity-90 leading-relaxed">
-                {mcpSseJson}
-              </pre>
-            </div>
-
-            <div className="elevated-pill rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase opacity-70">Local Stdio Config (JSON)</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!isKioskTouchscreen && (
-                    <button
-                      type="button"
-                      onClick={() => copyText('mcp-stdio-json', mcpStdioJson)}
-                      className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                    >
-                      {copiedKey === 'mcp-stdio-json' ? <Check size={12} /> : <Copy size={12} />}
-                      <span>{copiedKey === 'mcp-stdio-json' ? 'Copied' : 'Copy JSON'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void openQrModal('Local Stdio Config (JSON)', mcpStdioJson)}
-                    className="surface-card px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                    title="Show QR code to scan & copy JSON on your phone"
-                  >
-                    <QrCode size={12} />
-                    <span>{isKioskTouchscreen ? 'QR JSON' : 'QR'}</span>
-                  </button>
-                </div>
-              </div>
-              <pre className="text-[11px] font-mono overflow-x-auto opacity-90 leading-relaxed">
-                {mcpStdioJson}
-              </pre>
-            </div>
-          </div>
+            </>
+          )}
 
           {/* Targeting Individual Users */}
           <div className="elevated-pill rounded-2xl p-4 space-y-2.5">

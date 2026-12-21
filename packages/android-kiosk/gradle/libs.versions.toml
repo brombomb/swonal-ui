@@ -14,6 +14,8 @@ androidx-lifecycle-runtime-ktx = "2.8.7"
 androidx-media3 = "1.4.1"
 androidx-sqlite = "2.5.1"
 
+geckoview = "140.0.20250707120347"
+
 # Networking, Serialization & Coroutines
 okhttp = "4.12.0"
 kotlinx-serialization-json = "1.7.3"
@@ -33,6 +35,8 @@ commons-compress = "1.26.2"
 junit-jupiter = "5.11.3"
 
 [libraries]
+geckoview-arm64 = { module = "org.mozilla.geckoview:geckoview-arm64-v8a", version.ref = "geckoview" }
+
 # AndroidX & Material
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidx-core-ktx" }
 androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "androidx-appcompat" }

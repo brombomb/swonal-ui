@@ -137,7 +137,9 @@ class CompanionMainActivity : ComponentActivity() {
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var statusIsError by remember { mutableStateOf(false) }
         var liftFeedback by remember { mutableStateOf<String?>(null) }
+        var liftFeedbackIsError by remember { mutableStateOf(false) }
         var weightOffError by remember { mutableStateOf<String?>(null) }
+        val remoteError by companionClient.lastRemoteError.collectAsState()
         var syncHistory by remember { mutableStateOf<List<SyncedWorkoutLogEntry>>(emptyList()) }
         var sessions by remember { mutableStateOf<List<SwonalWorkoutSession>>(emptyList()) }
         var prs by remember { mutableStateOf<List<SwonalPersonalRecord>>(emptyList()) }
@@ -253,6 +255,14 @@ class CompanionMainActivity : ComponentActivity() {
             }
         }
 
+        // Surface daemon/kiosk/server refusals (including unsupported combined modes) in the phone UI.
+        LaunchedEffect(remoteError?.id) {
+            remoteError?.let { err ->
+                liftFeedback = err.message
+                liftFeedbackIsError = true
+            }
+        }
+
         val startMobileUpdateInstall: (MobileUpdateInfo) -> Unit = { info ->
             if (!isInstallingUpdate) {
                 scope.launch {
@@ -330,6 +340,12 @@ class CompanionMainActivity : ComponentActivity() {
                         liveState = liveState,
                         isConfigured = currentConfig().isConfigured(),
                         actionFeedback = liftFeedback,
+                        actionFeedbackIsError = liftFeedbackIsError,
+                        onDismissFeedback = {
+                            companionClient.clearRemoteError()
+                            liftFeedback = null
+                            liftFeedbackIsError = false
+                        },
                         onOpenSetup = { activeTab = NativeCompanionTab.WATCH },
                         onReconnect = {
                             val cfg = currentConfig()
@@ -339,17 +355,65 @@ class CompanionMainActivity : ComponentActivity() {
                             companionClient.switchUser(uid)
                         },
                         onAdjustWeight = { target ->
-                            companionClient.setWeight(target, liveState.profileMode, liveState.modifierPct)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setWeight(target, liveState.profileMode, liveState.modifierPct)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing weight"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onSelectMode = { mode ->
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
                             val mod = if (mode == "standard") 0 else liveState.modifierPct.coerceAtLeast(15)
-                            companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), mode, mod)
+                            if (!companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), mode, mod)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing mode"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onAdjustModifier = { mod ->
-                            companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), liveState.profileMode, mod)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), liveState.profileMode, mod)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing modifier"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onSelectAccessory = { acc ->
-                            companionClient.setAccessory(acc)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setAccessory(acc)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing accessory"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onLogSet = {
                             val cfg = currentConfig()
@@ -358,6 +422,7 @@ class CompanionMainActivity : ComponentActivity() {
                                 ?: liveState.exercises.firstOrNull()?.id.orEmpty()
                             if (uid.isBlank() || exId.isBlank()) {
                                 liftFeedback = "Select a profile and exercise on Kiosk first"
+                                liftFeedbackIsError = true
                             } else {
                                 scope.launch {
                                     companionClient.logSet(
@@ -372,8 +437,10 @@ class CompanionMainActivity : ComponentActivity() {
                                         repsCompleted = liveState.repCount.coerceAtLeast(1)
                                     ).onSuccess {
                                         liftFeedback = "Set logged (${liveState.targetWeightLb.toInt()} lb × ${liveState.repCount.coerceAtLeast(1)})"
+                                        liftFeedbackIsError = false
                                     }.onFailure { err ->
                                         liftFeedback = "Log failed: ${err.message}"
+                                        liftFeedbackIsError = true
                                     }
                                 }
                             }
@@ -381,6 +448,7 @@ class CompanionMainActivity : ComponentActivity() {
                         onResetReps = {
                             companionClient.resetReps()
                             liftFeedback = "Reps reset"
+                            liftFeedbackIsError = false
                         },
                         onFinishWorkout = {
                             val sid = liveState.activeSessionId ?: return@LiftScreen
@@ -389,10 +457,12 @@ class CompanionMainActivity : ComponentActivity() {
                                 companionClient.completeSession(cfg.baseUrl, cfg.apiToken, sid)
                                     .onSuccess {
                                         liftFeedback = "Workout completed & saved"
+                                        liftFeedbackIsError = false
                                         refreshHistory()
                                     }
                                     .onFailure { err ->
                                         liftFeedback = err.message ?: "Unable to finish workout"
+                                        liftFeedbackIsError = true
                                     }
                             }
                         },
@@ -408,15 +478,18 @@ class CompanionMainActivity : ComponentActivity() {
                             val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
                             if (uid.isBlank()) {
                                 liftFeedback = "Connect to Kiosk before starting a routine"
+                                liftFeedbackIsError = true
                             } else {
                                 scope.launch {
                                     companionClient.startSession(cfg.baseUrl, cfg.apiToken, uid, templateId)
                                         .onSuccess {
                                             liftFeedback = "Started \"$name\" on Kiosk"
+                                            liftFeedbackIsError = false
                                             activeTab = NativeCompanionTab.LIFT
                                         }
                                         .onFailure { err ->
                                             liftFeedback = err.message ?: "Unable to start routine"
+                                            liftFeedbackIsError = true
                                         }
                                 }
                             }

@@ -118,6 +118,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         // PR and first-time celebrations alone: these sets' awards are AwardCelebrationTest's.
         repo.awardCelebrations.skipChecksForTest = true
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
@@ -223,6 +224,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -280,6 +282,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -394,6 +397,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {

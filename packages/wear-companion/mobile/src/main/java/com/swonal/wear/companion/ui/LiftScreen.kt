@@ -68,6 +68,8 @@ fun LiftScreen(
     liveState: SwonalLiveState,
     isConfigured: Boolean,
     actionFeedback: String?,
+    actionFeedbackIsError: Boolean = false,
+    onDismissFeedback: () -> Unit = {},
     onOpenSetup: () -> Unit,
     onReconnect: () -> Unit,
     onSwitchUser: (String) -> Unit,
@@ -305,6 +307,37 @@ fun LiftScreen(
                     StatusPill(
                         text = "Z${hr.zone} · ${hr.zoneName.uppercase(Locale.US)}",
                         color = zoneColor
+                    )
+                }
+            }
+
+            if (actionFeedback != null && actionFeedbackIsError) {
+                val errShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(errShape)
+                        .background(SwonalMobileColors.DangerRed.copy(alpha = 0.16f))
+                        .border(1.dp, SwonalMobileColors.DangerRed.copy(alpha = 0.55f), errShape)
+                        .clickable(onClick = onDismissFeedback)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = actionFeedback,
+                        color = SwonalMobileColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    )
+                    Text(
+                        text = "Dismiss",
+                        color = SwonalMobileColors.DangerRed,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
                 }
             }
@@ -650,13 +683,15 @@ fun LiftScreen(
                     }
                 }
 
-                actionFeedback?.let { msg ->
-                    Text(
-                        text = msg,
-                        color = SwonalMobileColors.Cyan,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                if (!actionFeedbackIsError) {
+                    actionFeedback?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = SwonalMobileColors.Cyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }

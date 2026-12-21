@@ -13,6 +13,8 @@ import { accessoryLabel } from './accessoryLabels';
 export const ACCESSORY_PENDING = 'ACCESSORY_PENDING';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a kiosk's step load waits. */
 export const STEP_LOAD_PENDING = 'STEP_LOAD_PENDING';
+/** The safety_event reason for a Smart Handle / Bar engage the daemon held while a mode switch (Custom / Stock) runs. */
+export const MODE_SWITCH_IN_PROGRESS = 'MODE_SWITCH_IN_PROGRESS';
 
 /**
  * Whether a `daemon_status` reading connected with daemon link id [next] shows that the server's daemon link dropped
@@ -462,11 +464,15 @@ export function accessoryPendingNotice(expected: unknown, ownStep: boolean): str
 export const STEP_LOAD_PENDING_FALLBACK =
   "The button didn't turn the weight on: the next step's weight loads once this set is logged.";
 
+/** Said for a MODE_SWITCH_IN_PROGRESS hold (the daemon's own message is written for logs). */
+export const MODE_SWITCH_IN_PROGRESS_NOTICE = 'Mode switch in progress. Weight On is blocked until it finishes.';
+
 /**
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a
- * cutout (the weight was off and stays off, nothing was cut), or null for any other reason (a real cutout).
+ * cutout (the engage was held, not cut; the daemon's weight off for the press is best effort), or null for any
+ * other reason (a real cutout).
  * ACCESSORY_PENDING: [accessoryPendingNotice], [ownDeclaration] being the attachment this client declares.
- * STEP_LOAD_PENDING: the daemon's own message.
+ * STEP_LOAD_PENDING: the daemon's own message. MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE].
  */
 export function heldButtonEngageNotice(
   msg: { reason?: unknown; expected_accessory?: unknown; message?: unknown },
@@ -478,6 +484,9 @@ export function heldButtonEngageNotice(
   }
   if (msg.reason === STEP_LOAD_PENDING) {
     return typeof msg.message === 'string' && msg.message.trim() ? msg.message : STEP_LOAD_PENDING_FALLBACK;
+  }
+  if (msg.reason === MODE_SWITCH_IN_PROGRESS) {
+    return MODE_SWITCH_IN_PROGRESS_NOTICE;
   }
   return null;
 }

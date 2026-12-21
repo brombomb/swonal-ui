@@ -45,6 +45,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Locale
@@ -65,21 +66,50 @@ class EmbeddedSwonalServer(
     private val webAssetOpener: (String) -> InputStream?,
     private val mediaAssetOpener: (String) -> InputStream?,
     private val allowTestRemoteIpHeader: Boolean = false,
-    val caCertPemProvider: (() -> String)? = null
+    val caCertPemProvider: (() -> String?)? = null,
+    private val secureCompanion: Boolean = false,
+    private val authSessions: ConcurrentHashMap<String, AuthSession> = ConcurrentHashMap()
 ) : NanoWSD("0.0.0.0", port) {
+
+    data class AuthSession(val expiresAt: Long, val generation: Long)
 
     data class RequestAuthContext(
         val isLoopback: Boolean,
         val authenticated: Boolean,
         val authEnabled: Boolean,
-        val hasValidCredentials: Boolean = false
+        val hasValidCredentials: Boolean = false,
+        val hasValidSessionCookie: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val router = EmbeddedApiRouter(this, repo)
-    private val authSessions = ConcurrentHashMap<String, Long>()
     private val sockets = CopyOnWriteArraySet<SwonalWsClient>()
     private var broadcastJob: Job? = null
+    private val clientTransport = ThreadLocal<Socket>()
+    @Volatile private var tlsServerSocket: AbortableTlsServerSocket? = null
+
+    fun makeAbortableSecure(tls: LocalTlsCertManager.ServerTls) {
+        setServerSocketFactory {
+            AbortableTlsServerSocket(tls.transportFactory).also { tlsServerSocket = it }
+        }
+    }
+
+    override fun createClientHandler(socket: Socket, inputStream: InputStream): ClientHandler =
+        object : ClientHandler(inputStream, socket) {
+            override fun run() {
+                // NanoHTTPD serves the upgrade and reads the WebSocket on this client thread.
+                clientTransport.set(socket)
+                try {
+                    super.run()
+                } finally {
+                    clientTransport.remove()
+                }
+            }
+        }
+
+    /** This instance must still own the bound port before it can serve a native History page. */
+    internal val runningWebPort: Int?
+        get() = listeningPort.takeIf { it > 0 && isAlive }
 
     fun startServer() {
         mediaDir.mkdirs()
@@ -95,11 +125,11 @@ class EmbeddedSwonalServer(
     fun stopServer() {
         broadcastJob?.cancel()
         broadcastJob = null
-        sockets.forEach { ws ->
-            runCatching { ws.close(NanoWSD.WebSocketFrame.CloseCode.GoingAway, "Server stopping", false) }
-        }
-        sockets.clear()
+        // NanoWSD's graceful close synchronizes on sendFrame, which a stalled client can hold
+        // while writing telemetry. NanoHTTPD.stop closes the client transports directly, releasing
+        // blocked sends and letting the reader invoke the usual onClose disconnect safety check.
         runCatching { stop() }
+        sockets.clear()
         scope.cancel()
     }
 
@@ -146,9 +176,11 @@ class EmbeddedSwonalServer(
     }
 
     override fun serveHttp(session: IHTTPSession): Response {
+        val cameraPost = session.uri == "/api/trainer-camera" && session.method == Method.POST
         val origin = session.headers["origin"]
         if (origin != null && !isAllowedOrigin(origin)) {
             return textResponse(Response.Status.FORBIDDEN, "CORS origin not allowed")
+                .apply { if (cameraPost) closeConnection(true) }
         }
         if (session.method == Method.OPTIONS) {
             val preflight = newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "")
@@ -158,6 +190,7 @@ class EmbeddedSwonalServer(
         val response = try {
             val rawPath = session.uri ?: "/"
             when {
+                rawPath == "/api/trainer-camera" -> handleTrainerCamera(session)
                 rawPath == "/api" || rawPath.startsWith("/api/") -> {
                     // Mutating requests are user actions; GET polling from idle phones must not keep the screen on.
                     if (session.method != Method.GET && session.method != Method.HEAD) {
@@ -179,7 +212,78 @@ class EmbeddedSwonalServer(
         } catch (t: Throwable) {
             jsonError(Response.Status.INTERNAL_ERROR, t.message ?: "Internal server error")
         }
+        // Errors may be returned before the request body has been fully read.
+        if (cameraPost && response.status != Response.Status.NO_CONTENT) response.closeConnection(true)
         return applyCors(session, response)
+    }
+
+    private fun handleTrainerCamera(session: IHTTPSession): Response {
+        val noContent = { newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, "").apply {
+            addHeader("Cache-Control", "no-store")
+        } }
+        if (!secureCompanion) return jsonError(Response.Status.NOT_FOUND, "Trainer camera requires HTTPS")
+        if (session.method != Method.GET && session.method != Method.POST) {
+            return jsonError(Response.Status.METHOD_NOT_ALLOWED, "Method not allowed")
+        }
+        if (session.method == Method.POST) {
+            val origin = session.headers["origin"]
+            val host = session.headers["host"]
+            if (host.isNullOrBlank() || !origin.equals("https://$host", ignoreCase = true)) {
+                return jsonError(Response.Status.FORBIDDEN, "Open the trainer's HTTPS Companion")
+            }
+        }
+        val generation = repo.localEngine.authSessionGeneration
+        val auth = runBlocking { checkRequestAuth(session) }
+        if (!auth.authEnabled || !auth.hasValidSessionCookie || repo.uiStateFlow.value.authRequired) {
+            return jsonError(Response.Status.UNAUTHORIZED, "Enable Passcode Lock on the trainer and sign in")
+        }
+        if (session.method == Method.GET) return noContent()
+
+        val preview = repo.trainerCamera
+        if (!repo.isUiAliveForWatchdog()) {
+            return jsonError(Response.Status.SERVICE_UNAVAILABLE, "Open the workout screen on the trainer")
+        }
+        val receivedAt = android.os.SystemClock.elapsedRealtime()
+        val admission = preview.admit(receivedAt) ?: return noContent().apply { closeConnection(true) }
+        val body = runCatching {
+            val text = readRequestBody(session, TrainerCameraPreview.MAX_REQUEST_BYTES)
+            SwonalJson.parseToJsonElement(text).jsonObject
+        }.getOrElse { error ->
+            if (error is PayloadTooLargeException) throw error
+            return jsonError(Response.Status.BAD_REQUEST, "Invalid camera frame")
+        }
+        fun value(key: String) = (body[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        val profileId = value("profile")
+        if (profileId == null || profileId != repo.uiStateFlow.value.activeUser?.id) {
+            return jsonError(Response.Status.FORBIDDEN, "Choose the active trainer profile")
+        }
+        val encoded = value("jpeg") ?: return jsonError(Response.Status.BAD_REQUEST, "Missing camera frame")
+        val image = preview.decode(encoded) ?: return jsonError(Response.Status.BAD_REQUEST, "Invalid camera image")
+        if (!repo.isUiAliveForWatchdog() || profileId != repo.uiStateFlow.value.activeUser?.id ||
+            android.os.SystemClock.elapsedRealtime() - receivedAt >= TrainerCameraPreview.FRESH_MS
+        ) return noContent()
+        val metrics = (body["metrics"] as? JsonObject)?.let { values ->
+            fun metric(key: String, limit: Int) = (values[key] as? JsonPrimitive)
+                ?.takeIf { it.isString }?.contentOrNull.orEmpty().take(limit).filterNot { it.isISOControl() }
+            TrainerCameraPreview.Metrics(metric("reps", 17), metric("timing", 10), metric("joint", 10), metric("cue", 8))
+        }
+        // Parsing or decoding may have yielded while the passcode changed. Serialize the final
+        // credential check and publication with configuration, and recheck the active profile.
+        val accepted = runBlocking {
+            repo.localEngine.withAuthGeneration(generation) {
+                val current = checkRequestAuth(session)
+                if (!current.authEnabled || !current.hasValidSessionCookie || repo.uiStateFlow.value.authRequired) {
+                    false
+                } else {
+                    if (repo.isUiAliveForWatchdog() && profileId == repo.uiStateFlow.value.activeUser?.id &&
+                        android.os.SystemClock.elapsedRealtime() - receivedAt < TrainerCameraPreview.FRESH_MS
+                    ) preview.publish(admission, TrainerCameraPreview.Frame(profileId, image, metrics, receivedAt, generation))
+                    true
+                }
+            }
+        }
+        if (!accepted) return jsonError(Response.Status.UNAUTHORIZED, "Trainer camera authorization changed")
+        return noContent()
     }
 
     private fun handleApi(session: IHTTPSession, path: String): Response {
@@ -192,6 +296,10 @@ class EmbeddedSwonalServer(
 
         return router.dispatch(session, path) {
             checkRequestAuth(session).takeIf { publicApiPath || it.authenticated }
+        }.apply {
+            if (path == "/api/auth/configure" && session.method == Method.POST &&
+                status == Response.Status.UNAUTHORIZED
+            ) closeConnection(true)
         }
     }
 
@@ -417,11 +525,13 @@ class EmbeddedSwonalServer(
         val now = System.currentTimeMillis()
         var validCookie = false
         if (!sessionId.isNullOrBlank()) {
-            val exp = authSessions[sessionId]
-            if (exp != null && exp > now) {
+            val authSession = authSessions[sessionId]
+            if (authSession != null && authSession.expiresAt > now &&
+                authSession.generation == repo.localEngine.authSessionGeneration
+            ) {
                 validCookie = true
-            } else if (exp != null) {
-                authSessions.remove(sessionId)
+            } else if (authSession != null) {
+                authSessions.remove(sessionId, authSession)
             }
         }
         val (status, hasCredentials) = repo.localEngine.authenticateRequest(
@@ -433,13 +543,14 @@ class EmbeddedSwonalServer(
             isLoopback = isLoop,
             authenticated = status.authenticated,
             authEnabled = status.enabled,
-            hasValidCredentials = hasCredentials
+            hasValidCredentials = hasCredentials,
+            hasValidSessionCookie = validCookie
         )
     }
 
-    fun issueAuthSessionCookie(): String {
+    fun issueAuthSessionCookie(generation: Long = repo.localEngine.authSessionGeneration): String {
         val sid = CryptoCompat.randomHex(24)
-        authSessions[sid] = System.currentTimeMillis() + SESSION_TTL_MS
+        authSessions[sid] = AuthSession(System.currentTimeMillis() + SESSION_TTL_MS, generation)
         return sid
     }
 
@@ -450,13 +561,20 @@ class EmbeddedSwonalServer(
         }
     }
 
+    fun sessionCookieHeader(value: String, maxAgeSeconds: Long): String {
+        val secure = if (secureCompanion) "; Secure" else ""
+        return "$sessionCookieName=$value; Path=/; HttpOnly; SameSite=Lax; Max-Age=$maxAgeSeconds$secure"
+    }
+
+    private val sessionCookieName = if (secureCompanion) "__Host-$COOKIE_NAME" else COOKIE_NAME
+
     private fun extractSessionCookie(session: IHTTPSession): String? {
         val cookieHeader = session.headers["cookie"] ?: return null
         for (part in cookieHeader.split(';')) {
             val eq = part.indexOf('=')
             if (eq > 0) {
                 val name = part.substring(0, eq).trim()
-                if (name == COOKIE_NAME) {
+                if (name == sessionCookieName) {
                     return part.substring(eq + 1).trim()
                 }
             }
@@ -653,9 +771,47 @@ class EmbeddedSwonalServer(
     /** Unit tests only: [activeReplyWriters]. */
     internal val activeReplyWritersForTest: Int get() = activeReplyWriters.get()
 
-    override fun openWebSocket(handshake: IHTTPSession): WebSocket = SwonalWsClient(handshake)
+    override fun openWebSocket(handshake: IHTTPSession): WebSocket {
+        // Recheck at construction in case credentials changed after serve approved the upgrade.
+        val generation = repo.localEngine.authSessionGeneration
+        val auth = runBlocking { checkRequestAuth(handshake) }
+        val sessionId = extractSessionCookie(handshake).takeIf { auth.hasValidSessionCookie }
+        return SwonalWsClient(handshake, generation, auth.authenticated, sessionId, checkNotNull(clientTransport.get()))
+    }
 
-    private inner class SwonalWsClient(handshake: IHTTPSession) : WebSocket(handshake) {
+    private inner class SwonalWsClient(
+        handshake: IHTTPSession,
+        private val generation: Long,
+        private val authenticated: Boolean,
+        private val sessionId: String?,
+        private val socket: Socket
+    ) : WebSocket(handshake) {
+        private fun abortTransport() {
+            // Closing the raw TCP socket unblocks both reads and writes, even on old TLS providers.
+            runCatching {
+                val tls = tlsServerSocket
+                if (tls != null) tls.abort(socket) else socket.close()
+            }
+        }
+
+        private fun checkSocketAuth(): Boolean {
+            val cookie = sessionId?.let { authSessions[it] }
+            val valid = authenticated && generation == repo.localEngine.authSessionGeneration &&
+                (sessionId == null || (cookie != null && cookie.generation == generation &&
+                    cookie.expiresAt > System.currentTimeMillis()))
+            if (!valid) {
+                // Close the transport directly so a stalled send cannot block revocation.
+                // NanoWSD's reader invokes onClose, including the disconnect safety handling.
+                abortTransport()
+            }
+            return valid
+        }
+
+        override fun send(payload: String) {
+            if (!checkSocketAuth()) throw IOException("WebSocket authentication expired")
+            super.send(payload)
+        }
+
         /**
          * This client's own replies that the repository makes under its locks (step_load_status), sent
          * in order from one coroutine: queueing never blocks, and a slow phone never holds a lock. Bounded: a
@@ -675,6 +831,7 @@ class EmbeddedSwonalServer(
         }
 
         override fun onOpen() {
+            if (!checkSocketAuth()) return
             sockets.add(this)
             val ui = repo.uiStateFlow.value
             val frame = repo.latestTelemetryFrame()
@@ -719,6 +876,7 @@ class EmbeddedSwonalServer(
                             put("right_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.rightCable))
                             put("arm_positions", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.ArmPositions.serializer(), frame.armPositions))
                             put("link_lost", frame.linkLost)
+                            frame.motorState?.let { put("motor_state", it) }
                             // Replayed on connect, not just sent by the daemon (see TelemetryFrame.snapshot).
                             put("snapshot", true)
                         }
@@ -745,6 +903,14 @@ class EmbeddedSwonalServer(
             val rawText = message?.textPayload ?: return
             val obj = runCatching { SwonalJson.parseToJsonElement(rawText).jsonObject }.getOrNull() ?: return
             val type = obj["type"]?.jsonPrimitive?.contentOrNull
+            // Emergency WEIGHT OFF remains permitted even if the session was just revoked.
+            if (type == "disable_weight") {
+                IdleActivityTracker.noteActivity()
+                repo.disableWeight()
+                checkSocketAuth()
+                return
+            }
+            if (!checkSocketAuth()) return
             // Companion commands count as activity for the screen sleep timeout; keep-alive pings don't.
             if (type != null && type != "ping") IdleActivityTracker.noteActivity()
             when (type) {
@@ -780,7 +946,6 @@ class EmbeddedSwonalServer(
                         if (experimentalModeRefused(profile)) sendExperimentalModesOff("set_weight") else sendRefusal("set_weight")
                     }
                 }
-                "disable_weight" -> repo.disableWeight()
                 "enable_weight" -> {
                     if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
                         repo.setWeightEnabled(true)
@@ -881,7 +1046,9 @@ class EmbeddedSwonalServer(
                     ((raw as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return invalid("Invalid modifier_pct"))
                         .coerceIn(0, 100)
                 }
-                weightLb = repo.uiStateFlow.value.weightLimits.clamp(w!!)
+                // Within what a step can hold (5-200 lb), not the motor's range: the repository caps it there and
+                // keeps the weight asked, so the lifter is told when it goes out lower.
+                weightLb = WeightLimits.DEFAULT.clamp(w!!)
             }
             // An AUTO routine step's weight ("auto": JSON true; anything else is no AUTO step, as before): weight_lb
             // is then the step's own weight (what Auto-Adjust OFF loads, and what a kiosk without this field loads),
@@ -896,7 +1063,11 @@ class EmbeddedSwonalServer(
                 // OFF it isn't used, and with it ON it picks the remembered weight and the first-time weight as there.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
                     ?: return invalid("Invalid targetReps")
-                autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
+                val pct = obj["programLoadPct"]?.let { value ->
+                    (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it in 1.0..100.0 }
+                        ?: return invalid("Invalid programLoadPct")
+                }
+                autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps, pct)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
             // Given but not a lifter id: refused, never taken as the lifter active now.
@@ -928,12 +1099,9 @@ class EmbeddedSwonalServer(
                 replies.close()
                 sockets.remove(this)
                 scope.launch {
-                    // Not close(): NanoWSD 2.3.1 sends its close frame through the synchronized sendFrame, whose lock a
-                    // send blocked on this client's full socket holds, so it could wait forever. Closing the handshake's
-                    // input stream (the socket's own, as NanoWSD's doClose does first, with no lock) closes the socket:
-                    // the blocked send fails, and the reader's failed read ends the connection through onClose, as any
-                    // disconnect does. A client that isn't reading couldn't have read a close frame anyway.
-                    runCatching { handshakeRequest.inputStream.close() }
+                    // A graceful close can wait for a stalled sendFrame. Abort the underlying
+                    // socket so the failed reader invokes the usual onClose cleanup.
+                    abortTransport()
                 }
             }
         }
@@ -1060,6 +1228,7 @@ class EmbeddedSwonalServer(
             return when {
                 lower.endsWith(".html") -> "text/html; charset=utf-8"
                 lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
+                lower.endsWith(".wasm") -> "application/wasm"
                 lower.endsWith(".css") -> "text/css; charset=utf-8"
                 lower.endsWith(".svg") -> "image/svg+xml"
                 lower.endsWith(".png") -> "image/png"
@@ -1069,6 +1238,7 @@ class EmbeddedSwonalServer(
                 lower.endsWith(".json") || lower.endsWith(".map") -> "application/json; charset=utf-8"
                 lower.endsWith(".woff2") -> "font/woff2"
                 lower.endsWith(".woff") -> "font/woff"
+                lower.endsWith(".ttf") -> "font/ttf"
                 lower.endsWith(".ico") -> "image/x-icon"
                 else -> "application/octet-stream"
             }

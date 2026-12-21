@@ -741,8 +741,20 @@ open class SwonalNetworkClient private constructor(
                     )
                 }
             }
+            "error" -> {
+                val message = obj["message"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val code = obj["code"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val command = obj["command"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val origin = obj["origin"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                if (message.isNotEmpty() && origin == null) {
+                    onWsError(code = code, command = command, message = message)
+                }
+            }
         }
     }
+
+    /** Called when an unattributed WebSocket `error` frame arrives for this client. */
+    protected open fun onWsError(code: String?, command: String?, message: String) = Unit
 
     private fun applySessionState(session: SwonalSessionState, daemonConnected: Boolean?) {
         val exerciseName = session.activeExerciseId?.let { exerciseNamesById[it] }
