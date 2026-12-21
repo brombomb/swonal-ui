@@ -172,6 +172,8 @@ const SyncTemplateSchema = z.object({
   name: z.string().min(1).max(120),
   description: z.string().nullable().optional(),
   blocksJson: z.string().default('[]'),
+  // Portable sync exports carry native program targets here when blocksJson is left empty for older readers.
+  nativeBlocksJson: z.string().nullable().optional(),
   scheduleDays: z.array(z.number().int().min(0).max(6)).default([]),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
@@ -578,10 +580,14 @@ export async function applySyncBundle(
       // device's state, and a routine whose exercise was deleted later is handled at run time.
       // Indexed by position, not template id: a push may repeat an id, and each entry is checked
       // against its own blocks.
+      const resolveTemplateBlocks = (tpl: (typeof bundle.templates)[number]) =>
+        isRestore && tpl.nativeBlocksJson ? tpl.nativeBlocksJson : tpl.blocksJson;
       const templateExerciseIds = bundle.templates.map((tpl) =>
         tpl.deletedAtMs
           ? []
-          : exerciseIdsInBlocks(parseJsonOrNull(rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap)))
+          : exerciseIdsInBlocks(
+              parseJsonOrNull(rewriteBlocksExerciseIds(resolveTemplateBlocks(tpl), exerciseIdRemap))
+            )
       );
       const unknownExerciseIds = new Set(
         await findUnknownExerciseIds(Array.from(new Set(templateExerciseIds.flat())), {
@@ -591,7 +597,7 @@ export async function applySyncBundle(
       );
       for (const [tplIdx, tpl] of bundle.templates.entries()) {
         const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
-        const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
+        const cleanBlocks = rewriteBlocksExerciseIds(resolveTemplateBlocks(tpl), exerciseIdRemap);
         if (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
             (existing && requiresProgramTargetsJson(existing.blocksJson)))) continue;
         const scheduleStr = JSON.stringify(tpl.scheduleDays);
@@ -948,7 +954,13 @@ export async function applySyncBundle(
     if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
     if (acceptedCounts.templates > 0) options.broadcastToClients?.({ type: 'templates_updated' });
     if (
-      acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions >
+      acceptedCounts.users +
+        acceptedCounts.exercises +
+        acceptedCounts.templates +
+        acceptedCounts.sessions +
+        acceptedCounts.setLogs +
+        acceptedCounts.personalRecords +
+        acceptedCounts.friends >
       0
     ) {
       options.notifyTonalSyncPoke?.(bundle.deviceId);

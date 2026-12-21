@@ -165,6 +165,8 @@ export function toggleFavoritePlaylistId(userId: string, playlistId: string): st
 }
 
 export function getDemoPipEnabled(userId: string): boolean {
+  const pending = pendingRestoreDemoPip.get(userId);
+  if (pending !== undefined) return pending;
   const data = readSettingsFile();
   return data.demoPipByUser?.[userId] ?? true;
 }

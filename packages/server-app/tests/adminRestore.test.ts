@@ -921,4 +921,88 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     expect(dbImportRes.status).toBe(200);
     expect(getDemoPipEnabled(userId)).toBe(false);
   });
+
+  it('restores nativeBlocksJson from portable sync exports instead of overwriting with empty blocksJson', async () => {
+    const userId = `portable-user-${RUN_ID}`;
+    const exId = `portable-ex-${RUN_ID}`;
+    const tplId = `portable-tpl-${RUN_ID}`;
+    const missingExTplId = `portable-missing-ex-tpl-${RUN_ID}`;
+    createdUserIds.push(userId);
+    createdExerciseIds.push(exId);
+
+    const nativeBlocks = JSON.stringify([
+      {
+        id: 'b1',
+        type: 'STRAIGHT_SET',
+        rounds: 1,
+        restBetweenSetsSec: 60,
+        restAfterBlockSec: 90,
+        items: [
+          {
+            exerciseId: exId,
+            targetSets: 1,
+            targetReps: 8,
+            targetWeightLb: 20,
+            mode: 'chains',
+          },
+        ],
+      },
+    ]);
+    const missingBlocks = JSON.stringify([
+      {
+        id: 'b1',
+        type: 'STRAIGHT_SET',
+        rounds: 1,
+        restBetweenSetsSec: 60,
+        restAfterBlockSec: 90,
+        items: [
+          {
+            exerciseId: `nonexistent-ex-${RUN_ID}`,
+            targetSets: 1,
+            targetReps: 8,
+            targetWeightLb: 20,
+          },
+        ],
+      },
+    ]);
+
+    const res = await fetch(`${baseUrl}/api/admin/restore/json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        version: 1,
+        users: [{ id: userId, name: 'Portable Lifter', updatedAtMs: Date.now() }],
+        exercises: [{ id: exId, name: `Portable Ex ${RUN_ID}`, muscleGroup: 'CHEST', updatedAtMs: Date.now() }],
+        templates: [
+          {
+            id: tplId,
+            userId,
+            name: 'Portable Program Target Routine',
+            blocksJson: '[]',
+            nativeBlocksJson: nativeBlocks,
+            updatedAtMs: Date.now(),
+          },
+          {
+            id: missingExTplId,
+            userId,
+            name: 'Portable Missing Exercise',
+            blocksJson: '[]',
+            nativeBlocksJson: missingBlocks,
+            updatedAtMs: Date.now(),
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      restoredTemplates: number;
+      rejectedTemplates: Array<{ id: string; unknownExerciseIds: string[] }>;
+    };
+    expect(body.restoredTemplates).toBe(1);
+    expect(body.rejectedTemplates.map((t) => t.id)).toContain(missingExTplId);
+
+    const stored = await prisma.workoutTemplate.findUnique({ where: { id: tplId } });
+    expect(stored?.blocksJson).toBe(nativeBlocks);
+    expect(await prisma.workoutTemplate.findUnique({ where: { id: missingExTplId } })).toBeNull();
+  });
 });
