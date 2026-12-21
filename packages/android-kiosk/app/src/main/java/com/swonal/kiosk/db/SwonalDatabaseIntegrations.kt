@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
 import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.history.HistoryEditSync
 import com.swonal.kiosk.db.history.PrLog
@@ -396,7 +397,7 @@ private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLo
 }
 
 suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
-    val tables = listOf("users", "exercises", "workout_templates", "workout_sessions", "set_logs", "personal_records", "friends")
+    val tables = listOf("users", "exercises", "workout_templates", "program_shelves", "training_programs", "workout_sessions", "set_logs", "personal_records", "friends")
     var total = 0L
     for (t in tables) {
         total += queryLongUnlocked(c, "SELECT COUNT(*) FROM $t WHERE dirty_sync = 1")
@@ -429,7 +430,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
     // it has that profile (it may never have had it, e.g. after a restore). Sent apart from users, so
     // the server only creates a missing profile from it and never merges it over one it has.
     val lifterProfiles = readUsers(
-        "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
+        "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL UNION SELECT user_id FROM program_shelves WHERE dirty_sync=1)"
     ).filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
@@ -455,7 +456,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val templates = mutableListOf<StoredTemplateSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates WHERE dirty_sync = 1"
+        "SELECT id, user_id, name, description, COALESCE(native_blocks_json, blocks_json), schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let {
@@ -527,6 +528,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         pushedAtMs = System.currentTimeMillis(),
         users = users,
         exercises = exercises,
+        programShelves = readShelves(c, dirty = true),
+        programs = readPrograms(c, dirtyOnly = true),
         templates = templates,
         sessions = sessions,
         setLogs = setLogs,
@@ -534,6 +537,23 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         friends = friends,
         lifterProfiles = lifterProfiles
     )
+}
+
+// A template with native program semantics cannot be round-tripped through legacy sync peers.
+internal suspend fun SwonalDatabase.programTargetTemplateIds(): Set<String> = withDb { c ->
+    c.prepare("SELECT id FROM workout_templates WHERE native_blocks_json IS NOT NULL").useStmt { stmt ->
+        buildSet { while (stmt.step()) add(stmt.getText(0)) }
+    }
+}
+
+internal suspend fun SwonalDatabase.markProgramLinkedSessionsDirty(templateIds: Set<String>) = withTx { c ->
+    c.prepare("UPDATE workout_sessions SET dirty_sync=1 WHERE template_id=?").useStmt { stmt ->
+        for (id in templateIds) {
+            stmt.bindText(1, id)
+            stmt.step()
+            stmt.reset()
+        }
+    }
 }
 
 suspend fun SwonalDatabase.markPushedClean(
@@ -558,6 +578,20 @@ suspend fun SwonalDatabase.markPushedClean(
     }
     clearDirty("users", pushed.users.map { it.id }, pushed.users.associate { it.id to it.updatedAtMs })
     clearDirty("exercises", pushed.exercises.map { exerciseIdRemap[it.id] ?: it.id }, pushed.exercises.associate { (exerciseIdRemap[it.id] ?: it.id) to it.updatedAtMs })
+    for (item in pushed.programShelves) {
+        c.prepare("UPDATE program_shelves SET dirty_sync=0 WHERE user_id=? AND updated_at_ms=?").useStmt {
+            it.bindText(1,item.userId)
+            it.bindLong(2,item.updatedAtMs)
+            it.step()
+        }
+    }
+    for (plan in pushed.programs) {
+        c.prepare("UPDATE training_programs SET dirty_sync = 0 WHERE id = ? AND run_revision = ?").useStmt { s ->
+            s.bindText(1, plan.id)
+            s.bindLong(2, plan.run?.revision ?: 0L)
+            s.step()
+        }
+    }
     clearDirty("workout_templates", pushed.templates.map { it.id }, pushed.templates.associate { it.id to it.updatedAtMs })
     clearDirty("workout_sessions", pushed.sessions.map { it.id }, pushed.sessions.associate { it.id to it.updatedAtMs })
     clearDirty("set_logs", pushed.setLogs.map { it.id }, pushed.setLogs.associate { it.id to it.updatedAtMs })
@@ -584,7 +618,7 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
 
     // Update blocks inside templates
     val templatesToFix = mutableListOf<Pair<String, String>>()
-    c.prepare("SELECT id, blocks_json FROM workout_templates WHERE blocks_json LIKE ?").useStmt { s ->
+    c.prepare("SELECT id, COALESCE(native_blocks_json, blocks_json) FROM workout_templates WHERE COALESCE(native_blocks_json, blocks_json) LIKE ?").useStmt { s ->
         s.bindText(1, "%$oldId%")
         while (s.step()) {
             templatesToFix += s.getText(0) to s.getText(1)
@@ -592,9 +626,9 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
     }
     for ((tplId, blocksJson) in templatesToFix) {
         val replaced = blocksJson.replace(oldId, newId)
-        c.prepare("UPDATE workout_templates SET blocks_json = ? WHERE id = ?").useStmt { s ->
-            s.bindText(1, replaced)
-            s.bindText(2, tplId)
+        c.prepare("UPDATE workout_templates SET blocks_json = ?, native_blocks_json = ? WHERE id = ?").useStmt { s ->
+            bindTemplateBlocks(s, 1, 2, replaced, validate = false)
+            s.bindText(3, tplId)
             s.step()
         }
     }
@@ -801,12 +835,12 @@ private val LEGACY_DEMO_SEED_USER_IDS = setOf(
     "22222222-2222-4222-8222-222222222222"
 )
 
-private fun isUntouchedDemoSeedUser(id: String, updatedAtMs: Long): Boolean =
+internal fun isUntouchedDemoSeedUser(id: String, updatedAtMs: Long): Boolean =
     id in LEGACY_DEMO_SEED_USER_IDS && updatedAtMs <= 1L
 
 /**
  * Marks all real (non-demo-seed) local user data dirty so the first cloud sync pushes local
- * profiles, routines, sessions, sets, PRs, and preferences to the server before pulling.
+ * profiles, routines, programs, sessions, sets, PRs, and preferences to the server before pulling.
  */
 suspend fun SwonalDatabase.markAllLocalDataDirtyForInitialPush() = withTx { c ->
     c.prepare(
@@ -815,7 +849,10 @@ suspend fun SwonalDatabase.markAllLocalDataDirtyForInitialPush() = withTx { c ->
         WHERE NOT (id IN ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222') AND updated_at_ms <= 1)
         """.trimIndent()
     ).useStmt { it.step() }
+    c.execSQL("""UPDATE program_shelves SET dirty_sync=1 WHERE user_id IN (
+        SELECT id FROM users WHERE dirty_sync=1)""")
     for (table in listOf(
+        "training_programs",
         "workout_templates",
         "workout_sessions",
         "set_logs",
@@ -837,12 +874,14 @@ suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
     preferRemoteOnInitialImport: Boolean = false,
     rebuildWholePrLog: Boolean = false,
+    authorized: () -> Boolean = { true },
     /**
      * The workouts in progress (read inside the transaction): the active one and any being finished.
      * A pull never edits or deletes them.
      */
     inProgress: () -> Set<String> = { emptySet() }
 ) = withTx { c ->
+    check(authorized()) { "Kiosk is locked" }
     val inProgressIds = inProgress()
     val historyChanges = PulledHistoryChanges()
     val exWins = if (preferRemoteOnInitialImport) "(exercises.dirty_sync = 0 OR excluded.updated_at_ms >= exercises.updated_at_ms)" else "excluded.updated_at_ms >= exercises.updated_at_ms"
@@ -852,9 +891,28 @@ suspend fun SwonalDatabase.applyPulledSync(
     // On initial server import, clear untouched demo PRs and templates (dirty_sync = 0) so placeholder
     // seed data never inflates real PRs or leaves ghost demo templates alongside real server data.
     if (preferRemoteOnInitialImport && pull.users.isNotEmpty()) {
+        // A locally programmed routine is in use even before its first session. Keep missing
+        // dependencies for the first push, including clean seed routines used by a new plan.
+        val remoteTemplates = pull.templates.map { it.id }.toSet()
+        val remoteUsers = pull.users.map { it.id }.toSet()
+        for (plan in readPrograms(c)) {
+            if (plan.userId !in remoteUsers) {
+                c.prepare("UPDATE users SET dirty_sync = 1 WHERE id = ?").useStmt { s ->
+                    s.bindText(1, plan.userId)
+                    s.step()
+                }
+            }
+            for (id in plan.weeks.flatten().toSet() - remoteTemplates) {
+                c.prepare("UPDATE workout_templates SET dirty_sync = 1 WHERE id = ? AND user_id = ?").useStmt { s ->
+                    s.bindText(1, id)
+                    s.bindText(2, plan.userId)
+                    s.step()
+                }
+            }
+        }
         c.prepare("DELETE FROM personal_records WHERE dirty_sync = 0").useStmt { it.step() }
         c.prepare(
-            "DELETE FROM workout_templates WHERE dirty_sync = 0 AND id NOT IN (SELECT DISTINCT template_id FROM workout_sessions WHERE template_id IS NOT NULL)"
+            "DELETE FROM workout_templates WHERE dirty_sync = 0 AND id NOT IN (SELECT DISTINCT template_id FROM workout_sessions WHERE template_id IS NOT NULL) AND id NOT IN (SELECT template_id FROM training_program_days)"
         ).useStmt { it.step() }
     }
 
@@ -1015,6 +1073,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             WHERE u.dirty_sync = 0
               AND NOT EXISTS (SELECT 1 FROM workout_sessions ws WHERE ws.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM training_programs tp WHERE tp.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM workout_templates wt WHERE wt.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = u.id)
             """.trimIndent()
@@ -1039,13 +1098,14 @@ suspend fun SwonalDatabase.applyPulledSync(
         c.prepare(
             """
             INSERT INTO workout_templates(
-                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, archived_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, archived_at_ms, native_blocks_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?13)
             ON CONFLICT(id) DO UPDATE SET
                 archived_at_ms = CASE WHEN $tplWins AND ?12 = 1 THEN excluded.archived_at_ms ELSE workout_templates.archived_at_ms END,
                 name = CASE WHEN $tplWins THEN excluded.name ELSE workout_templates.name END,
                 description = CASE WHEN $tplWins THEN excluded.description ELSE workout_templates.description END,
                 blocks_json = CASE WHEN $tplWins THEN excluded.blocks_json ELSE workout_templates.blocks_json END,
+                native_blocks_json = CASE WHEN $tplWins THEN excluded.native_blocks_json ELSE workout_templates.native_blocks_json END,
                 schedule_days_json = CASE WHEN $tplWins THEN excluded.schedule_days_json ELSE workout_templates.schedule_days_json END,
                 updated_at = CASE WHEN $tplWins THEN excluded.updated_at ELSE workout_templates.updated_at END,
                 deleted_at_ms = CASE WHEN $tplWins THEN excluded.deleted_at_ms ELSE workout_templates.deleted_at_ms END,
@@ -1054,7 +1114,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, t.id); s.bindText(2, t.userId); s.bindText(3, t.name)
-            bindNullableText(s, 4, t.description); s.bindText(5, t.blocksJson); s.bindText(6, daysJson)
+            bindNullableText(s, 4, t.description); bindTemplateBlocks(s, 5, 13, t.nativeBlocksJson ?: t.blocksJson); s.bindText(6, daysJson)
             s.bindText(7, t.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(8, t.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(9, t.updatedAtMs); bindNullableLong(s, 10, t.deletedAtMs)
@@ -1063,6 +1123,13 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.step()
         }
     }
+
+    for (item in pull.programShelves) {
+        if (c.prepare("SELECT 1 FROM users WHERE id=?").useStmt { it.bindText(1,item.userId); it.step() }) {
+            storeShelf(c,item,false)
+        }
+    }
+    for (plan in pull.programs) insertProgram(c, plan, false)
 
     // 4. Sessions & SetLogs (union; edits and deletion marks from an edit-aware server apply
     // update-if-newer, see db/history/HistoryEditSync.kt; total_volume = the live sets). A set's lifter
@@ -1077,6 +1144,9 @@ suspend fun SwonalDatabase.applyPulledSync(
             INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json)
             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
+                template_id = CASE WHEN workout_sessions.user_id = excluded.user_id AND EXISTS (
+                    SELECT 1 FROM workout_templates WHERE id = excluded.template_id
+                ) THEN COALESCE(workout_sessions.template_id, excluded.template_id) ELSE workout_sessions.template_id END,
                 completed_at = COALESCE(workout_sessions.completed_at, excluded.completed_at),
                 total_volume = MAX(workout_sessions.total_volume, excluded.total_volume),
                 updated_at_ms = MAX(workout_sessions.updated_at_ms, excluded.updated_at_ms),
@@ -1235,6 +1305,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.step()
         }
     }
+    check(authorized()) { "Kiosk is locked" }
 }
 
 suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c ->
@@ -1271,13 +1342,14 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val templates = mutableListOf<StoredTemplateSyncRecord>()
-    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates").useStmt { s ->
+    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms, native_blocks_json FROM workout_templates").useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let { runCatching { SwonalJson.decodeFromString<List<Int>>(it) }.getOrDefault(emptyList()) }.orEmpty()
             templates += StoredTemplateSyncRecord(
                 id = s.getText(0), userId = s.getText(1), name = s.getText(2), description = getNullableText(s, 3),
                 blocksJson = s.getText(4), scheduleDays = days, createdAt = s.getText(6), updatedAt = s.getText(7),
-                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9), archivedAtMs = getNullableLong(s, 10)
+                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9), archivedAtMs = getNullableLong(s, 10),
+                nativeBlocksJson = getNullableText(s, 11)
             )
         }
     }
@@ -1324,6 +1396,8 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         exportedAt = IsoTime.nowIso(),
         users = users,
         exercises = exercises,
+        programShelves = readShelves(c),
+        programs = readPrograms(c),
         templates = templates,
         sessions = sessions,
         setLogs = setLogs,

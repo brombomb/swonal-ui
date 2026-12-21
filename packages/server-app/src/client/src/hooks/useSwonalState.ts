@@ -1,3 +1,4 @@
+import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryType,
@@ -2177,6 +2178,10 @@ export function useSwonalState() {
     async (template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string }): Promise<WorkoutStartOutcome> => {
       const targetUserId = template.userId || activeUser?.id;
       if (!targetUserId) return 'failed';
+      if (requiresProgramTargets(template.blocks)) {
+        showMotorNotice(PROGRAM_TARGETS_TRAINER_NOTICE);
+        return 'failed';
+      }
       // With the socket closed the first step's load can't be asked for (nothing resends it): start nothing
       // rather than show a workout whose attachment and weight never come.
       if (wsRef.current?.readyState !== WebSocket.OPEN) {

@@ -253,6 +253,13 @@ val syncWebAssets by tasks.registering {
 
 // Built-in exercise catalog shared with server-app: packages/catalog/exercises.json ->
 // assets/catalog/exercises.json. Generated under build/ (never committed), so there is one copy in git.
+val programResources = layout.buildDirectory.dir("generated/programResources")
+val syncProgramResources by tasks.registering(Copy::class) {
+    from("../../catalog/program-import.json")
+    into(programResources)
+}
+android.sourceSets.getByName("main").resources.srcDir(programResources)
+
 val catalogAssetsDir = layout.buildDirectory.dir("generated/catalogAssets")
 val syncCatalogAssets by tasks.registering {
     // exercises.json (the catalog) and legacy-seed.json (values older seeds wrote, for the reconcile).
@@ -388,5 +395,5 @@ val syncVoskModel by tasks.registering {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(syncWebAssets, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
+    dependsOn(syncWebAssets, syncProgramResources, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
 }

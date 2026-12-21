@@ -80,7 +80,7 @@ class ExerciseCatalogTest {
     @Test
     fun `every entry has exactly the known fields`() {
         val raw = SwonalJson.parseToJsonElement(catalogJson()).jsonObject["exercises"]!!.jsonArray
-        assertEquals(146, raw.size)
+        assertEquals(331, raw.size)
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
@@ -221,7 +221,7 @@ class ExerciseCatalogTest {
     }
 
     @Test
-    fun `fresh install seeds exactly the catalog entries`() = runBlocking {
+    fun `fresh install seeds only core exercises until a program is imported`() = runBlocking {
         val db = SwonalDatabase(tempDir.resolve("fresh.db").toFile().absolutePath)
         try {
             val engine = LocalWorkoutEngine(db = db, daemonSetWeight = { _, _, _ -> }, daemonResetReps = {})
@@ -231,7 +231,8 @@ class ExerciseCatalogTest {
                 catalog = builtIn()
             )
             val state = engine.getAppState(daemonConnected = false)
-            val expected = catalog()
+            val expected = catalog().filterNot { it.key in ProgramImport.rules.programKeys }
+            assertEquals(146, expected.size)
             assertEquals(expected.size, state.exercises.size)
             val byId = state.exercises.associateBy { it.id }
             for (e in expected) {

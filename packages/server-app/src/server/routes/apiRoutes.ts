@@ -1,3 +1,4 @@
+import { requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import { Response, Router } from 'express';
 import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import fs from 'fs';
@@ -316,6 +317,7 @@ export function createApiRouter(
     res.json({
       status: 'ok',
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
+      programTargetsSync: true,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       sessionState: sessionCoordinator.getState(),
@@ -857,6 +859,13 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions', async (req, res, next) => {
     try {
       const parsed = CreateSessionSchema.parse(req.body);
+      if (parsed.templateId) {
+        const template = await prisma.workoutTemplate.findUnique({ where: { id: parsed.templateId } });
+        if (template && requiresProgramTargetsJson(template.blocksJson)) {
+          res.status(409).json({ error: PROGRAM_TARGETS_TRAINER_NOTICE });
+          return;
+        }
+      }
       const session = await prisma.workoutSession.create({
         data: {
           userId: parsed.userId,

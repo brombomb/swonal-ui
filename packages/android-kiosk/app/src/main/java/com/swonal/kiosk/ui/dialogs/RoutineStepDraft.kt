@@ -28,7 +28,14 @@ internal data class RoutineStepDraft(
     var modifierPct: Int = 0,
     /** HANDLES / BAR / ROPE, or null to follow the lifter's default (then the exercise's own). */
     var accessory: String? = null,
-    var autoWeight: Boolean = false
+    var autoWeight: Boolean = false,
+    /** A program's per-set prescription; when set, the builder shows it read-only and saves it as is. */
+    val setTargets: List<com.swonal.kiosk.model.SetTarget>? = null,
+    val note: String? = null,
+    val sourceSet: String? = null,
+    /** A program step's load as a % of the lifter's working weight (kept only on AUTO steps). */
+    val programLoadPct: Double? = null,
+    val targetSeconds: Int? = null
 ) {
     /** Whether the step's move is a Smart Bar move in [exercises] (the library now). */
     fun isBarMove(exercises: List<Exercise>): Boolean = BarWeight.isBarMove(exerciseId, exercises)
@@ -71,19 +78,23 @@ internal data class RoutineStepDraft(
     /** The step as saved, in canonical lb per arm. Reads nothing but the draft. */
     fun toBlockItem(): WorkoutBlockItem = WorkoutBlockItem(
         exerciseId = exerciseId,
-        sets = sets.coerceIn(1, 20),
+        sets = setTargets?.size ?: sets.coerceIn(1, 20),
+        setTargets = setTargets, note = note,
         targetReps = targetReps.coerceIn(1, 200),
         mode = mode,
         modifierPct = Units.routineItemModifierPct(mode, modifierPct),
         // AUTO items store 45 lb as the first-time weight for lifters with Auto-Adjust OFF (and for clients
-        // that don't know the flag).
+        // that don't know the flag); a program step's % load stores the minimum instead.
         targetWeightLb = if (autoWeight) {
-            AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
+            if (programLoadPct != null) Units.MIN_WEIGHT_LB else AutoAdjust.FIXED_DEFAULT_WEIGHT_LB
         } else {
             targetWeightLb
         },
         accessory = Accessories.normalize(accessory),
-        autoWeight = autoWeight
+        autoWeight = autoWeight,
+        sourceSet = sourceSet,
+        programLoadPct = programLoadPct.takeIf { autoWeight },
+        targetSeconds = targetSeconds
     )
 
     companion object {
@@ -98,7 +109,11 @@ internal data class RoutineStepDraft(
             // saves) as the cap, not as a % never lifted.
             modifierPct = Units.effectiveModifierPct(item.mode, item.modifierPct),
             accessory = Accessories.normalize(item.accessory),
-            autoWeight = item.autoWeight
+            autoWeight = item.autoWeight,
+            setTargets = item.setTargets, note = item.note,
+            sourceSet = item.sourceSet,
+            programLoadPct = item.programLoadPct,
+            targetSeconds = item.targetSeconds
         )
     }
 }

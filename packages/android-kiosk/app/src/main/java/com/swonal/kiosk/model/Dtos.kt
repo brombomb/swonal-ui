@@ -250,6 +250,18 @@ object ExerciseFields {
 }
 
 @Serializable
+data class SetTarget(
+    val reps: Int? = null,
+    val seconds: Int? = null,
+    val programLoadPct: Double? = null,
+    val mode: String? = null,
+    val modifierPct: Int? = null,
+    val restSeconds: Int? = null,
+    val sourceSet: String? = null,
+    val note: String? = null
+)
+
+@Serializable
 data class WorkoutBlockItem(
     val exerciseId: String,
     val sets: Int = 3,
@@ -257,14 +269,20 @@ data class WorkoutBlockItem(
     val mode: String = "standard",
     val modifierPct: Int = 0,
     /**
-     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * The step's fixed weight, always loaded as typed. Ignored on personalized program steps and on ordinary AUTO steps for lifters with
      * Auto-Adjust ON, which use their remembered weight.
      */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
     val accessory: String? = null,
     /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
-    val autoWeight: Boolean = false
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val setTargets: List<SetTarget>? = null,
+    val note: String? = null
 )
 
 @Serializable
@@ -305,8 +323,25 @@ data class RoutineStep(
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
     val accessory: String? = null,
-    val autoWeight: Boolean = false
-)
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val note: String? = null
+) {
+    // Reduced and timed steps still load personalized weights, but don't train the saved
+    // rep-goal weight or use up this exercise's First Set Only allowance.
+    val progressionEligible: Boolean
+        get() = autoWeight && targetSeconds == null && (programLoadPct == null ||
+            (programLoadPct == 100.0 && blockType != "WARMUP"))
+
+    fun targetLabel(): String = when {
+        targetSeconds == null -> "$targetReps reps"
+        targetReps == 1 -> "$targetSeconds sec"
+        else -> "$targetReps reps · $targetSeconds sec"
+    }
+}
 
 @Serializable
 data class QueuedWorkoutPayload(

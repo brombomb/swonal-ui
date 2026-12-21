@@ -102,6 +102,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
+        repository.localDb.programLibrary.mediaDir = java.io.File(filesDir, "media")
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
             onSample = { bpm, elapsedMs, sensorName, ownerUserId ->

@@ -187,6 +187,31 @@ class RoutineStepDraftTest {
         assertEquals("spotter", RoutineStepDraft.fromSaved(item.copy(mode = "spotter")).toBlockItem().mode)
     }
 
+    @Test
+    fun `a program step keeps its set prescription, note, timing and percent load when opened and saved`() {
+        val targets = listOf(
+            com.swonal.kiosk.model.SetTarget(reps = 8, programLoadPct = 70.0),
+            com.swonal.kiosk.model.SetTarget(seconds = 30)
+        )
+        val item = WorkoutBlockItem(
+            exerciseId = CUSTOM, sets = 3, setTargets = targets, note = "slow", sourceSet = "w1d1",
+            programLoadPct = 70.0, targetSeconds = 45, autoWeight = true, targetWeightLb = Units.MIN_WEIGHT_LB
+        )
+        val out = RoutineStepDraft.fromSaved(item).toBlockItem()
+        assertEquals(targets, out.setTargets)
+        assertEquals(2, out.sets)
+        assertEquals("slow", out.note)
+        assertEquals("w1d1", out.sourceSet)
+        assertEquals(45, out.targetSeconds)
+        assertEquals(70.0, out.programLoadPct)
+        // An AUTO step loaded by % stores the minimum as its first-time weight.
+        assertEquals(Units.MIN_WEIGHT_LB, out.targetWeightLb)
+        // The % is kept only on AUTO steps.
+        val fixed = RoutineStepDraft.fromSaved(item.copy(autoWeight = false, targetWeightLb = 30.0)).toBlockItem()
+        assertEquals(null, fixed.programLoadPct)
+        assertEquals(30.0, fixed.targetWeightLb)
+    }
+
     private companion object {
         const val CUSTOM = "ex-custom"
     }

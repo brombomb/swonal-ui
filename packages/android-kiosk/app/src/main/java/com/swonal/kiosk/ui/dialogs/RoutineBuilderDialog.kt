@@ -337,7 +337,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             }
             card.addView(topRow)
 
-            blk.items.forEachIndexed { iIdx, item ->
+            blk.items.forEachIndexed itemLoop@ { iIdx, item ->
                 val exName = exMap[item.exerciseId]?.name ?: "Pick Exercise"
                 val itemRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.VERTICAL
@@ -347,6 +347,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     }
                 }
 
+                // A single reps/mode picker would silently overwrite a variable prescription.
+                if (item.setTargets != null) {
+                    itemRow.addView(makeSectionLabel("$exName · ${item.sets} sets"))
+                    item.setTargets.forEachIndexed { n, target ->
+                        val seconds = target.seconds ?: item.targetSeconds.takeIf { target.reps == null }
+                        val reps = target.reps ?: if (target.seconds != null) 1 else item.targetReps
+                        val details = listOfNotNull(
+                            "$reps reps".takeIf { seconds == null || reps != 1 || target.reps != null },
+                            seconds?.let { "$it sec" },
+                            (target.programLoadPct ?: item.programLoadPct)?.let { "$it%" },
+                            target.mode ?: item.mode, target.note ?: item.note)
+                        itemRow.addView(makeSectionLabel("${n+1}. " + details.joinToString(" · ")))
+                    }
+                    card.addView(itemRow)
+                    return@itemLoop
+                }
                 val nameRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL

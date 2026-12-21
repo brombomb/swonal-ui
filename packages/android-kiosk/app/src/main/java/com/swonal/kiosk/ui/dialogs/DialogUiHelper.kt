@@ -65,6 +65,14 @@ abstract class BaseSwonalDialog : DialogFragment() {
             )
         }
 
+    protected open val dismissKeyboardOnOutsideTap = false
+
+    protected fun dismissKeyboard(editor: EditText) {
+        val ime = editor.context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        editor.windowToken?.let { ime.hideSoftInputFromWindow(it, 0) }
+        editor.clearFocus()
+    }
+
     protected open val maxDialogWidthDp: Int = 460
     protected open val cancelableOnOutside: Boolean = true
     protected open val isFullScreen: Boolean = false
@@ -81,7 +89,21 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 IdleActivityTracker.noteActivity()
+                if (dismissKeyboardOnOutsideTap && ev.actionMasked == MotionEvent.ACTION_UP) {
+                    val editor = currentFocus as? EditText
+                    if (editor != null) {
+                        val bounds = android.graphics.Rect()
+                        editor.getGlobalVisibleRect(bounds)
+                        if (!bounds.contains(ev.x.toInt(), ev.y.toInt())) dismissKeyboard(editor)
+                    }
+                }
                 return super.dispatchTouchEvent(ev)
+            }
+
+            override fun dismiss() {
+                // The dialog's window token is no longer available in Fragment.onDismiss.
+                if (dismissKeyboardOnOutsideTap) (currentFocus as? EditText)?.let { dismissKeyboard(it) }
+                super.dismiss()
             }
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
