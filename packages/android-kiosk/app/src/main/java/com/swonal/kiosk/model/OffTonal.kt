@@ -75,11 +75,12 @@ object OffTonal {
         step.targetWeightLb.takeIf { it > 0.0 && !(step.autoWeight && autoAdjust != false) }
 
     /**
-     * The dial's small motor line under [DIAL_BADGE]: what the motor really has, [motorLb] (the frame's target) with
-     * the weight off, e.g. "MOTOR 5 LB · WEIGHT OFF". The dial shows it only while a frame reads the weight off.
+     * The dial's small motor line under [DIAL_BADGE]: what the motor really has, [motorLb] (the frame's target, per
+     * cable, as the dial's usual "… PER SIDE" label says) with the weight off, e.g.
+     * "MOTOR 5 LB PER SIDE · WEIGHT OFF". The dial shows it only while a frame reads the weight off.
      */
     fun motorLine(motorLb: Double, unit: String): String =
-        "MOTOR ${Units.formatDialWeightString(motorLb, unit, exact = false)} ${unitLabel(unit)} · WEIGHT OFF"
+        "MOTOR ${Units.formatDialWeightString(motorLb, unit, exact = false)} ${unitLabel(unit)} PER SIDE · WEIGHT OFF"
 
     private fun unitLabel(unit: String): String = if (Units.isKg(unit)) "KG" else "LB"
 }

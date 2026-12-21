@@ -92,10 +92,10 @@ class OffTonalDialTest {
     }
 
     @Test
-    fun `the motor line says what the motor really has, in the lifter's unit`() {
-        assertEquals("MOTOR 5 LB · WEIGHT OFF", OffTonal.motorLine(5.0, "LB"))
-        assertEquals("MOTOR ${Units.formatDialWeightString(5.0, "KG", exact = false)} KG · WEIGHT OFF", OffTonal.motorLine(5.0, "KG"))
+    fun `the motor line says what the motor really has per cable, in the lifter's unit`() {
+        assertEquals("MOTOR 5 LB PER SIDE · WEIGHT OFF", OffTonal.motorLine(5.0, "LB"))
+        assertEquals("MOTOR ${Units.formatDialWeightString(5.0, "KG", exact = false)} KG PER SIDE · WEIGHT OFF", OffTonal.motorLine(5.0, "KG"))
         // A load that raced onto the motor before the kiosk put the lowest weight back reads as what it is.
-        assertEquals("MOTOR 25 LB · WEIGHT OFF", OffTonal.motorLine(25.0, "LB"))
+        assertEquals("MOTOR 25 LB PER SIDE · WEIGHT OFF", OffTonal.motorLine(25.0, "LB"))
     }
 }

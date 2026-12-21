@@ -39,9 +39,9 @@ import kotlin.math.sin
  *   center disk is WEIGHT OFF ([onWeightOff]), never an engage or the keypad.
  * - A move done off the Tonal ([setOffTonalTarget]), while a frame reads the weight off: the centre shows the move's
  *   target (the weight to pick up, or the rep goal), an "OFF THE TONAL" badge stands where the WEIGHT OFF pill is,
- *   and a small line under it gives the motor's real state ("MOTOR 5 LB · WEIGHT OFF"). A tap anywhere on the disk
- *   is the usual toggle (the repository refuses Weight On there), never the keypad. Weight on or no motor status:
- *   the usual dial, so it never hides a load.
+ *   and a small line under it gives the motor's real state ("MOTOR 5 LB PER SIDE · WEIGHT OFF"). A tap anywhere on
+ *   the disk is the usual toggle (the repository refuses Weight On there), never the keypad. Weight on or no motor
+ *   status: the usual dial, so it never hides a load.
  */
 class LoadDialView @JvmOverloads constructor(
     context: Context,
