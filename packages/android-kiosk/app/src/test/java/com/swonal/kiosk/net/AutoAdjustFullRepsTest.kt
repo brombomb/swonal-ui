@@ -48,14 +48,15 @@ class AutoAdjustFullRepsTest {
         assertEquals(0, lift(reps = 8, adjustReps = -3).autoStepOutcome()!!.pref.lastReps)
     }
 
-    // An AUTO step lifted at 150 lb, above the machine's per-cable top (a Tonal 1's 100 lb), after the dial went to Burnout
+    // An AUTO step lifted at 150 lb in Burnout, above the machine's per-cable top (a Tonal 1's 100 lb). Since #388 a
+    // mode never lowers that top, so the step is standard
     private fun overTopLift(reps: Int, adjustReps: Int?, weightLb: Double = 150.0, maxLb: Double = 100.0) = RememberedLift(
         "alex", "bench", 8, weightLb, "burnout", 0, "BAR", reps, 1L, true,
-        autoStep = true, stepMode = "chains", stepModifierPct = 100, unit = "LB", adjustReps = adjustReps, maxLb = maxLb
+        autoStep = true, stepMode = "standard", stepModifierPct = 0, unit = "LB", adjustReps = adjustReps, maxLb = maxLb
     )
 
     @Test
-    fun `a goal met by full reps alone still saves no more than counting every rep, at the machine's top`() {
+    fun `a goal met by full reps alone, lifted over the machine's top, still saves no more than counting every rep`() {
         // Every rep counting (today's rule): 9 on goal 8 is +5%, capped at the 100 lb top
         assertEquals(100.0, overTopLift(reps = 9, adjustReps = null).autoStepOutcome()!!.pref.weightLb)
         // 8 full + 1 Burnout rep: the goal is met exactly, but the next weight is still never above 100 lb

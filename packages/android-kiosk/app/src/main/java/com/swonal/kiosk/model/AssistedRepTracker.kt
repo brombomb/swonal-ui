@@ -15,10 +15,11 @@ import kotlin.math.min
  * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An engagement's first
  *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
- * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]), a new count
- *   ([SetRepTracker.countId]: latest engagement wins) or a board count that drops starts at 0. Readers cap it at the count
- *   ([shownLighter], [split]) and a −1 trims it ([trimTo]): it only moves reps from full to lighter, never adds a rep or
- *   raises a weight. [onFrame] allocates nothing (30 Hz). Not thread-safe: SwonalRepository calls it under its telemetry lock.
+ * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
+ *   latest engagement wins) starts at 0; a count that drops (a stale frame, a board restart) caps it, and one that jumps (a dropped
+ *   frame) counts each of its reps as the rep under way. Readers cap it at the count ([shownLighter], [split]) and a −1 trims it
+ *   ([trimTo]): it only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates nothing (30 Hz).
+ *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
 class AssistedRepTracker {
     private var lighterReps = 0
@@ -65,16 +66,16 @@ class AssistedRepTracker {
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
         countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long
     ) {
-        // A new set, a new count (a later engagement's first rep replaces the held one) or a count that
-        // dropped (the board restarted it): nothing held. The rep under way keeps its frames: it is the new count's
-        if (setGeneration != generation || setCountId != countId || countedReps < lastCounted) {
+        // A new set or a new count (a later engagement's first rep replaces the held one): nothing held. A count that dropped
+        // keeps no more than it (a stale frame can't wipe them). The rep under way keeps its frames: it is the new count's
+        if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
             lighterReps = 0
             lighterVolumeLb = 0.0
             lighterAssist = null
             lastCounted = 0
-        }
+        } else if (countedReps < lastCounted) trimTo(setGeneration, countedReps)
         val assist = ModeCombos.assistPart(mode)
         frameAssist = assist
         if (targetLb != lastTargetLb || mode != lastMode) {
@@ -115,8 +116,9 @@ class AssistedRepTracker {
         if (countedReps > lastCounted) {
             if (weightOn) engagementRepSeen = true
             if (repLighter && lighterReps < countedReps) {
-                lighterReps++
-                lighterVolumeLb += repLowestLb.coerceIn(0.0, max(targetLb, 0.0))
+                val n = min(countedReps - lastCounted, countedReps - lighterReps)
+                lighterReps += n
+                lighterVolumeLb += n * repLowestLb.coerceIn(0.0, max(targetLb, 0.0))
                 lighterAssist = repAssist
             }
             clearRep()
@@ -163,7 +165,7 @@ class AssistedRepTracker {
             val lighter = min(lighterReps, logged).coerceAtLeast(0)
             if (lighter == 0) return Split(logged, null, null)
             val volume = lighterVolumeLb.coerceAtLeast(0.0) * lighter / lighterReps
-            return Split(logged - lighter, lighter, Math.round(volume * 10.0) / 10.0)
+            return Split(logged - lighter, lighter, Math.round(volume * 10.0 + 1e-9) / 10.0)
         }
 
         /** The full reps among a release's [ownReps]: the set's [lighterReps] less its uncapped lighter count at a mid-lift log ([loggedLighter]). */

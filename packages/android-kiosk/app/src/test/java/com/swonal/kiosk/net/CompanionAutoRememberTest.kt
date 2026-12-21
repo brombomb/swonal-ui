@@ -162,10 +162,11 @@ class CompanionAutoRememberTest {
     }
 
     @Test
-    fun `goal 8, a Companion's 8 full reps with 5 lighter ones apart keep the AUTO weight`() {
+    fun `goal 8, a Companion's own split of 8 full reps with 5 lighter ones apart keeps the AUTO weight`() {
         autoAdjust(true)
-        // The kiosk counted all 13 (no motor fields here); the Companion logs 8 full with 5 lighter apart, and only
-        // the full ones count toward the goal: met, not beaten by 2
+        // A regression guard, not proof of the kiosk's split: a phone's log passes no full reps of the kiosk's own
+        // (adjustReps null), so this holds on main too. The kiosk counted all 13 (no motor fields here); the Companion
+        // logs 8 full with 5 lighter apart, and only the 8 it sends as reps count toward the goal: met, not beaten by 2
         val sessionId = companionRowLifted(reps = 13)
         assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
             assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))
@@ -174,8 +175,9 @@ class CompanionAutoRememberTest {
     }
 
     @Test
-    fun `goal 8, a Companion's 10 full reps with 5 lighter ones apart add 10 percent`() {
+    fun `goal 8, a Companion's own split of 10 full reps with 5 lighter ones apart adds 10 percent`() {
         autoAdjust(true)
+        // A regression guard (the phone's own split, as above): holds on main too
         val sessionId = companionRowLifted(reps = 15)
         assertEquals(201, postSet(sessionId, reps = 10, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
             assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))

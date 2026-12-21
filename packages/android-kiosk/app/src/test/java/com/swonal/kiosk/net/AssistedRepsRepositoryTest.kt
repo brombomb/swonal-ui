@@ -138,6 +138,25 @@ class AssistedRepsRepositoryTest {
     private fun savedPref(target: Int): ExercisePref? =
         runBlocking { repo.localEngine.getExercisePref("u-alex", BENCH, ExercisePref.routineScope(target)) }
 
+    /** Every remembered row saved from now on (the release's and the log's). */
+    private fun recordSaves(): CopyOnWriteArrayList<ExercisePref> =
+        CopyOnWriteArrayList<ExercisePref>().also { saved -> repo.beforeRememberedSaveForTest = { saved += it } }
+
+    /**
+     * Both AUTO saves at rep goal [target] (the release's and the log's, so a wrong log save can't hide behind the
+     * release's) count [lastReps], and the last one ([weightLb], when given) is the row saved.
+     */
+    private fun assertAutoSaves(saved: List<ExercisePref>, target: Int, lastReps: Int, weightLb: Double?) {
+        val scope = ExercisePref.routineScope(target)
+        awaitTrue("the release's and the log's AUTO saves") { saved.count { it.scope == scope } >= 2 }
+        runBlocking { kotlinx.coroutines.withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+        repo.beforeRememberedSaveForTest = null
+        val autoSaves = saved.filter { it.scope == scope }
+        assertEquals(listOf(lastReps), autoSaves.map { it.lastReps }.distinct())
+        if (weightLb != null) assertEquals(weightLb, autoSaves.last().weightLb)
+        assertEquals(autoSaves.last().weightLb, savedPref(target)?.weightLb)
+    }
+
     private fun autoAdjustOn() {
         repo.setAutoAdjustWeights(true)
         awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } }
@@ -168,6 +187,7 @@ class AssistedRepsRepositoryTest {
     @Test
     fun `goal 8, then 8 full and 20 Burnout reps save 8 reps + 20 lighter and keep the weight`() {
         startBench(targetReps = 8)
+        val saved = recordSaves()
         lift(full = 8, lighter = 20)
         // 28 reps reach the goal: the weight-off auto-log logs them
         awaitTrue("set logged") { loggedSets.isNotEmpty() }
@@ -176,24 +196,24 @@ class AssistedRepsRepositoryTest {
         assertEquals(20, set.int("assistedReps"))
         assertEquals(280.0, set.double("assistedVolumeLb"))
         assertEquals(440.0, set.double("volumeLb"))
-        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 8 }
-        assertEquals(20.0, savedPref(8)?.weightLb)
+        assertAutoSaves(saved, target = 8, lastReps = 8, weightLb = 20.0)
     }
 
     @Test
     fun `goal 8, then 10 full and 5 Burnout reps add 10 percent`() {
         startBench(targetReps = 8)
+        val saved = recordSaves()
         lift(full = 10, lighter = 5)
         awaitTrue("set logged") { loggedSets.isNotEmpty() }
         assertEquals(10, loggedSets.single().int("repsCompleted"))
         assertEquals(5, loggedSets.single().int("assistedReps"))
-        awaitTrue("AUTO weight saved") { savedPref(8)?.lastReps == 10 }
-        assertEquals(22.0, savedPref(8)?.weightLb)
+        assertAutoSaves(saved, target = 8, lastReps = 10, weightLb = 22.0)
     }
 
     @Test
     fun `a set logged after the dial moved keeps its lighter reps apart, at the weight it was lifted at`() {
         startBench(targetReps = 30)
+        val saved = recordSaves()
         // 28 reps miss the goal of 30: no auto-log at the release
         lift(full = 8, lighter = 20)
         // The lifter sets up the next set before tapping Log
@@ -208,8 +228,8 @@ class AssistedRepsRepositoryTest {
         assertEquals(20, set.int("assistedReps"))
         assertEquals(280.0, set.double("assistedVolumeLb"))
         assertEquals(440.0, set.double("volumeLb"))
-        // Auto-Adjust counts the 8 full reps, from the 20 lb lifted (not the 30 lb dial)
-        awaitTrue("AUTO weight saved") { savedPref(30)?.lastReps == 8 }
+        // Auto-Adjust counts the 8 full reps, from the 20 lb lifted (not the 30 lb dial), at the release and at the log
+        assertAutoSaves(saved, target = 30, lastReps = 8, weightLb = null)
         assertTrue(savedPref(30)!!.weightLb < 20.0)
     }
 

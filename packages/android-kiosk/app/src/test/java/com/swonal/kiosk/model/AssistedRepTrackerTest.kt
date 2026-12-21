@@ -412,21 +412,56 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a board count that drops while engaged drops the lighter reps held`() {
+    fun `a board count that drops while engaged keeps no more lighter reps than its count`() {
         val s = Sim()
         s.engage()
         s.fullReps(4)
         s.lighterReps(6, base = 70.0)
         assertEquals(6, s.lighter)
-        // The board restarts its count without the weight going off
+        // The board restarts its count without the weight going off: capped at the count, so it can only err lighter
         s.boardReps = 1
         s.frame(base = 100.0)
         assertEquals(1, s.reps.setReps)
-        assertEquals(0, s.lighter)
+        assertEquals(1, s.lighter)
+        assertEquals(70.0, s.volume, 1e-9)
         s.fullReps(3)
         s.rep(base = 70.0)
         assertEquals(5, s.reps.setReps)
-        assertEquals(1, s.lighter)
+        assertEquals(2, s.lighter)
+    }
+
+    @Test
+    fun `a count that dips for one frame keeps the lighter reps held`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.lighterReps(12, base = 70.0)
+        assertEquals(12, s.lighter)
+        // One stale frame a rep behind (the other link's, after a takeover), then the count again
+        s.boardReps = 19
+        s.frame(base = 100.0)
+        s.boardReps = 20
+        s.frame(base = 100.0)
+        assertEquals(20, s.reps.setReps)
+        assertEquals(12, s.lighter)
+        assertEquals(840.0, s.volume, 1e-9)
+        s.fullReps(1)
+        assertEquals(21, s.reps.setReps)
+        assertEquals(12, s.lighter)
+    }
+
+    @Test
+    fun `a count that jumps by 2 in one frame counts both reps lighter`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(5)
+        // A dropped frame: the board counted 2 lighter reps between two frames
+        repeat(8) { s.frame(base = 70.0) }
+        s.boardReps += 2
+        s.frame(base = 100.0)
+        assertEquals(7, s.reps.setReps)
+        assertEquals(2, s.lighter)
+        assertEquals(140.0, s.volume, 1e-9)
     }
 
     @Test
@@ -488,6 +523,8 @@ class AssistedRepTrackerTest {
         assertEquals(AssistedRepTracker.Split(1, 2, 151.4), AssistedRepTracker.split(3, 2, 151.36))
         // Halves round up (0.25 lb to 0.3 lb), as the web app's Math.round does
         assertEquals(AssistedRepTracker.Split(0, 1, 0.3), AssistedRepTracker.split(1, 2, 0.5))
+        // 200.2 x 3 / 4 is 150.14999999999998 in floating point: still a half, so 150.2
+        assertEquals(AssistedRepTracker.Split(0, 3, 150.2), AssistedRepTracker.split(3, 4, 200.2))
     }
 
     @Test
