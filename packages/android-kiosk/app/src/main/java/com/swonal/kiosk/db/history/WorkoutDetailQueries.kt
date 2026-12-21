@@ -29,7 +29,7 @@ data class WorkoutDetailExercise(
     val name: String?,
     val bodyweight: Boolean,
     val sets: List<HistorySet>,
-    /** Highlighted set, or null if no set had a rep. */
+    /** Highlighted set, or null if no set had a full-weight rep. */
     val best: BestSet?,
     /** Sets that set a new PR (PR log, kind `pr`). */
     val prSetIds: Set<String>,
@@ -80,7 +80,7 @@ object WorkoutDetailRules {
         return if (bodyweight) reps else (if (weight != 0) weight else reps)
     }
 
-    /** The best set among [sets] (sets without a rep never count); the earliest wins a full tie. */
+    /** The best set among [sets] (sets without a full-weight rep never count); the earliest wins a full tie. */
     fun bestSet(sets: List<HistorySet>, bodyweight: Boolean): BestSet? {
         var best: HistorySet? = null
         for (s in sets) {
@@ -174,7 +174,7 @@ private fun SwonalDatabase.workoutDetailUnlocked(c: SQLiteConnection, sessionId:
         durationMs = times.durationMs,
         approximate = times.approximate,
         sets = sets.size,
-        reps = sets.sumOf { it.reps },
+        reps = sets.sumOf { HistoryRules.totalReps(it.reps, it.assistedReps) },
         volumeLb = sets.sumOf { it.volumeLb },
         exerciseCount = sets.distinctBy { it.exerciseId }.size
     )

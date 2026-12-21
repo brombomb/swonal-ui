@@ -23,9 +23,9 @@ import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
-import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.dialogs.BaseSwonalDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -79,6 +79,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     private var selectedLifterId = ""
     private var selectedTab = 0
 
+    private lateinit var root: LinearLayout
     private lateinit var headerContainer: LinearLayout
     private lateinit var navBar: LinearLayout
     private lateinit var content: FrameLayout
@@ -87,6 +88,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
     /** The lock and active workout the page shown was rendered with (its edit controls follow them). */
     private var renderedGate: HistoryEditGate? = null
+
+    /** The theme (mode, accent, pack) the screen was drawn with. */
+    private var renderedTheme: Triple<String, String, String>? = null
 
     /** The Smart Bar moves ([BarWeight.barMoveIds]) the page shown was drawn with. */
     private var renderedBarMoves: Set<String>? = null
@@ -122,7 +126,8 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         selectedTab = (savedInstanceState?.getInt(STATE_TAB) ?: 0).coerceIn(0, tabs.lastIndex)
         backStack.restore(savedInstanceState?.getStringArrayList(STATE_STACK))
 
-        val root = createFullScreenRoot()
+        renderedTheme = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        root = createFullScreenRoot()
         headerContainer = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         navBar = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -168,6 +173,14 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                             if (backStack.top is HistoryRoute.Workout && renderedGate != null && gate != renderedGate) refreshPage()
                         }
                 }
+                // A lifter switch (on the Companion, say) can change the theme while History is open:
+                // redraw the screen with it, keeping the tab, the open sub-screens and each page's scroll.
+                launch {
+                    repo.uiStateFlow
+                        .map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+                        .distinctUntilChanged()
+                        .collect { theme -> if (theme != renderedTheme) redrawForTheme(theme) }
+                }
                 // A move another client makes a Smart Bar move, or no longer one, reads its stored weights differently
                 // (bar totals or per arm): the page shown is drawn again with it, at the same scroll position.
                 launch {
@@ -197,6 +210,17 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
             return
         }
         refreshPage()
+    }
+
+    private fun redrawForTheme(theme: Triple<String, String, String>) {
+        if (!isAdded || view == null) return
+        renderedTheme = theme
+        val p = palette
+        dialog?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.bgCanvas))
+        root.setBackgroundColor(p.bgCanvas)
+        undoBar.applyPalette(p)
+        renderHeader()
+        renderPage()
     }
 
     /** Renders the page shown again, read afresh, at the same scroll position. */
@@ -270,7 +294,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                     if (isSelected) {
                         val accent = runCatching { Color.parseColor(u.accentColor) }.getOrDefault(p.accentPrimary)
                         background = GradientDrawable().apply { setColor(accent); cornerRadius = 999f }
-                        setTextColor(SwonalThemeTokens.resolve(ui.activeThemeMode, u.accentColor, !p.isDark).accentTextColor)
+                        setTextColor(ColorMath.getContrastTextColor(accent))
                     } else {
                         background = p.elevatedPillDrawable(d, 999f)
                         setTextColor(p.textPrimary)

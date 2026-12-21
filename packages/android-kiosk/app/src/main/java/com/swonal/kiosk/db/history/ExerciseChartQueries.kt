@@ -28,16 +28,16 @@ data class ExerciseChartPoint(
     /** The best set by [ExerciseHistoryRules.bestSet] (heaviest, more reps break a tie; bodyweight: most reps). */
     val best: PrRule.Best,
     val bestMode: String,
-    /** The highest Epley estimate of any set in the workout (not only the best set's). */
+    /** The highest Epley estimate of any set in the workout with a full-weight rep (not only the best set's). */
     val estimated1RmLb: Double,
     /** The set that gave [estimated1RmLb], and its mode. */
     val estimated1RmSet: PrRule.Best,
     val estimated1RmMode: String,
-    /** Most reps in one set: what a bodyweight exercise charts. */
+    /** Most full-weight reps in one set: what a bodyweight exercise charts. */
     val maxReps: Int,
-    /** Sum of the stored `volume_lb` of the workout's live sets of the exercise with at least one rep. */
+    /** Sum of the stored `volume_lb` of the workout's live sets of the exercise with at least one rep, full-weight or lighter. */
     val volumeLb: Double,
-    /** How many sets [volumeLb] adds up: the workout's live sets of the exercise with at least one rep. */
+    /** How many sets [volumeLb] adds up: the workout's live sets of the exercise with at least one rep, full-weight or lighter. */
     val setCount: Int,
     /** True when the PR log has a PR (not a "first") from this workout. */
     val hadPr: Boolean
@@ -49,26 +49,32 @@ object ExerciseChartRules {
 
     enum class Metric { BEST_WEIGHT, ESTIMATED_1RM, REPS, VOLUME }
 
-    /** One live set of the exercise, tagged with its workout, with its stored volume in lb ([points] skips sets with no rep). */
+    /**
+     * One live set of the exercise, tagged with its workout, with its stored volume in lb and its lighter reps
+     * ([LIGHTER_REPS_SQL]). [points] skips sets with no rep, full-weight or lighter.
+     */
     data class SetInWorkout(
         val sessionId: String,
         val startMs: Long,
         val set: ExerciseHistoryRules.SetRow,
-        val volumeLb: Double
+        val volumeLb: Double,
+        val lighterReps: Int = 0
     )
 
     /**
      * One point per workout, oldest first (ties by session id, so the order is stable). The best set
      * follows [ExerciseHistoryRules.bestSet]: most reps first for a [bodyweight] exercise. Volume and
-     * set count cover every set with a rep, whatever its mode.
+     * set count cover every set with a rep, whatever its mode, lighter reps included; the best set, the estimated
+     * 1RM and the most reps read full-weight reps only, so a workout with no full-weight rep has no point.
      */
     fun points(sets: List<SetInWorkout>, prSessions: Set<String>, bodyweight: Boolean): List<ExerciseChartPoint> =
-        sets.filter { it.set.reps >= 1 }
+        sets.filter { it.set.reps >= 1 || it.lighterReps > 0 }
             .groupBy { it.sessionId }
             .mapNotNull { (sessionId, rows) ->
-                val best = ExerciseHistoryRules.bestSet(rows.map { it.set }, bodyweight) ?: return@mapNotNull null
+                val full = rows.map { it.set }.filter { it.reps >= 1 }
+                val best = ExerciseHistoryRules.bestSet(full, bodyweight) ?: return@mapNotNull null
                 // Ties go to the heavier set, then more reps, so the caption names a stable set.
-                val top = rows.map { it.set }.maxWithOrNull(
+                val top = full.maxWithOrNull(
                     compareBy<ExerciseHistoryRules.SetRow> { Units.estimateEpley1Rm(it.weightLb, it.reps) }
                         .thenBy { it.weightLb }.thenBy { it.reps }
                 ) ?: best
@@ -80,7 +86,7 @@ object ExerciseChartRules {
                     estimated1RmLb = Units.estimateEpley1Rm(top.weightLb, top.reps),
                     estimated1RmSet = PrRule.Best(top.weightLb, top.reps),
                     estimated1RmMode = top.mode,
-                    maxReps = rows.maxOf { it.set.reps },
+                    maxReps = full.maxOf { it.reps },
                     volumeLb = rows.sumOf { it.volumeLb },
                     setCount = rows.size,
                     hadPr = sessionId in prSessions
@@ -115,7 +121,7 @@ object ExerciseChartRules {
     }
 }
 
-/** Every workout in which the lifter did [exerciseId] with at least one rep, oldest first, as chart points. */
+/** Every workout in which the lifter did [exerciseId] with at least one full-weight rep, oldest first, as chart points. */
 suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: String): List<ExerciseChartPoint> = withDb { c ->
     // Exercises marked stale (e.g. their accessory changed to or from BODYWEIGHT) are replayed first, so
     // the PR marks below follow the current rule. A no-op when nothing is marked.
@@ -125,12 +131,13 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
     // tie keeps the earlier set's mode.
     c.prepare(
         """
-        SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode, COALESCE(sl.volume_lb, 0.0)
+        SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode, COALESCE(sl.volume_lb, 0.0),
+               $LIGHTER_REPS_SQL
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-          AND sl.exercise_id = ? AND sl.reps_completed >= 1
+          AND sl.exercise_id = ? AND (sl.reps_completed >= 1 OR $LIGHTER_REPS_SQL > 0)
           AND $CHART_STARTED_AT IS NOT NULL
         ORDER BY $CHART_STARTED_AT ASC, ws.id ASC,
                  COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) ASC, sl.id ASC
@@ -151,7 +158,8 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
                 sessionId = s.getText(0),
                 startMs = lastStartMs,
                 set = ExerciseHistoryRules.SetRow(s.getDouble(2), s.getInt(3), s.getText(4)),
-                volumeLb = s.getDouble(5)
+                volumeLb = s.getDouble(5),
+                lighterReps = s.getInt(6)
             )
         }
     }

@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.db.history.ExerciseChartPoint
 import com.swonal.kiosk.db.history.ExerciseChartRules
+import com.swonal.kiosk.db.history.HistorySet
 import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.db.history.PrTimelineEntry
 import com.swonal.kiosk.db.history.PrTimelineRules
@@ -25,6 +26,16 @@ class BarTotalHistoryTest {
         assertEquals("80 lb total × 10", WorkoutDetailFormat.full(40.0, 10, false, "LB", bar = true))
         assertEquals("40 lb × 10", WorkoutDetailFormat.full(40.0, 10, false, "LB"))
         assertEquals("81×8", WorkoutDetailFormat.compact(40.5, 8, false, "LB", bar = true))
+    }
+
+    @Test
+    fun `a bar set with lighter reps reads as the bar total on one line`() {
+        val set = HistorySet(
+            id = "s", sessionId = "w", exerciseId = "dl", exerciseName = "Deadlift", muscleGroup = "Legs", accessory = "BAR",
+            setNumber = 1, mode = "burnout", weightLb = 40.0, reps = 8, volumeLb = 320.0, timestampMs = 0L, assistedReps = 12
+        )
+        assertEquals("80 lb total × 8 + 12 Burnout", WorkoutDetailFormat.oneLine(set, false, "LB", bar = true))
+        assertEquals("40 lb × 8 + 12 Burnout", WorkoutDetailFormat.oneLine(set, false, "LB"))
     }
 
     @Test
@@ -136,5 +147,24 @@ class BarTotalHistoryTest {
         assertTrue(card.spoken.contains("100 lb total for 6 reps"), card.spoken) // TalkBack says "total" too
         val bench = prCardText(PrHit("Bench Press", oneRepMaxEst = 50.0, weightLb = 40.0, reps = 8), sets, "LB", isBar)
         assertTrue(bench.spoken.contains("40 lb for 8 reps") && !bench.spoken.contains("total"), bench.spoken)
+    }
+
+    @Test
+    fun `a bar PR's beaten record is a bar total too`() {
+        val sets = listOf(set("dl", "Deadlift", 50.0, 6))
+        val isBar = { id: String -> id == "dl" }
+        val hit = PrHit("Deadlift", oneRepMaxEst = 60.0, weightLb = 50.0, reps = 6, prevWeightLb = 45.0, prevReps = 8)
+        val card = prCardText(hit, sets, "LB", isBar)
+        assertEquals("100 × 6", card.headline)
+        assertEquals("was 90 × 8 · est. 1RM 120", card.detail)
+        assertEquals(
+            "Deadlift, new personal record, 100 lb total for 6 reps, was 90 lb total for 8 reps, estimated one rep max 120 lb total",
+            card.spoken
+        )
+        // The same weight for more reps: no extra decimals. Two totals that would read alike in 0.5 kg steps get 0.1 kg.
+        assertEquals("45.5 × 6", prCardText(hit.copy(prevWeightLb = 50.0, prevReps = 5), sets, "KG", isBar).headline)
+        val close = prCardText(hit.copy(weightLb = 50.2, prevWeightLb = 50.0), sets, "KG", isBar)
+        assertEquals("45.5 × 6", close.headline)
+        assertEquals("was 45.4 × 8 · est. 1RM 54.5", close.detail)
     }
 }
