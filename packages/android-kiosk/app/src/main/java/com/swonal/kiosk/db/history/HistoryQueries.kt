@@ -54,7 +54,7 @@ internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId:
     return c.prepare(
         """
         SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
-               COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+               COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                COUNT(DISTINCT sl.exercise_id),
                (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         $OWN_SETS
@@ -98,7 +98,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
     return c.prepare(
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
-               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")}
+               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")},
+               $LIGHTER_REPS_SQL
         $OWN_SETS
           AND sl.session_id = ?
         ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -120,7 +121,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
                 weightLb = s.getDouble(8),
                 reps = s.getInt(9),
                 volumeLb = s.getDouble(10),
-                timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11))
+                timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11)),
+                assistedReps = s.getInt(12)
             )
         }
         out
@@ -201,7 +203,10 @@ private data class ReadinessRow(
     val catalogKey: String?
 )
 
-/** Readiness uses each set's clock, including sets logged in a workout that is still active. */
+/**
+ * Readiness uses each set's clock, including sets logged in a workout that is still active. A set counts when it
+ * has a full-weight or lighter rep ([LIGHTER_REPS_SQL]), or its exercise is timed.
+ */
 suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleReadiness.Estimate {
     val profiles = loadReadinessProfiles()
     val fromMs = nowMs - MuscleReadiness.WEEK_MS
@@ -226,7 +231,7 @@ suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleR
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
             WHERE ws.deleted_at_ms IS NULL AND (sl.user_id IS NOT NULL OR ws.user_id = ?1)
               AND $timestamp > ?4 AND $timestamp <= ?5
-              AND (sl.reps_completed > 0 OR ex.tracking = 'time')
+              AND (sl.reps_completed > 0 OR $LIGHTER_REPS_SQL > 0 OR ex.tracking = 'time')
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, userId)

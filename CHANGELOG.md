@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.44.0](https://github.com/brombomb/swonal-ui/compare/v2.43.2...v2.44.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** show lighter reps in History and count them in rep totals ([#310](https://github.com/brombomb/swonal-ui/issues/310)) ([70c8685](https://github.com/brombomb/swonal-ui/commit/70c86854a36a368169635a45442a9cb53710367d))
+* **kiosk:** Silent Mode, a per-lifter setting that keeps the Tonal silent ([#292](https://github.com/brombomb/swonal-ui/issues/292)) ([6170ef0](https://github.com/brombomb/swonal-ui/commit/6170ef0dccd283da4e4326be087eff839b92d8b3))
+
 ## [2.43.2](https://github.com/brombomb/swonal-ui/compare/v2.43.1...v2.43.2) (2026-12-21)
 
 

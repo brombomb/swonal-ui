@@ -24,12 +24,14 @@ import com.swonal.kiosk.model.MusicDevice
 import com.swonal.kiosk.model.MusicPlaylist
 import com.swonal.kiosk.model.MusicProviderInfo
 import com.swonal.kiosk.model.MusicTrack
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.ThemeStyle
 import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -81,6 +83,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private var devVolIcon: ImageView? = null
     private var devVolDragging = false
     private var devVolIconSilent: Boolean? = null
+    /** Silent Mode's note under the bar, shown while the hold locks it. */
+    private var devVolSilentNote: TextView? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -101,7 +105,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                // Volume keys, the bottom bar or the coach can change the level while the picker is open.
+                // Volume keys, the bottom bar, the coach or Silent Mode can change the level while the picker is open.
                 launch { app.deviceVolume.state.collect { renderDeviceVolume(it) } }
                 // A telemetry frame can release a held pack font / corners while the picker is open.
                 repo.uiStateFlow
@@ -153,10 +157,17 @@ class MusicPickerDialog : BaseSwonalDialog() {
     /**
      * Shows the controller's level and mute on the picker's device volume row: the bar and percent
      * (left alone while the lifter drags it) and the speaker, crossed out while the Tonal is silent,
-     * like the bottom bar.
+     * like the bottom bar. While Silent Mode holds the Tonal silent the bar is locked (dimmed, not
+     * draggable, at the held 0) and a note says where to turn it off, as on the kiosk screen.
      */
     private fun renderDeviceVolume(state: DeviceVolumeState) {
         if (!isAdded) return
+        val held = state.silentHold
+        if (held && devVolDragging) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            devVolDragging = false
+            devVolSeek?.isPressed = false
+        }
         if (!devVolDragging) {
             devVolSeek?.let {
                 it.max = state.maxIndex
@@ -164,6 +175,11 @@ class MusicPickerDialog : BaseSwonalDialog() {
             }
             devVolPctTv?.text = "${state.effectivePercent}%"
         }
+        devVolSeek?.let {
+            it.isEnabled = !held
+            it.alpha = if (held) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
+        }
+        devVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
         val silent = state.isSilent
         val icon = devVolIcon
         if (icon != null && silent != devVolIconSilent) {
@@ -192,6 +208,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
         devVolPctTv = null
         devVolIcon = null
         devVolIconSilent = null
+        devVolSilentNote = null
         super.onDestroyView()
     }
 
@@ -294,10 +311,26 @@ class MusicPickerDialog : BaseSwonalDialog() {
         deviceVolRow.addView(seek)
         deviceVolRow.addView(pctTv)
         bodyContainer.addView(deviceVolRow)
+        val silentNote = TextView(requireContext()).apply {
+            text = SilentMode.LOCKED_MESSAGE
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        }
+        bodyContainer.addView(silentNote)
         devVolSeek = seek
         devVolPctTv = pctTv
         devVolIcon = icon
         devVolIconSilent = null
+        devVolSilentNote = silentNote
         renderDeviceVolume(deviceVolume.state.value)
 
         // 2. Music Service Switcher (only when >1 configured)
