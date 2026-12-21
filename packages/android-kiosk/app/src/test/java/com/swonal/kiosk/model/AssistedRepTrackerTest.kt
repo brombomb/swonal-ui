@@ -412,14 +412,14 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a board count that drops while engaged keeps the lighter reps held, shown no more than its count`() {
+    fun `a board count that drops while engaged keeps the lighter reps held, shadowing its first reps (erring lighter)`() {
         val s = Sim()
         s.engage()
         s.fullReps(4)
         s.lighterReps(6, base = 70.0)
         assertEquals(6, s.lighter)
-        // The board restarts its count without the weight going off (or a stale frame): the reps held stay, and
-        // readers cap them at the count, so a restart can only err lighter
+        // The board restarts its count without the weight going off (or a stale frame): the 6 reps held stay, and
+        // readers cap them at the count, so the restarted count's first reps read lighter (erring lighter)
         s.boardReps = 1
         s.frame(base = 100.0)
         assertEquals(1, s.reps.setReps)
@@ -429,7 +429,7 @@ class AssistedRepTrackerTest {
         s.rep(base = 70.0)
         assertEquals(5, s.reps.setReps)
         assertEquals(5, AssistedRepTracker.shownLighter(s.reps.setReps, s.lighter))
-        // Only a count past the one before the drop counts new reps
+        // Past the 6 held, its reps are judged again
         repeat(5) { s.rep(base = 100.0) }
         s.rep(base = 70.0)
         assertEquals(11, s.reps.setReps)
@@ -453,24 +453,49 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a count back from a dip counts no rep again, and the rep under way keeps its frames`() {
+    fun `a count back from a dip while the rep under way reads lighter can only err lighter`() {
         val s = Sim()
         s.engage()
         s.fullReps(8)
         s.lighterReps(12, base = 70.0)
-        // The next rep is already lighter when a stale frame 5 behind arrives and the count comes back
+        // The next rep is already lighter when a stale frame 5 behind arrives and the count comes back: the 5 reps
+        // counted again are judged as that rep, lighter, never fewer lighter reps than held
         repeat(4) { s.frame(base = 70.0) }
         s.boardReps = 15
         s.frame(base = 70.0)
         s.boardReps = 20
         s.frame(base = 70.0)
-        assertEquals(12, s.lighter)
-        // That rep is still lighter when the board counts it
-        s.boardReps = 21
+        assertEquals(20, s.reps.setReps)
+        assertEquals(17, s.lighter)
+    }
+
+    @Test
+    fun `an all-lighter set keeps every rep lighter through a dip right after a rep`() {
+        val s = Sim()
+        s.engage()
+        s.lighterReps(20, base = 70.0)
+        assertEquals(20, s.lighter)
+        // A stale frame a rep behind one frame after rep 20, then the count again: too soon to read lighter
+        s.boardReps = 19
+        s.frame(base = 70.0)
+        s.boardReps = 20
+        s.frame(base = 70.0)
+        s.lighterReps(8, base = 70.0)
+        assertEquals(28, s.reps.setReps)
+        assertEquals(28, s.lighter)
+    }
+
+    @Test
+    fun `full reps then a board restart then Burnout reps count the new reps lighter`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(10)
+        // The board restarts its count without the weight going off (same count): its new reps are judged
+        s.boardReps = 1
         s.frame(base = 100.0)
-        assertEquals(21, s.reps.setReps)
-        assertEquals(13, s.lighter)
-        assertEquals(910.0, s.volume, 1e-9)
+        s.lighterReps(9, base = 70.0)
+        assertEquals(10, s.reps.setReps)
+        assertEquals(9, s.lighter)
     }
 
     @Test
