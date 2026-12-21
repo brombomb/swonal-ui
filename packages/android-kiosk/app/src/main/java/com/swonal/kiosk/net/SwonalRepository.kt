@@ -4743,7 +4743,13 @@ class SwonalRepository(
         val askedModifierPct: Int = modifierPct,
         val askedWeightLb: Double = weightLb,
         /** The range top it was sized under (the lowest, if sized again): what explains a lowering, for the notice. */
-        val sizedUnderMaxLb: Double = Double.POSITIVE_INFINITY
+        val sizedUnderMaxLb: Double = Double.POSITIVE_INFINITY,
+        /**
+         * Whether the move it loads is a Smart Bar move, for the notice's numbers (bar totals); null: the move shown
+         * when the notice is said. Set for the load of a step or exercise change ([noticeBarMove]), sent before the
+         * new move is shown, and kept while it is owed.
+         */
+        val barMove: Boolean? = null
     ) {
         fun isSameLoadAs(other: WeightCommand): Boolean = isLoad(other.weightLb, other.mode, other.modifierPct)
 
@@ -6121,10 +6127,13 @@ class SwonalRepository(
     ): WeightCommand =
         if (Units.isExperimentalMode(c.mode) && !experimentalOn) {
             // The profile first, then the clamp: an experimental mode's own (lower) cap must not cut the standard weight.
-            withAsked(weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits), null, c.askedWeightLb, c.sizedUnderMaxLb)
+            withBarMove(withAsked(weightCommandFor(c.weightLb, STANDARD_PROFILE, 0, limits), null, c.askedWeightLb, c.sizedUnderMaxLb), c.barMove)
         } else {
             // From the % it went out with (never heavier than when it was taken in), still telling what was asked.
-            withAsked(weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits), c.askedModifierPct, c.askedWeightLb, c.sizedUnderMaxLb)
+            withBarMove(
+                withAsked(weightCommandFor(c.weightLb, c.mode, c.modifierPct, limits), c.askedModifierPct, c.askedWeightLb, c.sizedUnderMaxLb),
+                c.barMove
+            )
         }
 
     /**
@@ -6138,7 +6147,33 @@ class SwonalRepository(
         // is the one that explains it.
         val sized = sizedUnderMaxLb?.takeIf { it.isFinite() && it < c.sizedUnderMaxLb } ?: c.sizedUnderMaxLb
         return if (pct == c.askedModifierPct && lb == c.askedWeightLb && sized == c.sizedUnderMaxLb) c
-        else WeightCommand(c.weightLb, c.mode, c.modifierPct, pct, lb, sized)
+        else WeightCommand(c.weightLb, c.mode, c.modifierPct, pct, lb, sized, c.barMove)
+    }
+
+    /** [c] marked as loading a Smart Bar move or not ([WeightCommand.barMove]); [c] itself for null. */
+    private fun withBarMove(c: WeightCommand, barMove: Boolean?): WeightCommand =
+        if (barMove == null || c.barMove == barMove) c
+        else WeightCommand(c.weightLb, c.mode, c.modifierPct, c.askedModifierPct, c.askedWeightLb, c.sizedUnderMaxLb, barMove)
+
+    /**
+     * Whether the step or exercise change whose load this thread is sending moves to a Smart Bar move (null: none
+     * running). Its load goes out before the new move is shown ([applyExerciseChange], a logged set's advance), so a
+     * lowered-load notice said as it goes out would otherwise count it in the previous move's numbers (per cable for a
+     * bar step, or twice a handle step's). [setWeightTracked] marks the command with it ([WeightCommand.barMove]).
+     * Read when the load is worked out: a launch restore picks its exercise inside its send.
+     */
+    private val noticeBarMove = ThreadLocal<(() -> Boolean)?>()
+
+    /** Runs [block], the send of a change's load, with [noticeBarMove] as [barMove] (unchanged for null). */
+    private inline fun <T> withNoticeBarMove(noinline barMove: (() -> Boolean)?, block: () -> T): T {
+        if (barMove == null) return block()
+        val before = noticeBarMove.get()
+        noticeBarMove.set(barMove)
+        try {
+            return block()
+        } finally {
+            noticeBarMove.set(before)
+        }
     }
 
     /**
@@ -6373,9 +6408,9 @@ class SwonalRepository(
         // below already showed the refused weight.
         val limits = _uiStateFlow.value.weightLimits
         // [askedModifierPct]: a command worked out before (a step, an owed or partner weight) passes the % it trimmed.
-        val command = withAsked(
-            weightCommandFor(weightLb, profileMode, modifierPct, limits),
-            askedModifierPct, askedWeightLb, sizedUnderMaxLb
+        val command = withBarMove(
+            withAsked(weightCommandFor(weightLb, profileMode, modifierPct, limits), askedModifierPct, askedWeightLb, sizedUnderMaxLb),
+            noticeBarMove.get()?.invoke()
         )
         if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
@@ -7025,11 +7060,12 @@ class SwonalRepository(
             return
         }
         // Against the top that lowered it: one sized under 100 lb and delivered after the range rose to 125 says 100.
-        // In bar totals on a Smart Bar move, as the dial shows the load there.
+        // In bar totals on a Smart Bar move, as the dial shows the load there: the move the command loads (a step
+        // change's load goes out before its move is shown), else the move shown.
         val ui = _uiStateFlow.value
         val message = limits.explainingLowering(command.sizedUnderMaxLb).loweredLoadMessage(
             askedLb, command.weightLb, command.mode, command.askedModifierPct, command.modifierPct,
-            ui.activeUnit, bar = ui.activeBarMove
+            ui.activeUnit, bar = command.barMove ?: ui.activeBarMove
         )
         if (message == null) {
             loweredLoadNoticed = null
@@ -10749,8 +10785,10 @@ class SwonalRepository(
         onApplied: () -> Unit = {}
     ): Boolean = synchronized(telemetryLock) {
         if (exerciseChangeSeq.get() != request || loadBlockedNow()) return@synchronized false
-        if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
-        if (!send()) {
+        val current = _uiStateFlow.value
+        if (!stillCurrent(current)) return@synchronized false
+        // The move it changes to, for a lowered-load notice said as its load goes out ([noticeBarMove]).
+        if (!withNoticeBarMove({ change(_uiStateFlow.value).activeBarMove }, send)) {
             restoreChangeDeclaration()
             return@synchronized false
         }
@@ -11773,7 +11811,14 @@ class SwonalRepository(
                             changeAttachmentSend = null
                             changeWeightSeqAtStart = null
                             keptRotationWeight = false
-                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow, forPartner)
+                            // The next step's move, for a lowered-load notice said as its load goes out ([noticeBarMove]);
+                            // a load held on the logged step is that step's.
+                            val nextBar = if (nextStepUnknown) null else { { BarWeight.isBarMove(nextStep.exerciseId, _uiStateFlow.value.exercises) } }
+                            if (!stillEngaged) {
+                                sendResult = withNoticeBarMove(nextBar) {
+                                    sendNextStep(nextAccessory, changesAttachment, needsOffAtSend, partnerNextStepOwedNow, forPartner)
+                                }
+                            }
                             val sent = !stillEngaged && sendResult == MotorSend.SENT
                             refused = needsOffAtSend && !sent
                             // Only the partner's load for the logged step went out: held there.
@@ -13290,6 +13335,7 @@ class SwonalRepository(
                 // workout copies.
                 beforeCoachLoadLockForTest?.invoke()
                 var dialMoved = false
+                var moveChanged = false
                 val send = synchronized(telemetryLock) {
                     val engine = localEngine.getSessionState()
                     val lifter = engine.activeUserId.takeIf { it.isNotBlank() }.orEmpty()
@@ -13305,6 +13351,13 @@ class SwonalRepository(
                     // After the lifter checks: a switch moves the dial too, and its tap was for another lifter.
                     if (stepTo != null && _telemetryFlow.value.targetWeightLb != stepFromLb) {
                         dialMoved = true
+                        return@synchronized null
+                    }
+                    // Checked again here: a step or exercise change publishes its move under this lock, and one that
+                    // landed since the check above would get a load worked out for the other kind of move (a bar
+                    // total's half on a handle move, or a handle load on a bar move).
+                    if (action.barTotal != _uiStateFlow.value.activeBarMove) {
+                        moveChanged = true
                         return@synchronized null
                     }
                     val scopeTo = lifter.takeIf { it.isNotBlank() && (answeredFor == null || answeredFor == it) }
@@ -13349,6 +13402,11 @@ class SwonalRepository(
                     }
                 }
                 afterCoachLoadSendForTest?.invoke()
+                if (moveChanged) {
+                    clearCoachAction(action)
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_ACTION_MOVE_CHANGED))
+                    return
+                }
                 if (dialMoved) {
                     // Nothing sent; the button stays, and a tap now steps from the dial as it is.
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(COACH_STEP_DIAL_MOVED))

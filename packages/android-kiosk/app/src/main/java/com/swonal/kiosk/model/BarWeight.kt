@@ -61,6 +61,14 @@ object BarWeight {
     fun isBarMove(exerciseId: String?, exercises: List<Exercise>): Boolean =
         exerciseId != null && isBarMove(exercises.firstOrNull { it.id == exerciseId })
 
+    /**
+     * The ids of the Smart Bar moves in [exercises]: what a screen showing stored weights compares to see that a move
+     * became a bar move or stopped being one (another client edited its attachment or sides), so its weights read
+     * differently now.
+     */
+    fun barMoveIds(exercises: List<Exercise>): Set<String> =
+        exercises.asSequence().filter { isBarMove(it) }.map { it.id }.toSet()
+
     fun factor(bar: Boolean): Double = if (bar) FACTOR else 1.0
 
     /** The lb to show for [perArmLb]: the bar total on a bar move, else the per-arm weight itself. */

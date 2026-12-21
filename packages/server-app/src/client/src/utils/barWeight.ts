@@ -59,6 +59,15 @@ export function storedBarPerArmLimits(machineMax: number = machineMaxLb()): Weig
   return barPerArmLimits({ minLb: PER_ARM_LIMITS.minLb, maxLb: Math.min(PER_ARM_LIMITS.maxLb, machineMax) });
 }
 
+/**
+ * The routine builder's weight input range for a Smart Bar move, as typed in [unit]: [storedBarPerArmLimits] as bar
+ * totals, kg ends as the dial rounds them. 10-200 lb (4.5-90.5 kg) on a Tonal 1, 10-250 lb (4.5-113.5 kg) on a Tonal 2.
+ */
+export function storedBarInputRange(unit: WeightUnit, machineMax: number = machineMaxLb()): { min: number; max: number } {
+  const perArm = storedBarPerArmLimits(machineMax);
+  return { min: shownWeight(perArm.minLb, unit, true), max: shownWeight(perArm.maxLb, unit, true) };
+}
+
 /** The per-arm range on a bar move: [limits] (by default the machine's), its top held to half of [MAX_BAR_TOTAL_LB]. */
 export function barPerArmLimits(limits: WeightLimits = machinePerArmLimits()): WeightLimits {
   const top = Math.min(limits.maxLb, MAX_BAR_TOTAL_LB / 2);
@@ -78,10 +87,14 @@ export function isBarMove(exercise: BarMoveFields | null | undefined): boolean {
 /** Whether the exercise with [exerciseId] in [exercises] is a bar move; an id not found is not. */
 export function isBarExerciseId(
   exercises: readonly (BarMoveFields & { id: string })[],
-  exerciseId: string | null | undefined
+  exerciseId: string | null | undefined,
+  retained?: BarMoveFields | null
 ): boolean {
-  if (!exerciseId) return false;
-  return isBarMove(exercises.find((e) => e.id === exerciseId));
+  if (!exerciseId) return isBarMove(retained);
+  const current = exercises.find((e) => e.id === exerciseId);
+  // The catalog's own entry when it has one (another client may have changed the move since a record was read);
+  // [retained], the move a historical record carries, for one the catalog no longer lists (a PR-only move deleted).
+  return current ? isBarMove(current) : isBarMove(retained);
 }
 
 /** 2 on a bar move, else 1. */

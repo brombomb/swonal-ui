@@ -562,12 +562,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     executeVoiceActionRef.current = executeVoiceAction;
   });
 
-  const askCoach = async (promptText: string) => {
+  /** [heardBar]: for speech, whether a Smart Bar move showed as its first words were heard (typed: the move now). */
+  const askCoach = async (promptText: string, heardBar?: boolean) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
 
     // On a bar move spoken weights are bar totals; the coach is told so (barTotal) and its actions are marked with it.
-    const askedBar = activeBar;
+    // Speech: the move as its first words were heard, so one changed during the pause after them doesn't reinterpret
+    // them (the action keeps it, and its bar check refuses it on the other move).
+    const askedBar = heardBar ?? activeBar;
     // Zero-latency client-side voice command detection & immediate auto-execution
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit, askedBar);
     let executedClientSide = false;
@@ -646,6 +649,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
+  // Whether a Smart Bar move showed as the pending utterance's first words were heard (null: none pending).
+  const voicePendingBarRef = useRef<boolean | null>(null);
   const voiceLastSubmittedIdxRef = useRef(0);
   const voiceRecognitionRef = useRef<{
     stop: () => void;
@@ -667,8 +672,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   // latest askCoach through a ref so voice commands see current state (rep count, weight, exercise).
   // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
   const askCoachRef = useRef(askCoach);
+  // The move shown, for the recognizer's handler (kept from the render that started it).
+  const activeBarRef = useRef(activeBar);
   useLayoutEffect(() => {
     askCoachRef.current = askCoach;
+    activeBarRef.current = activeBar;
   });
 
   const stopVoiceListening = () => {
@@ -723,6 +731,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       recognition.maxAlternatives = 1;
       voiceLastSubmittedIdxRef.current = 0;
       voicePendingRef.current = '';
+      voicePendingBarRef.current = null;
       voiceRecognitionRef.current = recognition;
 
       recognition.onresult = (event) => {
@@ -732,6 +741,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         }
         const trimmed = segment.trim();
         if (trimmed) {
+          if (!voicePendingRef.current) voicePendingBarRef.current = activeBarRef.current;
           voicePendingRef.current = trimmed;
           setCoachPrompt(trimmed);
         }
@@ -745,8 +755,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           if (query) {
             voiceLastSubmittedIdxRef.current = event.results.length;
             voicePendingRef.current = '';
+            const heardBar = voicePendingBarRef.current ?? undefined;
+            voicePendingBarRef.current = null;
             setCoachPrompt('');
-            void askCoachRef.current(query);
+            void askCoachRef.current(query, heardBar);
           }
         }, 1400);
       };

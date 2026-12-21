@@ -604,6 +604,11 @@ export type VoiceHeardAt = {
   restAt: number | null;
   lifterId: string | null;
   overOwnSpeech: boolean;
+  /**
+   * Whether a Smart Bar move showed as the first words were heard: a weight in them is a bar total then, even if the
+   * move changes during the pause after them (the action keeps it, so its bar check refuses it on the other move).
+   */
+  bar?: boolean;
 };
 
 /** Shown (not spoken) for a command heard while the Companion's own speech may be playing ([heardOverOwnSpeech]). */

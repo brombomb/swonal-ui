@@ -374,7 +374,8 @@ describe('a routine step stores what was entered (5-200 lb), not the machine top
     const companion = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8');
     // A bar move's total is halved within the stored range held to the bar's top (#380); any other entry as is.
     expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
-    expect(companion).toContain("max={itemBar ? (fieldUnit === 'KG' ? 90.5 : 200) : fieldUnit === 'KG' ? 91 : 200}");
+    // The bar's input range follows the machine's bar total (CodeRabbit #380); other moves keep 5-200 lb.
+    expect(companion).toContain("max={itemBar ? storedBarInputRange(fieldUnit).max : fieldUnit === 'KG' ? 91 : 200}");
     expect(companion).not.toMatch(/Math\.min\(machineMaxLb,/);
   });
 });

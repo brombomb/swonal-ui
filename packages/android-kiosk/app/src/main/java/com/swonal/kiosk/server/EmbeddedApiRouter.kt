@@ -1093,7 +1093,8 @@ class EmbeddedApiRouter(
                 val prompt = b["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 require(prompt.isNotBlank()) { "Prompt is required" }
                 val telemetry = repo.latestTelemetryFrame()
-                val askedBar = b["barTotal"]?.jsonPrimitive?.booleanOrNull == true
+                // A JSON true or false, as server-app's z.boolean() takes it; anything else (the string "true") is a 400.
+                val askedBar = optionalJsonBoolean(b, "barTotal") == true
                 val res = repo.localAiCoach.askFullJson(
                     userId = uid,
                     prompt = prompt,
@@ -1499,4 +1500,16 @@ class EmbeddedApiRouter(
             else -> server.jsonError(Status.NOT_FOUND, "Agent call route not found")
         }
     }
+}
+
+/**
+ * An optional boolean field: absent or null -> null; a JSON `true` / `false` -> it; anything else (a string such as
+ * "true", a number, an object or array) -> IllegalArgumentException, which the router answers with a 400. Same as
+ * server-app's `z.boolean().optional()`.
+ */
+internal fun optionalJsonBoolean(b: JsonObject, key: String): Boolean? {
+    val el = b[key]
+    if (el == null || el is JsonNull) return null
+    val v = (el as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+    return v ?: throw IllegalArgumentException("$key must be true or false")
 }

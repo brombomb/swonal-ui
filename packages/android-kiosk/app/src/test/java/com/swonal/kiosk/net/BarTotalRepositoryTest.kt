@@ -202,6 +202,54 @@ class BarTotalRepositoryTest {
         assertEquals(emptyList<Double>(), sentWeights())
     }
 
+    @Test
+    fun `SAFETY a coach target is refused when the move changes between its check and the send`() = withCoachRepo(seed = seed) {
+        // CodeRabbit #380: the move is checked again under the lock the exercise change publishes under.
+        select("ex-deadlift")
+        repo.askCoach("set weight to 80 pounds")
+        awaitCoachReply()
+        val action = repo.uiStateFlow.value.coachAction!!
+        assertTrue(action.barTotal)
+        assertEquals(40.0, action.weightLb)
+        clear()
+        // Between the tap's checks and the send's lock, the lifter picks the handle move.
+        repo.beforeCoachLoadLockForTest = {
+            repo.beforeCoachLoadLockForTest = null
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-bench" })
+            kotlinx.coroutines.runBlocking {
+                withTimeout(CoachRepoHarness.AWAIT_MS) {
+                    while (repo.uiStateFlow.value.activeExercise?.id != "ex-bench") delay(10)
+                }
+            }
+        }
+        repo.executeCoachAction(action)
+        awaitMessage(SwonalRepository.COACH_ACTION_MOVE_CHANGED)
+        settle()
+        // The bar total's half (40 per cable) never went out on the handle move.
+        assertFalse(40.0 in sentWeights(), "sent: ${sentWeights()}")
+        assertFalse(repo.uiStateFlow.value.activeBarMove)
+        assertNull(repo.uiStateFlow.value.coachAction)
+    }
+
+    @Test
+    fun `a lowered load's notice counts in the move it loads, sent before that move shows`() =
+        withCoachRepo(seed = seed, legacyWeightRange = false) {
+            // CodeRabbit #380: a change's load goes out before its move is shown. A Tonal 1 (100 lb per cable); each move
+            // remembers more per cable than the machine takes.
+            repo.localEngine.saveExercisePref(ExercisePref("u-alex", "ex-deadlift", 150.0))
+            repo.localEngine.saveExercisePref(ExercisePref("u-alex", "ex-bench", 140.0))
+            repo.refreshAppState()
+            select("ex-bench")
+            // To the bar move: its 300 total, lowered to 200 total (100 per cable), said in bar totals.
+            pick("ex-deadlift")
+            awaitMessage("300 LB total is over the 200 LB total limit. Set to 200 LB total.")
+            assertFalse(messages().any { it.startsWith("150 LB is over") }, "said per cable: ${messages()}")
+            // Back to the handle move: per cable, never twice it.
+            pick("ex-bench")
+            awaitMessage("140 LB is over the 100 LB per cable limit. Set to 100 LB.")
+            assertFalse(messages().any { it.startsWith("280 LB total") }, "said as a total: ${messages()}")
+        }
+
     // --- the weight buttons, from the last weight sent (main's #375/#378) --------------------------------------
 
     /** A live frame from the local daemon: [perArmLb] on each cable in [mode] at [pct], weight off. */

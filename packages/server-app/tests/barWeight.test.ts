@@ -13,6 +13,7 @@ import {
   shownLimits,
   shownWeight,
   stepPerArm,
+  storedBarInputRange,
   storedBarPerArmLimits,
   totalSuffix,
   unitLabel,
@@ -71,6 +72,20 @@ describe('Smart Bar weight helpers (web)', () => {
     expect(isBarExerciseId(library, 'deleted')).toBe(false);
     expect(isBarExerciseId(library, null)).toBe(false);
     expect(isBarExerciseId([], 'a')).toBe(false);
+  });
+
+  it("classifies from the catalog first, else from the move a historical record kept (CodeRabbit #380)", () => {
+    const library = [
+      { id: 'a', ...bar },
+      { id: 'b', accessory: 'HANDLES' as const, unilateral: false },
+    ];
+    // Another client changed the move since the record was read: the catalog's answer wins, both ways.
+    expect(isBarExerciseId(library, 'b', bar)).toBe(false);
+    expect(isBarExerciseId(library, 'a', { accessory: 'HANDLES', unilateral: false })).toBe(true);
+    // A PR-only move the catalog no longer lists: the move the record carries.
+    expect(isBarExerciseId(library, 'deleted', bar)).toBe(true);
+    expect(isBarExerciseId(library, 'deleted', { accessory: 'HANDLES', unilateral: false })).toBe(false);
+    expect(isBarExerciseId(library, 'deleted', null)).toBe(false);
   });
 
   it('finds the 22 catalog bar moves (BAR + together; the BAR one-side moves are not)', () => {
@@ -450,6 +465,25 @@ describe('Smart Bar wiring in the web views', () => {
     // Stored weights: a bar step within the machine's bar total (Kevin 12-20), a handle step within 5-200 per arm.
     expect(companion).toContain('? perArmFromShown(val, draft.unit, true, storedBarPerArmLimits())');
     expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
+  });
+
+  it("the routine builder's bar input range is the machine's bar total (CodeRabbit #380)", () => {
+    // Model unknown and a Tonal 1: 10-200 lb total, 4.5-90.5 kg as the dial rounds them.
+    expect(storedBarInputRange('LB', 100)).toEqual({ min: 10, max: 200 });
+    expect(storedBarInputRange('KG', 100)).toEqual({ min: 4.5, max: 90.5 });
+    // A Tonal 2: 250 lb total (113.5 kg as the dial shows it).
+    expect(storedBarInputRange('LB', 125)).toEqual({ min: 10, max: 250 });
+    expect(storedBarInputRange('KG', 125)).toEqual({ min: 4.5, max: 113.5 });
+  });
+
+  it('speech keeps the move as its first words were heard (CodeRabbit #380)', () => {
+    // Companion: captured with the first result, used for the ask and its actions.
+    expect(companion).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
+    expect(companion).toContain('const askedBar = heardAt.bar ?? activeBar;');
+    // Kiosk view: captured when an utterance starts, passed through the pause; typed prompts use the move now.
+    expect(kiosk).toContain('if (!voicePendingRef.current) voicePendingBarRef.current = activeBarRef.current;');
+    expect(kiosk).toContain('void askCoachRef.current(query, heardBar);');
+    expect(kiosk).toContain('const askedBar = heardBar ?? activeBar;');
   });
 
   it("SAFETY a stored bar weight (a routine step) is held to the machine's bar total", () => {

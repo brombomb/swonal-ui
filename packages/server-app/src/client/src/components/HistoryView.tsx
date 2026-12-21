@@ -3,7 +3,7 @@ import { Activity, ArrowLeft, Calendar, Dumbbell, Settings, Smartphone, Trending
 import { useSwonalState } from '../hooks/useSwonalState';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { formatDisplayWeight, getContrastTextColor } from '../utils/units';
-import { isBarExerciseId, isBarMove, shownWeight, totalSuffix } from '../utils/barWeight';
+import { isBarExerciseId, shownWeight, totalSuffix } from '../utils/barWeight';
 
 interface HistoryViewProps {
   swonal: ReturnType<typeof useSwonalState>;
@@ -12,7 +12,12 @@ interface HistoryViewProps {
 export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
   const { users, activeUser, activeUnit, personalRecords, sessions, exercises, switchUser, isSyncHub } = swonal;
   // Stable, so the memoized progression charts don't re-render for it.
-  const isBarExercise = useCallback((exerciseId: string) => isBarExerciseId(exercises, exerciseId), [exercises]);
+  // From the catalog, else (a move it no longer lists, kept by a PR) the move the PR record carries.
+  const isBarExercise = useCallback(
+    (exerciseId: string) =>
+      isBarExerciseId(exercises, exerciseId, personalRecords.find((pr) => pr.exerciseId === exerciseId)?.exercise),
+    [exercises, personalRecords]
+  );
 
   return (
     <div
@@ -137,8 +142,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {personalRecords.map((pr) => {
-                // Smart Bar moves show the bar total (per arm x 2).
-                const bar = isBarMove(pr.exercise);
+                // Smart Bar moves show the bar total (per arm x 2): as the catalog has the move now, else as the record does.
+                const bar = isBarExerciseId(exercises, pr.exerciseId, pr.exercise);
                 return (
                 <div
                   key={pr.id}

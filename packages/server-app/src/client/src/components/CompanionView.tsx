@@ -91,6 +91,7 @@ import {
   perArmFromShown,
   shownWeight,
   stepPerArm,
+  storedBarInputRange,
   storedBarPerArmLimits,
   totalSuffix,
   unitLabel,
@@ -910,7 +911,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     if (!activeUser) return;
 
     // On a bar move spoken weights are bar totals; the coach is told so (barTotal) and its actions are marked with it.
-    const askedBar = activeBar;
+    // The move as the first words were heard: one changed during the pause after them doesn't reinterpret them.
+    const askedBar = heardAt.bar ?? activeBar;
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit, askedBar);
     const handledClientSide = fastAction !== null;
     if (fastAction) {
@@ -1079,12 +1081,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         if (trimmed) {
           const pendingHeardAt = voicePendingHeardAtRef.current;
           if (!voicePendingRef.current || !pendingHeardAt) {
-            const { workoutAt, restAt, lifterId } = voiceLatestRef.current;
+            const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;
             voicePendingHeardAtRef.current = {
               workoutAt,
               restAt,
               lifterId,
               overOwnSpeech: companionSpeechMayBeHeard(),
+              bar,
             };
           } else if (!pendingHeardAt.overOwnSpeech && companionSpeechMayBeHeard()) {
             // The Companion started speaking during the utterance: its words may be in it too.
@@ -3023,8 +3026,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 <span className="opacity-65">{unitLabel(fieldUnit, itemBar)}</span>
                                 <input
                                   type="number"
-                                  min={itemBar ? (fieldUnit === 'KG' ? 4.5 : 10) : fieldUnit === 'KG' ? 2.5 : 5}
-                                  max={itemBar ? (fieldUnit === 'KG' ? 90.5 : 200) : fieldUnit === 'KG' ? 91 : 200}
+                                  // A bar move: the bar total the machine can save ([storedBarInputRange]: 200 lb on
+                                  // a Tonal 1, 250 on a Tonal 2), as the commit holds it; any other move 5-200 lb.
+                                  min={itemBar ? storedBarInputRange(fieldUnit).min : fieldUnit === 'KG' ? 2.5 : 5}
+                                  max={itemBar ? storedBarInputRange(fieldUnit).max : fieldUnit === 'KG' ? 91 : 200}
                                   step={fieldUnit === 'KG' ? 0.5 : 5}
                                   // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
                                   // entering a weight turns the step into a fixed weight
