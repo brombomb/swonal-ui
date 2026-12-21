@@ -207,7 +207,14 @@ data class SwonalPalette(
      * Text drawn on a [historyLoadLevels] fill (a Calendar day's number): dark text on the dark
      * theme's bright fills, white on the light theme's deep fills; 4.5:1 on every level.
      */
-    val historyLoadLevelText: Int
+    val historyLoadLevelText: Int,
+    /**
+     * The dial's WEIGHT OFF pill (fill, border, label). Classic's elevated / top highlight / text
+     * colors for the mode whatever the theme pack, so the weight toggle looks the same in every pack.
+     */
+    val dialPillIdleBg: Int,
+    val dialPillIdleBorder: Int,
+    val dialPillIdleText: Int
 ) {
     init {
         require(historyLoadLevels.size == HISTORY_LOAD_LEVELS) { "historyLoadLevels needs $HISTORY_LOAD_LEVELS colors" }
@@ -398,93 +405,85 @@ object SwonalThemeTokens {
         return uiMode != Configuration.UI_MODE_NIGHT_NO
     }
 
-    fun resolve(themeMode: String, accentHex: String, systemNight: Boolean = true): SwonalPalette {
+    /**
+     * The palette for [themeMode] ("dark" | "light" | "system", with [systemNight]), the accent
+     * [accentHex] and the theme pack [themePackId] (Classic when missing or unknown). Every screen
+     * and dialog resolves through here, so they all show the same palette.
+     */
+    fun resolve(
+        themeMode: String,
+        accentHex: String,
+        systemNight: Boolean = true,
+        themePackId: String? = null
+    ): SwonalPalette = resolve(themeMode, accentHex, systemNight, ThemePacks.byIdOrClassic(themePackId))
+
+    fun resolve(themeMode: String, accentHex: String, systemNight: Boolean, pack: ThemePack): SwonalPalette {
         val isDark = when (themeMode.lowercase()) {
             "light" -> false
             "system" -> systemNight
             else -> true
         }
+        return resolveVariant(isDark, accentHex, pack)
+    }
+
+    /**
+     * The palette of [pack]'s dark ([isDark]) or light variant with the accent [accentHex]. The pack
+     * sets only [ThemeColorKey] colors; the accent, safety (warning / critical / success) and dial
+     * pill colors depend on the mode alone.
+     */
+    fun resolveVariant(isDark: Boolean, accentHex: String, pack: ThemePack): SwonalPalette {
         val accent = ColorMath.parseHexColor(accentHex, 0xFF00F0FF.toInt())
         val accentGlow = ColorMath.withAlpha(accent, 0.35f)
         val accentMuted = ColorMath.withAlpha(accent, 0.15f)
         val accentInk = if (isDark) accent else ColorMath.mixAccentInkLight(accent)
         val accentText = ColorMath.getContrastTextColor(accent)
+        val c = pack.colorsFor(isDark)
+        val classic = if (isDark) ThemePacks.CLASSIC_DARK else ThemePacks.CLASSIC_LIGHT
 
-        return if (isDark) {
-            SwonalPalette(
-                isDark = true,
-                accentPrimary = accent,
-                accentGlow = accentGlow,
-                accentMuted = accentMuted,
-                accentInk = accentInk,
-                accentTextColor = accentText,
-                bgCanvas = 0xFF06090E.toInt(),
-                bgCanvasCenter = 0xFF0A101D.toInt(),
-                bgSurfaceTop = 0xE0101726.toInt(),
-                bgSurfaceBottom = 0xEB0A0F1A.toInt(),
-                bgSurfaceSolid = 0xF00C121E.toInt(),
-                bgElevated = 0xB81A2438.toInt(),
-                bgSecondaryBar = 0xC7121A2A.toInt(),
-                bgDialog = 0xF50A0F19.toInt(),
-                textPrimary = 0xFFF8FAFC.toInt(),
-                textMuted = 0xFF94A3B8.toInt(),
-                borderSubtle = 0x12FFFFFF,
-                borderTopHighlight = 0x24FFFFFF,
-                borderBottomFade = 0x08FFFFFF,
-                gridLineColor = 0x0CFFFFFF,
-                notchTickColor = 0x40FFFFFF,
-                dialIdleCenter = 0xF21C273C.toInt(),
-                dialIdleMid = 0xFA0C121E.toInt(),
-                dialIdleEdge = 0xFF070A12.toInt(),
-                warningBg = 0x26F59E0B,
-                warningBorder = 0x66F59E0B,
-                warningText = 0xFFFBBF24.toInt(),
-                criticalBg = 0x26EF4444,
-                criticalBorder = 0xFFEF4444.toInt(),
-                criticalText = 0xFFFCA5A5.toInt(),
-                successBg = 0x4010B981,
-                successText = 0xFF6EE7B7.toInt(),
-                historyLoadLevels = listOf(0xFF60DEB0.toInt(), 0xFFF4C951.toInt(), 0xFFF79A5E.toInt(), 0xFFFA7899.toInt()),
-                historyLoadLevelText = 0xFF0F172A.toInt()
-            )
-        } else {
-            SwonalPalette(
-                isDark = false,
-                accentPrimary = accent,
-                accentGlow = accentGlow,
-                accentMuted = accentMuted,
-                accentInk = accentInk,
-                accentTextColor = accentText,
-                bgCanvas = 0xFFE9EEF5.toInt(),
-                bgCanvasCenter = 0xFFFFFFFF.toInt(),
-                bgSurfaceTop = 0xF5FFFFFF.toInt(),
-                bgSurfaceBottom = 0xF0F7F9FC.toInt(),
-                bgSurfaceSolid = 0xF7FFFFFF.toInt(),
-                bgElevated = 0xD9E2E8F0.toInt(),
-                bgSecondaryBar = 0xE0EEF2F8.toInt(),
-                bgDialog = 0xF7FFFFFF.toInt(),
-                textPrimary = 0xFF0F172A.toInt(),
-                textMuted = 0xFF475569.toInt(),
-                borderSubtle = 0x290F172A,
-                borderTopHighlight = 0x240F172A,
-                borderBottomFade = 0x380F172A,
-                gridLineColor = 0x090F172A,
-                notchTickColor = 0x400F172A,
-                dialIdleCenter = 0xFFFFFFFF.toInt(),
-                dialIdleMid = 0xFFF1F5F9.toInt(),
-                dialIdleEdge = 0xFFE2E8F0.toInt(),
-                warningBg = 0x2EF59E0B,
-                warningBorder = 0x73D97706,
-                warningText = 0xFF78350F.toInt(),
-                criticalBg = 0x24EF4444,
-                criticalBorder = 0xFFDC2626.toInt(),
-                criticalText = 0xFF991B1B.toInt(),
-                successBg = 0x3310B981,
-                successText = 0xFF065F46.toInt(),
-                historyLoadLevels = listOf(0xFF0B875F.toInt(), 0xFFA36905.toInt(), 0xFF9A3410.toInt(), 0xFFD62B6A.toInt()),
-                historyLoadLevelText = 0xFFFFFFFF.toInt()
-            )
-        }
+        return SwonalPalette(
+            isDark = isDark,
+            accentPrimary = accent,
+            accentGlow = accentGlow,
+            accentMuted = accentMuted,
+            accentInk = accentInk,
+            accentTextColor = accentText,
+            bgCanvas = c.getValue(ThemeColorKey.CANVAS),
+            bgCanvasCenter = c.getValue(ThemeColorKey.CANVAS_CENTER),
+            bgSurfaceTop = c.getValue(ThemeColorKey.SURFACE_TOP),
+            bgSurfaceBottom = c.getValue(ThemeColorKey.SURFACE_BOTTOM),
+            bgSurfaceSolid = c.getValue(ThemeColorKey.SURFACE_SOLID),
+            bgElevated = c.getValue(ThemeColorKey.ELEVATED),
+            bgSecondaryBar = c.getValue(ThemeColorKey.SECONDARY_BAR),
+            bgDialog = c.getValue(ThemeColorKey.DIALOG),
+            textPrimary = c.getValue(ThemeColorKey.TEXT_PRIMARY),
+            textMuted = c.getValue(ThemeColorKey.TEXT_MUTED),
+            borderSubtle = c.getValue(ThemeColorKey.BORDER_SUBTLE),
+            borderTopHighlight = c.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT),
+            borderBottomFade = c.getValue(ThemeColorKey.BORDER_BOTTOM_FADE),
+            gridLineColor = c.getValue(ThemeColorKey.GRID_LINE),
+            notchTickColor = c.getValue(ThemeColorKey.NOTCH_TICK),
+            dialIdleCenter = c.getValue(ThemeColorKey.DIAL_IDLE_CENTER),
+            dialIdleMid = c.getValue(ThemeColorKey.DIAL_IDLE_MID),
+            dialIdleEdge = c.getValue(ThemeColorKey.DIAL_IDLE_EDGE),
+            warningBg = if (isDark) 0x26F59E0B else 0x2EF59E0B,
+            warningBorder = if (isDark) 0x66F59E0B else 0x73D97706,
+            warningText = if (isDark) 0xFFFBBF24.toInt() else 0xFF78350F.toInt(),
+            criticalBg = if (isDark) 0x26EF4444 else 0x24EF4444,
+            criticalBorder = if (isDark) 0xFFEF4444.toInt() else 0xFFDC2626.toInt(),
+            criticalText = if (isDark) 0xFFFCA5A5.toInt() else 0xFF991B1B.toInt(),
+            successBg = if (isDark) 0x4010B981 else 0x3310B981,
+            successText = if (isDark) 0xFF6EE7B7.toInt() else 0xFF065F46.toInt(),
+            // History's load scale is fixed per mode like the safety colors: a pack has no key for it.
+            historyLoadLevels = if (isDark) {
+                listOf(0xFF60DEB0.toInt(), 0xFFF4C951.toInt(), 0xFFF79A5E.toInt(), 0xFFFA7899.toInt())
+            } else {
+                listOf(0xFF0B875F.toInt(), 0xFFA36905.toInt(), 0xFF9A3410.toInt(), 0xFFD62B6A.toInt())
+            },
+            historyLoadLevelText = if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(),
+            dialPillIdleBg = classic.getValue(ThemeColorKey.ELEVATED),
+            dialPillIdleBorder = classic.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT),
+            dialPillIdleText = classic.getValue(ThemeColorKey.TEXT_PRIMARY)
+        )
     }
 
     fun dp(context: Context): Float = context.resources.displayMetrics.density

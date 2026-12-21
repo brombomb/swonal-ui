@@ -200,25 +200,37 @@ internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: St
     }
 }
 
-/** A PR card's text (D3): the set that made the record, with the estimated 1RM as a detail. */
+/** A PR card's text (D3): the set that made the record, with the record it beat and the estimated 1RM as a detail. */
 internal data class PrCardText(val name: String, val headline: String, val unitLabel: String, val detail: String?, val spoken: String)
 
 /**
- * [hit] as a card: "155 × 6" lb with "est. 1RM 185.8", or "15" reps for a bodyweight exercise (one of
- * [sets] of that exercise has the bodyweight accessory), which has no 1RM.
+ * [hit] as a card: "155 × 6" lb with "was 150 × 6 · est. 1RM 185.8", or "15" reps with "was 12 reps" for
+ * a bodyweight exercise (one of [sets] of that exercise has the bodyweight accessory), which has no 1RM.
+ * "was" is the record this PR beat (D15). Every PR card has one (a first record is never a card), except
+ * in a summary saved before it was kept: there it is left out. When two different weights would read
+ * the same in kg's 0.5 kg steps ("71 × 5, was 71 × 6"), the card shows both to 0.1 kg (D21), as History's
+ * PR log does; the breakdown keeps 0.5 kg steps, so in that case only it can read 71 where the card reads 71.2.
  */
 internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String): PrCardText {
     val bodyweight = sets.any { it.exercise?.name == hit.exerciseName && ExerciseHistoryRules.isBodyweight(it.exercise?.accessory) }
-    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(hit.weightLb, hit.reps, bodyweight, unit)}"
+    // A bodyweight record is its reps, whatever weight it carried.
+    val prevWeightLb = if (bodyweight) 0.0 else hit.prevWeightLb
+    val prevReps = hit.prevReps
+    val beaten = if (prevWeightLb != null && prevReps != null) prevWeightLb to prevReps else null
+    val exact = !bodyweight && prevWeightLb != null && prevWeightLb != hit.weightLb &&
+        Units.formatCompactWeight(prevWeightLb, unit) == Units.formatCompactWeight(hit.weightLb, unit)
+    val was = beaten?.let { (w, r) -> "was ${setText(w, r, bodyweight, unit, exact)}" }
+    val wasSpoken = beaten?.let { (w, r) -> ", was ${setSpoken(w, r, bodyweight, unit, exact)}" }.orEmpty()
+    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(hit.weightLb, hit.reps, bodyweight, unit, exact)}$wasSpoken"
     if (bodyweight) {
-        return PrCardText(hit.exerciseName, number(hit.reps), if (hit.reps == 1) "rep" else "reps", null, spoken)
+        return PrCardText(hit.exerciseName, number(hit.reps), if (hit.reps == 1) "rep" else "reps", was, spoken)
     }
     val oneRm = Units.formatCompactWeight(hit.oneRepMaxEst, unit)
     return PrCardText(
         hit.exerciseName,
-        setText(hit.weightLb, hit.reps, bodyweight = false, unit = unit),
+        setText(hit.weightLb, hit.reps, bodyweight = false, unit = unit, exact = exact),
         unitWord(unit),
-        "est. 1RM $oneRm",
+        listOfNotNull(was, "est. 1RM $oneRm").joinToString(" · "),
         "$spoken, estimated one rep max $oneRm ${unitWord(unit)}"
     )
 }
@@ -245,13 +257,13 @@ internal fun sparklineLevels(values: List<Int>): FloatArray {
     return FloatArray(values.size) { i -> if (span == 0) 0.5f else (values[i] - low).toFloat() / span }
 }
 
-/** "155 × 6" in [unit], or "15 reps" for a bodyweight exercise. */
-private fun setText(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit)} × ${number(reps)}"
+/** "155 × 6" in [unit] (kg to 0.1 kg when [exact], else in 0.5 kg steps), or "15 reps" for a bodyweight exercise. */
+private fun setText(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, exact: Boolean = false): String =
+    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit, exact)} × ${number(reps)}"
 
 /** [setText] as TalkBack reads it: "155 lb for 6 reps" (no multiplication sign). */
-private fun setSpoken(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit)} ${unitWord(unit)} for ${plural(reps, "rep", "reps")}"
+private fun setSpoken(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, exact: Boolean = false): String =
+    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit, exact)} ${unitWord(unit)} for ${plural(reps, "rep", "reps")}"
 
 /** "lb" or "kg". */
 internal fun unitWord(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"

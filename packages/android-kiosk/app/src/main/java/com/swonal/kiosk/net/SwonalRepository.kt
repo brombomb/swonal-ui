@@ -27,6 +27,9 @@ import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
@@ -172,7 +175,17 @@ data class KioskUiState(
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
     val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
     /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
-    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap()
+    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
+    /** Per-profile theme pack ids as stored on this kiosk, keyed by user id (missing = Classic). */
+    val themePackByUser: Map<String, String> = emptyMap(),
+    /** Per-profile Silent Mode (kiosk-only, never synced), keyed by user id (missing = Off). */
+    val silentModeByUser: Map<String, Boolean> = emptyMap(),
+    /**
+     * Moves on every Silent Mode setting change. A state update is accepted when the state still equals the one it
+     * started from, so without this a refresh that read the preferences before an Off-then-On pair of taps would find
+     * the state back where it began and publish its stale Off. Shown nowhere.
+     */
+    val silentModeRevision: Long = 0L
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -207,11 +220,27 @@ data class KioskUiState(
     val restTimerPrefs: RestTimerPrefs
         get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
+    /** Whether the Tonal must be silent now: [SilentMode.isActive] for the active lifter and any Work-In partner. */
+    val silentModeActive: Boolean
+        get() = SilentMode.isActive(activeUser?.id, sessionState, silentModeByUser)
+
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
 
     val activeAccentHex: String
         get() = activeUser?.accentColor ?: "#00F0FF"
+
+    /** The active lifter's theme pack id: a built-in pack's, Classic when unset or unknown. */
+    val activeThemePackId: String
+        get() = themePackIdFor(activeUser?.id)
+
+    /** [userId]'s theme pack id: a built-in pack's, Classic when unset or unknown. */
+    fun themePackIdFor(userId: String?): String =
+        ThemePacks.byIdOrClassic(userId?.let { themePackByUser[it] }).id
+
+    /** The active lifter's palette: their mode (with [systemNight]), accent and theme pack. */
+    fun palette(systemNight: Boolean): SwonalPalette =
+        SwonalThemeTokens.resolve(activeThemeMode, activeAccentHex, systemNight, activeThemePackId)
 
     val preferredMusicProvider: String
         get() = activeUser?.preferredMusicProvider?.ifBlank { "spotify" } ?: "spotify"
@@ -899,7 +928,8 @@ class SwonalRepository(
 
     /**
      * The PRs set in the [completed] workout, from the PR log (`pr_events`): those of the sets its
-     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter.
+     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter
+     * and the record it beat.
      * A set saved to it after it completed isn't in its totals, so its PR isn't listed either.
      * Empty (and logged) if the read fails: the summary and the publish go ahead without PRs.
      */
@@ -908,10 +938,15 @@ class SwonalRepository(
         beforeWorkoutPrReadForTest?.invoke(sessionId)
         val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
         return runCatching {
+            val snapshotNames = completed.setLogs.mapNotNull { s ->
+                val name = s.exercise?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                s.exerciseId to name
+            }.toMap()
             val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
             localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
-                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
-                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId)
+                val name = snapshotNames[ev.exerciseId] ?: names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId,
+                    prevWeightLb = ev.prevWeightLb, prevReps = ev.prevReps)
             }
         }.getOrElse { t ->
             runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
@@ -1258,7 +1293,11 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
             workoutLayoutByUser = loadWorkoutLayouts(prefs),
+            themePackByUser = prefs.themePackIdsByUser(),
             users = initialCachedUsers,
+            // With the cached users, so a Silent Mode lifter shown before the first refresh (or when it fails)
+            // is already held silent.
+            silentModeByUser = silentModeFor(initialCachedUsers),
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
             // nothing is selected, and the first refresh picks a default from the loaded library.
@@ -2391,9 +2430,15 @@ class SwonalRepository(
             // advance, another client's change), or a server daemon_status while those ran is newer
             // and must not be written over.
             _uiStateFlow.update {
+                val users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark))
                 it.copy(
                     daemonConnected = localDaemon.connected.value || it.daemonConnected,
-                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
+                    users = users,
+                    // Published with the users and the session (as in the initial state), so no state shows a
+                    // lifter or Work-In partner without their Silent Mode setting; a deleted profile leaves the map.
+                    // A setting change published before this update applies moves silentModeRevision, so the update
+                    // is redone with a fresh read; one published after it overwrites this update's value anyway.
+                    silentModeByUser = silentModeFor(users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -10318,6 +10363,26 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves [packId] as the theme pack of [forUserId], the lifter the settings card shows (kiosk only,
+     * not synced). Applies at once, like an accent change: the main screen and every dialog re-resolve
+     * the palette. Refused (false) while the kiosk is locked, with no lifter active, once another lifter
+     * is active (a Work-In rotation or a switch since the card was drawn), or for an unknown id.
+     */
+    fun setThemePack(forUserId: String?, packId: String): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        val pack = ThemePacks.byIdOrNull(packId) ?: return false
+        prefs.setThemePackId(uid, pack.id)
+        _uiStateFlow.update {
+            val next = if (pack.id == ThemePacks.CLASSIC_ID) it.themePackByUser - uid else it.themePackByUser + (uid to pack.id)
+            it.copy(themePackByUser = next)
+        }
+        return true
+    }
+
     fun createHouseholdUser(name: String, accentHex: String) {
         if (_uiStateFlow.value.authRequired) return
         val trimmed = name.trim()
@@ -10494,6 +10559,30 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * Turns [forUserId]'s Silent Mode on or off. Refused (false) while the kiosk is locked, with no active lifter,
+     * or when [forUserId] is no longer the active lifter (Settings was opened for a lifter a Work-In rotation or a
+     * profile switch has since replaced). Stored in this kiosk's preferences only, then published.
+     */
+    fun setSilentMode(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setSilentMode(uid, enabled)
+        _uiStateFlow.update {
+            it.copy(
+                silentModeByUser = it.silentModeByUser + (uid to enabled),
+                silentModeRevision = it.silentModeRevision + 1
+            )
+        }
+        return true
+    }
+
+    /** Each of [users]' Silent Mode setting, read from preferences (Off when never set). */
+    private fun silentModeFor(users: List<User>): Map<String, Boolean> =
+        users.associate { it.id to prefs.isSilentMode(it.id) }
 
     fun toggleSoundMuted() {
         val next = !_uiStateFlow.value.soundMuted

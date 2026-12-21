@@ -199,8 +199,8 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         }
     }
 
-    /** The total weight, large, counting up, with "LB LIFTED" under it. */
-    fun hero(value: Long, unit: String, motion: SummaryMotion): View = vertical().apply {
+    /** The total weight, large, counting up, with "LB LIFTED" under it ([VsLastTimeChip] may add its chip below). */
+    fun hero(value: Long, unit: String, motion: SummaryMotion): LinearLayout = vertical().apply {
         gravity = Gravity.CENTER_HORIZONTAL
         layoutParams = matchWidth(SECTION_GAP_DP)
         contentDescription = "${groupedWhole(value)} ${if (unitWord(unit) == "kg") "kilograms" else "pounds"} lifted"
@@ -274,7 +274,8 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             addView(headline, wrap())
             addView(unit, wrap(6))
         }, matchWidth(4))
-        card.detail?.let { addView(text(it, DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted).also { d -> silence(d) }, matchWidth(4)) }
+        // Two lines, so a long "was … · est. 1RM …" wraps on a narrow card instead of cutting a number short.
+        card.detail?.let { addView(text(it, DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted, lines = 2).also { d -> silence(d) }, matchWidth(4)) }
     }
 
     /** A row for the Strength and heart-rate tiles; each tile carries its own top margin, so an empty row takes no room. */
