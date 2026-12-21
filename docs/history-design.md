@@ -269,6 +269,16 @@ lifter has no score or the read fails.
 - The summary never waits for it. The score is read when the summary opens, with the awards card's time
   limit; it shares the database with the awards read, so the limit includes any wait for it. The tile
   stays hidden when the read fails or runs out of time, or when the workout had no scored set.
+- Each PR card says the record that set beat, from the PR log ("was 150 × 6 · est. 1RM 185.8"; a
+  bodyweight record is its reps, "was 12 reps"), even when that record was set earlier in the same
+  workout. When two different weights would read the same in kg, that card shows both to 0.1 kg.
+- A chip under the total weight compares it with the last time the owner did this routine ("▲ 6% vs
+  last time", "▼ 3% vs last time", "Same as last time"; a rise past 999% reads "▲ 999%+"), rounded
+  as History rounds a change. "Last time" is the most recent earlier finished workout of the routine
+  with volume of the owner's own in it, a work-in partner's workout included; both sides count only
+  the owner's own sets. Unlike Workout Detail, an unfinished workout never counts. No chip for a Free
+  Lift, with no earlier such workout or no volume this time, or when the read fails or takes longer
+  than the awards card's limit (`db/history/PreviousSessionQueries.kt`, `ui/dialogs/summary/VsLastTime.kt`).
 
 ## PR plan
 

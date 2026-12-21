@@ -899,7 +899,8 @@ class SwonalRepository(
 
     /**
      * The PRs set in the [completed] workout, from the PR log (`pr_events`): those of the sets its
-     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter.
+     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter
+     * and the record it beat.
      * A set saved to it after it completed isn't in its totals, so its PR isn't listed either.
      * Empty (and logged) if the read fails: the summary and the publish go ahead without PRs.
      */
@@ -908,10 +909,15 @@ class SwonalRepository(
         beforeWorkoutPrReadForTest?.invoke(sessionId)
         val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
         return runCatching {
+            val snapshotNames = completed.setLogs.mapNotNull { s ->
+                val name = s.exercise?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                s.exerciseId to name
+            }.toMap()
             val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
             localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
-                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
-                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId)
+                val name = snapshotNames[ev.exerciseId] ?: names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId,
+                    prevWeightLb = ev.prevWeightLb, prevReps = ev.prevReps)
             }
         }.getOrElse { t ->
             runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
