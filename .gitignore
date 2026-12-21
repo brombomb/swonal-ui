@@ -28,6 +28,8 @@ backups/
 
 # Logs & OS Files
 *.log
+Debug Logs/
+debug-logs/
 .DS_Store
 
 # Local ADB / Tonal Keys & Oversized Cached APKs (>100MB)

@@ -81,9 +81,11 @@ comparisons, and the exercise chart.
   group). "Legs (squat)"/"Legs (hinge)" are display labels for the catalog's "Legs" and
   "Legs / Posterior".
 - **Muscle Recovery & Readiness** opens by default in the Tonal's **History → Summary**.
-  It renders the same dashboard as Companion, with 72-hour muscle load, a seven-day summary,
-  and selectable front and back heatmaps. It reads on-device workout data for the selected
-  lifter and works offline, even if the optional Companion listener fails to start.
+  It is the Companion dashboard reproduced as a native Kotlin view (no embedded browser engine,
+  so the APK stays small): four stat cards, the front/back muscle map shaded by 72-hour load
+  (tap a muscle or use the picker), a ranked muscle table with load pills, and a training
+  recommendation. It reads on-device workout data for the selected lifter, refreshes every
+  minute, and works fully offline.
   Use **Period totals** for the date filters, period body map and set-count bars.
 - **Body map** (above the muscle-group bars): front and back figures with each muscle shaded in 4
   levels by its weighted sets in the period, relative to the period's most-worked muscle, with a
