@@ -2,6 +2,29 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.44.0](https://github.com/brombomb/swonal-ui/compare/v2.43.2...v2.44.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** show lighter reps in History and count them in rep totals ([#310](https://github.com/brombomb/swonal-ui/issues/310)) ([70c8685](https://github.com/brombomb/swonal-ui/commit/70c86854a36a368169635a45442a9cb53710367d))
+* **kiosk:** Silent Mode, a per-lifter setting that keeps the Tonal silent ([#292](https://github.com/brombomb/swonal-ui/issues/292)) ([6170ef0](https://github.com/brombomb/swonal-ui/commit/6170ef0dccd283da4e4326be087eff839b92d8b3))
+
+## [2.43.2](https://github.com/brombomb/swonal-ui/compare/v2.43.1...v2.43.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **kiosk,ci:** gate update prompt on swonal-kiosk-checksums.json ([#406](https://github.com/brombomb/swonal-ui/issues/406)) ([b6a4693](https://github.com/brombomb/swonal-ui/commit/b6a469315b4f62b9ffaf31ad5952057df3ed3a2e))
+* **kiosk:** replace GeckoView readiness dashboard with native Kotlin view ([#402](https://github.com/brombomb/swonal-ui/issues/402)) ([e0ce6ef](https://github.com/brombomb/swonal-ui/commit/e0ce6ef5f17efdcb090e584239b6f32557023489))
+
+## [2.43.1](https://github.com/brombomb/swonal-ui/compare/v2.43.0...v2.43.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **kiosk:** avoid adjacent '((' in relaunch command for mksh ([#404](https://github.com/brombomb/swonal-ui/issues/404)) ([a7b9be0](https://github.com/brombomb/swonal-ui/commit/a7b9be0aecd7f5b1aba5b33cef05fecd8868025e))
+
 ## [2.43.0](https://github.com/brombomb/swonal-ui/compare/v2.42.0...v2.43.0) (2026-12-21)
 
 

@@ -230,6 +230,11 @@ class ApkDeltaPatcherTest {
                   "name": "swonal-kiosk-delta-from-v2.16.1.bsdiff",
                   "size": 12000000,
                   "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-delta-from-v2.16.1.bsdiff"
+                },
+                {
+                  "name": "swonal-kiosk-checksums.json",
+                  "size": 512,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-checksums.json"
                 }
               ]
             }
@@ -240,6 +245,53 @@ class ApkDeltaPatcherTest {
         val info = (result as UpdateCheckResult.UpdateAvailable).info
         assertFalse(info.hasDeltaForCurrentVersion)
         assertNull(info.deltaDownloadUrl)
+    }
+
+    @Test
+    fun `parseReleaseUpdate waits for checksum manifest before reporting update available`() {
+        val releaseWithoutManifest = """
+            {
+              "tag_name": "v2.43.2",
+              "name": "Swonal v2.43.2",
+              "body": "- Still uploading assets",
+              "published_at": "2026-12-21T17:00:00Z",
+              "assets": [
+                {
+                  "name": "swonal-kiosk-v2.43.2.apk",
+                  "size": 234521752,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.43.2/swonal-kiosk-v2.43.2.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val pending = AppUpdateManager.parseReleaseUpdate(releaseWithoutManifest, currentVersion = "2.43.1")
+        assertTrue(pending is UpdateCheckResult.Error)
+        assertTrue((pending as UpdateCheckResult.Error).message.contains("swonal-kiosk-checksums.json"))
+
+        val releaseWithUntrustedManifest = """
+            {
+              "tag_name": "v2.43.2",
+              "name": "Swonal v2.43.2",
+              "body": "- Bad manifest URL",
+              "published_at": "2026-12-21T17:00:00Z",
+              "assets": [
+                {
+                  "name": "swonal-kiosk-v2.43.2.apk",
+                  "size": 234521752,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.43.2/swonal-kiosk-v2.43.2.apk"
+                },
+                {
+                  "name": "swonal-kiosk-checksums.json",
+                  "size": 512,
+                  "browser_download_url": "https://evil.example/swonal-kiosk-checksums.json"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val blocked = AppUpdateManager.parseReleaseUpdate(releaseWithUntrustedManifest, currentVersion = "2.43.1")
+        assertTrue(blocked is UpdateCheckResult.Error)
     }
 
     @Test
@@ -308,6 +360,11 @@ class ApkDeltaPatcherTest {
                   "name": "swonal-kiosk-delta-from-v2.16.1.bsdiff",
                   "size": {},
                   "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-delta-from-v2.16.1.bsdiff"
+                },
+                {
+                  "name": "swonal-kiosk-checksums.json",
+                  "size": 512,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-checksums.json"
                 }
               ]
             }
@@ -469,6 +526,11 @@ class ApkDeltaPatcherTest {
                   "name": "swonal-kiosk-delta-from-v2.22.0.bsdiff",
                   "size": 5200000,
                   "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-kiosk-delta-from-v2.22.0.bsdiff"
+                },
+                {
+                  "name": "swonal-kiosk-checksums.json",
+                  "size": 512,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-kiosk-checksums.json"
                 }
               ]
             }

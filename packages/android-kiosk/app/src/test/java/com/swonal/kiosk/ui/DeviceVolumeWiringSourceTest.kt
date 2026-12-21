@@ -25,6 +25,22 @@ class DeviceVolumeWiringSourceTest {
 
     private fun source(path: String) = File(sourceRoot, path).readText().replace("\r\n", "\n")
 
+    /** [text] from [start] through the closing brace of the first block that follows it. */
+    private fun block(text: String, start: String): String {
+        val from = text.indexOf(start)
+        assertTrue(from >= 0, "missing: $start")
+        val open = text.indexOf('{', from)
+        assertTrue(open >= 0, "no block after: $start")
+        var depth = 0
+        for (i in open until text.length) {
+            when (text[i]) {
+                '{' -> depth++
+                '}' -> if (--depth == 0) return text.substring(from, i + 1)
+            }
+        }
+        throw AssertionError("unclosed block after: $start")
+    }
+
     private fun layoutElementById(id: String): Element? {
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
             .newDocumentBuilder().parse(layout)
@@ -95,9 +111,12 @@ class DeviceVolumeWiringSourceTest {
 
         val click = Regex(
             "btnDeviceMute\\.setOnClickListener\\s*\\{\\s*if\\s*\\(repo\\.uiStateFlow\\.value\\.authRequired\\)\\s*" +
-                "return@setOnClickListener\\s*app\\.deviceVolume\\.toggleMute\\(\\)"
+                // Silent Mode's hold check (which also returns) may sit between the lock check and the toggle.
+                "return@setOnClickListener[\\s\\S]*?app\\.deviceVolume\\.toggleMute\\(\\)"
         )
-        assertTrue(click.containsMatchIn(main), "the speaker tap must refuse while locked, then toggle mute")
+        // Only the listener's own body, so a toggle after its closing brace doesn't count.
+        val listener = block(main, "binding.btnDeviceMute.setOnClickListener")
+        assertTrue(click.containsMatchIn(listener), "the speaker tap must refuse while locked, then toggle mute")
 
         val onResume = main.substringAfter("override fun onResume() {").substringBefore("\n    }\n")
         assertTrue("app.deviceVolume.restore()" in onResume, "onResume doesn't restore the saved volume")

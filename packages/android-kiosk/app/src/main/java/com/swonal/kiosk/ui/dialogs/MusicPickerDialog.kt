@@ -24,10 +24,12 @@ import com.swonal.kiosk.model.MusicDevice
 import com.swonal.kiosk.model.MusicPlaylist
 import com.swonal.kiosk.model.MusicProviderInfo
 import com.swonal.kiosk.model.MusicTrack
+import com.swonal.kiosk.model.SilentMode
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -50,7 +52,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
         val favoriteIds: Set<String>,
         val musicError: String?,
         val themeMode: String,
-        val accentHex: String
+        val accentHex: String,
+        val themePackId: String
     )
 
     override val maxDialogWidthDp: Int = 580
@@ -61,6 +64,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private val tracksCache = mutableMapOf<String, List<MusicTrack>>()
     private val trackErrors = mutableMapOf<String, String>()
     private lateinit var bodyContainer: LinearLayout
+    private lateinit var root: LinearLayout
+
+    /** The theme (mode, accent, pack) the picker's card and header were drawn with. */
+    private var chromeThemeKey: Triple<String, String, String>? = null
 
     // The device volume widgets of the current body (rebuilt with it), kept in step with the controller.
     private var devVolSeek: SeekBar? = null
@@ -68,13 +75,16 @@ class MusicPickerDialog : BaseSwonalDialog() {
     private var devVolIcon: ImageView? = null
     private var devVolDragging = false
     private var devVolIconSilent: Boolean? = null
+    /** Silent Mode's note under the bar, shown while the hold locks it. */
+    private var devVolSilentNote: TextView? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        val root = createCardRoot(18)
+        chromeThemeKey = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
+        root = createCardRoot(18)
         root.addView(createDialogHeader("Speakers & Playlists"))
 
         bodyContainer = LinearLayout(requireContext()).apply {
@@ -86,7 +96,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                // Volume keys, the bottom bar or the coach can change the level while the picker is open.
+                // Volume keys, the bottom bar, the coach or Silent Mode can change the level while the picker is open.
                 launch { app.deviceVolume.state.collect { renderDeviceVolume(it) } }
                 repo.uiStateFlow
                     .map { st ->
@@ -100,7 +110,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             favoriteIds = st.favoritePlaylistIds,
                             musicError = st.musicError,
                             themeMode = st.activeThemeMode,
-                            accentHex = st.activeAccentHex
+                            accentHex = st.activeAccentHex,
+                            themePackId = st.activeThemePackId
                         )
                     }
                     .distinctUntilChanged()
@@ -112,6 +123,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
                             trackErrors.clear()
                             expandedPlaylistId = null
                         }
+                        renderChrome(Triple(slice.themeMode, slice.accentHex, slice.themePackId))
                         renderBody(slice)
                     }
             }
@@ -120,12 +132,31 @@ class MusicPickerDialog : BaseSwonalDialog() {
     }
 
     /**
+     * A lifter switch (on the Companion, say) can change the theme while the picker is open: the card and
+     * its header are redrawn with the body, so the picker doesn't show two themes at once.
+     */
+    private fun renderChrome(themeKey: Triple<String, String, String>) {
+        if (!isAdded || themeKey == chromeThemeKey) return
+        chromeThemeKey = themeKey
+        root.background = palette.dialogCardDrawable(resources.displayMetrics.density, 20f)
+        root.removeViewAt(0)
+        root.addView(createDialogHeader("Speakers & Playlists"), 0)
+    }
+
+    /**
      * Shows the controller's level and mute on the picker's device volume row: the bar and percent
      * (left alone while the lifter drags it) and the speaker, crossed out while the Tonal is silent,
-     * like the bottom bar.
+     * like the bottom bar. While Silent Mode holds the Tonal silent the bar is locked (dimmed, not
+     * draggable, at the held 0) and a note says where to turn it off, as on the kiosk screen.
      */
     private fun renderDeviceVolume(state: DeviceVolumeState) {
         if (!isAdded) return
+        val held = state.silentHold
+        if (held && devVolDragging) {
+            // A locked bar never reports the finger lifting: end the drag here (the controller kept its level).
+            devVolDragging = false
+            devVolSeek?.isPressed = false
+        }
         if (!devVolDragging) {
             devVolSeek?.let {
                 it.max = state.maxIndex
@@ -133,6 +164,11 @@ class MusicPickerDialog : BaseSwonalDialog() {
             }
             devVolPctTv?.text = "${state.effectivePercent}%"
         }
+        devVolSeek?.let {
+            it.isEnabled = !held
+            it.alpha = if (held) SilentModeNotice.LOCKED_CONTROL_ALPHA else 1f
+        }
+        devVolSilentNote?.visibility = if (held) View.VISIBLE else View.GONE
         val silent = state.isSilent
         val icon = devVolIcon
         if (icon != null && silent != devVolIconSilent) {
@@ -161,6 +197,7 @@ class MusicPickerDialog : BaseSwonalDialog() {
         devVolPctTv = null
         devVolIcon = null
         devVolIconSilent = null
+        devVolSilentNote = null
         super.onDestroyView()
     }
 
@@ -177,7 +214,8 @@ class MusicPickerDialog : BaseSwonalDialog() {
             favoriteIds = st.favoritePlaylistIds,
             musicError = st.musicError,
             themeMode = st.activeThemeMode,
-            accentHex = st.activeAccentHex
+            accentHex = st.activeAccentHex,
+            themePackId = st.activeThemePackId
         )
 
         val p = palette
@@ -261,10 +299,26 @@ class MusicPickerDialog : BaseSwonalDialog() {
         deviceVolRow.addView(seek)
         deviceVolRow.addView(pctTv)
         bodyContainer.addView(deviceVolRow)
+        val silentNote = TextView(requireContext()).apply {
+            text = SilentMode.LOCKED_MESSAGE
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        }
+        bodyContainer.addView(silentNote)
         devVolSeek = seek
         devVolPctTv = pctTv
         devVolIcon = icon
         devVolIconSilent = null
+        devVolSilentNote = silentNote
         renderDeviceVolume(deviceVolume.state.value)
 
         // 2. Music Service Switcher (only when >1 configured)

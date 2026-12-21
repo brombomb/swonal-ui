@@ -30,6 +30,7 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
+import com.swonal.kiosk.ui.SilentModeNotice
 import com.swonal.kiosk.util.IdleActivityTracker
 import kotlin.math.min
 
@@ -56,14 +57,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
         get() = app.repository
 
     protected val palette: SwonalPalette
-        get() {
-            val st = repo.uiStateFlow.value
-            return SwonalThemeTokens.resolve(
-                st.activeThemeMode,
-                st.activeAccentHex,
-                SwonalThemeTokens.isSystemNight(requireContext())
-            )
-        }
+        get() = repo.uiStateFlow.value.palette(SwonalThemeTokens.isSystemNight(requireContext()))
 
     protected open val dismissKeyboardOnOutsideTap = false
 
@@ -108,11 +102,18 @@ abstract class BaseSwonalDialog : DialogFragment() {
 
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 IdleActivityTracker.noteActivity()
+                val volumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                val volume = (context.applicationContext as? SwonalApp)?.deviceVolume
+                if (volumeKey && volume?.state?.value?.silentHold == true) {
+                    // Silent Mode: the key never reaches the system, so the stream doesn't rise even for a moment.
+                    // A press that began before the hold mustn't keep its old level and later adopt the hold's 0.
+                    volumeKeys?.cancelPress()
+                    SilentModeNotice.showForKey(context, event)
+                    return true
+                }
                 // Volume keys reach the dialog's window, not MainActivity: keep a level they set as the
                 // lifter's DEVICE volume here too, so the next restore doesn't undo it.
-                val keys = volumeKeys.takeIf {
-                    event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
-                }
+                val keys = volumeKeys.takeIf { volumeKey }
                 keys?.beforeKey(pressStart = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0)
                 val handled = super.dispatchKeyEvent(event)
                 if (keys != null) {
