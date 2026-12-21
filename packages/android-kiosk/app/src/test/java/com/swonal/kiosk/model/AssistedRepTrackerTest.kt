@@ -412,22 +412,65 @@ class AssistedRepTrackerTest {
     }
 
     @Test
-    fun `a board count that drops while engaged keeps no more lighter reps than its count`() {
+    fun `a board count that drops while engaged keeps the lighter reps held, shown no more than its count`() {
         val s = Sim()
         s.engage()
         s.fullReps(4)
         s.lighterReps(6, base = 70.0)
         assertEquals(6, s.lighter)
-        // The board restarts its count without the weight going off: capped at the count, so it can only err lighter
+        // The board restarts its count without the weight going off (or a stale frame): the reps held stay, and
+        // readers cap them at the count, so a restart can only err lighter
         s.boardReps = 1
         s.frame(base = 100.0)
         assertEquals(1, s.reps.setReps)
-        assertEquals(1, s.lighter)
-        assertEquals(70.0, s.volume, 1e-9)
+        assertEquals(6, s.lighter)
+        assertEquals(1, AssistedRepTracker.shownLighter(s.reps.setReps, s.lighter))
         s.fullReps(3)
         s.rep(base = 70.0)
         assertEquals(5, s.reps.setReps)
-        assertEquals(2, s.lighter)
+        assertEquals(5, AssistedRepTracker.shownLighter(s.reps.setReps, s.lighter))
+        // Only a count past the one before the drop counts new reps
+        repeat(5) { s.rep(base = 100.0) }
+        s.rep(base = 70.0)
+        assertEquals(11, s.reps.setReps)
+        assertEquals(7, s.lighter)
+    }
+
+    @Test
+    fun `a stale frame far behind keeps every lighter rep held`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.lighterReps(12, base = 70.0)
+        // A stale frame 15 reps behind, early in the next rep, then the count again
+        s.boardReps = 5
+        s.frame(base = 100.0)
+        s.boardReps = 20
+        s.frame(base = 100.0)
+        assertEquals(20, s.reps.setReps)
+        assertEquals(12, s.lighter)
+        assertEquals(840.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `a count back from a dip counts no rep again, and the rep under way keeps its frames`() {
+        val s = Sim()
+        s.engage()
+        s.fullReps(8)
+        s.lighterReps(12, base = 70.0)
+        // The next rep is already lighter when a stale frame 5 behind arrives and the count comes back
+        repeat(4) { s.frame(base = 70.0) }
+        s.boardReps = 15
+        s.frame(base = 70.0)
+        s.boardReps = 20
+        s.frame(base = 70.0)
+        assertEquals(12, s.lighter)
+        // That rep is still lighter when the board counts it
+        s.boardReps = 21
+        s.frame(base = 100.0)
+        assertEquals(21, s.reps.setReps)
+        assertEquals(13, s.lighter)
+        assertEquals(910.0, s.volume, 1e-9)
     }
 
     @Test

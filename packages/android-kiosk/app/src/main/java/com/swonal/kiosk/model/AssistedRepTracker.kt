@@ -16,8 +16,8 @@ import kotlin.math.min
  *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
- *   latest engagement wins) starts at 0; a count that drops (a stale frame, a board restart) caps it, and one that jumps (a dropped
- *   frame) counts each of its reps as the rep under way. Readers cap it at the count ([shownLighter], [split]) and a −1 trims it
+ *   latest engagement wins) starts at 0; a count that drops (a stale frame, a board restart) keeps it, only a count past its highest
+ *   counts reps, and a jump (a dropped frame) counts each as the rep under way. Readers cap it at the count ([shownLighter], [split]) and a −1 trims it
  *   ([trimTo]): it only moves reps from full to lighter, never adds a rep or raises a weight. [onFrame] allocates nothing (30 Hz).
  *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
  */
@@ -67,7 +67,7 @@ class AssistedRepTracker {
         countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long
     ) {
         // A new set or a new count (a later engagement's first rep replaces the held one): nothing held. A count that dropped
-        // keeps no more than it (a stale frame can't wipe them). The rep under way keeps its frames: it is the new count's
+        // keeps them (readers cap at the count) and counts no rep again. The rep under way keeps its frames: it is the new count's
         if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
@@ -75,7 +75,7 @@ class AssistedRepTracker {
             lighterVolumeLb = 0.0
             lighterAssist = null
             lastCounted = 0
-        } else if (countedReps < lastCounted) trimTo(setGeneration, countedReps)
+        }
         val assist = ModeCombos.assistPart(mode)
         frameAssist = assist
         if (targetLb != lastTargetLb || mode != lastMode) {
@@ -123,7 +123,7 @@ class AssistedRepTracker {
             }
             clearRep()
         }
-        lastCounted = countedReps
+        lastCounted = max(lastCounted, countedReps)
     }
 
     private fun lighterWeightLb(targetLb: Double, baseLb: Double?, spottedLb: Double?): Double {
