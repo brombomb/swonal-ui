@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -1198,7 +1199,21 @@ export async function createSwonalServer(
   const MAX_MEDIA_FILE_BYTES = 50 * 1024 * 1024;
   const SAFE_MEDIA_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
 
-  app.get('/api/media/manifest', (_req, res) => {
+  const mediaManifestLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  const mediaUploadLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.get('/api/media/manifest', mediaManifestLimiter, (_req, res) => {
     try {
       const entries = fs.existsSync(resolvedMediaDir) ? fs.readdirSync(resolvedMediaDir) : [];
       const files: Array<{ path: string; sha256: string; sizeBytes: number; updatedAtMs: number }> = [];
@@ -1223,7 +1238,7 @@ export async function createSwonalServer(
     }
   });
 
-  app.post('/api/media/upload', express.json({ limit: '25mb' }), (req, res) => {
+  app.post('/api/media/upload', mediaUploadLimiter, express.json({ limit: '25mb' }), (req, res) => {
     try {
       const rawName = typeof req.body?.filename === 'string' ? path.basename(req.body.filename.trim()) : '';
       const rawB64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64.trim() : '';
