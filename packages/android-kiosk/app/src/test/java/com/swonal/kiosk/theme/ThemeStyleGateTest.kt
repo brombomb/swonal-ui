@@ -32,6 +32,21 @@ class ThemeStyleGateTest {
     }
 
     @Test
+    fun `the published style follows what the screens show`() {
+        // Screens open over the main one (History, the music picker, Settings) redraw from this.
+        assertEquals(inter, ThemeStyleGate.shownFlow.value)
+        ThemeStyleGate.update(atkinson, weightConfirmedOff = false)
+        assertEquals(inter, ThemeStyleGate.shownFlow.value) // held: nothing to redraw
+        ThemeStyleGate.update(atkinson, weightConfirmedOff = true)
+        assertEquals(atkinson, ThemeStyleGate.shownFlow.value) // released by a frame
+        ThemeStyleGate.update(barlow, weightConfirmedOff = false)
+        assertEquals(atkinson, ThemeStyleGate.shownFlow.value)
+        assertEquals(ThemeStyleGate.shown, ThemeStyleGate.shownFlow.value)
+        ThemeStyleGate.resetForTest()
+        assertEquals(inter, ThemeStyleGate.shownFlow.value)
+    }
+
+    @Test
     fun `startup shows Inter until the first frame confirms the weight off`() {
         assertEquals(inter, ThemeStyleGate.shown)
         assertEquals(inter, ThemeStyleGate.update(atkinson, weightConfirmedOff = false))

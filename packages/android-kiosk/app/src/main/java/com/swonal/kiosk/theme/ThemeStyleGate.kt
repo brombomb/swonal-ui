@@ -1,5 +1,9 @@
 package com.swonal.kiosk.theme
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /** The part of a theme pack that can change layout: its UI font family and corner style. */
 data class ThemeStyle(val fontFamily: ThemeFontFamily, val corners: ThemeCorners) {
     companion object {
@@ -36,10 +40,17 @@ fun SwonalPalette.withStyle(style: ThemeStyle): SwonalPalette =
  */
 object ThemeStyleGate {
     @Volatile private var current: ThemeStyle? = null
+    private val shownState = MutableStateFlow(ThemeStyle.DEFAULT)
 
     /** The style every screen shows now. */
     val shown: ThemeStyle
         get() = current ?: ThemeStyle.DEFAULT
+
+    /**
+     * [shown] as a flow, for screens open over the main one (History, the music picker, Settings): a
+     * held style released by a telemetry frame changes no UI state, so they redraw from this.
+     */
+    val shownFlow: StateFlow<ThemeStyle> = shownState.asStateFlow()
 
     /** Whether the screens show [pack]'s font and corners now. Allocation-free, for telemetry frames. */
     fun isShowing(pack: ThemePack): Boolean {
@@ -49,7 +60,10 @@ object ThemeStyleGate {
 
     /** Decides and records the style to show for [desired]; see [decide]. Main thread. */
     fun update(desired: ThemeStyle, weightConfirmedOff: Boolean): ThemeStyle =
-        decide(current, desired, weightConfirmedOff).also { current = it }
+        decide(current, desired, weightConfirmedOff).also {
+            current = it
+            shownState.value = it
+        }
 
     /**
      * The style to show, given what [shown] now (null: nothing yet this process), the active pack's
@@ -65,5 +79,6 @@ object ThemeStyleGate {
     /** For tests: forget what has been shown. */
     internal fun resetForTest() {
         current = null
+        shownState.value = ThemeStyle.DEFAULT
     }
 }
