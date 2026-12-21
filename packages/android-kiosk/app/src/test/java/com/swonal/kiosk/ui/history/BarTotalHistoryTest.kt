@@ -8,6 +8,7 @@ import com.swonal.kiosk.db.history.PrTimelineRules
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SetLogExerciseSummary
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.strength.StrengthMoveScore
 import com.swonal.kiosk.ui.dialogs.summary.exerciseBreakdown
 import com.swonal.kiosk.ui.dialogs.summary.prCardText
@@ -36,14 +37,25 @@ class BarTotalHistoryTest {
         assertEquals(42.5, lb)
         assertNull(reps)
         assertEquals(85.0, HistoryEditRules.toDisplay(lb!!, "LB", bar = true))
-        // The steppers stop at the bar's top on a bar move (250 lb total, twice the most any Tonal takes per cable:
-        // a stored weight, as a handle set's 200 per arm is), and stored values never pass 125 per arm.
-        assertEquals(250.0, HistoryEditRules.stepWeight(248.0, 5.0, "LB", bar = true))
-        assertEquals(125.0, HistoryEditRules.toLb(400.0, "LB", bar = true))
-        assertEquals(113.3, HistoryEditRules.maxWeight("KG", bar = true))
+        // The steppers stop at the machine's bar total on a bar move (Kevin 12-20), and stored values never pass the
+        // machine's per-cable top: a Tonal 1 (and a model the daemon doesn't report) 200 total, 100 per arm ...
+        assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB", bar = true))
+        assertEquals(100.0, HistoryEditRules.toLb(400.0, "LB", bar = true))
+        assertEquals(90.7, HistoryEditRules.maxWeight("KG", bar = true))
+        val tonal1 = WeightLimits.fromDaemon(5.0, 100.0, 100.0)
+        assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB", bar = true, machine = tonal1))
+        assertEquals(100.0, HistoryEditRules.change(40.0, 240.0, 10, 10, "LB", bar = true, machine = tonal1)!!.first)
+        // ... a Tonal 2 250 total, 125 per arm.
+        val tonal2 = WeightLimits.fromDaemon(5.0, 125.0, 125.0)
+        assertEquals(250.0, HistoryEditRules.stepWeight(248.0, 5.0, "LB", bar = true, machine = tonal2))
+        assertEquals(125.0, HistoryEditRules.toLb(400.0, "LB", bar = true, machine = tonal2))
+        assertEquals(113.3, HistoryEditRules.maxWeight("KG", bar = true, machine = tonal2))
+        // A set saved above the cap (240 total on a Tonal 1) is not rewritten while its weight is left as shown.
+        assertNull(HistoryEditRules.change(120.0, 240.0, 10, 11, "LB", bar = true, machine = tonal1)!!.first)
         // A handle set is unchanged.
         assertEquals(85.0, HistoryEditRules.change(40.0, 85.0, 10, 10, "LB")!!.first)
         assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB"))
+        assertEquals(200.0, HistoryEditRules.stepWeight(198.0, 5.0, "LB", machine = tonal1))
     }
 
     @Test

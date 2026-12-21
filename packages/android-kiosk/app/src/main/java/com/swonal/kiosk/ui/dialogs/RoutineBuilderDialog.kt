@@ -565,7 +565,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     // showed it (a bar total or per arm). Refused if the move became, or stopped being, a bar
                     // move while the keypad was open.
                     val barNow = step.isBarMove(repo.uiStateFlow.value.exercises)
-                    if (!step.applyWeightEntry(result.value, draftUnit, result.auto, result.barTotal, barNow)) {
+                    if (!step.applyWeightEntry(result.value, draftUnit, result.auto, result.barTotal, barNow, repo.uiStateFlow.value.weightLimits)) {
                         Toast.makeText(requireContext(), BAR_STATUS_CHANGED_MESSAGE, Toast.LENGTH_SHORT).show()
                     }
                 }

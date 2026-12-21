@@ -46,7 +46,7 @@ class RoutineBuilderSavedStepSourceTest {
         // The keypad is opened, labelled and read under one bar status, which its result carries back.
         assertTrue(dialog.contains("RoutineStepField.WEIGHT -> item?.shownWeight(draftUnit, bar)"))
         assertTrue(dialog.contains("barTotal = bar\n"))
-        assertTrue(dialog.contains("step.applyWeightEntry(result.value, draftUnit, result.auto, result.barTotal, barNow)"))
+        assertTrue(dialog.contains("step.applyWeightEntry(result.value, draftUnit, result.auto, result.barTotal, barNow, repo.uiStateFlow.value.weightLimits)"))
     }
 
     @Test

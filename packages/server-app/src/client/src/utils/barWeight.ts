@@ -15,6 +15,7 @@ import {
   ABSOLUTE_MAX_PER_CABLE_LB,
   formatDisplayWeight,
   KG_TO_LB,
+  machineMaxLb,
   MIN_WEIGHT_LB,
   motorTopLb,
   stepDisplayWeight,
@@ -40,13 +41,23 @@ export function machinePerArmLimits(): WeightLimits {
 }
 
 /**
- * The most a Smart Bar move may total on any Tonal: twice the most any model takes per cable (ABSOLUTE_MAX_PER_CABLE_LB,
- * a Tonal 2's 125 lb), 250 lb. Same as the kiosk's `BarWeight.MAX_TOTAL_LB`. The bar's range is twice the per-cable
- * range it is given, and the machine's range ([machinePerArmLimits]) follows the model's own top, so what goes to the
- * motor tops out at twice the model's: 200 lb on a Tonal 1, 250 on a Tonal 2. This only holds the stored range
- * ([PER_ARM_LIMITS], 200 lb per arm) to 250 on the bar instead of 400.
+ * The most a Smart Bar move may total on any Tonal, whatever range it is given: twice the most any model takes per
+ * cable (ABSOLUTE_MAX_PER_CABLE_LB, a Tonal 2's 125 lb), 250 lb. Same as the kiosk's `BarWeight.MAX_TOTAL_LB`. A
+ * ceiling only: the bar's range is twice the per-cable range it is given, the machine's range
+ * ([machinePerArmLimits]) follows the model's own top, and a stored bar weight is held to the machine's too
+ * ([storedBarPerArmLimits]), so a bar move tops out at twice the machine's: 200 lb on a Tonal 1, 250 on a Tonal 2.
  */
 export const MAX_BAR_TOTAL_LB = 2 * ABSOLUTE_MAX_PER_CABLE_LB;
+
+/**
+ * The per-arm range a stored Smart Bar weight (a routine step) can hold: the stored range ([PER_ARM_LIMITS]) held to
+ * the machine's per-cable top ([machineMaxLb] from the last /health reply; a Tonal 1's 100 lb without one), so a bar
+ * move saves at most the machine's bar total: 200 lb on a Tonal 1, 250 on a Tonal 2 (Kevin 12-20). Same as the
+ * kiosk's `BarWeight.storedPerArmLimits`. Handle moves keep [PER_ARM_LIMITS] itself (200 per arm).
+ */
+export function storedBarPerArmLimits(machineMax: number = machineMaxLb()): WeightLimits {
+  return barPerArmLimits({ minLb: PER_ARM_LIMITS.minLb, maxLb: Math.min(PER_ARM_LIMITS.maxLb, machineMax) });
+}
 
 /** The per-arm range on a bar move: [limits] (by default the machine's), its top held to half of [MAX_BAR_TOTAL_LB]. */
 export function barPerArmLimits(limits: WeightLimits = machinePerArmLimits()): WeightLimits {

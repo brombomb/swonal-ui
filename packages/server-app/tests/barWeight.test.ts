@@ -13,6 +13,7 @@ import {
   shownLimits,
   shownWeight,
   stepPerArm,
+  storedBarPerArmLimits,
   totalSuffix,
   unitLabel,
   MAX_BAR_TOTAL_LB,
@@ -446,7 +447,33 @@ describe('Smart Bar wiring in the web views', () => {
     expect(companion).toContain('if (voiceActionBarChanged(action, activeBar)) {');
     expect(companion).toContain('if ((draft.bar ?? false) !== bar) {');
     expect(companion).toContain('const bar = isBarExerciseId(exercises, blocks[blockIdx]?.items[itemIdx]?.exerciseId);');
-    // Stored weights: a bar step within the stored range held to the bar's top, not the machine's (#388's builder rule).
-    expect(companion).toContain('? perArmFromShown(val, draft.unit, true, PER_ARM_LIMITS)');
+    // Stored weights: a bar step within the machine's bar total (Kevin 12-20), a handle step within 5-200 per arm.
+    expect(companion).toContain('? perArmFromShown(val, draft.unit, true, storedBarPerArmLimits())');
+    expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
+  });
+
+  it("SAFETY a stored bar weight (a routine step) is held to the machine's bar total", () => {
+    // No /health reply (model unknown): a Tonal 1's 100 lb per cable, 200 total.
+    setMachineMaxFromHealth({});
+    expect(storedBarPerArmLimits()).toEqual({ minLb: 5, maxLb: 100 });
+    expect(perArmFromShown(240, 'LB', true, storedBarPerArmLimits())).toBe(100);
+    expect(perArmFromShown(180, 'LB', true, storedBarPerArmLimits())).toBe(90);
+    // A Tonal 1 that reports its model: the same.
+    setMachineMaxFromHealth({ maximum_resistance_lb: 100, model_max_per_cable_lb: 100 });
+    try {
+      expect(storedBarPerArmLimits()).toEqual({ minLb: 5, maxLb: 100 });
+      // A Tonal 2: 125 per arm, 250 total, never past it.
+      setMachineMaxFromHealth({ maximum_resistance_lb: 125, model_max_per_cable_lb: 125 });
+      expect(storedBarPerArmLimits()).toEqual({ minLb: 5, maxLb: 125 });
+      expect(perArmFromShown(240, 'LB', true, storedBarPerArmLimits())).toBe(120);
+      expect(perArmFromShown(300, 'LB', true, storedBarPerArmLimits())).toBe(125);
+      // An owner's lower top (60 lb per cable): 120 total.
+      setMachineMaxFromHealth({ maximum_resistance_lb: 60, model_max_per_cable_lb: 125 });
+      expect(storedBarPerArmLimits()).toEqual({ minLb: 5, maxLb: 60 });
+    } finally {
+      setMachineMaxFromHealth({});
+    }
+    // Any machine top given directly: never past the stored range's 200 or the 125 lb ceiling.
+    expect(storedBarPerArmLimits(200)).toEqual({ minLb: 5, maxLb: 125 });
   });
 });

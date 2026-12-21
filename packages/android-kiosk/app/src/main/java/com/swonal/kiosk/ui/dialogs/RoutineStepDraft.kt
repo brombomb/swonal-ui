@@ -5,6 +5,7 @@ import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlockItem
 
 /**
@@ -47,7 +48,14 @@ internal data class RoutineStepDraft(
      * other kind: the number was typed for a different meaning (a total read per arm is twice the load).
      * A value equal to what was shown keeps the step's weight exactly, even off the 0.5 grid.
      */
-    fun applyWeightEntry(value: Double, unit: String, auto: Boolean, shownAsBar: Boolean, barNow: Boolean): Boolean {
+    fun applyWeightEntry(
+        value: Double,
+        unit: String,
+        auto: Boolean,
+        shownAsBar: Boolean,
+        barNow: Boolean,
+        machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
+    ): Boolean {
         if (auto) {
             // AUTO keeps the step's weight; nothing typed is read.
             autoWeight = true
@@ -55,7 +63,8 @@ internal data class RoutineStepDraft(
         }
         if (shownAsBar != barNow) return false
         autoWeight = false
-        targetWeightLb = BarWeight.routineStepPerArmFromEntry(value, unit, targetWeightLb, barNow)
+        // A bar step is held to the machine's bar total ([machine], the motor's range).
+        targetWeightLb = BarWeight.routineStepPerArmFromEntry(value, unit, targetWeightLb, barNow, machine)
         return true
     }
 

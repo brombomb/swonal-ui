@@ -23,14 +23,24 @@ object BarWeight {
     const val FACTOR = 2.0
 
     /**
-     * The most a Smart Bar move may total on any Tonal: twice the most any model takes per cable
-     * ([Units.MAX_PER_CABLE_LB], a Tonal 2's 125 lb), 250 lb. The bar's range is twice the per-cable range it is
-     * given ([WeightLimits.barPerArm]), and the motor's range ([WeightLimits.fromDaemon]) follows the model's own
-     * per-cable cap, so what goes to the motor tops out at twice the model's: 200 lb on a Tonal 1 (stock's 100 per
-     * arm, Kevin 12-18), 250 on a Tonal 2. This only holds a stored weight's range ([WeightLimits.DEFAULT], 200 lb
-     * per cable) to 250 on the bar instead of 400.
+     * The most a Smart Bar move may total on any Tonal, whatever range it is given: twice the most any model takes
+     * per cable ([Units.MAX_PER_CABLE_LB], a Tonal 2's 125 lb), 250 lb. A ceiling only: the bar's range is twice the
+     * per-cable range it is given ([WeightLimits.barPerArm]), the motor's range ([WeightLimits.fromDaemon]) follows
+     * the model's own per-cable cap, and a stored bar weight is held to the machine's too ([storedPerArmLimits]), so a
+     * bar move tops out at twice the machine's: 200 lb on a Tonal 1 (stock's 100 per arm, Kevin 12-18), 250 on a
+     * Tonal 2.
      */
     const val MAX_TOTAL_LB = Units.MAX_PER_CABLE_LB * FACTOR
+
+    /**
+     * The per-arm range a stored Smart Bar weight (a routine step, a History edit) can hold: the stored range
+     * ([WeightLimits.DEFAULT]) held to [machine]'s per-cable top, so a bar move saves at most the machine's bar
+     * total: 200 lb on a Tonal 1, 250 on a Tonal 2 (Kevin 12-20). [machine] is the motor's range from the daemon
+     * (`KioskUiState.weightLimits`); without the model's ([WeightLimits.MACHINE_DEFAULT]) a Tonal 1's 100 per
+     * cable. Handle moves keep the stored range itself (200 per cable), lowered with a notice when they load.
+     */
+    fun storedPerArmLimits(machine: WeightLimits): WeightLimits =
+        WeightLimits(WeightLimits.DEFAULT.minLb, minOf(WeightLimits.DEFAULT.maxLb, machine.maxLb)).barPerArm
 
     /** Word after the unit on a bar move: "40 lb total", "TARGET LB TOTAL". */
     const val TOTAL_WORD = "total"
@@ -95,14 +105,21 @@ object BarWeight {
      * The per-arm lb a routine step takes from [value], a weight typed on its keypad in [unit] (the bar total when
      * [bar]). Not a bar move: exactly [Units.routineStepWeightLbToSave]. A bar move: [currentPerArmLb] (the step's
      * weight, null for none) while [value] is still the number it showed as, so an untouched weight is kept
-     * exactly; else [perArmFromShown] within the default range.
+     * exactly; else [perArmFromShown] within the stored bar range for [machine] ([storedPerArmLimits]: at most the
+     * machine's bar total).
      */
-    fun routineStepPerArmFromEntry(value: Double, unit: String, currentPerArmLb: Double?, bar: Boolean): Double {
+    fun routineStepPerArmFromEntry(
+        value: Double,
+        unit: String,
+        currentPerArmLb: Double?,
+        bar: Boolean,
+        machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
+    ): Double {
         if (!bar) return Units.routineStepWeightLbToSave(value, unit, currentPerArmLb)
         return if (currentPerArmLb != null && Units.formatDisplayWeight(shownLb(currentPerArmLb, true), unit) == value) {
             currentPerArmLb
         } else {
-            perArmFromShown(value, unit, true)
+            perArmFromShown(value, unit, true, storedPerArmLimits(machine))
         }
     }
 

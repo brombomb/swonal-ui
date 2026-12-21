@@ -166,6 +166,31 @@ class BarWeightTest {
     }
 
     @Test
+    fun `SAFETY a stored bar weight is held to the machine's bar total`() {
+        // Kevin 12-20: a routine step or History edit on a bar move saves at most the machine's bar total.
+        val tonal1 = WeightLimits.fromDaemon(5.0, 100.0, 100.0)
+        val tonal2 = WeightLimits.fromDaemon(5.0, 125.0, 125.0)
+        assertEquals(WeightLimits(5.0, 100.0), BarWeight.storedPerArmLimits(tonal1))
+        assertEquals(WeightLimits(5.0, 125.0), BarWeight.storedPerArmLimits(tonal2))
+        // A model the daemon doesn't report (or no daemon): a Tonal 1's.
+        assertEquals(WeightLimits(5.0, 100.0), BarWeight.storedPerArmLimits(WeightLimits.MACHINE_DEFAULT))
+        // An owner's lower top: that, 120 total.
+        assertEquals(WeightLimits(5.0, 60.0), BarWeight.storedPerArmLimits(WeightLimits.fromDaemon(5.0, 60.0, 125.0)))
+        // Never past the 125 lb ceiling, whatever range is handed in.
+        assertEquals(WeightLimits(5.0, 125.0), BarWeight.storedPerArmLimits(WeightLimits.DEFAULT))
+
+        // The routine step keypad: 240 total typed on a Tonal 1 (the default) saves 100 per arm; on a Tonal 2 120.
+        assertEquals(100.0, BarWeight.routineStepPerArmFromEntry(240.0, "LB", null, bar = true))
+        assertEquals(100.0, BarWeight.routineStepPerArmFromEntry(240.0, "LB", null, bar = true, machine = tonal1))
+        assertEquals(120.0, BarWeight.routineStepPerArmFromEntry(240.0, "LB", null, bar = true, machine = tonal2))
+        assertEquals(125.0, BarWeight.routineStepPerArmFromEntry(300.0, "LB", null, bar = true, machine = tonal2))
+        // A step saved above the cap keeps its weight while it is left as shown (lowered with a notice as it loads).
+        assertEquals(120.0, BarWeight.routineStepPerArmFromEntry(240.0, "LB", 120.0, bar = true, machine = tonal1))
+        // Handle steps keep the stored range: 200 per arm, whatever the machine.
+        assertEquals(180.0, BarWeight.routineStepPerArmFromEntry(180.0, "LB", null, bar = false, machine = tonal1))
+    }
+
+    @Test
     fun `SAFETY a weight typed for a non-bar routine step converts exactly as before`() {
         for (v in halfSteps(5.0, 200.0)) {
             for (saved in listOf(null, v, 20.25)) {
@@ -226,7 +251,8 @@ class BarWeightTest {
         assertEquals(10.0, shown.minLb)
         assertEquals(200.0, shown.maxLb)
         assertEquals("10–200 LB", shown.rangeLabel("LB"))
-        // A stored range (200 lb per cable) is held to 250 lb total on the bar, the most any Tonal takes, not 400.
+        // Any range is held to 250 lb total on the bar, the most any Tonal takes (a ceiling: a stored bar weight is held
+        // to the machine's own bar total first, BarWeight.storedPerArmLimits).
         assertEquals("10–250 LB", BarWeight.shownLimits(WeightLimits.DEFAULT, true).rangeLabel("LB"))
         assertEquals("10–250 LB TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("LB"))
         assertEquals("4.5–113.5 KG TOTAL", WeightLimits.DEFAULT.barTotalRangeLabel("KG"))

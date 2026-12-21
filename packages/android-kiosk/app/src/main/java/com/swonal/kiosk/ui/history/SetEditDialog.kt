@@ -35,6 +35,9 @@ class SetEditDialog : HistoryModalDialog() {
     /** A Smart Bar move: the weight shows and is edited as the bar total, and saves per arm ([BarWeight]). */
     private val bar: Boolean get() = args.getBoolean(ARG_BAR_TOTAL)
 
+    /** The motor's range: a bar set is edited up to the machine's bar total ([HistoryEditRules.maxWeight]). */
+    private val machine get() = repo.uiStateFlow.value.weightLimits
+
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         draftWeight = savedInstanceState?.getDouble(STATE_WEIGHT) ?: HistoryEditRules.toDisplay(origWeightLb, unit, bar)
         draftReps = savedInstanceState?.getInt(STATE_REPS) ?: origReps
@@ -47,7 +50,7 @@ class SetEditDialog : HistoryModalDialog() {
             root.addView(makeSectionLabel("Weight (${unitLabel()})"))
             weightValue = valueText()
             root.addView(stepperRow(weightValue, listOf(-large, -small), listOf(small, large)) { delta ->
-                draftWeight = HistoryEditRules.stepWeight(draftWeight, delta, unit, bar)
+                draftWeight = HistoryEditRules.stepWeight(draftWeight, delta, unit, bar, machine)
                 refresh()
             })
         }
@@ -79,7 +82,7 @@ class SetEditDialog : HistoryModalDialog() {
 
     private fun save() {
         val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit, bar) else draftWeight
-        val (weightLb, reps) = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar) ?: return
+        val (weightLb, reps) = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar, machine) ?: return
         confirm(Bundle().apply {
             putString(HistoryEditor.KEY_KIND, HistoryEditKind.EDIT_SET.name)
             putString(HistoryEditor.KEY_ID, args.getString(ARG_SET_ID))
@@ -93,7 +96,7 @@ class SetEditDialog : HistoryModalDialog() {
         repsValue.text = draftReps.toString()
         val before = describe(HistoryEditRules.toDisplay(origWeightLb, unit, bar), origReps)
         val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit, bar) else draftWeight
-        val changed = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar) != null
+        val changed = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar, machine) != null
         preview.text = if (changed) "$before  →  ${describe(weightDraft, draftReps)}" else before
         saveButton.isEnabled = changed
         saveButton.alpha = if (changed) 1f else 0.4f

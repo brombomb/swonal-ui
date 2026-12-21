@@ -42,8 +42,8 @@ data class WeightLimits(
     /**
      * The per-arm range on a Smart Bar move: this range, its top held to half of [BarWeight.MAX_TOTAL_LB] (125 lb per
      * arm, the most any Tonal takes per cable). The motor's range ([fromDaemon]) is already within the model's own
-     * cap, so it is its own bar range: 100 lb per arm on a Tonal 1, 125 on a Tonal 2. Only a stored range
-     * ([DEFAULT], 200 per cable) is held. A range whose bottom is above the cap (no real daemon reports one) keeps
+     * cap, so it is its own bar range: 100 lb per arm on a Tonal 1, 125 on a Tonal 2. A stored bar weight's range is
+     * held to the machine's per-cable top first ([BarWeight.storedPerArmLimits]). A range whose bottom is above the cap (no real daemon reports one) keeps
      * nothing above it: its bottom comes down to it, and the daemon refuses what it won't take.
      */
     val barPerArm: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {

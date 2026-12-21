@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.history.HistoryEditStatus
 import com.swonal.kiosk.db.history.MAX_EDIT_REPS
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.round
@@ -35,18 +36,18 @@ internal object HistoryEditRules {
 
     /**
      * Highest weight in the lifter's unit (200 lb, or 90.7 kg: never above 200 lb once converted); on a Smart Bar
-     * move ([bar]), whose sets show and are edited as the bar total ([BarWeight]), twice that held to the bar's top
-     * ([BarWeight.MAX_TOTAL_LB]: 250 lb total, twice the most any Tonal takes per cable; a stored weight, like the
-     * 200 lb per arm a handle set may hold, not the motor's top).
+     * move ([bar]), whose sets show and are edited as the bar total ([BarWeight]), the machine's bar total
+     * ([BarWeight.storedPerArmLimits] of [machine], the motor's range: 200 lb on a Tonal 1, 250 on a Tonal 2, a Tonal
+     * 1's when the model is unknown). A handle set may hold 200 lb per arm, above the motor's top.
      */
-    fun maxWeight(unit: String, bar: Boolean = false): Double {
-        val lb = maxTotalLb(bar)
+    fun maxWeight(unit: String, bar: Boolean = false, machine: WeightLimits = WeightLimits.MACHINE_DEFAULT): Double {
+        val lb = maxTotalLb(bar, machine)
         return if (isKg(unit)) floor(lb * Units.LB_TO_KG * 10.0) / 10.0 else lb
     }
 
-    /** [maxWeight] in lb: 200 per arm, or on a bar move the bar's top. */
-    private fun maxTotalLb(bar: Boolean): Double =
-        if (bar) minOf(Units.MAX_WEIGHT_LB * BarWeight.FACTOR, BarWeight.MAX_TOTAL_LB) else Units.MAX_WEIGHT_LB
+    /** [maxWeight] in lb: 200 per arm, or on a bar move the machine's bar total. */
+    private fun maxTotalLb(bar: Boolean, machine: WeightLimits): Double =
+        if (bar) BarWeight.storedPerArmLimits(machine).maxLb * BarWeight.FACTOR else Units.MAX_WEIGHT_LB
 
     /** A stored (per-arm) weight in the lifter's unit, to one decimal: the bar total on a bar move. */
     fun toDisplay(weightLb: Double, unit: String, bar: Boolean = false): Double {
@@ -55,17 +56,27 @@ internal object HistoryEditRules {
     }
 
     /**
-     * A weight in the lifter's unit back to per-arm lb within 0–200 lb (0–125 on a bar move, [maxWeight]): to one
-     * decimal, or on a bar move the total to one decimal, halved (so twice the weight stored is exactly the total
-     * shown).
+     * A weight in the lifter's unit back to per-arm lb within 0–200 lb (on a bar move up to the machine's per-cable
+     * top, [maxWeight]): to one decimal, or on a bar move the total to one decimal, halved (so twice the weight
+     * stored is exactly the total shown).
      */
-    fun toLb(display: Double, unit: String, bar: Boolean = false): Double {
+    fun toLb(
+        display: Double,
+        unit: String,
+        bar: Boolean = false,
+        machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
+    ): Double {
         val lb = round1(if (isKg(unit)) display * Units.KG_TO_LB else display)
-        return (lb / BarWeight.factor(bar)).coerceIn(0.0, maxTotalLb(bar) / BarWeight.factor(bar))
+        return (lb / BarWeight.factor(bar)).coerceIn(0.0, maxTotalLb(bar, machine) / BarWeight.factor(bar))
     }
 
-    fun stepWeight(display: Double, delta: Double, unit: String, bar: Boolean = false): Double =
-        round1(display + delta).coerceIn(0.0, maxWeight(unit, bar))
+    fun stepWeight(
+        display: Double,
+        delta: Double,
+        unit: String,
+        bar: Boolean = false,
+        machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
+    ): Double = round1(display + delta).coerceIn(0.0, maxWeight(unit, bar, machine))
 
     fun stepReps(reps: Int, delta: Int): Int = (reps + delta).coerceIn(1, MAX_EDIT_REPS)
 
@@ -80,9 +91,10 @@ internal object HistoryEditRules {
         origReps: Int,
         draftReps: Int,
         unit: String,
-        bar: Boolean = false
+        bar: Boolean = false,
+        machine: WeightLimits = WeightLimits.MACHINE_DEFAULT
     ): Pair<Double?, Int?>? {
-        val weight = if (draftDisplay == toDisplay(origWeightLb, unit, bar)) null else toLb(draftDisplay, unit, bar)
+        val weight = if (draftDisplay == toDisplay(origWeightLb, unit, bar)) null else toLb(draftDisplay, unit, bar, machine)
         val reps = if (draftReps == origReps) null else draftReps
         return if (weight == null && reps == null) null else weight to reps
     }
