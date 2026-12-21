@@ -207,7 +207,7 @@ class CalendarTab : HistoryPage {
                 if (level > 0) p.historyLoadLevelText else p.textPrimary)
             label.gravity = Gravity.CENTER
             label.background = GradientDrawable().apply {
-                cornerRadius = 12f * density
+                cornerRadius = p.cornerRadiusPx(12f, density)
                 setColor(if (level > 0) p.historyLoadLevel(level) else p.bgElevated)
                 if (isToday) setStroke((3f * density).toInt(), p.accentPrimary)
             }

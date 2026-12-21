@@ -25,8 +25,11 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.ui.dialogs.BaseSwonalDialog
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -88,8 +91,11 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     /** The lock and active workout the page shown was rendered with (its edit controls follow them). */
     private var renderedGate: HistoryEditGate? = null
 
-    /** The theme (mode, accent, pack and its version) the screen was drawn with. */
-    private var renderedTheme: Triple<String, String, String>? = null
+    /**
+     * The theme (mode, accent, pack and its version) and the pack font / corners shown that the screen was
+     * drawn with.
+     */
+    private var renderedTheme: Pair<Triple<String, String, String>, ThemeStyle>? = null
 
     private val pageScopes = PageScopes()
 
@@ -122,7 +128,8 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         selectedTab = (savedInstanceState?.getInt(STATE_TAB) ?: 0).coerceIn(0, tabs.lastIndex)
         backStack.restore(savedInstanceState?.getStringArrayList(STATE_STACK))
 
-        renderedTheme = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
+        renderedTheme = repo.uiStateFlow.value.let { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) } to
+            ThemeStyleGate.shown
         root = createFullScreenRoot()
         headerContainer = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         navBar = LinearLayout(requireContext()).apply {
@@ -169,11 +176,13 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                             if (backStack.top is HistoryRoute.Workout && renderedGate != null && gate != renderedGate) refreshPage()
                         }
                 }
-                // A lifter switch (on the Companion, say) can change the theme while History is open:
-                // redraw the screen with it, keeping the tab, the open sub-screens and each page's scroll.
+                // A lifter switch (on the Companion, say) can change the theme while History is open, and
+                // a telemetry frame can release a held pack font / corners: redraw the screen with it,
+                // keeping the tab, the open sub-screens and each page's scroll.
                 launch {
                     repo.uiStateFlow
                         .map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackKey) }
+                        .combine(ThemeStyleGate.shownFlow) { theme, style -> theme to style }
                         .distinctUntilChanged()
                         .collect { theme -> if (theme != renderedTheme) redrawForTheme(theme) }
                 }
@@ -198,7 +207,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         refreshPage()
     }
 
-    private fun redrawForTheme(theme: Triple<String, String, String>) {
+    private fun redrawForTheme(theme: Pair<Triple<String, String, String>, ThemeStyle>) {
         if (!isAdded || view == null) return
         renderedTheme = theme
         val p = palette
