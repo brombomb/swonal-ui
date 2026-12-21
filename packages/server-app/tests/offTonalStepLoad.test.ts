@@ -82,10 +82,16 @@ describe('the weight a set off the Tonal is logged at from the web client', () =
     expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 35 }, 5)).toBe(35);
   });
 
-  it("stays the motor's in a Free Lift (no step), on a Tonal move, or with no usable step weight", () => {
-    expect(loggedWeightLb({ place: 'off-tonal' }, null, 5)).toBe(5);
+  it("stays the motor's on a Tonal move", () => {
     expect(loggedWeightLb({ place: 'tonal' }, { targetWeightLb: 35 }, 60)).toBe(60);
-    expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 0 }, 5)).toBe(5);
+  });
+
+  it('is the lowest weight off the Tonal with no step weight (a Free Lift, or a step with none), never the motor target', () => {
+    expect(loggedWeightLb({ place: 'off-tonal' }, null, 5)).toBe(OFF_TONAL_WEIGHT_LB);
+    expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 0 }, 5)).toBe(OFF_TONAL_WEIGHT_LB);
+    // Just after an off-Tonal Free Lift pick while 60 lb was on: the lowest weight is still owed, the target reads 60.
+    expect(loggedWeightLb({ place: 'off-tonal' }, null, 60)).toBe(OFF_TONAL_WEIGHT_LB);
+    expect(loggedWeightLb({ place: 'off-tonal' }, { targetWeightLb: 0 }, 60)).toBe(OFF_TONAL_WEIGHT_LB);
   });
 });
 

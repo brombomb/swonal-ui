@@ -57,16 +57,18 @@ export const OFF_TONAL_MOTOR_LOWEST = 'This move is done off the Tonal, so the m
 
 /**
  * The weight a set of [exercise] is logged at from this client: on a move done off the Tonal the step's own weight (the
- * one to pick up; the motor only ever had its lowest), else [motorTargetLb] as before. In a Free Lift off the Tonal there
- * is no step weight, so it is the motor's.
+ * one to pick up; the motor only ever had its lowest), else [motorTargetLb] as before. Off the Tonal with no step weight
+ * (a Free Lift, or a step with none) it is the lowest weight, [OFF_TONAL_WEIGHT_LB], never the motor's target: right after
+ * an off-Tonal move is picked while another load is on, the lowest weight is still owed and the target can read that load.
  */
 export function loggedWeightLb(
   exercise: Pick<Exercise, 'place'> | null | undefined,
   step: Pick<RoutineStep, 'targetWeightLb'> | null | undefined,
   motorTargetLb: number
 ): number {
-  if (!isOffTonal(exercise) || !step || !(step.targetWeightLb >= OFF_TONAL_WEIGHT_LB)) return motorTargetLb;
-  return step.targetWeightLb;
+  if (!isOffTonal(exercise)) return motorTargetLb;
+  if (step && step.targetWeightLb >= OFF_TONAL_WEIGHT_LB) return step.targetWeightLb;
+  return OFF_TONAL_WEIGHT_LB;
 }
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
