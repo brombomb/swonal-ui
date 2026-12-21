@@ -88,9 +88,9 @@ describe('Smart Bar weight helpers (web)', () => {
     expect(isBarExerciseId(library, 'deleted', null)).toBe(false);
   });
 
-  it('finds the 22 catalog bar moves (BAR + together; the BAR one-side moves are not)', () => {
+  it('finds the 28 catalog bar moves (BAR + together; the BAR one-side moves are not)', () => {
     const rows = (Array.isArray(catalog) ? catalog : (catalog as { exercises: unknown[] }).exercises) as Exercise[];
-    expect(rows.filter((e) => isBarMove(e))).toHaveLength(22);
+    expect(rows.filter((e) => isBarMove(e))).toHaveLength(28);
     expect(rows.filter((e) => e.accessory === 'BAR' && !isBarMove(e)).length).toBeGreaterThan(0);
   });
 
