@@ -1072,8 +1072,9 @@ object AppUpdateManager {
      */
     internal fun buildRelaunchCommand(restartDaemon: Boolean): String {
         val restartPrefix = if (restartDaemon) "${DaemonBundleInstaller.POST_INSTALL_RESTART_SNIPPET}; " else ""
+        // Keep a space after '(' so Android 6.0's mksh doesn't lex "((" as arithmetic evaluation.
         return "if mkdir \"$RELAUNCH_ONCE_DIR\" 2>/dev/null || [ ! -d \"$RELAUNCH_ONCE_DIR\" ]; then " +
-            "(${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &); fi"
+            "( ${restartPrefix}sleep 1 && am start -n com.swonal.kiosk/.ui.MainActivity >/dev/null 2>&1 &); fi"
     }
 
     /**
