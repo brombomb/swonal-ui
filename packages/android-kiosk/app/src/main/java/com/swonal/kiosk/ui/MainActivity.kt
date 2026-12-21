@@ -8,6 +8,8 @@ import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.content.res.ColorStateList
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
@@ -80,6 +82,8 @@ import com.swonal.kiosk.net.MISSING_EXERCISE_HINT
 import com.swonal.kiosk.net.MISSING_EXERCISE_TITLE
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
+import com.swonal.kiosk.server.TrainerCameraPreview
+import com.swonal.kiosk.ui.views.FloatingTrainerCamera
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
@@ -105,6 +109,7 @@ import com.swonal.kiosk.ui.history.PrCelebrationOverlay
 import com.swonal.kiosk.ui.history.SummaryQueue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -118,6 +123,9 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
+    private val programStrip by lazy { ProgramStrip(binding.programStrip, app.repository, { currentPalette },
+        open = ::showProgram) }
+    private lateinit var floatingTrainerCamera: FloatingTrainerCamera
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
@@ -237,6 +245,7 @@ class MainActivity : AppCompatActivity() {
         // A summary closed: the next waiting one (if any) may show now.
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
             override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (f is WorkoutLibraryDialog && !isFinishing && !isDestroyed) programStrip.invalidate()
                 if (f.tag == SUMMARY_TAG && !isFinishing && !isDestroyed && !isChangingConfigurations) {
                     window.decorView.post { if (!isFinishing && !isDestroyed) maybeShowPendingWorkoutSummary() }
                 }
@@ -258,6 +267,10 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.trainerCameraLive.isSelected = true
+        floatingTrainerCamera = FloatingTrainerCamera(
+            binding.rootContainer, binding.trainerCameraPanel, binding.trainerCameraDragHandle, binding.loadDialView
+        ) { app.repository.workoutScreenMayChange() }
         audioPopup = AudioControlsPopup(
             dock = binding.musicDock,
             row = binding.deviceVolumeRow,
@@ -304,6 +317,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        binding.btnCalendar.typeface = SwonalFonts.interBold(this)
+        binding.btnCalendar.setOnClickListener { showProgram(null, null) }
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -312,6 +327,15 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
         }
 
+        // An update an earlier process didn't settle (it died, or the new APK replaced it): finish
+        // the daemon handoff, or lock the motor until reboot, before anything releases the lock. Its
+        // records are read on IO; the startup release below waits for it. On a fresh start it also
+        // cancels an update's relaunch fallback alarm, unless an install may still replace this process.
+        val pendingInstallRecovery = com.swonal.kiosk.net.AppUpdateManager.recoverPendingInstall(
+            applicationContext,
+            app.prefs.localDaemonUrl,
+            freshStart = savedInstanceState == null
+        )
         // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
         // even across a kiosk process restart. Restoring that reads the disk, so it runs off the main
         // thread, once per process (a recreated activity awaits the same result); power actions and
@@ -322,6 +346,7 @@ class MainActivity : AppCompatActivity() {
         // Engaging and updates stay refused (MotorAdmission's startup gate, installed when the process
         // started) until the result below is applied.
         startupLockReleaseJob = lifecycleScope.launch {
+            pendingInstallRecovery.join()
             val restored = try {
                 powerRestore.await()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -345,10 +370,12 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.util.MotorAdmission.liftStartupGate()
             if (com.swonal.kiosk.util.DevicePower.restoreFailed.getAndSet(false)) {
                 android.util.Log.e("SwonalPower", "Couldn't read the pending-power record; holding the motor lock")
-                Toast.makeText(applicationContext, com.swonal.kiosk.util.DevicePower.RECORD_UNREADABLE_MESSAGE, Toast.LENGTH_LONG).show()
+                // That lock may be an update's: then it says to check the daemon tree before restarting.
+                Toast.makeText(applicationContext, com.swonal.kiosk.net.AppUpdateManager.recordUnreadableMessage(), Toast.LENGTH_LONG).show()
             }
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
+                !com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() &&
                 !com.swonal.kiosk.util.DevicePower.actionInProgress.get()
             ) {
                 com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
@@ -371,13 +398,7 @@ class MainActivity : AppCompatActivity() {
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
             lifecycleScope.launch {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
-                        app.prefs.localDaemonUrl,
-                        locked = false
-                    )
-                    com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.set(false)
-                }
+                com.swonal.kiosk.net.AppUpdateManager.finishFallbackInstall(app.prefs.localDaemonUrl)
             }
         }
         scheduleAutoUpdateCheck()
@@ -456,6 +477,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        app.repository.trainerCamera.start()
         app.repository.markUiHeartbeat(true)
         // Re-sync video player if Form Demo card was active before backgrounding
         val ui = app.repository.uiStateFlow.value
@@ -470,11 +492,13 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)
+        app.repository.trainerCamera.stop()
         // Physical safety: disengage live resistance if user switches away from kiosk
         if (app.repository.isWeightCurrentlyEngaged()) {
             app.repository.disableWeight()
         }
         releaseFormDemoVideo()
+        renderTrainerCamera(null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -1080,6 +1104,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Rest Timer Controls
+        binding.tvTargetReps.setOnClickListener { repo.toggleInterval() }
+        binding.tvRestCountdown.setOnClickListener { repo.toggleRestPause() }
         binding.btnRestAdd15.setOnClickListener { repo.addRestSeconds(15) }
         binding.btnRestSkip.setOnClickListener { repo.skipRestTimer() }
 
@@ -1511,6 +1537,7 @@ class MainActivity : AppCompatActivity() {
         val repo = app.repository
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { programStrip.observe() }
                 // 0. Main-thread watchdog heartbeat (stops automatically if UI thread freezes or stops)
                 launch {
                     while (isActive) {
@@ -1641,6 +1668,24 @@ class MainActivity : AppCompatActivity() {
                     repo.uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect {
                         renderHeartRatePill(visibleHeartRate(repo.liveHeartRateFlow.value), app.bleHeartRateMonitor.status.value)
                     }
+                }
+
+                launch {
+                    combine(
+                        repo.trainerCamera.frames,
+                        repo.uiStateFlow.map { ui ->
+                            ui.activeUser?.id.takeUnless { ui.authRequired || ui.safetyEvent != null }
+                        }.distinctUntilChanged(),
+                        repo.localEngine.authSessionGenerationFlow
+                    ) { frame, profile, generation -> frame to (frame != null && frame.profileId == profile && frame.authGeneration == generation) }
+                        .collectLatest { (frame, authorized) ->
+                            val remaining = if (frame != null && authorized) {
+                                TrainerCameraPreview.FRESH_MS - (SystemClock.elapsedRealtime() - frame.receivedAt)
+                            } else 0L
+                            renderTrainerCamera(frame.takeIf { remaining > 0 })
+                            if (remaining > 0) delay(remaining)
+                            if (frame != null) repo.trainerCamera.expire(frame)
+                        }
                 }
 
                 // 2. High-Frequency 30Hz VBT & Symmetry Metrics
@@ -2067,6 +2112,29 @@ class MainActivity : AppCompatActivity() {
         return LayerDrawable(arrayOf(base, drain))
     }
 
+    private fun renderTrainerCamera(frame: TrainerCameraPreview.Frame?) {
+        floatingTrainerCamera.setShowing(frame != null)
+        binding.trainerCameraImage.setImageBitmap(frame?.image)
+        val metrics = frame?.metrics
+        binding.trainerCameraMetrics.visibility = if (metrics == null) View.INVISIBLE else View.VISIBLE
+        if (metrics == null) return
+        fun update(label: TextView, value: String) {
+            if (!android.text.TextUtils.equals(label.text, value)) label.text = value
+        }
+        update(binding.trainerCameraReps, metrics.reps)
+        update(binding.trainerCameraTiming, metrics.timing)
+        update(binding.trainerCameraJoint, metrics.joint)
+        update(binding.trainerCameraCue, metrics.cue)
+        val showCue = metrics.cue.isNotBlank() && metrics.joint.isNotBlank()
+        val cueVisibility = if (showCue) View.VISIBLE else View.INVISIBLE
+        binding.trainerCameraComparison.visibility = cueVisibility
+        binding.trainerCameraComparisonDivider.visibility = cueVisibility
+        val similar = metrics.cue == "Similar"
+        if (binding.trainerCameraCue.isSelected != similar) {
+            binding.trainerCameraCue.isSelected = similar
+        }
+    }
+
     private fun renderVbtHotPath(vbt: VbtMetrics, ui: KioskUiState) {
         if (binding.telemetryStrip.visibility != View.VISIBLE) return
         val unit = ui.activeUnit
@@ -2276,7 +2344,7 @@ class MainActivity : AppCompatActivity() {
             releaseFormDemoVideo()
             if (ui.activeTemplateName != null && ui.routineSteps.isNotEmpty()) {
                 binding.tvCenteredStepStatus.visibility = View.VISIBLE
-                binding.tvCenteredStepStatus.text = "${ui.activeTemplateName} • Step ${ui.currentStepIdx + 1} / ${ui.routineSteps.size}"
+                binding.tvCenteredStepStatus.text = "${ui.currentStep?.note ?: ui.currentStep?.sourceSet ?: ui.activeTemplateName} • Step ${ui.currentStepIdx + 1} / ${ui.routineSteps.size}"
             } else {
                 binding.tvCenteredStepStatus.visibility = View.GONE
             }
@@ -2302,7 +2370,7 @@ class MainActivity : AppCompatActivity() {
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.restTimerOverlay.visibility = View.VISIBLE
-            binding.tvRestCountdown.text = Units.formatCountdown(restSec)
+            binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
         } else {
             binding.restTimerOverlay.visibility = View.GONE
         }
@@ -2338,7 +2406,12 @@ class MainActivity : AppCompatActivity() {
         // 12. Set Control Deck
         if (step != null) {
             binding.tvTargetReps.visibility = View.VISIBLE
-            binding.tvTargetReps.text = "/ ${step.targetReps}"
+            binding.tvTargetReps.text = when {
+                step.targetSeconds == null -> "/ ${step.targetReps}"
+                ui.intervalSeconds==null -> "▶ ${step.targetLabel()}"
+                ui.intervalSeconds==0 -> "Time · Release"
+                else -> (if(ui.intervalPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(ui.intervalSeconds)
+            }
         } else {
             binding.tvTargetReps.visibility = View.GONE
         }
@@ -2360,7 +2433,7 @@ class MainActivity : AppCompatActivity() {
                 if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides) else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}"
         } else {
             binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
@@ -2415,6 +2488,8 @@ class MainActivity : AppCompatActivity() {
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
+        if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null || coachBarGate.pending != null) {
@@ -2800,6 +2875,20 @@ class MainActivity : AppCompatActivity() {
                 container.addView(profilePill(user, user.id == ui.activeUser?.id) { app.repository.switchUser(user.id) })
             }
         }
+        binding.btnCalendar.visibility = if (ui.activeUser == null) View.GONE else View.VISIBLE
+        binding.btnCalendar.setTextColor(currentPalette.textPrimary)
+    }
+
+    private fun showProgram(planId: String?, date: Long?) {
+        val r = app.repository
+        if (r.isWeightCurrentlyEngaged() || r.uiStateFlow.value.authRequired) return
+        showDialogOnce("library") { WorkoutLibraryDialog().apply {
+            arguments = android.os.Bundle().apply {
+                putBoolean("calendar", true)
+                putString("planId", planId)
+                if (date != null) putLong("date", date)
+            }
+        } }
     }
 
     private fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {
@@ -2911,6 +3000,41 @@ class MainActivity : AppCompatActivity() {
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
+        val cameraBold = SwonalFonts.interBold(this)
+        listOf(
+            binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
+            binding.trainerCameraLive, binding.trainerCameraJoint, binding.trainerCameraCue
+        ).forEach { it.typeface = cameraBold }
+
+        binding.trainerCameraPanel.background = p.solidSurfaceDrawable(d, 22f)
+        binding.trainerCameraMetrics.background = p.elevatedPillDrawable(d, 14f, interactive = false)
+        binding.trainerCameraVideo.background = GradientDrawable().apply {
+            setColor(p.bgCanvas)
+            cornerRadius = 13f * d
+        }
+        listOf(
+            binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
+            binding.trainerCameraJoint
+        ).forEach {
+            it.setTextColor(p.textPrimary)
+            it.compoundDrawableTintList = ColorStateList.valueOf(p.textMuted)
+        }
+        binding.trainerCameraRepsLabel.setTextColor(p.textMuted)
+        binding.trainerCameraTimingLabel.setTextColor(p.textMuted)
+        listOf(binding.trainerCameraTimingDivider, binding.trainerCameraComparisonDivider)
+            .forEach { it.setBackgroundColor(p.borderSubtle) }
+
+        val selected = intArrayOf(android.R.attr.state_selected)
+        val anyState = intArrayOf()
+        val pillColors = ColorStateList(arrayOf(selected, anyState), intArrayOf(p.successText, p.textPrimary))
+        listOf(binding.trainerCameraLive, binding.trainerCameraCue).forEach {
+            it.background = StateListDrawable().apply {
+                addState(selected, p.successPillDrawable(d, 16f, interactive = false))
+                addState(anyState, p.elevatedPillDrawable(d, 16f, interactive = false))
+            }
+            it.setTextColor(pillColors)
+            it.compoundDrawableTintList = pillColors
+        }
         binding.setControlDeck.background = p.surfaceCardDrawable(d, 18f)
         binding.musicDock.background = p.secondaryBarDrawable(d, 18f)
         binding.telemetryStrip.background = p.recessedStripDrawable(d, 18f)
@@ -3255,9 +3379,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (stockHandoffInProgress) return
-        // Not during a Restart / Shut Down attempt (switchToStockMode() enforces it too).
+        // Not during a Restart / Shut Down attempt or post-update daemon handoff (switchToStockMode() enforces it too).
         if (com.swonal.kiosk.util.DevicePower.actionInProgress.get()) {
             Toast.makeText(this, com.swonal.kiosk.util.StockTonalControl.POWER_ATTEMPT_RUNNING_MESSAGE, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() ||
+            com.swonal.kiosk.net.AppUpdateManager.pendingInstallRecoveryRunning()
+        ) {
+            Toast.makeText(this, com.swonal.kiosk.net.AppUpdateManager.PENDING_INSTALL_RECOVERY_MESSAGE, Toast.LENGTH_LONG).show()
             return
         }
         stockHandoffInProgress = true
@@ -3361,6 +3491,11 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         } else {
+            // An earlier process's install is still being settled at startup: it may lock the motor until reboot.
+            if (com.swonal.kiosk.net.AppUpdateManager.pendingInstallRecoveryRunning()) {
+                Toast.makeText(this, "Tonal is still starting up. Try again in a moment.", Toast.LENGTH_LONG).show()
+                return
+            }
             // One guard with the Stock Tonal toggle and hand-off: whichever starts first refuses
             // the other (see MotorAdmission), before the maintenance lock is asked for.
             when (com.swonal.kiosk.util.MotorAdmission.tryAdmitPowerAction()) {
@@ -3409,11 +3544,19 @@ class MainActivity : AppCompatActivity() {
             // rollback couldn't clear the record, nothing is released (record.lockedUntilReboot).
             val record = com.swonal.kiosk.util.PowerActionLockPolicy.AttemptRecord(
                 retryWhileLocked = retryWhileLocked,
+                // An install's reboot lock shares the record: never written down to PREPARING or
+                // cleared by this attempt (checked with the write under DevicePower's record lock).
                 // Awaited, off the main thread.
                 write = { phase ->
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.markLockedUntilReboot(ctx, phase) }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.markLockedUntilReboot(ctx, phase) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
                 },
-                clear = { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { power.clearLockedUntilReboot(ctx) } }
+                clear = {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        power.clearLockedUntilReboot(ctx) { com.swonal.kiosk.net.PendingInstall.installRebootLock.get() }
+                    }
+                }
             )
             // Acquisitions this attempt abandons (timed out, may still land at the daemon later).
             val lockChannelMark = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel.mark()
@@ -3421,8 +3564,10 @@ class MainActivity : AppCompatActivity() {
                 // On a retry the daemon holds its lock in memory only, so a daemon restart drops it:
                 // it is requested again below (it's idempotent); stay locked whatever the answer.
                 if (!retryWhileLocked) {
-                    // A late startup release must not clear the lock taken below.
+                    // A late startup release, or a finished update's daemon handoff releasing the lock,
+                    // must not clear the lock taken below.
                     startupLockReleaseJob?.join()
+                    com.swonal.kiosk.net.AppUpdateManager.awaitDaemonHandoffRelease()
                     // Daemon-enforced: disengages and refuses every engage path until released or
                     // reboot. Attempted counts too: the daemon may have applied it even if the
                     // response was lost.
@@ -3557,13 +3702,18 @@ class MainActivity : AppCompatActivity() {
                         return@launch
                     }
                 }
+
                 // Only a real non-zero exit (or su not starting at all) proves nothing is pending; if
                 // the outcome couldn't be read, the command may still be running.
                 val result = res
                 val quickFailure = result != null && !result.isSuccess &&
                     result.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN &&
                     android.os.SystemClock.elapsedRealtime() - startedMs < power.QUICK_FAILURE_MS
-                if (quickFailure && !retryWhileLocked) {
+                // Not an install's reboot lock, also one set while this attempt waited or ran: it shares the marker and keeper.
+                if (quickFailure && com.swonal.kiosk.net.PendingInstall.powerActionMayClearRebootLock(
+                        retryWhileLocked, com.swonal.kiosk.net.PendingInstall.installRebootLock.get()
+                    )
+                ) {
                     // su refused or the command was rejected outright: nothing is pending. Stop the
                     // lock keeper (and wait for its in-flight request) before releasing below, once
                     // the record is gone from the disk; otherwise keep holding until reboot.
@@ -3577,7 +3727,8 @@ class MainActivity : AppCompatActivity() {
                     // may still be pending): keep the motor locked until a reboot.
                     Toast.makeText(
                         ctx,
-                        "Tonal didn't ${action.failureVerb}. " + power.LOCKED_UNTIL_REBOOT_MESSAGE,
+                        // Recover-first while an update's manual daemon restore is pending.
+                        "Tonal didn't ${action.failureVerb}. " + com.swonal.kiosk.net.AppUpdateManager.lockedUntilRebootMessage(),
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -3587,12 +3738,29 @@ class MainActivity : AppCompatActivity() {
                     android.util.Log.e("SwonalPower", "Couldn't clear the pending-power record after a rollback; holding the motor lock until reboot")
                     Toast.makeText(ctx, power.RECORD_NOT_CLEARED_MESSAGE, Toast.LENGTH_LONG).show()
                 }
-                if (record.lockedUntilReboot) {
+                when (
+                    com.swonal.kiosk.net.PendingInstall.powerActionCleanup(
+                        ownRebootLock = record.lockedUntilReboot,
+                        installRebootLock = com.swonal.kiosk.net.PendingInstall.installRebootLock.get(),
+                        handoffInProgress = com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get(),
+                        leftToPowerAction = com.swonal.kiosk.net.AppUpdateManager.handoffLeftCleanupToPowerAction()
+                    )
+                ) {
                     // Keep the daemon lock (the keeper re-asserts it; it was stopped while the attempt
                     // owned the lock channel), the engage block and actionInProgress until reboot.
-                    power.keepLockedUntilReboot(daemonUrl)
-                    repo.holdEngageBlockForPowerAction()
-                    return@launch
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.HOLD_UNTIL_REBOOT -> {
+                        power.keepLockedUntilReboot(daemonUrl)
+                        repo.holdEngageBlockForPowerAction()
+                        return@launch
+                    }
+                    // A finished update's daemon handoff that didn't leave the lock to this attempt
+                    // releases it and the engage block once the new daemon runs (or keeps them until reboot).
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.LEAVE_TO_HANDOFF -> {
+                        power.actionInProgress.set(false)
+                        return@launch
+                    }
+                    // Including when the handoff left the lock to this attempt: it releases them below.
+                    com.swonal.kiosk.net.PendingInstall.PowerCleanup.RELEASE -> Unit
                 }
                 // Aborted before the command, or the command failed quickly: engaging is allowed again.
                 val channel = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockChannel

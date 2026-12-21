@@ -33,11 +33,10 @@ class StrengthMovesTest {
     }
 
     @Test
-    fun `every catalog move except Push-Up has a type and every type key is a catalog move`() {
-        val keys = catalog().map { it.key }.toSet()
-        assertEquals(146, keys.size)
-        assertEquals(keys - PUSH_UP, StrengthMoves.TYPES.keys)
-        assertEquals(145, StrengthMoves.TYPES.size)
+    fun `every rep-tracked cable move has a strength type`() {
+        val keys = catalog().filter { it.place == "tonal" && it.tracking == "reps" }.map { it.key }.toSet()
+        assertEquals(192, keys.size)
+        assertEquals(keys, StrengthMoves.TYPES.keys)
     }
 
     @Test
@@ -49,14 +48,19 @@ class StrengthMovesTest {
     }
 
     @Test
-    fun `the catalog classifies as 82 upper, 47 lower, 16 core and Push-Up as bodyweight`() {
+    fun `the catalog classifies as 96 upper, 65 lower and 31 core exercises for scoring`() {
         val classes = catalog().associate { it.key to StrengthMoves.classify(it.toStrength()) }
         val regions = classes.values.filterIsInstance<StrengthClass.Scored>().groupingBy { it.group.region }.eachCount()
-        assertEquals(mapOf(StrengthRegion.UPPER to 82, StrengthRegion.LOWER to 47, StrengthRegion.CORE to 16), regions)
+        assertEquals(mapOf(StrengthRegion.UPPER to 96, StrengthRegion.LOWER to 65, StrengthRegion.CORE to 31), regions)
         assertEquals(StrengthClass.NotScored(NotScoredReason.BODYWEIGHT), classes[PUSH_UP])
-        // Every library move scores as its own table type, never a generic one.
-        for ((key, cls) in classes) {
-            if (key == PUSH_UP) continue
+        for (e in catalog()) {
+            val key = e.key
+            val cls = classes.getValue(key)
+            if (e.place == "off-tonal" || e.tracking == "time") {
+                val reason = if (e.place == "off-tonal") NotScoredReason.BODYWEIGHT else NotScoredReason.TIMED
+                assertEquals(StrengthClass.NotScored(reason), cls, key)
+                continue
+            }
             assertEquals(StrengthMoves.TYPES[key], (cls as StrengthClass.Scored).type, key)
         }
     }

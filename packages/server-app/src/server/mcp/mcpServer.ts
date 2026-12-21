@@ -1,3 +1,4 @@
+import { requiresProgramTargets, requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
@@ -362,7 +363,10 @@ export async function updateCustomWorkoutTemplate(params: {
     include: { user: true },
   });
   if (!existing) throw new Error(`Workout template not found: ${params.templateId}`);
-  if (params.blocks) await assertExercisesExist(params.blocks);
+  if (params.blocks) {
+    if (requiresProgramTargetsJson(existing.blocksJson)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
+    await assertExercisesExist(params.blocks);
+  }
 
   const effectiveUnit: WeightUnit =
     params.unit ?? (existing.user.weightUnit === 'KG' ? 'KG' : 'LB');
@@ -423,6 +427,7 @@ export async function queueWorkoutForSession(params: {
     }
 
     const blocks = JSON.parse(template.blocksJson);
+    if (requiresProgramTargets(blocks)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
     // The template may predate validation, or one of its exercises was deleted since it was saved.
     // Refuse before it reaches the Tonal rather than leave a step with no exercise mid-workout.
     await assertExercisesExist(
@@ -790,7 +795,7 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). ' +
+        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). The weight is per cable: when the set loads, the Tonal lowers anything above 100 lb per cable on a Tonal 1 (125 on a Tonal 2). ' +
         WORKOUT_ITEM_TOOL_NOTE +
         ' If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored). ' +
         SIDES_TOOL_NOTE,

@@ -63,12 +63,14 @@ class CombinedModeUnitsTest {
         assertEquals(Units.calculateDynamicAddedWeightLb(100.0, "chains", 90), Units.calculateDynamicAddedWeightLb(100.0, "chains+spotter", 90), 0.001)
         assertEquals(30.0, Units.calculateDynamicAddedWeightLb(50.0, "eccentric+spotter", 90), 0.001)
         assertEquals(0.0, Units.calculateDynamicAddedWeightLb(100.0, "burnout", 25), 0.001)
-        // 200 lb max: +60% caps the base at 125 lb, +100% at 100 lb.
-        assertEquals(125.0, Units.clampWeightForDynamicMode(180.0, "smart_flex+burnout", 60), 0.001)
-        assertEquals(125.0, Units.clampWeightForDynamicMode(180.0, "eccentric+spotter", 90), 0.001)
-        assertEquals(100.0, Units.clampWeightForDynamicMode(180.0, "chains+burnout", 100), 0.001)
+        // 200 lb max: the base stays 180 and the weight mode's extra is trimmed to 11% (Tonal's own rule).
+        assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "smart_flex+burnout", 60), 0.001)
+        assertEquals(11, Units.capModifierPct(180.0, "smart_flex+burnout", 60))
+        assertEquals(11, Units.capModifierPct(180.0, "eccentric+spotter", 90))
+        assertEquals(11, Units.capModifierPct(180.0, "chains+burnout", 100))
+        assertEquals(Units.capModifierPct(150.0, "chains", 100), Units.capModifierPct(150.0, "chains+burnout", 100))
         assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "spotter", 60), 0.001)
-        // Not a combined mode: no modifier, so no lower ceiling (the daemon refuses the mode itself).
+        // Not a combined mode: no modifier, so nothing to trim (the daemon refuses the mode itself).
         assertEquals(180.0, Units.clampWeightForDynamicMode(180.0, "perturbation+spotter", 60), 0.001)
     }
 

@@ -36,14 +36,21 @@ class BootReceiver : BroadcastReceiver() {
             BootMotorGate.shared.begin()
             launchKiosk(appContext)
 
+            // Now, before the background work: Settings syncs and updates are refused (retry) until
+            // the boot deploy has ended, and it is skipped if one already runs.
+            com.swonal.kiosk.net.AppUpdateManager.beginBootDeploy()
             CoroutineScope(Dispatchers.IO).launch {
-                BootMotorGate.shared.runBootWork {
-                    try {
-                        deployBundledDaemon(appContext)
-                        BootSequence(AndroidHost(appContext)).run()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                try {
+                    BootMotorGate.shared.runBootWork {
+                        try {
+                            com.swonal.kiosk.net.AppUpdateManager.runBootDeploy { deployBundledDaemonRun(appContext).timedOut }
+                            BootSequence(AndroidHost(appContext)).run()
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                        }
                     }
+                } finally {
+                    com.swonal.kiosk.net.AppUpdateManager.endBootDeploy()
                 }
             }
         }
@@ -91,34 +98,67 @@ class BootReceiver : BroadcastReceiver() {
          * boot" is on (see [DaemonDeployer.deployCommand]). Runs before [BootSequence], so its daemon
          * probe finds a fresh install. Never throws: a failed deploy must not stop the boot hook.
          */
-        fun deployBundledDaemon(context: Context, force: Boolean = false): DaemonDeployer.Outcome {
+        fun deployBundledDaemon(context: Context, force: Boolean = false): DaemonDeployer.Outcome =
+            deployBundledDaemonRun(context, force).outcome
+
+        /** A [deployBundledDaemonRun]: its [outcome], and whether its root command [timedOut] (Magisk may still run it). */
+        data class DeployRun(val outcome: DaemonDeployer.Outcome, val timedOut: Boolean)
+
+        /**
+         * [deployBundledDaemon], also saying whether its root command timed out. Never throws: an
+         * exception once `su` was called reports a timeout (Magisk may still run the command).
+         */
+        fun deployBundledDaemonRun(
+            context: Context,
+            force: Boolean = false,
+            stageName: String = BOOT_STAGE_NAME
+        ): DeployRun = reportingUnfinishedRoot { suCalled -> deploy(context, force, stageName, suCalled) }
+
+        /** The boot deploy's stage under filesDir (a late run after a timeout copies from it). */
+        const val BOOT_STAGE_NAME = "daemon-stage"
+
+        /** Settings' Sync Local Daemon stages here, so it never rewrites a stage a late boot deploy copies from. */
+        const val SYNC_STAGE_NAME = "daemon-stage-sync"
+
+        /**
+         * Runs [deploy], which calls its argument right before it starts its root command. An
+         * exception after that reports a timeout, since the command may still run; before it, none.
+         */
+        internal fun reportingUnfinishedRoot(deploy: (suCalled: () -> Unit) -> DeployRun): DeployRun {
+            var suCalled = false
             return try {
-                val assets = context.assets
-                val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
-                    .bufferedReader().use { it.readText().trim() }
-                val stage = java.io.File(context.filesDir, "daemon-stage")
-                stage.deleteRecursively()
-                copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
-                val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
-                val result = BoundedShell.su(
-                    DaemonDeployer.deployCommand(
-                        stage.absolutePath,
-                        hash,
-                        takeOverMotor = takeOver,
-                        force = force
-                    ),
-                    BootPlanner.ROOT_COMMAND_TIMEOUT_MS * 2
-                )
-                val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
-                Log.i(TAG, "Bundled daemon deploy (force=$force): $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
-                // After a timeout Magisk may still run the command later: keep the stage it copies from
-                // (the next boot replaces it), so it can't copy from a half-deleted one.
-                if (!result.timedOut) stage.deleteRecursively()
-                outcome
+                deploy { suCalled = true }
             } catch (e: Exception) {
-                Log.e(TAG, "Bundled daemon deploy failed", e)
-                DaemonDeployer.Outcome.FAILED
+                runCatching { Log.e(TAG, "Bundled daemon deploy failed", e) }
+                DeployRun(DaemonDeployer.Outcome.FAILED, timedOut = suCalled)
             }
+        }
+
+        private fun deploy(context: Context, force: Boolean, stageName: String, suCalled: () -> Unit): DeployRun {
+            val assets = context.assets
+            val hash = assets.open("${DaemonDeployer.ASSET_DIR}/${DaemonDeployer.BUNDLE_HASH_FILE}")
+                .bufferedReader().use { it.readText().trim() }
+            val stage = java.io.File(context.filesDir, stageName)
+            stage.deleteRecursively()
+            copyAssetDir(context, DaemonDeployer.ASSET_DIR, stage)
+            val takeOver = SwonalPreferences(context).takeOverMotorOnBoot
+            val command = DaemonDeployer.deployCommand(
+                stage.absolutePath,
+                hash,
+                takeOverMotor = takeOver,
+                force = force
+            )
+            suCalled()
+            val result = BoundedShell.su(
+                command,
+                BootPlanner.ROOT_COMMAND_TIMEOUT_MS * 2
+            )
+            val outcome = DaemonDeployer.parseOutcome(result.exitCode, result.stdout, result.timedOut)
+            Log.i(TAG, "Bundled daemon deploy (force=$force): $outcome (exit=${result.exitCode}, stdout='${result.stdout}', stderr='${result.stderr}')")
+            // After a timeout Magisk may still run the command later: keep the stage it copies from
+            // (the next boot replaces it), so it can't copy from a half-deleted one.
+            if (!result.timedOut) stage.deleteRecursively()
+            return DeployRun(outcome, result.timedOut)
         }
 
         private fun copyAssetDir(context: Context, assetPath: String, dest: java.io.File) {

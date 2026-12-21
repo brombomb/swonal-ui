@@ -48,27 +48,29 @@ class AutoAdjustFullRepsTest {
         assertEquals(0, lift(reps = 8, adjustReps = -3).autoStepOutcome()!!.pref.lastReps)
     }
 
-    // An AUTO chains step at 100% (its ceiling is 100 lb) lifted at 150 lb after the dial went to Burnout
-    private fun chainsStepLift(reps: Int, adjustReps: Int?, weightLb: Double = 150.0) = RememberedLift(
+    // An AUTO step lifted at 150 lb, above the machine's per-cable top (a Tonal 1's 100 lb), after the dial went to Burnout
+    private fun overTopLift(reps: Int, adjustReps: Int?, weightLb: Double = 150.0, maxLb: Double = 100.0) = RememberedLift(
         "alex", "bench", 8, weightLb, "burnout", 0, "BAR", reps, 1L, true,
-        autoStep = true, stepMode = "chains", stepModifierPct = 100, unit = "LB", adjustReps = adjustReps
+        autoStep = true, stepMode = "chains", stepModifierPct = 100, unit = "LB", adjustReps = adjustReps, maxLb = maxLb
     )
 
     @Test
-    fun `a goal met by full reps alone still saves no more than counting every rep, at the step's ceiling`() {
-        // Every rep counting (today's rule): 9 on goal 8 is +5%, capped at the chains step's 100 lb
-        assertEquals(100.0, chainsStepLift(reps = 9, adjustReps = null).autoStepOutcome()!!.pref.weightLb)
+    fun `a goal met by full reps alone still saves no more than counting every rep, at the machine's top`() {
+        // Every rep counting (today's rule): 9 on goal 8 is +5%, capped at the 100 lb top
+        assertEquals(100.0, overTopLift(reps = 9, adjustReps = null).autoStepOutcome()!!.pref.weightLb)
         // 8 full + 1 Burnout rep: the goal is met exactly, but the next weight is still never above 100 lb
-        val o = chainsStepLift(reps = 9, adjustReps = 8).autoStepOutcome()!!
+        val o = overTopLift(reps = 9, adjustReps = 8).autoStepOutcome()!!
         assertEquals(100.0, o.pref.weightLb)
         assertEquals(WeightChange.AtMaximum(100.0), o.change)
         assertEquals(8, o.pref.lastReps)
-        for (weight in listOf(60.0, 100.0, 120.0, 150.0, 200.0)) {
-            for (reps in 0..14) {
-                for (adjust in listOf(0, 4, 7, 8, 9, 12)) {
-                    val split = chainsStepLift(reps, adjust, weight).autoStepOutcome()!!.pref.weightLb
-                    val today = chainsStepLift(reps, null, weight).autoStepOutcome()!!.pref.weightLb
-                    assertTrue(split <= today, "weight=$weight reps=$reps adjust=$adjust: $split > $today")
+        for (top in listOf(100.0, 125.0, 200.0)) {
+            for (weight in listOf(60.0, 100.0, 120.0, 150.0, 200.0)) {
+                for (reps in 0..14) {
+                    for (adjust in listOf(0, 4, 7, 8, 9, 12)) {
+                        val split = overTopLift(reps, adjust, weight, top).autoStepOutcome()!!.pref.weightLb
+                        val today = overTopLift(reps, null, weight, top).autoStepOutcome()!!.pref.weightLb
+                        assertTrue(split <= today, "top=$top weight=$weight reps=$reps adjust=$adjust: $split > $today")
+                    }
                 }
             }
         }
