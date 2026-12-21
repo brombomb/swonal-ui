@@ -1063,7 +1063,11 @@ class EmbeddedSwonalServer(
                 // OFF it isn't used, and with it ON it picks the remembered weight and the first-time weight as there.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
                     ?: return invalid("Invalid targetReps")
-                autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
+                val pct = obj["programLoadPct"]?.let { value ->
+                    (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it in 1.0..100.0 }
+                        ?: return invalid("Invalid programLoadPct")
+                }
+                autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps, pct)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
             // Given but not a lifter id: refused, never taken as the lifter active now.

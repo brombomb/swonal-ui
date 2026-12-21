@@ -82,10 +82,10 @@ class LocalWorkoutEngineTest {
     )
 
     @Test
-    fun `initializes cold from bundled seed catalog with every catalog exercise, users, templates, and PRs`() = runBlocking {
+    fun `initializes cold from bundled seed catalog with core exercises, users, templates, and PRs`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
-        assertEquals(loadCatalog().entries.size, state.exercises.size)
+        assertEquals(loadCatalog().entries.count { it.key !in com.swonal.kiosk.db.ProgramImport.rules.programKeys }, state.exercises.size)
         assertEquals(146, state.exercises.size)
         assertEquals(2, state.users.size)
         assertEquals(4, state.templates.size)
@@ -467,7 +467,7 @@ class LocalWorkoutEngineTest {
         // Verify the backup SQLite file opens cleanly with BundledSQLiteDriver
         val reopened = SwonalDatabase(backupFile.absolutePath)
         try {
-            assertEquals(loadCatalog().entries.size + 1, reopened.listExercises().size)
+            assertEquals(146 + 1, reopened.listExercises().size)
         } finally {
             reopened.close()
         }

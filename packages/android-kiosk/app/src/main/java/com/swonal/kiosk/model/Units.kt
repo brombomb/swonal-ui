@@ -306,53 +306,53 @@ object Units {
         return round(raw * 10.0) / 10.0
     }
 
+    /** Invalid native prescriptions must fail closed instead of running item-level defaults. */
+    internal fun validProgramTargets(blocks: List<WorkoutBlock>): Boolean = blocks.all { block ->
+        block.items.all itemValid@{ item ->
+            val targets = item.setTargets
+            val native = targets != null || item.targetSeconds != null || item.programLoadPct != null
+            if (!native) return@itemValid true
+            item.sets in 1..100 && item.targetReps in 1..500 &&
+                item.targetSeconds?.let { it in 1..3600 } != false &&
+                validProgramLoad(item.programLoadPct) &&
+                (targets == null || (targets.size == item.sets && targets.all { target ->
+                    target.reps?.let { it in 1..500 } != false &&
+                        target.seconds?.let { it in 1..3600 } != false &&
+                        target.restSeconds?.let { it >= 0 } != false &&
+                        validProgramLoad(target.programLoadPct)
+                }))
+        }
+    }
+
+    private fun validProgramLoad(pct: Double?) = pct == null || pct.isFinite() && pct in 1.0..100.0
+
     fun flattenTemplateBlocks(blocks: List<WorkoutBlock>): List<RoutineStep> {
+        if (!validProgramTargets(blocks)) return emptyList()
         val result = mutableListOf<RoutineStep>()
         blocks.forEachIndexed { bIdx, block ->
-            val maxSets = block.items.maxOfOrNull { it.sets } ?: 0
-            val interleaved = block.blockType == "SUPERSET" || block.blockType == "CIRCUIT"
-            if (interleaved) {
-                for (s in 1..maxSets) {
-                    block.items.forEachIndexed { iIdx, item ->
-                        if (s <= item.sets) {
-                            result += RoutineStep(
-                                blockIndex = bIdx,
-                                blockType = block.blockType,
-                                itemIndex = iIdx,
-                                exerciseId = item.exerciseId,
-                                setNumber = s,
-                                totalSetsInItem = item.sets,
-                                targetReps = item.targetReps,
-                                targetWeightLb = item.targetWeightLb,
-                                mode = item.mode,
-                                modifierPct = item.modifierPct,
-                                restSeconds = block.restSeconds,
-                                accessory = item.accessory,
-                                autoWeight = item.autoWeight
-                            )
-                        }
-                    }
+            fun append(iIdx: Int, item: WorkoutBlockItem, s: Int) {
+                val target = item.setTargets?.takeIf { it.size == item.sets }?.get(s - 1)
+                val mode = target?.mode ?: item.mode
+                result += RoutineStep(
+                    blockIndex = bIdx, blockType = block.blockType, itemIndex = iIdx,
+                    exerciseId = item.exerciseId, setNumber = s, totalSetsInItem = item.sets,
+                    targetSeconds = target?.seconds ?: item.targetSeconds.takeIf { target?.reps == null },
+                    targetReps = target?.reps ?: if (target?.seconds != null) 1 else item.targetReps,
+                    targetWeightLb = item.targetWeightLb, mode = mode,
+                    modifierPct = target?.modifierPct ?: if (mode == item.mode) item.modifierPct else dynamicModeDefaultPct(mode),
+                    restSeconds = target?.restSeconds ?: block.restSeconds,
+                    accessory = item.accessory, autoWeight = item.autoWeight,
+                    sourceSet = target?.sourceSet ?: item.sourceSet,
+                    programLoadPct = target?.programLoadPct ?: item.programLoadPct,
+                    note = target?.note ?: item.note
+                )
+            }
+            if (block.blockType == "SUPERSET" || block.blockType == "CIRCUIT") {
+                for (s in 1..(block.items.maxOfOrNull { it.sets } ?: 0)) {
+                    block.items.forEachIndexed { i, item -> if (s <= item.sets) append(i, item, s) }
                 }
             } else {
-                block.items.forEachIndexed { iIdx, item ->
-                    for (s in 1..item.sets) {
-                        result += RoutineStep(
-                            blockIndex = bIdx,
-                            blockType = block.blockType,
-                            itemIndex = iIdx,
-                            exerciseId = item.exerciseId,
-                            setNumber = s,
-                            totalSetsInItem = item.sets,
-                            targetReps = item.targetReps,
-                            targetWeightLb = item.targetWeightLb,
-                            mode = item.mode,
-                            modifierPct = item.modifierPct,
-                            restSeconds = block.restSeconds,
-                            accessory = item.accessory,
-                            autoWeight = item.autoWeight
-                        )
-                    }
-                }
+                block.items.forEachIndexed { i, item -> for (s in 1..item.sets) append(i, item, s) }
             }
         }
         return result
