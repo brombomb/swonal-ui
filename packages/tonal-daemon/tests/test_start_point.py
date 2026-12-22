@@ -83,7 +83,7 @@ class Watched:
 
 @pytest.fixture
 def replay(monkeypatch):
-    """The recorded hold through a bridge's own frame building, cutoff check and notice."""
+    """The recorded hold through a bridge's own frame building, notice and cutoff check."""
     clock = Clock()
     monkeypatch.setattr(motor_bridge, "time", clock)
     bridge = MotorBridge(_config(), controller=SimpleNamespace(telemetry=None))
@@ -119,14 +119,15 @@ def replay(monkeypatch):
                 )
                 frame = bridge._build_frame_from_swolectl()
                 measured = frame.left_cable.velocity
+                bridge._note_start_point(frame)
                 await bridge._check_inactivity_safety(
                     frame.left_cable.position,
                     frame.right_cable.position,
                     frame.left_cable.velocity,
                     frame.right_cable.velocity,
                 )
-                bridge._note_start_point(frame)
-                out.append((int(row["t_ms"]) / 1000.0, frame, measured))
+                active_ts = bridge._last_cable_activity_ts
+                out.append((int(row["t_ms"]) / 1000.0, frame, measured, active_ts))
         return out
 
     return SimpleNamespace(run=run, bridge=bridge, events=events, sent=sent)
@@ -134,7 +135,7 @@ def replay(monkeypatch):
 
 async def test_the_recorded_shift_is_noticed_and_cleared_when_the_cable_goes_in(replay):
     frames = await replay.run()
-    moved = [t for t, frame, _ in frames if frame.start_point_moved]
+    moved = [t for t, frame, _, _ in frames if frame.start_point_moved]
     assert 34.6 <= moved[0] <= 34.7  # the jump is at 34.31, confirmed 0.3 s later
     assert 40.0 <= moved[-1] <= 40.5  # let in past -15 at ~40.2
     assert [(e["type"], e["notice"], e["active"]) for e in replay.events] == [
@@ -151,48 +152,103 @@ async def test_the_notice_never_sends_anything_to_the_motor(replay):
 
 async def test_a_calibration_offset_does_not_hide_the_shift(replay):
     frames = await replay.run(offsets=(50.0, -30.0))
-    assert any(frame.start_point_moved for _, frame, _ in frames)
+    assert any(frame.start_point_moved for _, frame, _, _ in frames)
 
 
 async def test_the_jump_is_no_cable_velocity(replay):
     frames = await replay.run()
     # As measured it is the fastest "movement" of the whole recording ...
-    curls = max(measured for t, _, measured in frames if t < 34.3 or t > 36.0)
-    assert max(measured for _, _, measured in frames) > curls + 50.0
+    curls = max(measured for t, _, measured, _ in frames if t < 34.3 or t > 36.0)
+    assert max(measured for _, _, measured, _ in frames) > curls + 50.0
     # ... to clients the curls are, and nothing moved fast around the shift. Never 0 on the jump:
     # the kiosk would derive a velocity from the position change.
-    assert max(frame.left_cable.velocity for _, frame, _ in frames) == curls
-    around = [frame for t, frame, _ in frames if 34.3 <= t <= 35.4]
+    assert max(frame.left_cable.velocity for _, frame, _, _ in frames) == curls
+    around = [frame for t, frame, _, _ in frames if 34.3 <= t <= 35.4]
     assert all(0.0 < frame.left_cable.velocity < 15.0 for frame in around)
     assert all(0.0 < frame.right_cable.velocity < 15.0 for frame in around)
     # Everything outside that is untouched.
     assert all(
         frame.left_cable.velocity == measured
-        for t, frame, measured in frames
+        for t, frame, measured, _ in frames
         if t < 34.3 or t > 36.0
     )
 
 
-async def test_the_inactivity_cutoff_sees_what_it_always_did(replay, monkeypatch):
-    """The cutoff counts the jump as movement (reported in #300); the notice doesn't change that."""
+# --- the inactivity cutoff ----------------------------------------------------------------------
 
-    async def activity(noticed: bool) -> list:
-        replay.bridge._start_point = StartPointWatch() if noticed else None
-        replay.bridge._prev_cable_pos = None
-        replay.bridge._smoothed_cable_vel = (0.0, 0.0)
-        seen = []
-        check = MotorBridge._check_inactivity_safety
 
-        async def spy(*args):
-            result = await check(replay.bridge, *args)
-            seen.append((args, replay.bridge._last_cable_activity_ts))
-            return result
+@pytest.fixture
+def cutoff(replay, monkeypatch):
+    """Ticks like the telemetry loop's (notice, then cutoff). `fired` holds when the cutoff did."""
+    bridge, clock = replay.bridge, motor_bridge.time
+    fired: list = []
+    monkeypatch.setattr(bridge, "_dispatch_loop_stop", lambda *a, **kw: fired.append(clock.now))
 
-        monkeypatch.setattr(replay.bridge, "_check_inactivity_safety", spy)
-        await replay.run()
-        return seen
+    async def hold(left, right, sec, dt=0.04):
+        for _ in range(round(sec / dt)):
+            if fired:
+                return
+            clock.now += dt
+            bridge._controller.telemetry = _sample(left, right)
+            frame = bridge._build_frame_from_swolectl()
+            bridge._note_start_point(frame)
+            await bridge._check_inactivity_safety(
+                frame.left_cable.position,
+                frame.right_cable.position,
+                frame.left_cable.velocity,
+                frame.right_cable.velocity,
+            )
 
-    assert await activity(True) == await activity(False)
+    assert bridge.inactivity_cutoff_sec == 45.0
+    return SimpleNamespace(hold=hold, fired=fired, bridge=bridge, clock=clock)
+
+
+async def test_the_recorded_jump_does_not_restart_the_inactivity_cutoff(replay):
+    seen = await replay.run()
+    before = {ts for t, _, _, ts in seen if 30.0 <= t < 34.3}
+    # The hands sprang out to 5.7/7.6 as the pull went (34.4-34.5 s): part of the jump.
+    after = {ts for t, _, _, ts in seen if 34.3 <= t <= 36.7}
+    assert len(before) == 1 and after == before
+    # Letting the cable in is movement.
+    assert next(ts for t, _, _, ts in seen if t > 40.5) > max(before) + 5.0
+
+
+@pytest.mark.parametrize("held", [(209.0, 205.0), (209.0, 0.0)])
+async def test_the_cutoff_fires_45_s_after_the_last_movement_across_a_shift(cutoff, held):
+    start = cutoff.clock.now
+    await cutoff.hold(*held, 29.4)
+    await cutoff.hold(0.4, -0.2, 60.0)
+    assert cutoff.bridge._start_point.moved
+    assert cutoff.fired and 45.0 <= cutoff.fired[0] - start <= 45.2
+
+
+@pytest.mark.parametrize(
+    "wait, to",
+    [(0.2, (-20.0, -20.0)), (0.2, (0.4, 20.0)), (1.6, (-3.0, -3.0))],
+    ids=["further-than-a-spring", "one-hand", "after-the-spring-time"],
+)
+async def test_real_movement_after_a_shift_restarts_the_cutoff(cutoff, wait, to):
+    await cutoff.hold(209.0, 205.0, 29.4)
+    await cutoff.hold(0.4, -0.2, wait)
+    await cutoff.hold(*to, 0.04)
+    moved_at = cutoff.clock.now
+    await cutoff.hold(*to, 60.0)
+    assert cutoff.fired and 45.0 <= cutoff.fired[0] - moved_at <= 47.0
+
+
+async def test_a_jump_that_is_no_shift_still_counts_as_movement(cutoff):
+    await cutoff.hold(209.0, 205.0, 10.0)  # too short a hold
+    jumped_at = cutoff.clock.now
+    await cutoff.hold(0.4, -0.2, 60.0)
+    assert cutoff.fired and cutoff.fired[0] - jumped_at >= 45.0
+
+
+async def test_the_cutoff_works_without_the_notice(cutoff):
+    cutoff.bridge._start_point = None  # what an error in it leaves
+    await cutoff.hold(209.0, 205.0, 29.4)
+    jumped_at = cutoff.clock.now
+    await cutoff.hold(0.4, -0.2, 60.0)
+    assert cutoff.fired and cutoff.fired[0] - jumped_at >= 45.0
 
 
 # --- the loop ---------------------------------------------------------------------------------
