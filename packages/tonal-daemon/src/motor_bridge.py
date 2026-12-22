@@ -12,6 +12,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import threading
 import time
@@ -1017,6 +1018,46 @@ class _RxCountingTransport:
 
     def close(self) -> None:
         self._transport.close()
+
+
+def _lock_motor_port(port: str) -> None:
+    """Make the motor board's serial device root-only (0:0, 0600), as the boot script does.
+
+    The boot script and a Switch to Custom lock the device node once. When the board drops off USB
+    and comes back (a cable glitch, a board reset, a real screen-off that cuts the hub's power)
+    Android creates a new node with its own default owner and mode (radio:system 0660 on a Tonal
+    V1), so the Stock motor service could open it again. Called right before every open (see
+    _build_controller()), in the worker thread that opens the port. That also covers a node that
+    comes back under another name (/dev/ttyACM1).
+
+    Best effort, and never raises: the open that follows is what a reconnect needs to send its
+    disengage, so a lock that fails is logged and the port is opened anyway. Nothing is touched
+    when the node is already locked, isn't a character device, or this process isn't root (a
+    development machine).
+    """
+    try:
+        if os.geteuid() != 0:
+            return
+        st = os.stat(port)
+        if not stat.S_ISCHR(st.st_mode):
+            return
+        mode = stat.S_IMODE(st.st_mode)
+        if (st.st_uid, st.st_gid, mode) == (0, 0, 0o600):
+            return
+        os.chown(port, 0, 0)
+        os.chmod(port, 0o600)
+        logger.warning(
+            "Motor port %s was not root-only (owner %d:%d, mode %04o; USB re-enumeration?): "
+            "locked to 0:0 0600 before opening it",
+            port,
+            st.st_uid,
+            st.st_gid,
+            mode,
+        )
+    except FileNotFoundError:
+        pass  # the open reports it
+    except Exception as exc:
+        logger.error("Could not make motor port %s root-only (opening it anyway): %s", port, exc)
 
 
 def _rx_transport_factory(rx: _RxOrder, base: Callable[[str], Any]) -> Callable[[str], Any]:
@@ -3063,8 +3104,13 @@ class MotorBridge:
         # (registered first, so it has placed a frame before any other callback sees it): the
         # disengage confirmation counts only samples provably sent after the write (_RxOrder).
         rx = _RxOrder()
+
+        def open_locked(path: str) -> Any:
+            _lock_motor_port(path)
+            return SerialTransport(path)
+
         ctrl = _stall_gated(Controller)(
-            port=port, safety=safety, transport_factory=_rx_transport_factory(rx, SerialTransport)
+            port=port, safety=safety, transport_factory=_rx_transport_factory(rx, open_locked)
         )
         rx.controller = ctrl
         ctrl.add_frame_callback(rx.on_frame)
