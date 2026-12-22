@@ -66,6 +66,48 @@ class WorkoutScreenLayoutXmlTest {
         assertEquals("1", stage.getAttribute("android:layout_weight"))
     }
 
+    private fun Element.descendantIds(): Set<String> = getElementsByTagName("*").let { nodes ->
+        (0 until nodes.length).map { (nodes.item(it) as Element).id() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    @Test
+    fun `the screen reads exercise, setup, reps, telemetry, weight, then the footer`() {
+        val order = byId("mainColumn")!!.children().map { it.id() }
+        assertEquals(
+            listOf(
+                "exerciseHeaderCard", "setupCard", "setControlDeck", "telemetryStrip", "centerLoadStage",
+                "footerRow", "musicDock"
+            ),
+            order.dropWhile { it != "exerciseHeaderCard" }
+        )
+        fun assertHolds(card: String, vararg ids: String) {
+            val inside = byId(card)!!.descendantIds()
+            ids.forEach { assertTrue(it in inside, "$card does not hold $it") }
+        }
+        assertHolds("exerciseHeaderCard", "tvExerciseTitle", "upNextCard", "btnPrevExercise", "btnWorkoutLibrary", "btnNextExercise", "formDemoCard", "btnRestoreFormDemo")
+        assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
+            "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout", "modifierControlRow")
+        assertHolds("setControlDeck", "btnRepMinus", "tvCompletedReps", "btnRepPlus", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
+    }
+
+    @Test
+    fun `the modifier row and the form demo open inside fixed heights`() {
+        // Showing either must not move the load dial below them.
+        listOf("modifierControlRow" to "@dimen/kiosk_setup_height", "formDemoCard" to "@dimen/kiosk_form_demo_height").forEach { (id, height) ->
+            val fixed = generateSequence(byId(id)!!.parentNode as? Element) { it.parentNode as? Element }
+                .any { it.getAttribute("android:layout_height") == height }
+            assertTrue(fixed, "$id is not inside a $height tall view")
+        }
+    }
+
+    @Test
+    fun `a short load stage shrinks the dial, not the weight buttons`() {
+        val rows = byId("centerLoadStage")!!.children()
+        val weighted = rows.filter { it.getAttribute("android:layout_weight").isNotEmpty() }
+        assertTrue("loadDialView" in weighted.single().descendantIds())
+        assertTrue("btnStepMinusLarge" !in weighted.single().descendantIds())
+    }
+
     @Test
     fun `the speaker button is a 48dp touch target that keeps the top bar's height`() {
         val btn = byId("btnAudioControls") ?: error("no btnAudioControls")

@@ -888,6 +888,8 @@ class MainActivity : AppCompatActivity() {
             binding.btnModeBurnout,
             binding.btnModeSmartFlex
         ).forEach { it.typeface = interExtraBold }
+        binding.tvModeHeader.typeface = interBold
+        binding.tvAssistHeader.typeface = interBold
 
         // JetBrains Mono + tabular-nums (`tnum`) across all live numeric readouts & steppers
         listOf(
@@ -2365,10 +2367,10 @@ class MainActivity : AppCompatActivity() {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
         }
 
-        // 8. Docked Stepper & Form Demo Row (Fixed height = zero layout jump)
+        // 8. Prev / Next & Form Demo (fixed-size slot = zero layout jump)
         val inRoutine = ui.routineSteps.isNotEmpty()
-        binding.tvPrevLabel.text = if (inRoutine) "Prev Step" else "Prev Exercise"
-        binding.tvNextLabel.text = if (inRoutine) "Next Step" else "Next Exercise"
+        binding.btnPrevExercise.contentDescription = if (inRoutine) "Previous step" else "Previous exercise"
+        binding.btnNextExercise.contentDescription = if (inRoutine) "Next step" else "Next exercise"
 
         val mediaUrl = resolveMediaUrl(ui.serverUrl, ex?.mediaUrl)
         if (ui.showDemoPip && !mediaUrl.isNullOrBlank() && ex != null) {
@@ -3073,6 +3075,7 @@ class MainActivity : AppCompatActivity() {
             it.setTextColor(pillColors)
             it.compoundDrawableTintList = pillColors
         }
+        binding.setupCard.background = p.surfaceCardDrawable(d, 18f)
         binding.setControlDeck.background = p.surfaceCardDrawable(d, 18f)
         binding.musicDock.background = p.secondaryBarDrawable(d, 18f)
         binding.telemetryStrip.background = p.recessedStripDrawable(d, 18f)
@@ -3082,6 +3085,7 @@ class MainActivity : AppCompatActivity() {
             binding.topStatusBar,
             binding.exerciseHeaderCard,
             binding.formDemoCard,
+            binding.setupCard,
             binding.setControlDeck,
             binding.musicDock
         ).forEach { ViewCompat.setElevation(it, 0f) }
@@ -3143,7 +3147,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnTodayRoutine.background = p.accentPillDrawable(d, 10f)
         binding.tvTodayRoutine.setTextColor(p.accentTextColor)
 
-        // Stepper & Form Demo Row
+        // Prev / Next & Form Demo
         binding.btnPrevExercise.background = p.elevatedPillDrawable(d, 12f)
         binding.ivPrev.setColorFilter(p.accentInk)
         binding.tvPrevLabel.setTextColor(p.textPrimary)
@@ -3152,7 +3156,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvNextLabel.setTextColor(p.textPrimary)
         binding.tvFormDemoLabel.setTextColor(p.textMuted)
         binding.tvFormDemoName.setTextColor(p.textPrimary)
-        binding.btnCloseFormDemo.setColorFilter(p.textMuted)
+        binding.btnCloseFormDemo.setColorFilter(0xFFCBD5E1.toInt()) // over the demo's dark frame in both themes
         binding.tvCenteredStepStatus.setTextColor(p.textMuted)
         binding.btnRestoreFormDemo.background = p.elevatedPillDrawable(d, 10f)
         binding.btnRestoreFormDemo.setTextColor(p.accentInk)
@@ -3226,6 +3230,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvUpNextTitle.setTextColor(p.textPrimary)
         binding.tvUpNextMeta.setTextColor(p.accentInk)
         binding.deckDivider.setBackgroundColor(p.borderSubtle)
+        binding.tvModeHeader.setTextColor(p.textMuted)
+        binding.tvAssistHeader.setTextColor(p.textMuted)
         binding.tvModeDescription.setTextColor(p.textMuted)
         binding.tvModifierModeLabel.setTextColor(p.textMuted)
         binding.btnModifierMinus.background = p.elevatedPillDrawable(d, 9f)
