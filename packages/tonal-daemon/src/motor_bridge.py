@@ -4660,12 +4660,15 @@ class MotorBridge:
                 prev = self._loop_fault_disengage_at
                 if prev is None or last_start > prev:
                     self._loop_fault_disengage_at = last_start
+                if by_daemon:
+                    self._off_epoch += 1  # as below: the write before it stands for this one
                 return
             try:
                 await self._disable_resistance_unlocked(report_off, hold_on)
             finally:
                 if by_daemon:
-                    self._off_epoch += 1  # after the write: also what was asked for during it
+                    # After the write (also a failed one): what was asked for during it is refused.
+                    self._off_epoch += 1
 
     @property
     def _bring_up_active(self) -> bool:
@@ -4897,6 +4900,8 @@ class MotorBridge:
         cutoff or automatic disengage that had the lock first (disable_resistance(), by_daemon):
         the enable was waiting for that lock, and engaging now would undo the off."""
         if self._off_epoch != epoch:
+            if self.state == "FAULT":  # asking again would not help
+                raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
             raise RuntimeError(
                 "Cannot enable resistance: the weight was turned off (WEIGHT OFF, a safety cutoff "
                 "or the motor bring-up's disengage) while this enable waited; ask again"
