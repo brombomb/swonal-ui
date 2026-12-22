@@ -97,6 +97,8 @@ data class KioskUiState(
     /** Resistance range to offer: the daemon's configured one once /health reports it, else 5–200 lb. */
     // The daemon's motor range, per cable; a Tonal 1's 5-100 lb until its /health says (WeightLimits.fromDaemon).
     val weightLimits: WeightLimits = WeightLimits.MACHINE_DEFAULT,
+    /** The daemon's `/health` machine_model ("tonal1" / "tonal2"); null until it reports one. */
+    val machineModel: String? = null,
     val authRequired: Boolean = false,
     val authChecking: Boolean = false,
     val authError: String? = null,
@@ -2519,7 +2521,12 @@ class SwonalRepository(
         val limits = weightLimitsFromHealthForTest?.invoke(health) ?: WeightLimits.fromDaemon(health)
         val previous = _uiStateFlow.value.weightLimits
         _uiStateFlow.update {
-            it.copy(isMockMode = health.mockMode, weightLimits = limits, compositeModesSupported = health.compositeModes == true)
+            it.copy(
+                isMockMode = health.mockMode,
+                weightLimits = limits,
+                machineModel = health.machineModel,
+                compositeModesSupported = health.compositeModes == true
+            )
         }
         if (limits != previous) {
             // The overload pill was worked out against the old range

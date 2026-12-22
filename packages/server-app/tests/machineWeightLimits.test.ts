@@ -4,11 +4,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   askedPctForShown,
   cappedModifierPct,
+  KG_TO_LB,
   liveModifierPctStep,
   machineMaxFromHealth,
   machineMaxLb,
+  machineModelFromHealth,
   motorTopLb,
   nextWeightClampNotice,
+  quickWeights,
   routineStepWeightLb,
   safeBaseWeightLb,
   sentWeightLoad,
@@ -37,6 +40,42 @@ const OLD_DAEMON_HEALTH = { status: 'ok', mock_mode: false, maximum_resistance_l
 
 afterEach(() => {
   setMachineMaxFromHealth({});
+});
+
+describe('weight keypad quick weights (web client)', () => {
+  it("are a Tonal 2's only when the daemon says tonal2, else a Tonal 1's", () => {
+    expect(quickWeights('LB', machineModelFromHealth(TONAL2_HEALTH))).toEqual([10, 25, 50, 75, 100, 125]);
+    expect(quickWeights('KG', machineModelFromHealth(TONAL2_HEALTH))).toEqual([5, 10, 20, 30, 45, 55]);
+    // A Tonal 1, an older daemon with no model, an unknown or unreadable model, and no reply.
+    for (const health of [TONAL1_HEALTH, OLD_DAEMON_HEALTH, { machine_model: 'tonal9' }, { machine_model: 2 }, null]) {
+      expect(quickWeights('LB', machineModelFromHealth(health))).toEqual([10, 25, 35, 50, 75, 95]);
+      expect(quickWeights('KG', machineModelFromHealth(health))).toEqual([5, 10, 15, 25, 35, 45]);
+    }
+    // Offline, the per-cable top is a Tonal 1's again, so the quick weights are too.
+    expect(machineModelFromHealth({ ...TONAL2_HEALTH, status: 'offline' })).toBeNull();
+  });
+
+  it("all fit within their machine's limit", () => {
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      const model = machineModelFromHealth(health);
+      const top = machineMaxFromHealth(health);
+      expect(quickWeights('LB', model).every((lb) => lb <= top)).toBe(true);
+      expect(quickWeights('KG', model).every((kg) => kg * KG_TO_LB <= top)).toBe(true);
+    }
+  });
+
+  it('are the same numbers as the kiosk keypad', () => {
+    const kotlin = fs.readFileSync(
+      path.resolve(__dirname, '../../android-kiosk/app/src/main/java/com/swonal/kiosk/ui/dialogs/KeypadPresets.kt'),
+      'utf8'
+    );
+    for (const model of ['tonal1', 'tonal2']) {
+      for (const unit of ['LB', 'KG'] as const) {
+        const list = kotlin.match(new RegExp(`${model.toUpperCase()}_${unit} = listOf\\(([^)]*)\\)`))?.[1];
+        expect(list?.split(',').map(Number)).toEqual([...quickWeights(unit, model)]);
+      }
+    }
+  });
 });
 
 describe('machine max per cable (web client)', () => {

@@ -48,6 +48,7 @@ import {
   askedPctForShown,
   hexToRgba,
   machineMaxLb as currentMachineMaxLb,
+  machineModelFromHealth,
   MIN_WEIGHT_LB,
   nextWeightClampNotice,
   sentWeightLoad,
@@ -416,12 +417,15 @@ export function useSwonalState() {
   // /api/daemon/health poll: the views pass each reply to applyDaemonHealth. Kept here too so the views re-render
   // their range label and inputs when it changes.
   const [machineMaxLb, setMachineMaxLbState] = useState(currentMachineMaxLb);
+  // The daemon's machine_model from the same poll, for the keypad's quick weights (quickWeights); null: none reported.
+  const [machineModel, setMachineModel] = useState<string | null>(null);
   /**
-   * Reads a /api/daemon/health reply (null: an error status) for the weight top (setMachineMaxFromHealth) and
-   * `composite_modes`. A poll that throws doesn't call it, so both keep their last value.
+   * Reads a /api/daemon/health reply (null: an error status) for the weight top (setMachineMaxFromHealth), the
+   * machine model and `composite_modes`. A poll that throws doesn't call it, so all keep their last value.
    */
   const applyDaemonHealth = useCallback((health: unknown) => {
     setMachineMaxLbState(setMachineMaxFromHealth(health));
+    setMachineModel(machineModelFromHealth(health));
     const h = health && typeof health === 'object' ? (health as { composite_modes?: unknown }) : null;
     setDaemonCompositeModes(h?.composite_modes === true);
   }, []);
@@ -3109,6 +3113,7 @@ export function useSwonalState() {
     tapModePill,
     setDaemonCompositeModes,
     machineMaxLb,
+    machineModel,
     applyDaemonHealth,
     setAccessory,
     activeAccessory,
