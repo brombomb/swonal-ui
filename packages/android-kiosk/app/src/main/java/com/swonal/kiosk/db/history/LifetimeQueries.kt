@@ -5,6 +5,7 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 import java.util.TimeZone
@@ -153,7 +154,7 @@ suspend fun SwonalDatabase.historyMostDoneExercise(
 private fun SwonalDatabase.historyMostDoneExerciseUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): MostDoneExercise? {
     return c.prepare(
         """
-        SELECT sl.exercise_id, ex.name, COUNT(DISTINCT ws.id) AS n_workouts, COUNT(*) AS n_sets
+        SELECT sl.exercise_id, ex.name, COUNT(DISTINCT ws.id) AS n_workouts, ${PerSide.SET_COUNT_SQL} AS n_sets
         $LIFETIME_OWN_SETS
           AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
         GROUP BY sl.exercise_id

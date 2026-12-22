@@ -92,6 +92,16 @@ class SidesLabelTest {
     }
 
     @Test
+    fun `a per-side step names its side instead of the one-side suffix`() {
+        val side1 = step(setNumber = 1, totalSets = 2, targetReps = 10).copy(side = 1)
+        val side2 = side1.copy(side = 2)
+        assertEquals("Set 1 of 2 • Side 1 of 2 • Target 10 reps", SidesLabel.setLine(side1, ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals("Set 1 of 2 • Side 2 of 2 • Target 10 reps", SidesLabel.setLine(side2, ExerciseFields.SIDES_ONE_SIDE))
+        // A one-side move run one step per set (perSide: false) keeps "· one side".
+        assertEquals("Set 1 of 2 • Target 10 reps · one side", SidesLabel.setLine(side1.copy(side = null), ExerciseFields.SIDES_ONE_SIDE))
+    }
+
+    @Test
     fun `a zero target gets no per-side text`() {
         assertEquals("", SidesLabel.repsSuffix(0, ExerciseFields.SIDES_ALTERNATING))
         assertEquals("", SidesLabel.repsSuffix(0, ExerciseFields.SIDES_ONE_SIDE))

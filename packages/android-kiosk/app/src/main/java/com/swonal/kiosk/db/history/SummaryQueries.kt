@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
@@ -211,7 +212,7 @@ private fun SwonalDatabase.historySetsPerExerciseUnlocked(
     untilMs: Long
 ): List<SummaryRules.ExerciseSets> = c.prepare(
     """
-    SELECT ex.catalog_key, ex.muscle_group, ex.muscle_groups, COUNT(*)
+    SELECT ex.catalog_key, ex.muscle_group, ex.muscle_groups, ${PerSide.SET_COUNT_SQL}
     FROM set_logs sl
     JOIN workout_sessions ws ON ws.id = sl.session_id
     LEFT JOIN exercises ex ON ex.id = sl.exercise_id
