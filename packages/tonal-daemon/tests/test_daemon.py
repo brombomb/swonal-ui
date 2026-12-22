@@ -9606,6 +9606,47 @@ async def test_an_engage_queued_behind_a_cutoff_does_not_engage_after_it(monkeyp
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("by_daemon", [True, False])
+async def test_an_engage_asked_for_during_an_off_past_an_idle_reinit(monkeypatch, by_daemon):
+    """The weight is off and a re-init holds the lock, so a disengage goes past it. An enable asked
+    for while that write runs waits for the re-init. After the automatic disengage (the kiosk's
+    connection went away) it is refused; after a WEIGHT OFF someone asked for, the newer engage
+    stands, as on main."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    writing, release = _slow_first_disable(ctrl)
+    tasks: list = []
+    try:
+        mark = len(log)
+        tasks.append(asyncio.ensure_future(bridge.initialize()))
+        assert await _wait_for(bridge._can_preempt_bring_up)
+        off = bridge.disengage_automatically if by_daemon else bridge.disable_resistance
+        tasks.append(asyncio.ensure_future(off()))
+        assert await _wait_for(writing.is_set)
+        tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+        await asyncio.sleep(0.05)
+        assert not tasks[2].done()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks[:2]), timeout=3.0)
+        if by_daemon:
+            with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+                await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+        else:
+            await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        release.set()
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
 async def test_an_engage_queued_behind_a_failsafe_stop_that_needs_no_write_is_refused(monkeypatch):
     """A WEIGHT OFF someone asked for runs first, so the fail-safe's stop queued behind it leaves
     its own write out (that one was just sent). The engage behind it is refused all the same."""
