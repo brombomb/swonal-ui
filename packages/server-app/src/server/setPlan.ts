@@ -3,9 +3,13 @@ import type { PrismaClient } from '@prisma/client';
 
 /**
  * The routine's plan for one logged set: what the step asked for when the set was logged.
- * All four are null for a free lift and for sets logged before these columns existed.
+ * The four plan fields are null for a free lift and for sets logged before these columns existed.
  * blockIndex is the 0-based block in the routine; stepIndex the 0-based position in its
  * flattened steps (supersets and circuits interleave by round, as the kiosk and web run them).
+ *
+ * `side` says which side of a one-side move's set this was: 1 = the first side, 2 = the second (a
+ * routine's per-side steps, or the Free Lift side tag). It is null for every other set, also on Free
+ * Lift sets of other moves and on sets logged before the column existed.
  *
  * The plan only describes the set, so a value outside these bounds is stored as null instead of
  * rejecting the set (or a whole sync push) over it.
@@ -17,6 +21,7 @@ export const SetPlanSchema = z.object({
   targetWeightLb: z.number().min(0).max(1000).nullable().optional().catch(null),
   blockIndex: planInt(100_000),
   stepIndex: planInt(100_000),
+  side: z.number().int().min(1).max(2).nullable().optional().catch(null),
 });
 
 export type SetPlan = z.infer<typeof SetPlanSchema>;
@@ -28,7 +33,27 @@ export function setPlanColumns(p: SetPlan) {
     targetWeightLb: p.targetWeightLb ?? null,
     blockIndex: p.blockIndex ?? null,
     stepIndex: p.stepIndex ?? null,
+    side: p.side ?? null,
   };
+}
+
+/**
+ * How many sets logged rows are: Side 1 and Side 2 of a set are two rows but one set, a side logged alone is a set.
+ * Same as the kiosk's PerSide.setCount.
+ */
+export function loggedSetCount(rows: ReadonlyArray<{ side?: number | null }>): number {
+  const side1 = rows.filter((r) => r.side === 1).length;
+  const side2 = rows.filter((r) => r.side === 2).length;
+  return rows.length - Math.min(side1, side2);
+}
+
+/**
+ * Whether a set logged on `side` keeps the lifter's Work-In turn: Side 1 does, so each partner does both sides of a
+ * one-side set before the rotation hands over (after Side 2). Any other set rotates. Same rule as the kiosk
+ * (PerSide.keepsWorkInTurn).
+ */
+export function keepsWorkInTurn(side: number | null | undefined): boolean {
+  return side === 1;
 }
 
 /** Column name -> SQLite type, matching what `prisma db push` creates for the schema's `Int?` / `Float?`. */
@@ -37,6 +62,7 @@ const SET_LOG_PLAN_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ['targetWeightLb', 'REAL'],
   ['blockIndex', 'INTEGER'],
   ['stepIndex', 'INTEGER'],
+  ['side', 'INTEGER'],
 ];
 
 /**

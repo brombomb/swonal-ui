@@ -67,7 +67,7 @@ describe('Partner Work-In rotation only for the active set', () => {
     return id;
   }
 
-  async function logSet(sessionId: string, userId: string) {
+  async function logSet(sessionId: string, userId: string, side?: number) {
     const resp = await fetch(`${baseUrl}/api/sessions/${sessionId}/sets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -79,6 +79,7 @@ describe('Partner Work-In rotation only for the active set', () => {
         weightLb: 55,
         repsCompleted: 10,
         restSeconds: 0,
+        ...(side !== undefined ? { side } : {}),
       }),
     });
     expect(resp.status).toBe(201);
@@ -161,6 +162,37 @@ describe('Partner Work-In rotation only for the active set', () => {
     expect(second.partnerTurnHeld).toBe(true);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
     expect(sent.filter((m) => m.type === 'set_weight')).toEqual(rotationWeights);
+  });
+
+  it("keeps the active lifter's turn after Side 1 of a one-side set, and rotates after Side 2", async () => {
+    const active = await startSession();
+    startWorkIn();
+    const side1 = await logSet(active, DEFAULT_USERS.USER_ONE_ID, 1);
+    expect(side1.partnerRotation).toBeNull();
+    // Their own turn: the logging client goes on to their Side 2.
+    expect(side1.partnerTurnHeld).toBe(false);
+    expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_ONE_ID);
+    expect(sent.filter((m) => m.type === 'set_weight')).toEqual([]);
+    expect(sent.some((m) => m.type === 'reset_reps')).toBe(true);
+    expect(broadcasts.some((m) => m.type === 'partner_rotated')).toBe(false);
+
+    const side2 = await logSet(active, DEFAULT_USERS.USER_ONE_ID, 2);
+    expect(side2.partnerRotation).toMatchObject({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID });
+    expect(side2.partnerTurnHeld).toBe(false);
+    expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+
+    // The partner does both sides too, then it is lifter one's turn again.
+    expect((await logSet(active, DEFAULT_USERS.USER_TWO_ID, 1)).partnerRotation).toBeNull();
+    expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect((await logSet(active, DEFAULT_USERS.USER_TWO_ID, 2)).partnerRotation).toMatchObject({
+      rotatedToUserId: DEFAULT_USERS.USER_ONE_ID,
+    });
+  });
+
+  it("still holds the logging client's next step for another lifter's Side 1", async () => {
+    const active = await startSession();
+    startWorkIn();
+    expectNoRotation(await logSet(active, DEFAULT_USERS.USER_TWO_ID, 1));
   });
 
   it('lets the logging client load its next step when Work-In is off', async () => {

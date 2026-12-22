@@ -32,6 +32,7 @@ import {
 } from './exerciseTools';
 import {
   LIST_EXERCISES_DESCRIPTION,
+  PER_SIDE_DESCRIPTION,
   SIDES_FILTER_DESCRIPTION,
   SIDES_TOOL_NOTE,
   TARGET_REPS_DESCRIPTION,
@@ -71,6 +72,8 @@ export const WorkoutItemSchema = z.object({
     .describe(ITEM_ACCESSORY_DESCRIPTION),
   // Kiosk "AUTO" starting weight (Auto-Adjust Weights); kept so web edits don't turn AUTO steps into fixed weights.
   autoWeight: z.boolean().optional().catch(undefined),
+  // Per-side steps: null/absent = follow the exercise's sides (one-side moves run both sides).
+  perSide: z.boolean().nullish().catch(undefined).describe(PER_SIDE_DESCRIPTION),
 });
 
 export const WorkoutBlockSchema = z.object({

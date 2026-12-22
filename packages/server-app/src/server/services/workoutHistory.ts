@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { prisma } from '../db';
 import { effectiveSides } from '../utils/exerciseFields';
+import { loggedSetCount } from '../setPlan';
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
@@ -116,11 +117,14 @@ const NOTES = {
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
   sides:
     'sides appears on alternating and one-side exercises (absent = together). Alternating reps are the total for ' +
-    'both sides. A one-side set is one side; swonal does not record which, so a move programmed as two items ' +
-    '(one per side) shows as one exercise with each set number twice. A one-side set logged with about twice its ' +
-    'target (1.8x or more) likely covers both sides in one step: it carries likelyBothSides: true, its ' +
-    'lastSetSignal.reading says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and ' +
-    'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
+    'both sides, in one set. A routine runs each set of a one-side move as two steps, Side 1 then Side 2: side ' +
+    '(1 or 2) marks them, each side is its own entry in sets with the same set number, and targetReps is per side. Counts of sets (setsDone, setsPlanned, repsVsTarget) count the two as one set, which hits its target only if both sides did. ' +
+    'A one-side set without side was logged one step per set (perSide: false, Free Lift without the side tag, ' +
+    'or before sides were recorded), so it is one side; a move programmed as two items (one per side, the old ' +
+    'way) shows as one exercise with each set number twice. Such a set logged with about twice its target (1.8x ' +
+    'or more) likely covers both sides in one step: it carries likelyBothSides: true, its lastSetSignal.reading ' +
+    'says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and the effortSummary\'s ' +
+    'extra-rep notes). Don\'t read it as too easy. A set with side is one side by definition and is never flagged.',
   lighterReps:
     'reps are full-weight reps. assistedReps (only when above 0; counted within the set\'s 500-rep cap, as volume ' +
     'counts them) are more reps in that set that Spotter or Burnout lightened; records, extra reps and reps vs ' +
@@ -135,6 +139,9 @@ export interface PlanStep {
   blockType: string;
   exerciseId: string;
   setNumber: number;
+  totalSetsInItem: number;
+  /** 1 or 2 for the two steps of a one-side move's set (see [flattenPlanSteps]); null otherwise. */
+  side: 1 | 2 | null;
   targetReps: number | null;
   /** null for a step whose weight is chosen automatically (an `autoWeight` item). */
   targetWeightLb: number | null;
@@ -147,6 +154,11 @@ interface RawItem {
   targetReps?: unknown;
   targetWeightLb?: unknown;
   autoWeight?: unknown;
+  perSide?: unknown;
+  setTargets?: unknown;
+  targetSeconds?: unknown;
+  sourceSet?: unknown;
+  programLoadPct?: unknown;
 }
 interface RawBlock {
   blockType?: unknown;
@@ -164,20 +176,68 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 export const MAX_PLAN_STEPS = 1000;
 
 const setsOf = (item: RawItem) => Math.max(0, Math.floor(num(item.sets) ?? 0));
+
+/**
+ * The rest after the first side of a one-side move's set: a short switch, never longer than the
+ * block's own rest (0 = no timer). Same value in the kiosk (Units.SWITCH_SIDES_REST_SECONDS) and the
+ * web (useSwonalState); packages/catalog/fixtures/per-side-steps.json checks all three.
+ */
+export const SWITCH_SIDES_REST_SECONDS = 10;
+
+/** Whether an exercise is done one side at a time (effective `sides` == one-side). */
+export type IsOneSide = (exerciseId: string) => boolean;
+
+interface PrescriptionFields {
+  sourceSet?: unknown;
+  programLoadPct?: unknown;
+  setTargets?: unknown;
+  targetSeconds?: unknown;
+}
+
+/**
+ * Whether an item is a program's prescription (its source set, load %, per-set targets or seconds say so; only
+ * a program writes those). A program writes each side of a one-side move as its own set
+ * (docs/PROGRAM_UPLOAD.md), so its sets run as written and never split by themselves.
+ */
+export function isProgramPrescription(item: PrescriptionFields): boolean {
+  return [item.sourceSet, item.programLoadPct, item.setTargets, item.targetSeconds].some((v) => v != null);
+}
+
+/**
+ * Whether an item's sets run as two steps, one per side: the item's own `perSide` when it is a
+ * boolean, else whether its exercise is a one-side move (and the item not a program's: [isProgramPrescription]).
+ */
+export function itemIsPerSide(
+  item: { exerciseId?: unknown; perSide?: unknown } & PrescriptionFields,
+  isOneSide: IsOneSide
+): boolean {
+  if (typeof item.perSide === 'boolean') return item.perSide;
+  return typeof item.exerciseId === 'string' && isOneSide(item.exerciseId) && !isProgramPrescription(item);
+}
+
+/** An [IsOneSide] lookup over exercise rows (stored `sides`, else `unilateral`). */
+export function oneSideLookup(
+  rows: ReadonlyArray<{ id: string; sides: string | null; unilateral: boolean }>
+): IsOneSide {
+  const ids = new Set(rows.filter((r) => effectiveSides(r) === 'one-side').map((r) => r.id));
+  return (exerciseId) => ids.has(exerciseId);
+}
 const itemsOf = (rawBlock: RawBlock): RawItem[] =>
   Array.isArray(rawBlock?.items) ? (rawBlock.items as RawItem[]) : [];
 
 /**
  * A routine's steps in the order the kiosk and web run them (Units.flattenTemplateBlocks /
  * useSwonalState.flattenTemplateBlocks): straight sets item by item, supersets and circuits by round.
+ * Each set of a per-side item ([itemIsPerSide]) is two steps back to back, side 1 then side 2, with
+ * the same target; side 1's rest is the switch ([SWITCH_SIDES_REST_SECONDS]), side 2's the block's.
  * Throws a RangeError, before expanding anything, if the plan has more than [MAX_PLAN_STEPS] steps.
  */
-export function flattenPlanSteps(blocks: unknown): PlanStep[] {
+export function flattenPlanSteps(blocks: unknown, isOneSide: IsOneSide = () => false): PlanStep[] {
   if (!Array.isArray(blocks)) return [];
   let total = 0;
   for (const rawBlock of blocks as RawBlock[]) {
     for (const item of itemsOf(rawBlock)) {
-      total += setsOf(item);
+      total += setsOf(item) * (itemIsPerSide(item, isOneSide) ? 2 : 1);
       if (total > MAX_PLAN_STEPS) throw new RangeError(`Routine has more than ${MAX_PLAN_STEPS} sets`);
     }
   }
@@ -186,27 +246,46 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
     const items = itemsOf(rawBlock);
     if (items.length === 0) return;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
-    const restSeconds = num(rawBlock.restSeconds);
-    const step = (item: RawItem, setNumber: number): PlanStep => ({
+    const blockRest = num(rawBlock.restSeconds);
+    const step = (item: RawItem, sets: number, setNumber: number, side: 1 | 2 | null): PlanStep => {
+      // A program's own target for this set, when it has one for each set (as the kiosk runs it).
+      const targets = Array.isArray(item.setTargets) && item.setTargets.length === sets ? item.setTargets : [];
+      const target = (targets[setNumber - 1] ?? {}) as { reps?: unknown; seconds?: unknown; restSeconds?: unknown };
+      const restSeconds = num(target.restSeconds) ?? blockRest;
+      return {
       stepIndex: steps.length,
       blockIndex,
       blockType,
       exerciseId: String(item.exerciseId),
       setNumber,
-      targetReps: num(item.targetReps),
+      totalSetsInItem: sets,
+      side,
+      // A set by time alone counts as one rep, as the kiosk logs it.
+      targetReps: num(target.reps) ?? (num(target.seconds) !== null ? 1 : num(item.targetReps)),
       targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
-      restSeconds,
-    });
+      restSeconds: side === 1 && restSeconds !== null ? Math.min(restSeconds, SWITCH_SIDES_REST_SECONDS) : restSeconds,
+    };
+    };
     // Items with no sets add no steps; leaving them out keeps the work within the set count
     // (rounds x items stays small even if a stored block lists thousands of empty items).
-    const counted = items.map((item) => ({ item, sets: setsOf(item) })).filter((c) => c.sets > 0);
+    const counted = items
+      .map((item) => ({ item, sets: setsOf(item), perSide: itemIsPerSide(item, isOneSide) }))
+      .filter((c) => c.sets > 0);
+    const pushSet = (c: (typeof counted)[number], setNumber: number) => {
+      if (c.perSide) {
+        steps.push(step(c.item, c.sets, setNumber, 1));
+        steps.push(step(c.item, c.sets, setNumber, 2));
+      } else {
+        steps.push(step(c.item, c.sets, setNumber, null));
+      }
+    };
     if (blockType === 'SUPERSET' || blockType === 'CIRCUIT') {
       const rounds = counted.reduce((most, c) => Math.max(most, c.sets), 0);
       for (let round = 1; round <= rounds; round += 1) {
-        for (const c of counted) if (round <= c.sets) steps.push(step(c.item, round));
+        for (const c of counted) if (round <= c.sets) pushSet(c, round);
       }
     } else {
-      for (const c of counted) for (let s = 1; s <= c.sets; s += 1) steps.push(step(c.item, s));
+      for (const c of counted) for (let s = 1; s <= c.sets; s += 1) pushSet(c, s);
     }
   });
   return steps;
@@ -218,13 +297,20 @@ export interface MatchableSet {
   setNumber: number;
   /** From SetLog.stepIndex when that column exists. */
   stepIndex?: number | null;
+  /** From SetLog.side: 1 or 2 for a side of a one-side move's set. */
+  side?: number | null;
 }
+
+/** A set's side and a step's side agree: equal, or either one has none. */
+const sidesAgree = (setSide: number | null | undefined, stepSide: number | null) =>
+  setSide == null || stepSide === null || setSide === stepSide;
 
 /**
  * Pair each logged set (in the order lifted) with the routine step it was most likely logged for.
- * A set's own stepIndex wins when it fits. Otherwise: an unused step with the same exercise and set
- * number, preferring the first one after the previous match (so a move that appears in two blocks
- * pairs in order). Sets with no such step (extra sets, a swapped exercise) stay unpaired.
+ * A set's own stepIndex wins when it fits (same exercise, and side when both have one). Otherwise:
+ * an unused step with the same exercise and set number (never the other side's, the set's own side first),
+ * preferring the first one after the previous match (so a move that appears in two blocks pairs in
+ * order). Sets with no such step (extra sets, a swapped exercise) stay unpaired.
  */
 export function matchSetsToPlan(sets: readonly MatchableSet[], steps: readonly PlanStep[]): Map<string, PlanStep> {
   const used = new Set<number>();
@@ -233,12 +319,24 @@ export function matchSetsToPlan(sets: readonly MatchableSet[], steps: readonly P
   for (const set of sets) {
     let chosen: PlanStep | undefined;
     const own = set.stepIndex;
-    if (typeof own === 'number' && steps[own] && !used.has(own) && steps[own].exerciseId === set.exerciseId) {
+    if (
+      typeof own === 'number' &&
+      steps[own] &&
+      !used.has(own) &&
+      steps[own].exerciseId === set.exerciseId &&
+      sidesAgree(set.side, steps[own].side)
+    ) {
       chosen = steps[own];
     } else {
-      const candidates = steps.filter(
-        (s) => !used.has(s.stepIndex) && s.exerciseId === set.exerciseId && s.setNumber === set.setNumber
+      const sameSet = steps.filter(
+        (s) =>
+          !used.has(s.stepIndex) &&
+          s.exerciseId === set.exerciseId &&
+          s.setNumber === set.setNumber &&
+          sidesAgree(set.side, s.side)
       );
+      const sameSide = set.side == null ? [] : sameSet.filter((s) => s.side === set.side);
+      const candidates = sameSide.length > 0 ? sameSide : sameSet;
       chosen = candidates.find((s) => s.stepIndex > cursor) ?? candidates[0];
     }
     if (chosen) {
@@ -309,6 +407,28 @@ const median = (xs: number[]): number | null => {
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
+/**
+ * The set each logged row belongs to (row id -> the id of the set's first row), rows in the order lifted: a side
+ * and the last unpaired row of the exercise's other side are one set, with the same set number first.
+ */
+export function setOfRows(
+  rows: ReadonlyArray<{ id: string; exerciseId: string; setNumber: number; side?: number | null }>
+): Map<string, string> {
+  const setOf = new Map<string, string>();
+  const waiting: Array<(typeof rows)[number]> = [];
+  for (const row of rows) {
+    if (row.side !== 1 && row.side !== 2) {
+      setOf.set(row.id, row.id);
+      continue;
+    }
+    const others = waiting.filter((o) => o.exerciseId === row.exerciseId && o.side !== row.side);
+    const other = others.filter((o) => o.setNumber === row.setNumber).at(-1) ?? others.at(-1);
+    if (other) waiting.splice(waiting.indexOf(other), 1);
+    else waiting.push(row);
+    setOf.set(row.id, other?.id ?? row.id);
+  }
+  return setOf;
+}
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function weightText(lb: number, unit: WeightUnit): string {
@@ -324,10 +444,18 @@ function bumpText(lb: number, unit: WeightUnit): string {
 const BOTH_SIDES_RATIO = 1.8;
 
 /**
- * A one-side step is ONE side, so a set logged at about twice its target most likely covers both sides
- * in one step (the count reaches the target halfway). Such a set is not a "too easy" signal.
+ * A one-side set logged without a side (one step per set: perSide: false, Free Lift without the side tag,
+ * or an older client) is ONE side, so a set logged at about twice its target most likely covers both
+ * sides in one step (the count reaches the target halfway). Such a set is not a "too easy" signal.
+ * A set with a [side] (1 or 2) is one side of a per-side step by definition: never flagged.
  */
-export function likelyBothSides(sides: string | undefined, reps: number, targetReps: number | null): boolean {
+export function likelyBothSides(
+  sides: string | undefined,
+  reps: number,
+  targetReps: number | null,
+  side: number | null = null
+): boolean {
+  if (side === 1 || side === 2) return false;
   return sides === 'one-side' && targetReps !== null && targetReps >= 1 && reps >= targetReps * BOTH_SIDES_RATIO;
 }
 
@@ -356,6 +484,50 @@ function bestOf(sets: readonly SetRow[]): Best | null {
     e1rmLb = Math.max(e1rmLb, estimateOneRepMaxLb(s.weightLb, s.repsCompleted));
   }
   return counted ? { maxWeightLb, e1rmLb } : null;
+}
+
+/** The exercise ids a stored routine's items name (none if it isn't readable). */
+function referencedExerciseIds(blocksJson: string): string[] {
+  try {
+    const blocks: unknown = JSON.parse(blocksJson);
+    if (!Array.isArray(blocks)) return [];
+    return (blocks as RawBlock[]).flatMap((b) =>
+      itemsOf(b)
+        .map((i) => i?.exerciseId)
+        .filter((id): id is string => typeof id === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The plan a session's sets were logged against. Per-side steps (one step per side of a one-side
+ * move's set) exist since sets record a `side`; a session from before that, or logged by an older
+ * kiosk or web client, numbered its steps without them. So: any set with a side -> the per-side
+ * plan. Otherwise the plan whose steps the sets' stored stepIndex fit better: same exercise and set
+ * number, and a step without a side (these sets have none; a current client records the side of
+ * every per-side step). The per-side plan on a tie (also when no set has a stepIndex). Throws like
+ * [flattenPlanSteps].
+ */
+export function planStepsForSession(
+  blocks: unknown,
+  isOneSide: IsOneSide,
+  sets: ReadonlyArray<object & { exerciseId: string; setNumber: number }>
+): PlanStep[] {
+  const perSide = flattenPlanSteps(blocks, isOneSide);
+  if (sets.some((s) => optionalNumber(s, 'side') !== null)) return perSide;
+  const legacy = flattenPlanSteps(blocks);
+  if (legacy.length === perSide.length) return perSide;
+  const fits = (steps: PlanStep[]) =>
+    sets.filter((s) => {
+      const idx = optionalNumber(s, 'stepIndex');
+      const step = idx === null ? undefined : steps[idx];
+      return (
+        step !== undefined && step.exerciseId === s.exerciseId && step.setNumber === s.setNumber && step.side === null
+      );
+    }).length;
+  return fits(legacy) > fits(perSide) ? legacy : perSide;
 }
 
 export async function getWorkoutHistory(params: {
@@ -394,6 +566,20 @@ export async function getWorkoutHistory(params: {
   });
 
   const exerciseIds = Array.from(new Set(sessions.flatMap((s) => s.setLogs.map((l) => l.exerciseId))));
+  // Which routine exercises are one-side moves, for the per-side steps of the routines' plans.
+  const planExerciseIds = new Set<string>();
+  for (const s of sessions) {
+    if (!s.template) continue;
+    for (const id of referencedExerciseIds(s.template.blocksJson)) planExerciseIds.add(id);
+  }
+  const isOneSide = oneSideLookup(
+    planExerciseIds.size
+      ? await prisma.exercise.findMany({
+          where: { id: { in: Array.from(planExerciseIds) } },
+          select: { id: true, sides: true, unilateral: true },
+        })
+      : []
+  );
   // Every earlier live set of these exercises: records need "best before", the next-weight rule the latest sets.
   const history = exerciseIds.length
     ? (
@@ -434,7 +620,7 @@ export async function getWorkoutHistory(params: {
     const template = session.template;
     if (session.templateId && template) {
       try {
-        steps = flattenPlanSteps(JSON.parse(template.blocksJson));
+        steps = planStepsForSession(JSON.parse(template.blocksJson), isOneSide, sets);
         routinePlanSource = template.deletedAt
           ? 'routine-deleted'
           : template.updatedAt.getTime() > session.startedAt.getTime()
@@ -445,14 +631,19 @@ export async function getWorkoutHistory(params: {
       }
     }
     const matches = matchSetsToPlan(
-      sets.map((s) => ({ ...s, stepIndex: optionalNumber(s, 'stepIndex') })),
+      sets.map((s) => ({ ...s, stepIndex: optionalNumber(s, 'stepIndex'), side: optionalNumber(s, 'side') })),
       steps
     );
     const planSources = new Set<PlanSource>();
+    const setOf = setOfRows(sets.map((s) => ({ ...s, side: optionalNumber(s, 'side') })));
+    /** How many sets have one of [entries]: a set with both of its sides among them is one. */
+    const setsIn = (entries: ReadonlyArray<{ row: { id: string } }>): number =>
+      new Set(entries.map((p) => setOf.get(p.row.id))).size;
 
     // ---- Per set ----
     type SetOut = {
       set: number;
+      side?: number;
       weight: number;
       reps: number;
       assistedReps?: number;
@@ -475,13 +666,15 @@ export async function getWorkoutHistory(params: {
       // The lighter reps the 500-rep cap leaves after the full reps, as volume and exports count them.
       const assistedReps = clampAssistedReps(s.assistedReps, s.repsCompleted);
       if (assistedReps) o.assistedReps = assistedReps;
+      const side = optionalNumber(s, 'side');
+      if (side === 1 || side === 2) o.side = side;
       if (s.modifierPct) o.modifierPct = s.modifierPct;
       if (targetReps !== null) o.targetReps = targetReps;
       if (targetWeightLb !== null) o.targetWeight = w(targetWeightLb);
       if (!fromSet && !step && steps.length > 0) o.planned = false;
       if (s.rpe !== null) o.rpe = s.rpe;
       if (rir !== null) o.rir = rir;
-      const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps);
+      const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps, side);
       if (bothSides) o.likelyBothSides = true;
       return { row: s, step, targetReps, targetWeightLb, bothSides, out: o };
     });
@@ -578,17 +771,17 @@ export async function getWorkoutHistory(params: {
         }
       }
 
-      const plannedForExercise = steps.filter((s) => s.exerciseId === exerciseId).length;
+      const plannedForExercise = loggedSetCount(steps.filter((s) => s.exerciseId === exerciseId));
       const sides = sidesOf.get(exerciseId);
       return {
         name,
         exerciseId,
         ...(sides && sides !== 'together' ? { sides } : {}),
-        setsDone: rows.length,
+        setsDone: loggedSetCount(rows),
         ...(plannedForExercise ? { setsPlanned: plannedForExercise } : {}),
         sets: mine.map((p) => p.out),
         ...(over.length
-          ? { extraReps: { sets: over.length, total: over.reduce((a, p) => a + p.row.repsCompleted - (p.targetReps ?? 0), 0) } }
+          ? { extraReps: { sets: setsIn(over), total: over.reduce((a, p) => a + p.row.repsCompleted - (p.targetReps ?? 0), 0) } }
           : {}),
         lastSetSignal,
         record,
@@ -606,14 +799,15 @@ export async function getWorkoutHistory(params: {
 
     // ---- Effort ----
     const compared = perSet.filter((p) => p.targetReps !== null);
-    const hit = compared.filter((p) => p.row.repsCompleted >= (p.targetReps as number));
     const short = compared.filter((p) => p.row.repsCompleted < (p.targetReps as number));
+    // A one-side set hits its target only if both of its sides did.
+    const hitSets = setsIn(compared) - setsIn(short);
     const bothSidesSets = compared.filter((p) => p.bothSides);
     const overSets = compared.filter((p) => !p.bothSides && p.row.repsCompleted > (p.targetReps as number));
     const weighed = perSet.filter((p) => p.targetWeightLb !== null);
     const lighter = weighed.filter((p) => p.row.weightLb < (p.targetWeightLb as number) - 0.25);
     const heavier = weighed.filter((p) => p.row.weightLb > (p.targetWeightLb as number) + 0.25);
-    const unplanned = perSet.filter((p) => p.out.planned === false).length;
+    const unplanned = setsIn(perSet.filter((p) => p.out.planned === false));
     const zeroRep = sets.filter((s) => s.repsCompleted + (clampAssistedReps(s.assistedReps, s.repsCompleted) ?? 0) < 1).length;
     const rpes = sets.map((s) => s.rpe).filter((r): r is number => r !== null);
 
@@ -635,16 +829,16 @@ export async function getWorkoutHistory(params: {
 
     const parts: string[] = [];
     if (compared.length > 0) {
-      parts.push(`hit target reps on ${hit.length}/${compared.length} sets`);
+      parts.push(`hit target reps on ${hitSets}/${setsIn(compared)} sets`);
       if (short.length) {
         const missed = short.reduce((a, p) => a + (p.targetReps as number) - p.row.repsCompleted, 0);
         parts.push(
-          `${plural(short.length, 'set')} fell short by ${plural(missed, 'rep')} in total (${shortText.join('; ')}${short.length > 3 ? '; …' : ''})`
+          `${plural(setsIn(short), 'set')} fell short by ${plural(missed, 'rep')} in total (${shortText.join('; ')}${short.length > 3 ? '; …' : ''})`
         );
       }
       if (overSets.length) {
         const extra = overSets.reduce((a, p) => a + p.row.repsCompleted - (p.targetReps as number), 0);
-        parts.push(`${plural(overSets.length, 'set')} went past target (+${plural(extra, 'rep')})`);
+        parts.push(`${plural(setsIn(overSets), 'set')} went past target (+${plural(extra, 'rep')})`);
       }
       if (bothSidesSets.length) {
         const which = bothSidesSets
@@ -659,15 +853,15 @@ export async function getWorkoutHistory(params: {
       parts.push(planSource === 'none' ? 'no routine targets (Free Lift)' : 'no targets matched these sets');
     }
     if (steps.length > 0 && planSource !== 'set') {
-      const done = perSet.length - unplanned;
-      parts.push(`${done}/${steps.length} planned sets done${unplanned ? `, ${unplanned} unplanned` : ''}`);
+      const done = setsIn(perSet.filter((p) => p.out.planned !== false));
+      parts.push(`${done}/${loggedSetCount(steps)} planned sets done${unplanned ? `, ${unplanned} unplanned` : ''}`);
     }
     if (weighed.length > 0) {
       parts.push(
         lighter.length || heavier.length
           ? [
-              lighter.length ? `${plural(lighter.length, 'set')} lighter than planned` : '',
-              heavier.length ? `${plural(heavier.length, 'set')} heavier than planned` : '',
+              lighter.length ? `${plural(setsIn(lighter), 'set')} lighter than planned` : '',
+              heavier.length ? `${plural(setsIn(heavier), 'set')} heavier than planned` : '',
             ]
               .filter(Boolean)
               .join(', ')
@@ -699,20 +893,20 @@ export async function getWorkoutHistory(params: {
       newRecords,
       effort: {
         planSource,
-        setsDone: sets.length,
-        setsPlanned: steps.length || null,
+        setsDone: loggedSetCount(sets),
+        setsPlanned: loggedSetCount(steps) || null,
         unplannedSets: unplanned,
         repsVsTarget: compared.length
           ? {
-              compared: compared.length,
-              hit: hit.length,
-              short: short.length,
-              over: overSets.length,
+              compared: setsIn(compared),
+              hit: hitSets,
+              short: setsIn(short),
+              over: setsIn(overSets),
               ...(bothSidesSets.length ? { likelyBothSides: bothSidesSets.length } : {}),
             }
           : null,
         weightVsPlan: weighed.length
-          ? { compared: weighed.length, lighter: lighter.length, heavier: heavier.length }
+          ? { compared: setsIn(weighed), lighter: setsIn(lighter), heavier: setsIn(heavier) }
           : null,
         zeroRepSets: zeroRep,
         medianSecondsBetweenSetLogs: gapMedian === null ? null : Math.round(gapMedian),

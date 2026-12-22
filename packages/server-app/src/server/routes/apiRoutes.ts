@@ -7,7 +7,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
-import { SetPlanSchema, setPlanColumns } from '../setPlan';
+import { SetPlanSchema, keepsWorkInTurn, loggedSetCount, setPlanColumns } from '../setPlan';
 import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { getServerMode } from '../config';
@@ -1026,12 +1026,15 @@ const PUBLIC_USER_SELECT = {
       // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
       // must not rotate the shared lifter or load a weight for them.
       const rotationState = sessionCoordinator.getState();
-      if (
+      const activeLiftersSet =
         rotationState.partnerModeEnabled &&
         rotationState.partnerUserIds.length >= 2 &&
         rotationState.activeSessionId === session.id &&
-        effectiveUserId === rotationState.activeUserId
-      ) {
+        effectiveUserId === rotationState.activeUserId;
+      // Side 1 of a one-side move's set keeps the lifter's turn: they do Side 2 before Work-In hands over, so
+      // each partner trains both sides (the rotation comes after Side 2). Their turn, so nothing is held either.
+      const keepsTurn = keepsWorkInTurn(setLog.side);
+      if (activeLiftersSet && !keepsTurn) {
         // End the outgoing set before the load lookup yields to the next lifter.
         bridge.sendToDaemon({ type: 'reset_reps' });
         const nextState = sessionCoordinator.rotatePartner();
@@ -1176,7 +1179,7 @@ const PUBLIC_USER_SELECT = {
         const handoff = sessionCoordinator.workInHandoffSince(activeState);
         if (handoff.resetReps) bridge.sendToDaemon({ type: 'reset_reps' });
         partnerTurnHeld = handoff.holdNextLoad ||
-          (rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2);
+          (rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2 && !(activeLiftersSet && keepsTurn));
       }
 
       bridge.broadcastToClients({
@@ -1268,7 +1271,7 @@ const PUBLIC_USER_SELECT = {
         sessionId: completed.id,
         routineName: completed.template?.name ?? 'Free Lift',
         totalVolumeLb: completed.totalVolume,
-        setsCount: completed.setLogs.length,
+        setsCount: loggedSetCount(completed.setLogs),
       });
       // The starter's shared workout counts only their own sets, not a work-in partner's
       // (a set with no recorded lifter is the starter's), matching the kiosk's Nostr share.
@@ -1414,7 +1417,7 @@ const PUBLIC_USER_SELECT = {
         return `"${safe.replace(/"/g, '""')}"`;
       };
 
-      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp', 'AssistedReps', `AssistedVolume(${unit})`];
+      const header = ['SessionId', 'Routine', 'StartedAt', 'Exercise', 'MuscleGroup', 'Set', 'Mode', `Weight(${unit})`, 'Reps', `Volume(${unit})`, 'Timestamp', 'AssistedReps', `AssistedVolume(${unit})`, 'Side'];
       const rows = [header.join(',')];
       for (const s of sessions) {
         const routineName = s.template?.name ?? 'Free Lift';
@@ -1433,6 +1436,7 @@ const PUBLIC_USER_SELECT = {
             escapeCsvCell(log.timestamp.toISOString()),
             String(clampAssistedReps(log.assistedReps, log.repsCompleted) ?? ''),
             String(exportedAssistedVolume(log, unit, '')),
+            String(log.side ?? ''),
           ].join(','));
         }
       }
@@ -1483,6 +1487,7 @@ const PUBLIC_USER_SELECT = {
             muscleGroup: l.exercise.muscleGroup,
             accessory: l.exercise.accessory,
             setNumber: l.setNumber,
+            ...(l.side != null ? { side: l.side } : {}),
             mode: l.mode,
             weight: formatWeight(l.weightLb, unit),
             reps: l.repsCompleted,
