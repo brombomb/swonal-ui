@@ -1,6 +1,7 @@
 package com.swonal.kiosk.server
 
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
+import com.swonal.kiosk.db.state
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -662,8 +663,9 @@ class EmbeddedSwonalServerTest {
             ).execute().use { r -> r.code to r.body?.string().orEmpty() }
             assertEquals(404, deleteProgram(java.util.UUID.randomUUID().toString()).first)
             assertEquals(400, deleteProgram(calendarPlan.id, "").first, "no lifter named")
-            assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=1").first)
-            assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=x").first)
+            for (revision in listOf("1", "x", "", "%20")) {
+                assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$revision").first, "revision=$revision")
+            }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/programs")
                     .post("""{"action":"delete","userId":"u-alex","programId":"${calendarPlan.id}"}""".toRequestBody(jsonType))
@@ -671,7 +673,8 @@ class EmbeddedSwonalServerTest {
             ).execute().use { r -> assertEquals(400, r.code, "delete is not a POST action") }
             assertEquals(1, runBlocking { repo.localDb.listPrograms("u-alex") }.size)
             val beforeDelete = repo.setsLoggedFlow.value
-            assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id))
+            val current = calendarPlan.state.revision
+            assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$current"))
             assertTrue(repo.setsLoggedFlow.value > beforeDelete)
             assertEquals(200, deleteProgram(calendarPlan.id).first)
             assertTrue(runBlocking { repo.localDb.listPrograms("u-alex") }.isEmpty())

@@ -663,8 +663,12 @@ class EmbeddedApiRouter(
         if (segs.size == 3 && m == Method.DELETE) {
             if (!programWritesAllowed()) throw ProgramWriteDenied()
             val userId = requireNotNull(queryParam(session, "userId")) { "Missing userId" }
-            // A revision that isn't a number is refused, never read as "none given".
-            val revision = queryParam(session, "revision")?.let { requireNotNull(it.toLongOrNull()) { "Invalid revision" } }
+            // A revision that is empty or not a number is refused, never read as "none given".
+            val revision = if ("revision" in session.parameters) {
+                requireNotNull(queryParam(session, "revision")?.toLongOrNull()) { "Invalid revision" }
+            } else {
+                null
+            }
             if (!engine.db.deleteProgram(ProgramChange(userId, segs[2], "delete", revision), ::programWritesAllowed)) {
                 return server.jsonError(Status.NOT_FOUND, "Program not found")
             }
