@@ -75,9 +75,12 @@ internal fun deleteProgramUnlocked(c: SQLiteConnection, deletion: ProgramDeletio
             s.step()
         }
     }
-    // Keeps an unsent mark's dirty flag when the same deletion arrives from elsewhere.
+    // The first mark stays. It is sent if either is unsent: a pull never clears that, and a backup asks for it again.
     c.prepare(
-        "INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync) VALUES(?,?,?,?) ON CONFLICT(id, user_id) DO NOTHING"
+        """
+        INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync) VALUES(?,?,?,?)
+        ON CONFLICT(id, user_id) DO UPDATE SET dirty_sync = MAX(dirty_sync, excluded.dirty_sync)
+        """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, deletion.id)
         s.bindText(2, deletion.userId)

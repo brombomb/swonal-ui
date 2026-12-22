@@ -213,9 +213,12 @@ class LocalBackupExporterTest {
             val lifter = sourceEngine.createUser("Restored Lifter", "#FF007A", "LB")
             val template = sourceDb.createTemplate(lifter.id, "Workout", null, emptyList())
             val program = sourceDb.createProgram(TrainingProgram(lifter.id, "Plan", listOf(listOf(template.id))))
-            val paused = sourceDb.changeProgram(ProgramChange(lifter.id, program.id, "pause"))
+            sourceDb.changeProgram(ProgramChange(lifter.id, program.id, "pause"))
             val deleted = sourceDb.createProgram(TrainingProgram(lifter.id, "Deleted", listOf(listOf(template.id))))
             sourceDb.deleteProgram(ProgramChange(lifter.id, deleted.id, "delete"))
+            // Read after the delete: it can rewrite a run that was paused in the millisecond the other one started.
+            val paused = sourceDb.listPrograms(lifter.id).single()
+            assertEquals("paused", paused.state.status)
             val shelf = sourceDb.shelf(lifter.id, ShelfEdit("favorite", "catalog-program", true))
 
             val dbBackup = LocalBackupExporter.saveBackupDbToDir(

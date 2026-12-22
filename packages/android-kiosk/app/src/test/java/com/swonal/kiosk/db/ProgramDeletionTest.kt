@@ -167,6 +167,12 @@ class ProgramDeletionTest {
             programDeletions = programDeletions)
         db.applyPulledSync(older.pull())
         assertTrue(db.listPrograms(user.id).isEmpty())
+        // Already confirmed by a server, which may have lost it since: a restore tells it again, a pull doesn't.
+        db.markPushedClean(db.collectSyncPushRequest())
+        db.applyPulledSync(newer.pull())
+        assertTrue(db.collectSyncPushRequest().programDeletions.isEmpty())
+        db.applyPulledSync(newer.pull(), fromBackup = true)
+        assertEquals(newer.programDeletions, db.collectSyncPushRequest().programDeletions)
         withDb { replica ->
             replica.applyPulledSync(newer.pull())
             replica.applyPulledSync(older.pull())
