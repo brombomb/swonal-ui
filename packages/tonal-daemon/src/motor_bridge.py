@@ -7268,7 +7268,8 @@ class MotorBridge:
 
     def _start_point_springing(self, now: float, left_pos: float, right_pos: float) -> bool:
         """The jump itself, or the hands springing out as the pull goes: no movement to the
-        inactivity cutoff. Anything further than SPRING_BAND from the new zero ends it at once."""
+        inactivity cutoff. Anything further than SPRING_BAND from the new zero ends it at once, and
+        is movement however slowly it got there (the cutoff's reference followed it this far)."""
         if now >= self._start_point_spring_until:
             return False
         board = (
@@ -7277,6 +7278,7 @@ class MotorBridge:
         )
         if any(abs(p) > SPRING_BAND for p in board):
             self._start_point_spring_until = 0.0
+            self._last_cable_activity_ts = now
             return False
         return True
 

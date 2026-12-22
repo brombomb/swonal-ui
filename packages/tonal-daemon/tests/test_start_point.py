@@ -203,8 +203,9 @@ def cutoff(replay, monkeypatch):
     return SimpleNamespace(hold=hold, fired=fired, bridge=bridge, clock=clock)
 
 
-async def test_the_recorded_jump_does_not_restart_the_inactivity_cutoff(replay):
-    seen = await replay.run()
+@pytest.mark.parametrize("offsets", [(0.0, 0.0), (50.0, -30.0)])
+async def test_the_recorded_jump_does_not_restart_the_inactivity_cutoff(replay, offsets):
+    seen = await replay.run(offsets=offsets)
     before = {ts for t, _, _, ts in seen if 30.0 <= t < 34.3}
     # The hands sprang out to 5.7/7.6 as the pull went (34.4-34.5 s): part of the jump.
     after = {ts for t, _, _, ts in seen if 34.3 <= t <= 36.7}
@@ -234,6 +235,16 @@ async def test_real_movement_after_a_shift_restarts_the_cutoff(cutoff, wait, to)
     moved_at = cutoff.clock.now
     await cutoff.hold(*to, 60.0)
     assert cutoff.fired and 45.0 <= cutoff.fired[0] - moved_at <= 47.0
+
+
+async def test_a_slow_move_out_of_the_spring_band_is_movement(cutoff):
+    await cutoff.hold(209.0, 205.0, 29.4)
+    for i in range(33):  # 0.4 units a tick: never 2 units, nor a velocity of 2
+        await cutoff.hold(-0.4 * i, -0.4 * i, 0.04)
+    left_at = cutoff.clock.now
+    assert left_at - cutoff.bridge._last_cable_activity_ts < 0.2
+    await cutoff.hold(-12.8, -12.8, 60.0)
+    assert cutoff.fired and cutoff.fired[0] - left_at >= 44.8
 
 
 async def test_a_jump_that_is_no_shift_still_counts_as_movement(cutoff):
