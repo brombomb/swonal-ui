@@ -9,12 +9,15 @@ import com.swonal.kiosk.R
 
 /**
  * The workout screen's main column. The load dial (WEIGHT ON/OFF) takes the height the other rows
- * leave, so banners, the program strip or a long title could squeeze it. When that would make the
+ * leave, so a queued workout, the program strip or a long title could squeeze it. When that would make the
  * dial smaller than `kiosk_dial_min_size`, this folds the rows in [YIELDING_ROWS] to no height, one
  * at a time in that order, until the dial fits. They come back as soon as there is room.
  *
+ * The telemetry slot folds only down to the rest timer while that shows.
+ *
  * Folding never touches a row's visibility, which stays the activity's to set. A folded row is not
- * drawn and has no area to tap. Rows not listed (warnings, setup, reps, the load stage) never fold.
+ * drawn and has no area to tap. Rows not listed (setup, reps, the load stage) never fold. Warnings
+ * take no height here: they float over the exercise and setup cards.
  */
 class WorkoutColumnLayout @JvmOverloads constructor(
     context: Context,
@@ -25,7 +28,9 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     private val minDialPx = resources.getDimensionPixelSize(R.dimen.kiosk_dial_min_size)
     private val yieldingRows = arrayOfNulls<View>(YIELDING_ROWS.size)
     private val rowTopMargins = IntArray(YIELDING_ROWS.size)
+    private val restTimerPx = resources.getDimensionPixelSize(R.dimen.kiosk_rest_timer_height)
     private var dial: View? = null
+    private var restTimer: View? = null
 
     /** How many of [yieldingRows], from the first, are folded. */
     private var foldedCount = 0
@@ -33,6 +38,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     override fun onFinishInflate() {
         super.onFinishInflate()
         dial = findViewById(R.id.loadDialView)
+        restTimer = findViewById(R.id.restTimerOverlay)
         YIELDING_ROWS.forEachIndexed { i, id ->
             val row: View? = findViewById(id)
             yieldingRows[i] = row
@@ -49,7 +55,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
             val i = foldedCount++
             val row = yieldingRows[i] ?: continue
             if (row.visibility == View.GONE) continue
-            setTopMargin(i, 0)
+            if (foldedHeight(row) == 0) setTopMargin(i, 0)
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
     }
@@ -64,6 +70,10 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         return false
     }
 
+    /** What a folded [row] keeps: nothing, or the rest timer's height for the slot holding a running one. */
+    private fun foldedHeight(row: View): Int =
+        if (row.id == R.id.telemetrySlot && restTimer?.visibility == View.VISIBLE) restTimerPx else 0
+
     override fun measureChildWithMargins(
         child: View,
         parentWidthMeasureSpec: Int,
@@ -77,7 +87,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
             val sides = paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin + widthUsed
             child.measure(
                 getChildMeasureSpec(parentWidthMeasureSpec, sides, lp.width),
-                MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY)
+                MeasureSpec.makeMeasureSpec(foldedHeight(child), MeasureSpec.EXACTLY)
             )
         } else {
             super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed)
@@ -86,10 +96,10 @@ class WorkoutColumnLayout @JvmOverloads constructor(
 
     // The column doesn't clip its children, so a folded row's contents would still be painted.
     override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
-        if (isFolded(child)) false else super.drawChild(canvas, child, drawingTime)
+        if (isFolded(child) && foldedHeight(child) == 0) false else super.drawChild(canvas, child, drawingTime)
 
     internal companion object {
         /** Rows that give their height to the dial, first to fold first. */
-        val YIELDING_ROWS = intArrayOf(R.id.footerRow, R.id.telemetryStrip, R.id.musicDock, R.id.programStrip)
+        val YIELDING_ROWS = intArrayOf(R.id.footerRow, R.id.telemetrySlot, R.id.musicDock, R.id.programStrip)
     }
 }

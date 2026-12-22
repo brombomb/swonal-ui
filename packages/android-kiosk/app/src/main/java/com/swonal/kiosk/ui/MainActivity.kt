@@ -1884,8 +1884,8 @@ class MainActivity : AppCompatActivity() {
     /**
      * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
      * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
-     * banner only adds itself above the load stage, which shrinks to fit: the WEIGHT OFF dial and
-     * rest timer stay uncovered and tappable.
+     * banner floats over the exercise and setup cards (warningStack): the WEIGHT OFF dial and rest
+     * timer keep their size and stay uncovered and tappable.
      */
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
@@ -2075,7 +2075,12 @@ class MainActivity : AppCompatActivity() {
         // Kiosk-wide VBT & Symmetry switch, then the lifter's layout (both halves hidden = no strip)
         val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS &&
             (layoutShowsSymmetry || layoutShowsVelocity)
-        val targetVis = if (showTelemetry) View.VISIBLE else View.GONE
+        // The rest timer takes the strip's place, except once the weight is on again (the timer still counts)
+        val showRest = ui.restSecondsRemaining > 0 && !(frame.weightEnabled && showTelemetry)
+        val restVis = if (showRest) View.VISIBLE else View.GONE
+        if (binding.restTimerOverlay.visibility != restVis) binding.restTimerOverlay.visibility = restVis
+        // INVISIBLE keeps the strip's height, so the dial below stays put
+        val targetVis = if (!showTelemetry) View.GONE else if (showRest) View.INVISIBLE else View.VISIBLE
         if (binding.telemetryStrip.visibility != targetVis) {
             binding.telemetryStrip.visibility = targetVis
             if (targetVis == View.VISIBLE) {
@@ -2405,14 +2410,11 @@ class MainActivity : AppCompatActivity() {
             binding.btnStepPlusLarge.text = "+5"
         }
 
-        // 10. Rest Timer Overlay & Atmospheric Edge Glow
+        // 10. Rest Timer countdown & Atmospheric Edge Glow (shown or hidden by renderTelemetryHotPath, below)
         val restSec = ui.restSecondsRemaining
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
-            binding.restTimerOverlay.visibility = View.VISIBLE
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
-        } else {
-            binding.restTimerOverlay.visibility = View.GONE
         }
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
@@ -3036,7 +3038,6 @@ class MainActivity : AppCompatActivity() {
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)
         // Zero elevation on translucent cards prevents Android 6.0 (API 23) Mali-T860 sharp rectangular
         // shadow bleed behind rounded corners (especially visible in Light mode).
-        val floatElev = 14f * d
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
@@ -3089,7 +3090,6 @@ class MainActivity : AppCompatActivity() {
             binding.setControlDeck,
             binding.musicDock
         ).forEach { ViewCompat.setElevation(it, 0f) }
-        ViewCompat.setElevation(binding.restTimerOverlay, floatElev)
 
         // Banners
         binding.queuedWorkoutBanner.background = p.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
@@ -3101,19 +3101,27 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartQueued.background = p.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
 
-        binding.safetyCutoutBanner.background = p.criticalBannerDrawable(d, 14f)
+        // The warnings float over the cards and their fills are see-through: an opaque surface goes behind
+        fun overCards(fill: Drawable): Drawable {
+            val opaque = GradientDrawable().apply {
+                setColor(p.bgSurfaceSolid or 0xFF000000.toInt())
+                cornerRadius = 14f * d
+            }
+            return LayerDrawable(arrayOf(opaque, fill))
+        }
+        binding.safetyCutoutBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
         binding.ivSafetyIcon.setColorFilter(p.criticalBorder)
         binding.tvSafetyTitle.setTextColor(p.criticalText)
         binding.tvSafetyBody.setTextColor(p.criticalText)
         binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
         binding.btnAckSafety.setTextColor(p.textPrimary)
 
-        binding.motorUnreachableBanner.background = p.criticalBannerDrawable(d, 14f)
+        binding.motorUnreachableBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
         binding.ivMotorUnreachableIcon.setColorFilter(p.criticalBorder)
         binding.tvMotorUnreachableTitle.setTextColor(p.criticalText)
         binding.tvMotorUnreachableBody.setTextColor(p.criticalText)
 
-        binding.bootMotorNoticeBanner.background = p.warningPillDrawable(d, 14f)
+        binding.bootMotorNoticeBanner.background = overCards(p.warningPillDrawable(d, 14f))
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)

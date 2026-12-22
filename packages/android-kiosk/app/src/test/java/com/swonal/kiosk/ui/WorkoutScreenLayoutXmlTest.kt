@@ -2,7 +2,6 @@ package com.swonal.kiosk.ui
 
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.ui.views.WorkoutColumnLayout
-import com.swonal.kiosk.ui.views.dialRoomBelowPill
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -78,11 +77,13 @@ class WorkoutScreenLayoutXmlTest {
         val order = byId("mainColumn")!!.children().map { it.id() }
         assertEquals(
             listOf(
-                "exerciseHeaderCard", "setupCard", "setControlDeck", "telemetryStrip", "centerLoadStage",
-                "footerRow", "musicDock"
+                "queuedWorkoutBanner", "programStrip", "exerciseSetupStage", "setControlDeck", "telemetrySlot",
+                "centerLoadStage", "footerRow", "musicDock"
             ),
-            order.dropWhile { it != "exerciseHeaderCard" }
+            order.dropWhile { it != "queuedWorkoutBanner" }
         )
+        val cards = byId("exerciseSetupStage")!!.children().first()
+        assertEquals(listOf("exerciseHeaderCard", "setupCard"), cards.children().map { it.id() })
         fun assertHolds(card: String, vararg ids: String) {
             val inside = byId(card)!!.descendantIds()
             ids.forEach { assertTrue(it in inside, "$card does not hold $it") }
@@ -112,20 +113,44 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
-    fun `the rest timer never reaches the dial's WEIGHT pill, even on the smallest dial`() {
-        fun Element.dp(attr: String): Float = getAttribute("android:$attr").removeSuffix("dp").toFloatOrNull() ?: 0f
+    fun `the rest timer takes the telemetry strip's place, never the dial's`() {
+        val slot = byId("telemetrySlot")!!
+        assertEquals("FrameLayout", slot.tagName)
+        assertEquals(listOf("telemetryStrip", "restTimerOverlay"), slot.children().map { it.id() })
+        assertTrue("restTimerOverlay" !in byId("centerLoadStage")!!.descendantIds(), "the timer is over the load stage")
+        // The slot always keeps the timer's height, so a rest never moves the dial, strip or no strip
+        assertEquals("@dimen/kiosk_rest_timer_height", slot.getAttribute("android:minHeight"))
         val timer = byId("restTimerOverlay")!!
-        // One row of single views, so it is as tall as the tallest of them.
         assertEquals("horizontal", timer.getAttribute("android:orientation"))
-        assertTrue(timer.children().all { it.id().isNotEmpty() }, "the timer's row holds an unnamed stack")
-        val row = timer.children().maxOf { it.dp("layout_height") }
-        assertEquals(48f, byId("tvRestCountdown")!!.dp("layout_height"), "the countdown (tap to pause) is a 48dp target")
-        val needed = row + 2 * timer.dp("paddingVertical") + timer.dp("layout_marginBottom")
+        fun Element.dp(attr: String): Float = getAttribute("android:$attr").removeSuffix("dp").toFloatOrNull() ?: 0f
+        listOf("tvRestCountdown", "btnRestAdd15", "btnRestSkip").forEach {
+            assertEquals(48f, byId(it)!!.dp("layout_height"), "$it is a 48dp target")
+        }
         val dimens = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/values/dimens.xml"))
             .getElementsByTagName("dimen").let { nodes -> (0 until nodes.length).map { nodes.item(it) as Element } }
-        val minDial = dimens.first { it.getAttribute("name") == "kiosk_dial_min_size" }.textContent.removeSuffix("dp").toFloat()
-        val room = dialRoomBelowPill(minDial)
-        assertTrue(needed <= room, "the timer needs $needed dp but a $minDial dp dial leaves $room dp under the pill")
+        val height = dimens.first { it.getAttribute("name") == "kiosk_rest_timer_height" }.textContent.removeSuffix("dp").toFloat()
+        assertTrue(48f + 2 * timer.dp("paddingVertical") <= height, "the timer's row does not fit in $height dp")
+    }
+
+    @Test
+    fun `warnings float over the exercise and setup cards, never the reps or the dial`() {
+        val stage = byId("exerciseSetupStage")!!
+        assertEquals("FrameLayout", stage.tagName)
+        // Last, so it is drawn on top. The stage wraps both, so the warnings can't stick out over the rows below.
+        val stack = stage.children().last()
+        assertEquals("warningStack", stack.id())
+        listOf(stage, stack).forEach { assertEquals("wrap_content", it.getAttribute("android:layout_height")) }
+        assertEquals("true", stack.getAttribute("android:clickable"), "a tap on a warning would reach a button under it")
+        assertEquals(
+            listOf("safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner"),
+            stack.children().map { it.id() }
+        )
+        // Every other banner is a row of its own, and only a queued workout is one
+        assertEquals(listOf("queuedWorkoutBanner"), byId("mainColumn")!!.children().map { it.id() }.filter { "Banner" in it })
+        val under = stage.descendantIds()
+        listOf("setControlDeck", "centerLoadStage", "loadDialView", "restTimerOverlay").forEach {
+            assertTrue(it !in under, "a warning could cover $it")
+        }
     }
 
     @Test
@@ -137,7 +162,9 @@ class WorkoutScreenLayoutXmlTest {
         folding.forEach { id ->
             assertTrue(id in rows, "$id is not a row of the main column, so it can't fold")
             assertTrue("Banner" !in id, "$id is a warning")
-            val spine = (byId(id)!!.descendantIds() + id).filter { it in WorkoutCard.SAFETY_SPINE_VIEWS }
+            // The telemetry slot keeps a running rest timer's height when it folds (foldedHeight)
+            val kept = if (id == "telemetrySlot") setOf("restTimerOverlay") else emptySet()
+            val spine = (byId(id)!!.descendantIds() + id - kept).filter { it in WorkoutCard.SAFETY_SPINE_VIEWS }
             assertTrue(spine.isEmpty(), "folding $id would hide $spine")
         }
     }

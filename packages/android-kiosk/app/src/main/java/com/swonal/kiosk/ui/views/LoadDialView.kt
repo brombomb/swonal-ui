@@ -244,9 +244,9 @@ class LoadDialView @JvmOverloads constructor(
         cachedCx = w * 0.5f
         cachedCy = h * 0.5f
         val minDim = min(w, h).toFloat()
-        cachedDialRadius = minDim * DIAL_RADIUS
+        cachedDialRadius = minDim * 0.445f
         cachedDiskRadius = cachedDialRadius * 0.768f
-        cachedScale = cachedDialRadius / DIAL_UNITS
+        cachedScale = cachedDialRadius / 276f
         arcRect.set(
             cachedCx - cachedDialRadius,
             cachedCy - cachedDialRadius,
@@ -435,7 +435,7 @@ class LoadDialView @JvmOverloads constructor(
 
         // 6. Center weight number
         weightTextPaint.color = palette.textPrimary
-        val weightBaseline = cy + WEIGHT_BASELINE * scale
+        val weightBaseline = cy + 12f * scale
         canvas.drawText(cachedWeightStr, cx, weightBaseline, weightTextPaint)
 
         // Tight hitbox scaled to screen coordinates (only active when weight is OFF)
@@ -449,13 +449,13 @@ class LoadDialView @JvmOverloads constructor(
         // 7. Unit label
         unitLabelPaint.textSize = 20f * scale
         unitLabelPaint.color = ColorMath.withAlpha(palette.textPrimary, DialLook.UNIT_LABEL_ALPHA)
-        val unitBaseline = weightBaseline + UNIT_LABEL_DROP * scale
+        val unitBaseline = weightBaseline + 38f * scale
         canvas.drawText(cachedUnitLabel, cx, unitBaseline, unitLabelPaint)
 
         // 8. Status pill ("WEIGHT ON" pulses gently while engaged)
         val pillW = PILL_W * scale
-        val pillH = PILL_H * scale
-        val pillTop = unitBaseline + PILL_DROP * scale
+        val pillH = 54f * scale
+        val pillTop = unitBaseline + 24f * scale
         pillRect.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
 
         val pillPulseAlpha = if (engaged) {
@@ -551,20 +551,6 @@ class LoadDialView @JvmOverloads constructor(
  */
 internal fun dialUnitLabel(enabled: Boolean, unit: String): String =
     "${if (enabled) "APPLIED" else "TARGET"} ${unit.uppercase()} PER SIDE"
-
-/** The dial ring's radius as a share of the view's side, and in dial units (what the drawing is laid out in). */
-private const val DIAL_RADIUS = 0.445f
-private const val DIAL_UNITS = 276f
-
-/** Down from the dial's centre, in dial units: number baseline, then unit label, pill top and pill height. */
-private const val WEIGHT_BASELINE = 12f
-private const val UNIT_LABEL_DROP = 38f
-private const val PILL_DROP = 24f
-private const val PILL_H = 54f
-
-/** Free height between the WEIGHT ON/OFF pill and the bottom of a dial [side] tall: room for the rest timer. */
-internal fun dialRoomBelowPill(side: Float): Float =
-    side * 0.5f - (WEIGHT_BASELINE + UNIT_LABEL_DROP + PILL_DROP + PILL_H) * side * DIAL_RADIUS / DIAL_UNITS
 
 /** What a finished tap on the load dial does. */
 internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }
