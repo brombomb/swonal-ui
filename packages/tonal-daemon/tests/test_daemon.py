@@ -15724,7 +15724,7 @@ async def test_a_link_loss_declared_before_the_switch_commit_keeps_fault(monkeyp
         await _stop_loop_if_running(bridge)
 
 
-# --- Engage confirmation: resend the profile before every enable, check the board latched on ---
+# --- Engage confirmation: resend the profile when turning the weight on, check the board latched on ---
 
 
 async def test_enable_resends_current_profile_even_when_one_is_configured(caplog):
@@ -15750,6 +15750,24 @@ async def test_enable_resends_current_profile_even_when_one_is_configured(caplog
     ctrl.calls.clear()
     assert await bridge.toggle_resistance(from_button=True) is True
     assert ctrl.calls == [("profile", 20.0), ("enable",)]
+
+
+@pytest.mark.parametrize("commanded", [True, False])
+async def test_an_enable_with_the_weight_already_on_writes_no_profile(commanded):
+    """A repeated enable, or one while the board latched on by itself, sends no profile to the
+    loaded motor: only an enable that turns the weight on resends it."""
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    assert bridge._hardware_reports_engaged()
+    if not commanded:
+        bridge.weight_enabled = False  # the daemon's record says off, the board's latch reads on
+        bridge.state = "IDLE_WEIGHT_OFF"
+    ctrl.calls.clear()
+    await bridge.enable_resistance()
+    assert ctrl.calls == [("enable",)]
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
 
 
 async def test_fresh_controller_first_enable_configures_min_weight():
@@ -15874,8 +15892,8 @@ async def test_repeated_enables_do_not_put_off_the_engage_check():
 
 @pytest.mark.parametrize("when", ["queued for the command lock", "during its profile write"])
 async def test_no_enable_is_sent_after_the_engage_check_fired(monkeypatch, when):
-    """An enable already queued, or writing its profile, when the check fires is refused: the
-    check's disengage waits behind it for the command lock."""
+    """An enable already queued, or writing its profile (a controller with none on record), when
+    the check fires is refused: the check's disengage waits behind it for the command lock."""
     ctrl = ProfileFakeController(latches=False)
     bridge = _live_bridge(ctrl)
     await bridge.enable_resistance()
@@ -15896,6 +15914,7 @@ async def test_no_enable_is_sent_after_the_engage_check_fired(monkeypatch, when)
             assert await bridge._check_engage_confirmed() is True
 
         monkeypatch.setattr(bridge, "_set_target_weight_unlocked", fire_during_write)
+        ctrl.configured_profile = None
         second = asyncio.ensure_future(bridge.enable_resistance())
     with pytest.raises(RuntimeError, match="not confirmed"):
         await second

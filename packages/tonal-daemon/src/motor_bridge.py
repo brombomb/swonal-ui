@@ -3663,7 +3663,7 @@ class MotorBridge:
         The board keeps the last profile it was sent (by a daemon that crashed or was restarted,
         or by the Stock app) and a handle button it handles in firmware engages with it until the
         uncommanded-engage guard disengages it (UNCOMMANDED_LATCH_GRACE_SEC at the earliest). The
-        daemon's own enable writes its target right before every enable, which doesn't
+        daemon's own enable writes its target right before it turns the weight on, which doesn't
         cover such a press. So every bring-up writes the minimum, the weight the daemon reports
         at startup, once the weight is off.
 
@@ -4403,14 +4403,20 @@ class MotorBridge:
         self._last_enable_cmd_ts = time.monotonic()
         engage_sent = False
         if self._controller and not self.mock_mode:
-            # Always send the current profile right before the enable, not only when the
-            # controller has none: what the board holds may not be what the daemon reports (a
-            # restarted daemon starts at the minimum while the board or the kiosk still has the
-            # old weight; once on a Tonal V1 an enable after a restart gave no resistance). Same
-            # command lock, so nothing can change the profile between the two writes.
-            # Read the echo verdict first: the resend starts a new write, which resets it.
+            # Send the current profile right before an enable that turns the weight on, not only
+            # when the controller has none: what the board holds may not be what the daemon
+            # reports (a restarted daemon starts at the minimum while the board or the kiosk still
+            # has the old weight; once on a Tonal V1 an enable after a restart gave no
+            # resistance). Same command lock, so nothing can change the profile between the two
+            # writes. A repeated enable, with the weight already on, writes none to the loaded
+            # motor. The exception is a controller with no profile on record, as before: what the
+            # board holds is unknown then, and must not stay on under the daemon's target.
+            # Read the echo verdict first: the resend starts a new write, which
+            # resets it.
             echo_mismatched = self._profile_echo.state == PROFILE_ECHO_MISMATCH
-            if not reverted:  # the revert above just wrote the current profile
+            already_on = self.weight_enabled or self._hardware_reports_engaged()
+            no_profile = getattr(self._controller, "configured_profile", None) is None
+            if not reverted and (no_profile or not already_on):  # a revert just wrote it
                 await self._set_target_weight_unlocked(
                     self.target_weight_lb, self.profile_mode, self.modifier_pct
                 )
