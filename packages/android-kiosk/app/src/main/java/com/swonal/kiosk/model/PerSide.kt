@@ -4,7 +4,7 @@ package com.swonal.kiosk.model
  * The Free Lift side tag: which side the next Free Lift set of [exerciseId] is for (1 or 2). It
  * belongs to one exercise, so picking another starts that one at side 1 without a reset anywhere.
  */
-data class FreeLiftSide(val exerciseId: String? = null, val side: Int = 1)
+data class FreeLiftSide(val exerciseId: String? = null, val side: Int = 1, val userId: String? = null)
 
 /**
  * Per-side sets of one-side moves (each set done as Side 1, then Side 2; see

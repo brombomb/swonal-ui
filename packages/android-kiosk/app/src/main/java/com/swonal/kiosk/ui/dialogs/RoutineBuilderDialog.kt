@@ -18,6 +18,8 @@ import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.R
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AutoAdjust
+import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
@@ -58,8 +60,17 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val note: String? = null,
         val sourceSet: String? = null,
         val programLoadPct: Double? = null,
-        val targetSeconds: Int? = null
-    )
+        val targetSeconds: Int? = null,
+        /** Each set as Side 1 + Side 2; null = follow the exercise (one-side moves: yes). See [WorkoutBlockItem.perSide]. */
+        var perSide: Boolean? = null
+    ) {
+        /** What of a program's prescription this item has, for [Units.perSideByDefault]. */
+        fun prescription() = WorkoutBlockItem(
+            exerciseId = exerciseId, setTargets = setTargets, sourceSet = sourceSet,
+            // As saved: a load % goes when the lifter types a weight
+            programLoadPct = programLoadPct.takeIf { autoWeight }, targetSeconds = targetSeconds
+        )
+    }
 
     private data class DraftBlock(
         var blockType: String = "STRAIGHT_SET",
@@ -130,7 +141,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             setTargets = item.setTargets, note = item.note,
                             sourceSet = item.sourceSet,
                             programLoadPct = item.programLoadPct,
-                            targetSeconds = item.targetSeconds
+                            targetSeconds = item.targetSeconds,
+                            perSide = item.perSide
                         )
                     }.toMutableList()
                 )
@@ -418,6 +430,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 nameRow.addView(makePillButton(exName) {
                     pickExercise { chosenId ->
                         item.exerciseId = chosenId
+                        // A pick made for the previous move doesn't carry over: the new one follows its own sides.
+                        item.perSide = null
                         renderBlocks()
                     }
                 }.apply {
@@ -425,9 +439,26 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(6) }
                 })
                 val itemEx = exMap[item.exerciseId]
+                // One-side moves run each set as Side 1 + Side 2; a pill can make it one side only.
+                val oneSideMove = itemEx?.sides == ExerciseFields.SIDES_ONE_SIDE
+                val splitsByDefault = Units.perSideByDefault(item.prescription(), oneSideMove)
+                val showsSidesPick = PerSide.offersPick(item.perSide, oneSideMove)
                 // Bodyweight moves take no attachment, so they get no picker (unless one was already saved).
                 if (itemEx != null && (!itemEx.accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true) || item.accessory != null)) {
                     nameRow.addView(makeAccessoryPill(item, itemEx.accessory, routineOwnerDefault()).apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                            if (blk.items.size > 1 || showsSidesPick) marginEnd = dp(6)
+                        }
+                    })
+                }
+                if (showsSidesPick) {
+                    val sidesLabel = PerSide.pickLabel(item.perSide, splitsByDefault)
+                    nameRow.addView(makePillButton(sidesLabel, active = item.perSide != null) {
+                        item.perSide = PerSide.togglePick(item.perSide, splitsByDefault)
+                        renderBlocks()
+                    }.apply {
+                        textSize = 10.5f
+                        contentDescription = "Sides: $sidesLabel. Tap to change."
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
                             if (blk.items.size > 1) marginEnd = dp(6)
                         }
@@ -753,7 +784,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     autoWeight = item.autoWeight,
                     sourceSet = item.sourceSet,
                     programLoadPct = item.programLoadPct.takeIf { item.autoWeight },
-                    targetSeconds = item.targetSeconds
+                    targetSeconds = item.targetSeconds,
+                    perSide = item.perSide
                 )
             }
             if (validItems.isEmpty()) null else WorkoutBlock(blk.blockType, blk.restSeconds, validItems)

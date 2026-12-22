@@ -41,6 +41,11 @@ data class RememberedLift(
     val stepModifierPct: Int? = null,
     val unit: String = "LB",
     val safetyCutout: Boolean = false,
+    /**
+     * One side of a one-side move's set, the set not finished yet (Side 1, or Side 2 before its log): remembered,
+     * never adjusted. Side 2's log decides for the whole set.
+     */
+    val setUnfinished: Boolean = false,
     val adjustReps: Int? = null,
     /** The motor range's top per cable when the lift was saved: Auto-Adjust's next set never names more. */
     val maxLb: Double = Units.MAX_WEIGHT_LB
@@ -74,7 +79,7 @@ data class RememberedLift(
             reps = counted,
             routineTargetReps = target,
             unit = unit,
-            safetyCutout = safetyCutout,
+            safetyCutout = safetyCutout || setUnfinished,
             stepMode = stepMode,
             stepModifierPct = stepModifierPct,
             maxLb = maxLb

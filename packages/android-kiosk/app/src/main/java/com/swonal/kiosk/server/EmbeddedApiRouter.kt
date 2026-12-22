@@ -855,7 +855,9 @@ class EmbeddedApiRouter(
             targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
             targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
             blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
-            stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+            stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull,
+            // Which side of a one-side move's set (1 or 2); anything else, or none (an older client) = not recorded.
+            side = (b["side"] as? JsonPrimitive)?.intOrNull?.takeIf { it == 1 || it == 2 }
         ).sanitized()
         // The step this set is followed by, when the Companion runs a routine (server-app's NextStepSchema): a
         // Work-In partner's weight is for it. Missing or malformed = none, as from an older client.
@@ -873,7 +875,8 @@ class EmbeddedApiRouter(
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(
-            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep,
+            side = plan.side
         ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,

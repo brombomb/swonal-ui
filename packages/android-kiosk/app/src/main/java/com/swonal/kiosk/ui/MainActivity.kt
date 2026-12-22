@@ -61,6 +61,7 @@ import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
@@ -1059,6 +1060,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnWorkoutLibrary.setOnClickListener {
             showDialogOnce("library") { WorkoutLibraryDialog() }
         }
+        // Free Lift side tag on a one-side move: the next set is for the other side (no motor change).
+        binding.btnFreeLiftSide.setOnClickListener { repo.toggleFreeLiftSide() }
         binding.btnTodayRoutine.setOnClickListener {
             val tpl = findTodayScheduledRoutine(repo.uiStateFlow.value)
             if (tpl != null) {
@@ -1358,6 +1361,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnDismissBootMotorNotice,
             binding.btnWorkoutLibrary,
             binding.btnTodayRoutine,
+            binding.btnFreeLiftSide,
             binding.btnArmSync,
             binding.btnArmInfo,
             binding.btnAccHandles,
@@ -2307,6 +2311,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             binding.btnTodayRoutine.visibility = View.GONE
         }
+        // Free Lift on a one-side move: which side the next set is for; tap to switch.
+        val freeLiftSide = ui.freeLiftSideShown
+        if (freeLiftSide != null) {
+            binding.btnFreeLiftSide.visibility = View.VISIBLE
+            binding.tvFreeLiftSide.text = PerSide.freeLiftLabel(freeLiftSide)
+            binding.btnFreeLiftSide.contentDescription = "Free Lift side $freeLiftSide of 2. Tap to switch sides."
+        } else {
+            binding.btnFreeLiftSide.visibility = View.GONE
+        }
 
         val partnerKey = "${ui.users.size >= 2}|${ui.sessionState.partnerModeEnabled}|${ui.activeUser?.name}|${ui.partnerUser?.name}"
         if (partnerKey != lastPartnerKey) {
@@ -2409,6 +2422,7 @@ class MainActivity : AppCompatActivity() {
         if (restSec > 0) {
             binding.restTimerOverlay.visibility = View.VISIBLE
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
+            binding.tvRestLabel.text = if (ui.restIsSideSwitch && step?.side != null) PerSide.SWITCH_SIDES_LABEL else PerSide.REST_LABEL
         } else {
             binding.restTimerOverlay.visibility = View.GONE
         }
@@ -2468,10 +2482,10 @@ class MainActivity : AppCompatActivity() {
             // the title line only (no heading), so the word goes at the start of that line instead.
             binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides)
             binding.tvUpNextTitle.text =
-                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides) else nextEx.name
+                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides, nextStep.side) else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}"
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}${PerSide.upNextSuffix(nextStep)}"
         } else {
             binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
@@ -3142,6 +3156,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvWorkoutLibrary.setTextColor(p.textPrimary)
         binding.btnTodayRoutine.background = p.accentPillDrawable(d, 10f)
         binding.tvTodayRoutine.setTextColor(p.accentTextColor)
+        binding.btnFreeLiftSide.background = p.accentMutedDrawable(d, 10f, 1.5f)
+        binding.tvFreeLiftSide.setTextColor(p.textPrimary)
 
         // Stepper & Form Demo Row
         binding.btnPrevExercise.background = p.elevatedPillDrawable(d, 12f)

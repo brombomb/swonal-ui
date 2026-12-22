@@ -1734,4 +1734,98 @@ class AutoAdjustRepositoryTest {
             }
         """.trimIndent()
     }
+
+    private fun startBenchPerSide(sets: Int = 2) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-sides", userId = "u-alex", name = "Sides",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(
+                            WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)
+                        )
+                    )
+                )
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.map { it.side } == List(sets) { listOf(1, 2) }.flatten() }
+    }
+
+    @Test
+    fun `an AUTO set's two sides are lifted at one weight, and the weaker side adjusts the next set`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 8, lb = 20.0)
+        repo.logCompletedSet(8)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        drainSaves()
+        assertEquals(20.0, telemetry().targetWeightLb, "Side 2 is lifted at Side 1's weight")
+        // Side 2 beats the goal, but Side 1 was 2 short: -10% for the next set, not more
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 18.0 }
+        awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
+    }
+
+    @Test
+    fun `a safety cutout on Side 1 keeps the whole set from adjusting`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `Side 1 alone never adjusts, also when Side 2 is logged with nothing lifted`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 14, lb = 20.0)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+        repo.logCompletedSet(3)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a weak Side 1 entered by hand still counts for its set`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        repo.logCompletedSet(5)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        lift(reps = 14, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertTrue(savedPref("u-alex", BENCH, ExercisePref.routineScope(10))!!.weightLb < 20.0)
+    }
+
+    @Test
+    fun `an AUTO weight still being read for Side 1 loads on Side 2 after Next`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        repo.stepRoutine(1)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
 }

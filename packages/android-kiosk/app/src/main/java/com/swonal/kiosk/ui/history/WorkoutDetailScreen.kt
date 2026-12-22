@@ -18,6 +18,7 @@ import com.swonal.kiosk.db.history.WorkoutDetail
 import com.swonal.kiosk.db.history.WorkoutDetailExercise
 import com.swonal.kiosk.db.history.WorkoutDetailRules
 import com.swonal.kiosk.db.history.workoutDetail
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
@@ -179,7 +180,8 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 addView(text(ctx, "›", 26f, SwonalFonts.interBold(ctx), p.textMuted).apply { setPadding(host.dp(12), 0, 0, 0) })
             })
             ex.comparison?.let { cmp -> ex.best?.let { addView(comparisonLine(host, cmp, it.weightLb, it.reps, ex.bodyweight, unit)) } }
-            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit, editable)) }
+            val setNumbers = PerSide.setNumbers(ex.sets.map { it.side })
+            ex.sets.forEachIndexed { i, set -> addView(setRow(host, setNumbers[i], set, ex, unit, editable)) }
         }
     }
 
@@ -235,6 +237,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                     addView(text(ctx, line, 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply { fontFeatureSettings = "tnum" })
                 }
             })
+            set.side?.let { addView(tag(host, "SIDE $it", p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
             if (set.id in ex.prSetIds) addView(tag(host, "PR", p.successPillDrawable(d, 8f, interactive = false), p.successText))
