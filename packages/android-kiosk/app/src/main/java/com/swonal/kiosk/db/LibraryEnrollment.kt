@@ -19,6 +19,20 @@ import kotlinx.serialization.encodeToString
 internal fun libraryPlanId(userId: String, sourceId: String): String =
     UUID.nameUUIDFromBytes("swonal:program:$userId:$sourceId".toByteArray()).toString()
 
+/**
+ * The routine IDs of one library workout for a lifter: the usual one, then the replacements made after
+ * the lifter deleted the one before. Fixed IDs, so a Work In partner's progress finds them too.
+ */
+internal fun librarySlotIds(c: SQLiteConnection, root: String, number: Int): Sequence<String> = sequence {
+    var n = 0
+    do {
+        val key = if (n == 0) "$root:$number" else "$root:$number:$n"
+        val id = UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+        yield(id)
+        n++
+    } while (templateExistsUnlocked(c, id))
+}
+
 // V1 has a single curve and a single assist. Ambiguous curves never add resistance.
 internal fun libraryMode(raw: String?): String {
     val flags = raw.orEmpty().split(',').map { it.trim() }.toSet()
@@ -129,15 +143,12 @@ internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceI
                 require(listUsersUnlocked(c).any { it.id == userId })
                 val templateIds = mutableMapOf<Int, String>()
                 for (day in days) {
-                    val slot = UUID.nameUUIDFromBytes("$id:${day.number}".toByteArray()).toString()
                     // Deleting a program keeps its routines, so starting it again uses them. A slot the
-                    // lifter deleted since is made anew under another ID.
-                    if (liveTemplateUnlocked(c, slot)?.userId == userId) {
-                        templateIds[day.number] = slot
-                        continue
-                    }
-                    val templateId = if (templateExistsUnlocked(c, slot)) UUID.randomUUID().toString() else slot
+                    // lifter deleted since is made anew under the next ID.
+                    val templateId = librarySlotIds(c, id, day.number)
+                        .first { !templateExistsUnlocked(c, it) || liveTemplateUnlocked(c, it)?.userId == userId }
                     templateIds[day.number] = templateId
+                    if (templateExistsUnlocked(c, templateId)) continue
                     val blocks = workouts.getValue(day.workoutId)
                     requireKnownExercisesUnlocked(c, blocks)
                     val name = "W${day.week} D${day.day} · ${day.title}".take(120)

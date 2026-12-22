@@ -878,6 +878,8 @@ suspend fun SwonalDatabase.applyPulledSync(
     preferRemoteOnInitialImport: Boolean = false,
     rebuildWholePrLog: Boolean = false,
     authorized: () -> Boolean = { true },
+    /** The rows come from a backup file, not from the server: program deletions are queued for the server. */
+    fromBackup: Boolean = false,
     /**
      * The workouts in progress (read inside the transaction): the active one and any being finished.
      * A pull never edits or deletes them.
@@ -1128,7 +1130,7 @@ suspend fun SwonalDatabase.applyPulledSync(
     }
 
     // Before the programs: a program deleted anywhere is skipped, whatever its revision.
-    applyProgramDeletions(c, pull.programDeletions)
+    applyProgramDeletions(c, pull.programDeletions, dirty = fromBackup)
     for (item in pull.programShelves) {
         if (c.prepare("SELECT 1 FROM users WHERE id=?").useStmt { it.bindText(1,item.userId); it.step() }) {
             storeShelf(c,item,false)

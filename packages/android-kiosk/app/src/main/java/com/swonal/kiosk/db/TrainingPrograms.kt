@@ -269,13 +269,10 @@ internal fun listProgramsUnlocked(c: SQLiteConnection, userId: String): List<Tra
                     val slot = history[i].size
                     val owner = s.getText(7)
                     val run = runs[i]
-                    // Work In uses the session owner's deterministic library slot ID.
-                    val expected = if (owner == userId) days[i].getOrNull(slot)
-                        else if (slot < days[i].size && run.libraryId != null && slot !in run.overrides) {
-                            val root = libraryPlanId(owner,run.libraryId)
-                            UUID.nameUUIDFromBytes("$root:${slot+1}".toByteArray()).toString()
-                        } else null
-                    run.activeAt(started) && expected == s.getText(0)
+                    // Work In uses the session owner's deterministic library slot IDs.
+                    run.activeAt(started) && if (owner == userId) days[i].getOrNull(slot) == s.getText(0)
+                        else slot < days[i].size && run.libraryId != null && slot !in run.overrides &&
+                            s.getText(0) in librarySlotIds(c, libraryPlanId(owner,run.libraryId), slot + 1)
                 }
             }
             names.add(s.getText(4))

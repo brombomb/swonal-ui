@@ -8,6 +8,7 @@ import com.swonal.kiosk.db.ProgramChange
 import com.swonal.kiosk.db.ShelfEdit
 import com.swonal.kiosk.db.createProgram
 import com.swonal.kiosk.db.changeProgram
+import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.deleteProgram
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.shelf
@@ -234,6 +235,7 @@ class LocalBackupExporterTest {
             assertEquals(paused.state, targetDb.listPrograms(lifter.id).single().state)
             assertEquals(shelf, targetDb.shelf(lifter.id))
             assertEquals(deleted.id, targetDb.exportRestoreBundle().programDeletions.single().id)
+            assertEquals(deleted.id, targetDb.collectSyncPushRequest().programDeletions.single().id, "the server is told")
 
             val json = File(tmpDir, "backup.json")
             json.writeText(SwonalJson.encodeToString(sourceDb.exportRestoreBundle()))
@@ -243,6 +245,7 @@ class LocalBackupExporterTest {
                 assertEquals(paused.state, jsonTarget.listPrograms(lifter.id).single().state)
                 assertEquals(shelf, jsonTarget.shelf(lifter.id))
                 assertEquals(deleted.id, jsonTarget.exportRestoreBundle().programDeletions.single().id)
+                assertEquals(deleted.id, jsonTarget.collectSyncPushRequest().programDeletions.single().id)
             } finally {
                 jsonTarget.close()
             }

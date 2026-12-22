@@ -224,6 +224,53 @@ class ProgramDeletionTest {
     }
 
     @Test
+    fun `deleting one of two runs started in the same instant does not restart an earlier one`() = withDb { db ->
+        val user = db.createUser("Lifter")
+        val deleted = db.program(user.id, "Deleted", db.routine(user.id))
+        val at = deleted.createdAtMs
+        // Three devices each started one offline. The lowest id wins the tie.
+        fun started(id: String, name: String, start: Long) =
+            deleted.copy(id = id, name = name, createdAtMs = start, run = ProgramRun(id, start))
+        val earlier = started(UUID.randomUUID().toString(), "Earlier", at - 1000)
+        val tied = started("ffffffff-ffff-4fff-bfff-ffffffffffff", "Tied", at)
+        db.applyPulledSync(SyncPullResponse(programs = listOf(earlier, tied)))
+        suspend fun shown() = db.listPrograms(user.id).filter { it.id != deleted.id }
+            .associate { it.name to (it.state.status to it.state.windows) }
+        val before = shown()
+        assertEquals(mapOf("Earlier" to "paused", "Tied" to "paused"), before.mapValues { it.value.first })
+
+        db.delete(deleted)
+
+        assertEquals(before, shown())
+    }
+
+    @Test
+    fun `a run the deletion does not touch keeps its revision`() = withDb { db ->
+        val user = db.createUser("Lifter")
+        val deleted = db.program(user.id, "Deleted", db.routine(user.id))
+        val at = deleted.createdAtMs
+        fun elsewhere(name: String, start: Long, end: Long? = null): TrainingProgram {
+            val id = UUID.randomUUID().toString()
+            val run = ProgramRun(id, start).let { if (end == null) it else it.close(end, "paused") }
+            return deleted.copy(id = id, name = name, createdAtMs = start, run = run)
+        }
+        // Stored active, but paused by the run after it, which stays.
+        val untouched = elsewhere("Untouched", at - 4000)
+        val between = elsewhere("Between", at - 3000, at - 2000)
+        val replaced = elsewhere("Replaced", at - 1000)
+        db.applyPulledSync(SyncPullResponse(programs = listOf(untouched, between, replaced)))
+        db.markPushedClean(db.collectSyncPushRequest())
+        suspend fun statuses() = db.listPrograms(user.id).filter { it.id != deleted.id }.associate { it.name to it.state.status }
+        val before = statuses()
+        assertEquals(setOf("paused"), before.values.toSet())
+
+        db.delete(deleted)
+
+        assertEquals(before, statuses())
+        assertEquals(listOf("Replaced"), db.collectSyncPushRequest().programs.map { it.name })
+    }
+
+    @Test
     fun `a paused run stays paused after the active one is deleted`() = withDb { db ->
         val user = db.createUser("Lifter")
         val first = db.program(user.id, "First", db.routine(user.id))
@@ -265,6 +312,39 @@ class ProgramDeletionTest {
         assertEquals(listOf(again.id), db.listPrograms(user.id).map { it.id })
         db.delete(again)
         assertTrue(db.enrollLibraryProgram(user.id, "p").id !in listOf(first.id, again.id))
+    }
+
+    @Test
+    fun `a Work In partner advances with a routine that was prepared afresh`() = withDb("local.db") { db ->
+        writeLibrary()
+        val owner = db.createUser("Owner")
+        val partner = db.createUser("Partner")
+        val press = db.createExercise("Press", "Chest")
+        db.withTx { it.execSQL("UPDATE exercises SET catalog_key='press' WHERE name='Press'") }
+        db.enrollLibraryProgram(partner.id, "p")
+        val used = mutableSetOf<String>()
+        // Prepared afresh twice, so the third routine replaces a replacement.
+        var plan = db.enrollLibraryProgram(owner.id, "p")
+        repeat(2) {
+            assertTrue(used.add(plan.weeks.single().first()))
+            db.deleteTemplate(plan.weeks.single().first())
+            db.delete(plan)
+            plan = db.enrollLibraryProgram(owner.id, "p")
+        }
+        val routine = plan.weeks.single().first()
+        assertTrue(routine !in used)
+
+        val session = db.createSession(owner.id, routine)
+        for (lifter in listOf(owner, partner)) {
+            db.insertSetAndEvaluatePr(session.id, lifter.id, press.id, 1, "standard", 0, 20.0, 8, 160.0, null, 25.0)
+        }
+        db.markSessionCompleted(session.id)
+
+        assertEquals(1, db.listPrograms(owner.id).single().completed)
+        assertEquals(1, db.listPrograms(partner.id).single().completed)
+        // Deleting the owner's program again must not take that away from the partner.
+        db.delete(plan)
+        assertEquals(1, db.listPrograms(partner.id).single().completed)
     }
 
     private fun writeLibrary() {

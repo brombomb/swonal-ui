@@ -377,7 +377,7 @@ object LocalBackupExporter {
                 programDeletions = bundle.programDeletions,
                 programShelves = bundle.programShelves
             )
-            db.applyPulledSync(pull, rebuildWholePrLog = true) { engine.inProgressSessionIds() }
+            db.applyPulledSync(pull, rebuildWholePrLog = true, fromBackup = true) { engine.inProgressSessionIds() }
             Result.success(
                 RestoreSummary(
                     users = bundle.users.count { it.deletedAtMs == null },

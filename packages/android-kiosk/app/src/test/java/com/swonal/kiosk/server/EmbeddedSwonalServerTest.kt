@@ -2,6 +2,8 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
 import com.swonal.kiosk.db.state
+import com.swonal.kiosk.db.ProgramDeletion
+import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -997,14 +999,19 @@ class EmbeddedSwonalServerTest {
                 assertEquals(listOf<Any?>(3, 300.0), listOf(planned.assistedReps, planned.assistedVolumeLb))
                 assertEquals(null, bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 1 }.targetReps)
             }
+            // The backup also knows a deletion from another trainer. The server still has to hear of it.
+            val deletion = ProgramDeletion(java.util.UUID.randomUUID().toString(), "u-alex", 5)
+            val backup = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), bundleRaw)
+                .let { it.copy(programDeletions = it.programDeletions + deletion) }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/admin/restore/json")
-                    .post(bundleRaw.toRequestBody(jsonType))
+                    .post(SwonalJson.encodeToString(RestoreBundleDto.serializer(), backup).toRequestBody(jsonType))
                     .build()
             ).execute().use { r ->
                 assertEquals(200, r.code)
                 assertTrue(r.body?.string().orEmpty().contains(""""ok":true"""))
             }
+            assertTrue(deletion in runBlocking { repo.localDb.collectSyncPushRequest() }.programDeletions)
 
             // 6. Real OkHttp WebSocket on /ws + ping/pong + safe close while Kiosk UI alive
             repo.markUiHeartbeat(true)

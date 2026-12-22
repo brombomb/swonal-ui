@@ -1041,7 +1041,7 @@ class EmbeddedApiRouter(
                     friends = bundle.friends
                 )
                 try {
-                    repo.localDb.applyPulledSync(pull, authorized = {
+                    repo.localDb.applyPulledSync(pull, fromBackup = true, authorized = {
                         !repo.uiStateFlow.value.authRequired && !repo.uiStateFlow.value.authChecking
                     }) { engine.inProgressSessionIds() }
                 } catch (e: IllegalStateException) {

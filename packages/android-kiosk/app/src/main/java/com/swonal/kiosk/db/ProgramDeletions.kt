@@ -94,11 +94,17 @@ internal fun deleteProgramUnlocked(c: SQLiteConnection, deletion: ProgramDeletio
  */
 private fun keepRunsAsShown(c: SQLiteConnection, deletion: ProgramDeletion) {
     val plans = readPrograms(c, deletion.userId)
-    val shown = plans.zip(resolveRunWindows(plans)).filter { it.first.id != deletion.id }
-    val alone = resolveRunWindows(shown.map { it.first })
-    shown.forEachIndexed { i, (plan, run) ->
-        if (run != alone[i]) {
-            saveRun(c, plan, run.copy(revision = maxOf(deletion.deletedAtMs, plan.state.revision + 1)), true)
+    var runs = plans.zip(resolveRunWindows(plans)).filter { it.first.id != deletion.id }
+    // Storing one run as paused takes away the activation that kept another paused, so look again until
+    // nothing changes. Runs the deletion doesn't touch keep their revision: raising it would beat an edit
+    // made on another device.
+    repeat(runs.size) {
+        val alone = resolveRunWindows(runs.map { it.first })
+        runs = runs.mapIndexed { i, (plan, run) ->
+            if (run == alone[i]) return@mapIndexed plan to run
+            val kept = run.copy(revision = maxOf(deletion.deletedAtMs, plan.state.revision + 1))
+            saveRun(c, plan, kept, true)
+            plan.copy(run = kept) to kept
         }
     }
 }
@@ -115,11 +121,14 @@ suspend fun SwonalDatabase.deleteProgram(q: ProgramChange, authorized: () -> Boo
     true
 }
 
-/** Marks from sync or a backup. One unusable row (a hand-edited backup) must not block the rest. */
-internal fun applyProgramDeletions(c: SQLiteConnection, rows: List<ProgramDeletion>) {
+/**
+ * Marks from sync or a backup. One unusable row (a hand-edited backup) must not block the rest.
+ * [dirty]: they come from a backup, so the server may not have them yet.
+ */
+internal fun applyProgramDeletions(c: SQLiteConnection, rows: List<ProgramDeletion>, dirty: Boolean) {
     for (row in rows) {
         val valid = row.userId.isNotBlank() && row.deletedAtMs > 0 &&
             runCatching { UUID.fromString(row.id).toString() == row.id }.getOrDefault(false)
-        if (valid) deleteProgramUnlocked(c, row, false)
+        if (valid) deleteProgramUnlocked(c, row, dirty)
     }
 }
