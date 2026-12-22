@@ -8613,7 +8613,9 @@ async def test_held_press_watches_the_latch_without_a_gap_after_its_confirmation
 async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch, tmp_path):
     """A toggle sent while the held press drains the WEIGHT OFF writes sent meanwhile finds the
     weight possibly on (a WEIGHT OFF), but the bypass is closed by then, so it waits for the
-    lock. Once the press confirms off, that toggle must not engage the weight."""
+    lock. Once the press confirms off, that toggle must not engage the weight: its direction was
+    decided when it arrived, so under the lock it is still a WEIGHT OFF (one more disengage,
+    returning False), not an engage."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     await bridge.initialize()
@@ -8629,6 +8631,15 @@ async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch
         return await original_end()
 
     monkeypatch.setattr(bridge, "_end_bring_up_offs", end_bring_up_offs)
+    original_disable = bridge._disable_resistance_unlocked
+    toggle_disables: list = []
+
+    async def disable_unlocked(*args, **kwargs):
+        if toggles and asyncio.current_task() is toggles[0]:
+            toggle_disables.append(True)
+        await original_disable(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_disable_resistance_unlocked", disable_unlocked)
     try:
         bridge.set_button_engage_hold(True)
         writes_before = len(log)
@@ -8636,9 +8647,10 @@ async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch
         with pytest.raises(StepLoadPendingRefused):
             await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 3.0)
         assert bridge.state == "IDLE_WEIGHT_OFF"
-        with pytest.raises(RuntimeError):
-            await asyncio.wait_for(toggles[0], 3.0)
+        assert await asyncio.wait_for(toggles[0], 3.0) is False  # a WEIGHT OFF, not an engage
         assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert toggle_disables == [True]  # the toggle sent its own disengage, after the press's
         assert "enable_resistance" not in _motor_writes(log, "old", writes_before)
     finally:
         for task in toggles:
@@ -9554,6 +9566,109 @@ async def test_toggle_off_during_a_reinit_turns_off_and_a_queued_toggle_on_is_re
         assert await bridge.toggle_resistance(from_button=True) is True  # asked again: engages
     finally:
         await _stop_loop(bridge)
+
+
+def _hold_next_disengage(ctrl):
+    """Hold the controller's next disable_resistance write until the returned `release` is set
+    (a cutoff mid-disengage, holding _cmd_lock); `started` is set once it is in the write."""
+    started, release = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held_disable():
+        started.set()
+        release.wait(5.0)
+        ctrl.disable_resistance = real_disable
+        real_disable()
+
+    ctrl.disable_resistance = held_disable
+    return started, release
+
+
+@pytest.mark.parametrize("caller", ["app", "button", "button_with_declaration"])
+@pytest.mark.parametrize("cutoff", ["weight_off", "set_accessory"])
+async def test_press_meant_as_weight_off_never_engages_after_a_cutoff_wins_the_lock(
+    monkeypatch, tmp_path, cutoff, caller
+):
+    """The weight is on; a cutoff holds _cmd_lock in its disengage (weight_off: the watchdog,
+    inactivity, bar tilt, uncommanded-engage guard and WebSocket-loss cutoffs all call
+    disable_resistance(); set_accessory: an attachment change while on). A toggle pressed
+    meanwhile is a WEIGHT OFF: when it gets the lock and finds the weight already off, it must
+    not engage it (nor be refused as an engage), only disengage once more."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    if caller == "button_with_declaration":
+        bridge._expected_accessory_path = tmp_path / "expected-accessory.json"  # not the device's
+        await bridge.set_expected_accessory("ROPE")  # an app's step owes another attachment
+    try:
+        started, release = _hold_next_disengage(ctrl)
+        mark = len(log)
+        if cutoff == "weight_off":
+            cut = asyncio.ensure_future(bridge.disable_resistance())
+        else:
+            cut = asyncio.ensure_future(bridge.set_accessory("BAR"))
+        try:
+            assert await _wait_for(started.is_set)  # the cutoff holds the lock, write in flight
+            assert bridge.weight_enabled is True
+            press = asyncio.ensure_future(bridge.toggle_resistance(from_button=caller != "app"))
+            await asyncio.sleep(0.05)
+            assert not press.done()  # waits for the cutoff's lock
+        finally:
+            release.set()
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert await asyncio.wait_for(press, timeout=2.0) is False
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert ctrl.telemetry.device_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_press_meant_as_weight_off_goes_past_a_reinit_queued_ahead_of_it(monkeypatch):
+    """A cutoff holds _cmd_lock and a re-init is queued ahead of a toggle pressed while the weight
+    is on. The re-init takes the lock with the weight already off; the toggle is still a WEIGHT
+    OFF, so it goes past the re-init's lock instead of waiting it out and engaging after it."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    _slow_handshake(ctrl, 0.5)
+    try:
+        started, release = _hold_next_disengage(ctrl)
+        mark = len(log)
+        cut = asyncio.ensure_future(bridge.disable_resistance())
+        try:
+            assert await _wait_for(started.is_set)
+            init = asyncio.ensure_future(bridge.initialize())  # queued for the lock first
+            await asyncio.sleep(0)
+            press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+            await asyncio.sleep(0.05)
+            assert not press.done()
+        finally:
+            release.set()
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert await asyncio.wait_for(press, timeout=0.3) is False
+        assert bridge._bring_up_active  # the re-init holds the lock: the press went past it
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        await init
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_press_meant_as_weight_on_that_finds_the_weight_on_turns_it_off():
+    """The reverse race keeps its behaviour: a press made while the weight was off, queued behind
+    a command that engaged it, toggles it off (never a second engage)."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge._cmd_lock.acquire()
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0)
+        assert not press.done()
+        await bridge._enable_resistance_unlocked()  # e.g. the app's enable_weight held the lock
+    finally:
+        bridge._cmd_lock.release()
+    assert await press is False
+    assert bridge.weight_enabled is False
+    assert bridge.state == "IDLE_WEIGHT_OFF"
 
 
 async def test_failed_weight_off_during_a_reinit_keeps_fault(monkeypatch):

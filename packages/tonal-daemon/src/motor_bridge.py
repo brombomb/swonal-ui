@@ -2809,9 +2809,8 @@ class MotorBridge:
                 # the lock, and every one already sent has finished.
                 off_error = await self._end_bring_up_offs()
                 if possibly_on:
-                    # This bring-up turned the weight off. An enable (or a toggle, pressed while
-                    # the weight still read on) that has waited for the lock since must not
-                    # engage it now.
+                    # This bring-up turned the weight off. An enable (or a toggle meant as on)
+                    # that has waited for the lock since must not engage it now.
                     self._off_epoch += 1
             # The last await of the bring-up is above: from these link checks to the commit at the
             # end nothing awaits, so a link lost or a reader that died during the bring-up is seen
@@ -5197,15 +5196,20 @@ class MotorBridge:
         refused press also sends a disengage, under the lock, so a latch the board set on by
         itself for that press doesn't stay on. Turning the weight off is never refused. Without
         a declaration or hold (or without ``from_button``) it behaves as before.
+
+        The direction is decided when the press arrives: one made while the weight is on is a
+        WEIGHT OFF and never engages, even if a cutoff that held the command lock turned the
+        weight off while it waited (it then sends one more disengage, as WEIGHT OFF would).
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
-        if self._toggle_turns_off() and self._can_preempt_bring_up():
+        turns_off = self._toggle_turns_off()
+        if turns_off and self._can_preempt_bring_up():
             # A toggle that turns the weight off is a WEIGHT OFF: don't queue it behind the
             # bring-up, where it would find the weight already off and engage it instead.
             await self._disengage_during_bring_up()
             return self.weight_enabled
-        if not self._toggle_turns_off():
+        if not turns_off:
             # A mode switch's refusal first: its reason is the one that holds the engage.
             self._check_engage_block()
             if from_button:
@@ -5217,13 +5221,17 @@ class MotorBridge:
                     raise
             self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
-        async with self._cmd_lock_or_weight_off_bypass(self._toggle_turns_off) as bypass:
+        # A press meant as WEIGHT OFF stays one: it may take the bypass even if a cutoff turned the
+        # weight off while it waited (one more disengage, as WEIGHT OFF would send).
+        async with self._cmd_lock_or_weight_off_bypass(
+            lambda: turns_off or self._toggle_turns_off()
+        ) as bypass:
             if bypass:
                 # It turns the weight off and the bypass opened while it waited for the lock (a
                 # refused button press confirming its disengage took it): a WEIGHT OFF, as above.
                 await self._disengage_during_bring_up()
                 return self.weight_enabled
-            if self._toggle_turns_off():
+            if turns_off or self._toggle_turns_off():
                 await self._disable_resistance_unlocked()
             else:
                 if from_button:
