@@ -78,10 +78,15 @@ THERMAL_MAX_LOCATIONS = 4
 
 # The board's echo of the resistance profile it was sent (swolectl's PROFILE_ECHO). Upstream
 # swolectl's protocol notes describe it as the 24-byte 0x0013 profile, echoed back, validated on
-# board rev004 with firmware 5.2.18.0 only; it has not been checked on a Tonal by this project, so
-# the comparison below only reports and warns (see _ProfileEchoTracker).
+# board rev004 with firmware 5.2.18.0 only. The comparison below only reports and warns (see
+# _ProfileEchoTracker).
 MSG_PROFILE_ECHO = 0x1023
 PROFILE_ECHO_LEN = 24
+# The one byte the board does not echo: the high byte of the flags word (0x0E-0x0F). Every profile
+# swolectl encodes has it 0. A Tonal V1 (board 501-0104, firmware 5.2.18.0) echoed it as 0x03, 0x08,
+# 0x3d, 0x40, 0xba or 0xff in 236 of 6874 logged echoes, also for a profile it echoed with 0 before
+# and after, and never changed another byte (Basic and Eccentric at 14 weights).
+PROFILE_ECHO_BOARD_BYTE = 0x0F
 # Earlier profile writes on the link that an echo may still be answering: its bytes can wait in
 # the receive path after the next write went out (see _RxOrder), so an echo of one of them, for a
 # while after the latest write started, says nothing about it. After PROFILE_ECHO_LATE_SEC the
@@ -1036,14 +1041,23 @@ def _profile_fields(payload: Optional[bytes]) -> Optional[dict]:
     return {"base_lb": base / 10.0, "peak_lb": (base + eccentric + rom) / 10.0}
 
 
+def _comparable_profile(payload: bytes) -> bytes:
+    """A 24-byte profile without the byte the board fills in itself (PROFILE_ECHO_BOARD_BYTE), to
+    compare an echo with a write. Anything else as it is."""
+    if len(payload) != PROFILE_ECHO_LEN:
+        return payload
+    return payload[:PROFILE_ECHO_BOARD_BYTE] + b"\x00" + payload[PROFILE_ECHO_BOARD_BYTE + 1 :]
+
+
 class _ProfileEchoTracker:
     """Compares the board's profile echo (0x1023) with the profile the daemon sent last.
 
     The profile write (0x0013) has no acknowledgement: swolectl's configure_resistance records
     the profile as configured once its bytes are written. Upstream swolectl's protocol notes say
     the board answers each write with an echo of the 24-byte profile; this compares that echo,
-    byte for byte, with the latest write on the link, recorded as that write starts (so a write
-    that then fails stays the latest write attempted):
+    byte for byte except the one the board fills in itself (PROFILE_ECHO_BOARD_BYTE), with the
+    latest write on the link, recorded as that write starts (so a write that then fails stays the
+    latest write attempted). "Equal" below leaves that byte out; what is reported and logged has it:
 
     - ``confirmed``: the newest echo since the latest write equals it.
     - ``mismatch``: the newest echo since the latest write decodes (24 bytes) but doesn't equal
@@ -1058,8 +1072,8 @@ class _ProfileEchoTracker:
     echoed it at once, as its answer to the latest write, leaves the state ``unknown`` (not
     ``mismatch``) until another echo comes.
 
-    Report only: nothing is refused for any state, because the echo format has never been
-    checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
+    Report only: nothing is refused for any state, because the echo has only been checked on a
+    Tonal in two weight modes so far (DECISIONS.md section 13). What it can't tell: a write the
     board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
     for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
     latest one confirms the latest. A write whose bytes aren't known isn't kept as an earlier
@@ -1130,6 +1144,7 @@ class _ProfileEchoTracker:
         for the latest write and the write it was compared with (None when it wasn't compared),
         so the caller logs outside the lock."""
         echo = bytes(payload)
+        compared = _comparable_profile(echo)
         with self._lock:
             if owner is not self._owner:
                 return False, None  # a retired controller's: says nothing of this link
@@ -1138,7 +1153,7 @@ class _ProfileEchoTracker:
                 return False, None  # nothing written on this link to compare it with
             now = self._clock()
             if (
-                echo in self._earlier
+                any(compared == _comparable_profile(earlier) for earlier in self._earlier)
                 and self._sent_ts is not None
                 and now - self._sent_ts < PROFILE_ECHO_LATE_SEC
             ):
@@ -1147,7 +1162,7 @@ class _ProfileEchoTracker:
             self._echo_ts = now
             if len(echo) != PROFILE_ECHO_LEN:
                 self._state = PROFILE_ECHO_UNKNOWN
-            elif echo == sent:
+            elif compared == _comparable_profile(sent):
                 self._state = PROFILE_ECHO_CONFIRMED
             else:
                 self._state = PROFILE_ECHO_MISMATCH

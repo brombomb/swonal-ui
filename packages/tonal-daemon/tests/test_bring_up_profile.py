@@ -2842,6 +2842,69 @@ def test_going_back_to_an_earlier_profile_keeps_the_full_history():
     assert tracker.state == "mismatch"
 
 
+@pytest.mark.parametrize("filled", [0x03, 0x08, 0x3D, 0x40, 0xBA, 0xFF])
+def test_the_byte_the_board_fills_in_is_no_mismatch(filled):
+    """A Tonal V1 echoes the profile as sent except byte 0x0F, which it fills in itself (these
+    are the values seen): that still confirms the write, and an earlier profile echoed that way is
+    still a late echo of it. What is reported keeps the byte."""
+
+    def echoed(lb: float) -> bytes:
+        payload = bytearray(_basic(lb))
+        assert payload[motor_bridge_mod.PROFILE_ECHO_BOARD_BYTE] == 0
+        payload[motor_bridge_mod.PROFILE_ECHO_BOARD_BYTE] = filled
+        return bytes(payload)
+
+    tracker = motor_bridge_mod._ProfileEchoTracker(clock=lambda: 0.0)
+    tracker.note_sent(_basic(15.0))
+    assert tracker.note_echo(echoed(15.0)) == (False, _basic(15.0))
+    assert tracker.state == "confirmed"
+    assert tracker.snapshot()["echo_hex"] == echoed(15.0).hex()
+
+    tracker.note_sent(_basic(20.0))
+    assert tracker.note_echo(echoed(15.0)) == (False, None)  # a late echo of 15 lb: ignored
+    assert tracker.state == "unknown"
+    assert tracker.note_echo(echoed(50.0)) == (True, _basic(20.0))  # another weight still is one
+    assert tracker.state == "mismatch"
+
+
+def test_every_other_byte_of_the_echo_still_counts():
+    """Only byte 0x0F is left out: a difference in any other one, the flags' low byte (the ROM
+    curve, Spotter and Burnout bits) included, is a mismatch."""
+    sent = _basic(15.0)
+    for i in range(motor_bridge_mod.PROFILE_ECHO_LEN):
+        tracker = motor_bridge_mod._ProfileEchoTracker(clock=lambda: 0.0)
+        tracker.note_sent(sent)
+        changed = bytearray(sent)
+        changed[i] ^= 0x01
+        tracker.note_echo(bytes(changed))
+        expected = "confirmed" if i == 0x0F else "mismatch"
+        assert tracker.state == expected, f"byte 0x{i:02X}"
+
+
+def test_no_profile_the_daemon_can_send_uses_the_byte_left_out():
+    """The comparison may only skip byte 0x0F while nothing the daemon sends is in it."""
+    kinds = [(mode, None) for mode in ResistanceMode]
+    kinds += [
+        (mode, assist)
+        for mode in (
+            ResistanceMode.BASIC,
+            ResistanceMode.CHAINS,
+            ResistanceMode.ECCENTRIC,
+            ResistanceMode.SMART_FLEX,
+        )
+        for assist in (ResistanceMode.SPOTTER, ResistanceMode.DROP_SET)
+    ]
+    for mode, assist in kinds:
+        profile = ResistanceProfile.for_mode(
+            100.0,
+            mode,
+            intensity_percent=60.0,
+            allow_experimental=True,
+            assist=assist,
+        )
+        assert profile.encode()[motor_bridge_mod.PROFILE_ECHO_BOARD_BYTE] == 0, (mode, assist)
+
+
 def test_profile_fields_include_the_modifiers_in_the_peak():
     chains = ResistanceProfile.for_mode(40.0, ResistanceMode.CHAINS, intensity_percent=50.0)
     assert motor_bridge_mod._profile_fields(chains.encode()) == {
@@ -2883,7 +2946,7 @@ async def test_the_echo_of_the_weight_sent_confirms_it(monkeypatch):
 
 
 async def test_a_mismatched_profile_echo_warns_but_never_refuses_an_engage(monkeypatch, caplog):
-    """The echo format has never been checked on a Tonal: a mismatch is reported and logged, and
+    """The echo is not checked on a Tonal in every mode yet: a mismatch is reported and logged, and
     the engage the lifter asked for still goes to the motor (as does WEIGHT OFF)."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
