@@ -70,6 +70,7 @@ enum class WorkoutCard(
             "queuedWorkoutBanner",
             "safetyCutoutBanner",
             "bootMotorNoticeBanner",
+            "startPointBanner",
             "centerLoadStage",
             "loadDialView",
             "leftCableBar",
