@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import {
-  CATALOG_EXERCISES,
+  CORE_CATALOG_EXERCISES,
   CatalogExercise,
   LEGACY_SEED,
   reconcileExerciseCatalog,
@@ -22,7 +22,7 @@ export const DEFAULT_USERS = {
 /** `entries`: the catalog to apply (tests pass a changed one). */
 export async function seedDatabase(
   prisma: PrismaClient,
-  entries: readonly CatalogExercise[] = CATALOG_EXERCISES
+  entries: readonly CatalogExercise[] = CORE_CATALOG_EXERCISES
 ): Promise<void> {
   // Built-in exercises: the catalog reconcile (packages/catalog), the same one the server runs at
   // every start. It inserts missing moves and updates untouched ones, and leaves rows the owner

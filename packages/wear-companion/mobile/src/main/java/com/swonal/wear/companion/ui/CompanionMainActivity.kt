@@ -57,6 +57,9 @@ import com.swonal.wear.companion.update.MobileUpdateInstallResult
 import com.swonal.wear.companion.update.WearApkDownloadResult
 import com.swonal.wear.shared.DEFAULT_MAX_HR_BPM
 import com.swonal.wear.shared.SwonalPersonalRecord
+import com.swonal.wear.shared.SwonalFeedItem
+import com.swonal.wear.shared.SwonalFriend
+import com.swonal.wear.shared.SwonalNostrIdentity
 import com.swonal.wear.shared.SwonalWorkoutSession
 import com.swonal.wear.shared.WearConnectionConfig
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,7 @@ private enum class NativeCompanionTab(val label: String) {
     LIFT("Lift"),
     WORKOUTS("Workouts"),
     HISTORY("History"),
+    SWOCIAL("Swocial"),
     WATCH("Watch")
 }
 
@@ -133,11 +137,18 @@ class CompanionMainActivity : ComponentActivity() {
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var statusIsError by remember { mutableStateOf(false) }
         var liftFeedback by remember { mutableStateOf<String?>(null) }
+        var liftFeedbackIsError by remember { mutableStateOf(false) }
         var weightOffError by remember { mutableStateOf<String?>(null) }
+        val remoteError by companionClient.lastRemoteError.collectAsState()
         var syncHistory by remember { mutableStateOf<List<SyncedWorkoutLogEntry>>(emptyList()) }
         var sessions by remember { mutableStateOf<List<SwonalWorkoutSession>>(emptyList()) }
         var prs by remember { mutableStateOf<List<SwonalPersonalRecord>>(emptyList()) }
         var historyLoading by remember { mutableStateOf(false) }
+        var swocialIdentity by remember { mutableStateOf<SwonalNostrIdentity?>(null) }
+        var swocialFriends by remember { mutableStateOf<List<SwonalFriend>>(emptyList()) }
+        var swocialFeed by remember { mutableStateOf<List<SwonalFeedItem>>(emptyList()) }
+        var swocialLoading by remember { mutableStateOf(false) }
+        var swocialFeedback by remember { mutableStateOf<String?>(null) }
 
         // Mobile app auto-update state (delta diffs + full fallback)
         var availableUpdate by remember { mutableStateOf<MobileUpdateInfo?>(null) }
@@ -183,6 +194,28 @@ class CompanionMainActivity : ComponentActivity() {
             }
         }
 
+        fun refreshSwocial(syncRelays: Boolean = false) {
+            val cfg = currentConfig()
+            if (!cfg.isConfigured()) return
+            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+            if (uid.isBlank()) return
+            scope.launch {
+                swocialLoading = true
+                if (syncRelays) {
+                    companionClient.syncSwocialFeed(cfg.baseUrl, cfg.apiToken, uid)
+                        .onSuccess { swocialFeedback = "Synced Swocial feed" }
+                        .onFailure { err -> swocialFeedback = err.message ?: "Swocial sync failed" }
+                }
+                companionClient.fetchSwocialIdentity(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialIdentity = it }
+                companionClient.fetchSwocialFriends(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialFriends = it }
+                companionClient.fetchSwocialFeed(cfg.baseUrl, cfg.apiToken, uid)
+                    .onSuccess { swocialFeed = it }
+                swocialLoading = false
+            }
+        }
+
         // Load saved config & connect WebSocket on startup
         LaunchedEffect(Unit) {
             val (loadedConfig, loadedHistory) = withContext(Dispatchers.IO) {
@@ -219,6 +252,14 @@ class CompanionMainActivity : ComponentActivity() {
                 showUpdateDialog = false
             } else {
                 weightOffError = null
+            }
+        }
+
+        // Surface daemon/kiosk/server refusals (including unsupported combined modes) in the phone UI.
+        LaunchedEffect(remoteError?.id) {
+            remoteError?.let { err ->
+                liftFeedback = err.message
+                liftFeedbackIsError = true
             }
         }
 
@@ -275,10 +316,12 @@ class CompanionMainActivity : ComponentActivity() {
             )
         }
 
-        // Refresh history when opening the History tab or switching profiles
+        // Refresh history or Swocial when switching tabs or profiles
         LaunchedEffect(activeTab, liveState.activeUserId) {
-            if (activeTab == NativeCompanionTab.HISTORY) {
-                refreshHistory()
+            when (activeTab) {
+                NativeCompanionTab.HISTORY -> refreshHistory()
+                NativeCompanionTab.SWOCIAL -> refreshSwocial(syncRelays = false)
+                else -> Unit
             }
         }
 
@@ -297,6 +340,12 @@ class CompanionMainActivity : ComponentActivity() {
                         liveState = liveState,
                         isConfigured = currentConfig().isConfigured(),
                         actionFeedback = liftFeedback,
+                        actionFeedbackIsError = liftFeedbackIsError,
+                        onDismissFeedback = {
+                            companionClient.clearRemoteError()
+                            liftFeedback = null
+                            liftFeedbackIsError = false
+                        },
                         onOpenSetup = { activeTab = NativeCompanionTab.WATCH },
                         onReconnect = {
                             val cfg = currentConfig()
@@ -306,17 +355,65 @@ class CompanionMainActivity : ComponentActivity() {
                             companionClient.switchUser(uid)
                         },
                         onAdjustWeight = { target ->
-                            companionClient.setWeight(target, liveState.profileMode, liveState.modifierPct)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setWeight(target, liveState.profileMode, liveState.modifierPct)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing weight"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onSelectMode = { mode ->
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
                             val mod = if (mode == "standard") 0 else liveState.modifierPct.coerceAtLeast(15)
-                            companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), mode, mod)
+                            if (!companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), mode, mod)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing mode"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onAdjustModifier = { mod ->
-                            companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), liveState.profileMode, mod)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setWeight(liveState.targetWeightLb.coerceAtLeast(5.0), liveState.profileMode, mod)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing modifier"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onSelectAccessory = { acc ->
-                            companionClient.setAccessory(acc)
+                            companionClient.clearRemoteError()
+                            if (liftFeedbackIsError) {
+                                liftFeedback = null
+                                liftFeedbackIsError = false
+                            }
+                            if (!companionClient.setAccessory(acc)) {
+                                liftFeedback = if (liveState.weightEnabled) {
+                                    "Turn weight OFF before changing accessory"
+                                } else {
+                                    "Not connected to Kiosk"
+                                }
+                                liftFeedbackIsError = true
+                            }
                         },
                         onLogSet = {
                             val cfg = currentConfig()
@@ -325,6 +422,7 @@ class CompanionMainActivity : ComponentActivity() {
                                 ?: liveState.exercises.firstOrNull()?.id.orEmpty()
                             if (uid.isBlank() || exId.isBlank()) {
                                 liftFeedback = "Select a profile and exercise on Kiosk first"
+                                liftFeedbackIsError = true
                             } else {
                                 scope.launch {
                                     companionClient.logSet(
@@ -339,8 +437,10 @@ class CompanionMainActivity : ComponentActivity() {
                                         repsCompleted = liveState.repCount.coerceAtLeast(1)
                                     ).onSuccess {
                                         liftFeedback = "Set logged (${liveState.targetWeightLb.toInt()} lb × ${liveState.repCount.coerceAtLeast(1)})"
+                                        liftFeedbackIsError = false
                                     }.onFailure { err ->
                                         liftFeedback = "Log failed: ${err.message}"
+                                        liftFeedbackIsError = true
                                     }
                                 }
                             }
@@ -348,6 +448,7 @@ class CompanionMainActivity : ComponentActivity() {
                         onResetReps = {
                             companionClient.resetReps()
                             liftFeedback = "Reps reset"
+                            liftFeedbackIsError = false
                         },
                         onFinishWorkout = {
                             val sid = liveState.activeSessionId ?: return@LiftScreen
@@ -356,10 +457,12 @@ class CompanionMainActivity : ComponentActivity() {
                                 companionClient.completeSession(cfg.baseUrl, cfg.apiToken, sid)
                                     .onSuccess {
                                         liftFeedback = "Workout completed & saved"
+                                        liftFeedbackIsError = false
                                         refreshHistory()
                                     }
                                     .onFailure { err ->
                                         liftFeedback = err.message ?: "Unable to finish workout"
+                                        liftFeedbackIsError = true
                                     }
                             }
                         },
@@ -375,15 +478,18 @@ class CompanionMainActivity : ComponentActivity() {
                             val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
                             if (uid.isBlank()) {
                                 liftFeedback = "Connect to Kiosk before starting a routine"
+                                liftFeedbackIsError = true
                             } else {
                                 scope.launch {
                                     companionClient.startSession(cfg.baseUrl, cfg.apiToken, uid, templateId)
                                         .onSuccess {
                                             liftFeedback = "Started \"$name\" on Kiosk"
+                                            liftFeedbackIsError = false
                                             activeTab = NativeCompanionTab.LIFT
                                         }
                                         .onFailure { err ->
                                             liftFeedback = err.message ?: "Unable to start routine"
+                                            liftFeedbackIsError = true
                                         }
                                 }
                             }
@@ -396,6 +502,47 @@ class CompanionMainActivity : ComponentActivity() {
                         exerciseNamesById = exerciseNamesById,
                         isLoading = historyLoading,
                         onRefresh = { refreshHistory() }
+                    )
+
+                    NativeCompanionTab.SWOCIAL -> SwocialScreen(
+                        identity = swocialIdentity,
+                        friends = swocialFriends,
+                        feed = swocialFeed,
+                        isLoading = swocialLoading,
+                        feedback = swocialFeedback,
+                        onSyncFeed = { refreshSwocial(syncRelays = true) },
+                        onAddFriend = { npubOrHex, displayName ->
+                            val cfg = currentConfig()
+                            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+                            if (cfg.isConfigured() && uid.isNotBlank()) {
+                                scope.launch {
+                                    companionClient.addSwocialFriend(cfg.baseUrl, cfg.apiToken, uid, npubOrHex, displayName)
+                                        .onSuccess { created ->
+                                            swocialFeedback = "Added ${created.displayName}"
+                                            refreshSwocial(syncRelays = true)
+                                        }
+                                        .onFailure { err ->
+                                            swocialFeedback = err.message ?: "Unable to add friend"
+                                        }
+                                }
+                            }
+                        },
+                        onReact = { eventId, authorPubkey, emoji ->
+                            val cfg = currentConfig()
+                            val uid = liveState.activeUserId.ifBlank { liveState.users.firstOrNull()?.id.orEmpty() }
+                            if (cfg.isConfigured() && uid.isNotBlank()) {
+                                scope.launch {
+                                    companionClient.reactSwocialItem(cfg.baseUrl, cfg.apiToken, uid, eventId, authorPubkey, emoji)
+                                        .onSuccess {
+                                            swocialFeedback = "Sent $emoji"
+                                            refreshSwocial(syncRelays = false)
+                                        }
+                                        .onFailure { err ->
+                                            swocialFeedback = err.message ?: "Reaction failed"
+                                        }
+                                }
+                            }
+                        }
                     )
 
                     NativeCompanionTab.WATCH -> WatchHealthScreen(

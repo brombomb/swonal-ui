@@ -1,3 +1,4 @@
+import { requiresProgramTargets, requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
@@ -15,7 +16,20 @@ import {
   WorkoutHistoryArgsSchema,
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { Sides, SIDES, toApiExerciseRow } from '../utils/exerciseFields';
+import { Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
+import {
+  createExercise,
+  CreateExerciseSchema,
+  updateExercise,
+  UpdateExerciseSchema,
+} from '../services/exerciseWrites';
+import {
+  CREATE_EXERCISE_DESCRIPTION,
+  CreateExerciseToolSchema,
+  defaultAccessoryFor,
+  UPDATE_EXERCISE_DESCRIPTION,
+  UpdateExerciseToolSchema,
+} from './exerciseTools';
 import {
   LIST_EXERCISES_DESCRIPTION,
   SIDES_FILTER_DESCRIPTION,
@@ -23,8 +37,9 @@ import {
   TARGET_REPS_DESCRIPTION,
 } from './exerciseSides';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
+import { getRuntimeSettings, invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
 import { assertExercisesExist } from '../services/exerciseValidation';
-import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
 import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
@@ -36,12 +51,13 @@ import {
   TARGET_WEIGHT_DESCRIPTION,
   WEIGHT_UNIT_DESCRIPTION,
 } from './resistanceModes';
+import { COMPOSITE_MODES } from '../modeCombos';
 
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
   targetReps: z.number().int().min(1).max(100).describe(TARGET_REPS_DESCRIPTION),
-  mode: z.enum(RESISTANCE_MODES).default('standard').describe(MODE_FIELD_DESCRIPTION),
+  mode: z.enum([...RESISTANCE_MODES, ...COMPOSITE_MODES]).default('standard').describe(MODE_FIELD_DESCRIPTION),
   modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
   targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
   // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and
@@ -69,7 +85,7 @@ export type WorkoutBlockInput = z.infer<typeof WorkoutBlockSchema>;
 const WORKOUT_ITEM_TOOL_NOTE =
   'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm), in the call\'s unit (left out: the lifter\'s own setting, so send unit LB for pounds). mode defaults to standard (constant weight); ' +
   'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
-  'spotter and burnout are motor-firmware assists that ignore modifierPct. Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
+  'spotter and burnout are motor-firmware assists that ignore modifierPct; one of them can be added to eccentric, chains or smart_flex (e.g. chains+burnout, modifierPct as for chains). Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
   'Read resource swonal://modes for details.';
 
@@ -134,6 +150,9 @@ export async function getExercisesCatalog(filters?: {
   unilateral?: boolean;
   /** Effective sides (a row with none stored follows unilateral), so filtered after mapping. */
   sides?: Sides;
+  /** Effective place and tracking (none stored = tonal / reps), filtered after mapping too. */
+  place?: Place;
+  tracking?: Tracking;
 }) {
   const rows = await prisma.exercise.findMany({
     where: {
@@ -144,18 +163,29 @@ export async function getExercisesCatalog(filters?: {
     },
     orderBy: [{ muscleGroup: 'asc' }, { name: 'asc' }],
   });
-  const exercises = rows.map(toApiExerciseRow);
-  return filters?.sides ? exercises.filter((e) => e.sides === filters.sides) : exercises;
+  return rows
+    .map(toApiExerciseRow)
+    .filter(
+      (e) =>
+        (!filters?.sides || e.sides === filters.sides) &&
+        (!filters?.place || e.place === filters.place) &&
+        (!filters?.tracking || e.tracking === filters.tracking)
+    );
+}
+
+/** A tool's arguments refused by the REST schema, as one readable line (the MCP error text). */
+function parseToolArgs<T>(schema: z.ZodType<T>, args: unknown): T {
+  const parsed = schema.safeParse(args);
+  if (parsed.success) return parsed.data;
+  throw new Error(
+    parsed.error.issues.map((i) => (i.path.length > 0 ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ')
+  );
 }
 
 export async function getUserProfileAndPrs(userId: string) {
   const user = await prisma.user.findFirst({
     where: { id: userId, deletedAt: null },
     include: {
-      personalRecords: {
-        include: { exercise: true },
-        orderBy: { updatedAt: 'desc' },
-      },
       sessions: {
         where: LIVE_SESSION,
         orderBy: { startedAt: 'desc' },
@@ -168,6 +198,8 @@ export async function getUserProfileAndPrs(userId: string) {
   }
   const unit = (user.weightUnit === 'KG' ? 'KG' : 'LB') as WeightUnit;
   const recentTotalVolumeLb = user.sessions.reduce((acc, s) => acc + s.totalVolume, 0);
+  // From live sets, so a set or workout deleted in History stops counting (the stored record only goes up).
+  const personalRecords = await liveRecords(prisma, user.id);
 
   return {
     user: {
@@ -178,7 +210,7 @@ export async function getUserProfileAndPrs(userId: string) {
       accentColor: user.accentColor,
       preferredMusicProvider: user.preferredMusicProvider,
     },
-    personalRecords: user.personalRecords.map((pr) => ({
+    personalRecords: personalRecords.map((pr) => ({
       exerciseId: pr.exerciseId,
       exerciseName: pr.exercise.name,
       muscleGroup: pr.exercise.muscleGroup,
@@ -242,14 +274,18 @@ export async function getUserStrengthHistory(params: {
   const effectiveUnit: WeightUnit =
     params.unit ?? (user.weightUnit === 'KG' ? 'KG' : 'LB');
 
-  const pr = await prisma.personalRecord.findUnique({
-    where: {
-      userId_exerciseId: {
-        userId: params.userId,
-        exerciseId: params.exerciseId,
-      },
-    },
-  });
+  // From live sets, like the recent logs (the stored record only goes up, so it can't follow a delete).
+  const [live] = await liveRecords(prisma, params.userId, [params.exerciseId]);
+  const pr = live
+    ? {
+        id: live.id,
+        userId: live.userId,
+        exerciseId: live.exerciseId,
+        oneRepMaxEst: live.oneRepMaxEst,
+        maxWeightLb: live.maxWeightLb,
+        updatedAt: live.updatedAt,
+      }
+    : null;
 
   const setLogs = await prisma.setLog.findMany({
     where: {
@@ -327,7 +363,10 @@ export async function updateCustomWorkoutTemplate(params: {
     include: { user: true },
   });
   if (!existing) throw new Error(`Workout template not found: ${params.templateId}`);
-  if (params.blocks) await assertExercisesExist(params.blocks);
+  if (params.blocks) {
+    if (requiresProgramTargetsJson(existing.blocksJson)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
+    await assertExercisesExist(params.blocks);
+  }
 
   const effectiveUnit: WeightUnit =
     params.unit ?? (existing.user.weightUnit === 'KG' ? 'KG' : 'LB');
@@ -388,6 +427,7 @@ export async function queueWorkoutForSession(params: {
     }
 
     const blocks = JSON.parse(template.blocksJson);
+    if (requiresProgramTargets(blocks)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
     // The template may predate validation, or one of its exercises was deleted since it was saved.
     // Refuse before it reaches the Tonal rather than leave a step with no exercise mid-workout.
     await assertExercisesExist(
@@ -476,7 +516,55 @@ export async function clearPendingQueuedWorkout(expectedQueuedAt?: string): Prom
   });
 }
 
-export function createSwonalMcpServer(): McpServer {
+function resolveRunningServerUrl(): string | null {
+  const explicit = process.env.SWONAL_SERVER_URL?.trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      return explicit.replace(/\/+$/, '');
+    } catch {
+      return null;
+    }
+  }
+  const rawPort = process.env.PORT?.trim();
+  const parsedPort = rawPort ? Number(rawPort) : 3000;
+  const port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 3000;
+  return `http://127.0.0.1:${port}`;
+}
+
+/**
+ * Best-effort notification to a co-located HTTP server after an exercise write when no
+ * in-process callback was supplied (e.g. the standalone stdio MCP entrypoint).
+ */
+export async function notifyRunningServerExercisesUpdated(): Promise<void> {
+  const baseUrl = resolveRunningServerUrl();
+  if (!baseUrl) return;
+
+  // Re-read settings so an apiToken generated by the HTTP server after stdio started is seen.
+  invalidateRuntimeSettingsCache();
+  const apiToken = getRuntimeSettings().apiToken?.trim() || process.env.SWONAL_API_TOKEN?.trim() || '';
+  const headers: Record<string, string> = apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
+
+  try {
+    const res = await fetch(`${baseUrl}/api/exercises/notify-updated`, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(1500),
+    });
+    await res.body?.cancel().catch(() => {});
+  } catch {
+    // Standalone stdio runs without a live HTTP server must still succeed.
+  }
+}
+
+export interface SwonalMcpServerOptions {
+  /** Called after a tool adds or changes an exercise (the HTTP server tells web clients and the Tonal to refresh). */
+  onExercisesChanged?: () => void | Promise<void>;
+}
+
+export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): McpServer {
+  const notifyExercisesChanged = options.onExercisesChanged ?? notifyRunningServerExercisesUpdated;
   const server = new McpServer({
     name: 'swonal-ui-mcp',
     version: '1.0.0',
@@ -590,7 +678,7 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Resistance Modes Guide',
       description:
-        'What each workout item mode (standard, eccentric, chains, spotter, burnout, smart_flex) really does on the Tonal, ' +
+        'What each workout item mode (standard, eccentric, chains, spotter, burnout, smart_flex) really does on the Tonal, how to combine one with spotter or burnout, ' +
         'what modifierPct means for it, when to use it, safety notes, and rules for programming them. Read before using any mode but standard.',
       mimeType: 'application/json',
     },
@@ -617,12 +705,49 @@ export function createSwonalMcpServer(): McpServer {
         accessory: AccessorySchema.optional(),
         unilateral: z.boolean().optional(),
         sides: z.enum(SIDES).optional().describe(SIDES_FILTER_DESCRIPTION),
+        place: z.enum(PLACES).optional().describe('Only exercises done on the Tonal (tonal) or away from it (off-tonal).'),
+        tracking: z.enum(TRACKING).optional().describe('Only exercises measured in reps or time.'),
       }),
     },
-    async ({ muscleGroup, accessory, unilateral, sides }) => {
-      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, sides });
+    async ({ muscleGroup, accessory, unilateral, sides, place, tracking }) => {
+      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, sides, place, tracking });
       return {
         content: [{ type: 'text', text: JSON.stringify(exercises, null, 2) }],
+      };
+    }
+  );
+
+  // Tools 1b-1c: create_exercise / update_exercise (services/exerciseWrites.ts, shared with REST)
+  registerZodTool(
+    server,
+    'create_exercise',
+    { title: 'Create Exercise', description: CREATE_EXERCISE_DESCRIPTION, schema: CreateExerciseToolSchema },
+    async (args) => {
+      const input = parseToolArgs(CreateExerciseSchema, {
+        ...args,
+        accessory: args.accessory ?? defaultAccessoryFor(args.place),
+      });
+      const created = await createExercise(input, { onNameTaken: 'refuse' });
+      await notifyExercisesChanged();
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify({ status: 'created', exercise: toApiExerciseRow(created) }, null, 2) },
+        ],
+      };
+    }
+  );
+
+  registerZodTool(
+    server,
+    'update_exercise',
+    { title: 'Update Exercise', description: UPDATE_EXERCISE_DESCRIPTION, schema: UpdateExerciseToolSchema },
+    async ({ exerciseId, ...fields }) => {
+      const updated = await updateExercise(exerciseId, parseToolArgs(UpdateExerciseSchema, fields));
+      await notifyExercisesChanged();
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify({ status: 'updated', exercise: toApiExerciseRow(updated) }, null, 2) },
+        ],
       };
     }
   );
@@ -670,7 +795,7 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). ' +
+        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). The weight is per cable: when the set loads, the Tonal lowers anything above 100 lb per cable on a Tonal 1 (125 on a Tonal 2). ' +
         WORKOUT_ITEM_TOOL_NOTE +
         ' If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored). ' +
         SIDES_TOOL_NOTE,

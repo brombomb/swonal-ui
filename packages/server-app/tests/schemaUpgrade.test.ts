@@ -1,4 +1,3 @@
-import { execSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -11,9 +10,10 @@ import {
   ensureWorkoutSessionColumns,
   runStartupSchemaUpgrades,
 } from '../src/server/services/schemaUpgrade';
+import { runPrisma } from './setup/prismaCli';
 
-const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
+const SET_LOG_ADDED = ['userId', 'deletedAtMs', 'revisionMs', 'assistedReps', 'assistedVolumeLb'];
 
 // An install made before the catalog columns, updated without `prisma db push`.
 describe('Exercise columns added at startup (no prisma db push)', () => {
@@ -26,12 +26,12 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-schema-test-'));
     url = `file:${path.join(tmpDir, 'old.db')}`;
-    execSync('npx prisma db push --skip-generate', { cwd: SERVER_DIR, env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore' });
+    runPrisma(['db', 'push', '--skip-generate'], { ...process.env, DATABASE_URL: url });
     db = new PrismaClient({ datasources: { db: { url } } });
     // Back to the Exercise table an older release created.
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
-    for (const c of ['userId', 'deletedAtMs', 'revisionMs']) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
+    for (const c of SET_LOG_ADDED) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
     for (const c of ['deletedAtMs', 'revisionMs']) {
       await db.$executeRawUnsafe(`ALTER TABLE "WorkoutSession" DROP COLUMN "${c}"`);
     }
@@ -62,7 +62,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   });
 
   it('adds the SetLog columns once', async () => {
-    expect(await ensureSetLogColumns(db)).toEqual(['userId', 'deletedAtMs', 'revisionMs']);
+    expect(await ensureSetLogColumns(db)).toEqual(SET_LOG_ADDED);
     expect(await ensureSetLogColumns(db)).toEqual([]);
   });
 
@@ -74,10 +74,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   it('leaves nothing for `prisma db push` to change', () => {
     // --exit-code: 0 = no difference, 2 = a difference.
     expect(() =>
-      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
-        cwd: SERVER_DIR,
-        stdio: 'pipe',
-      })
+      runPrisma(['migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma', '--exit-code'])
     ).not.toThrow();
   });
 
@@ -92,10 +89,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
 
   it('still leaves nothing for `prisma db push` to change', () => {
     expect(() =>
-      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
-        cwd: SERVER_DIR,
-        stdio: 'pipe',
-      })
+      runPrisma(['migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma', '--exit-code'])
     ).not.toThrow();
   });
 
@@ -225,7 +219,7 @@ describe('SetLog columns from a database with the lifter column, the plan column
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-setlog-cols-'));
     template = path.join(tmpDir, 'template.db');
     const url = `file:${template}`;
-    execSync('npx prisma db push --skip-generate', { cwd: SERVER_DIR, env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore' });
+    runPrisma(['db', 'push', '--skip-generate'], { ...process.env, DATABASE_URL: url });
     const db = new PrismaClient({ datasources: { db: { url } } });
     await db.$executeRawUnsafe(`INSERT INTO "User" ("id", "name", "updatedAt") VALUES ('owner', 'Owner', 1000), ('partner', 'Partner', 1000)`);
     await db.$executeRawUnsafe(
@@ -273,10 +267,7 @@ describe('SetLog columns from a database with the lifter column, the plan column
       await db.$disconnect();
     }
     expect(() =>
-      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
-        cwd: SERVER_DIR,
-        stdio: 'pipe',
-      })
+      runPrisma(['migrate', 'diff', '--from-url', url, '--to-schema-datamodel', 'prisma/schema.prisma', '--exit-code'])
     ).not.toThrow();
   }, 60_000);
 });

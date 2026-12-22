@@ -181,19 +181,56 @@ object DevicePower {
      * reply or veto (a later process discards it), [PendingPowerRecord.Phase.DISPATCH_POSSIBLE]
      * immediately before the command (a later process keeps the motor locked until reboot). Written
      * synchronously, so a crash mid-command can't lose it. Returns whether it reached the disk.
+     * [installLocked]: an install keeps the motor locked until reboot in the same record (see
+     * [recordWrite]).
      */
-    fun markLockedUntilReboot(context: Context, phase: PendingPowerRecord.Phase): Boolean {
+    fun markLockedUntilReboot(
+        context: Context,
+        phase: PendingPowerRecord.Phase,
+        installLocked: () -> Boolean = { false }
+    ): Boolean {
         lockedUntilReboot.set(true)
-        return recordStore(context).write(phase)
+        return recordWrite(recordStore(context), phase, installLocked)
     }
 
+    /**
+     * An install's lock until reboot (AppUpdateManager: an unsettled install, an unconfirmed daemon
+     * handoff): [PendingPowerRecord.Phase.DISPATCH_POSSIBLE], so every later kiosk process in this
+     * boot keeps the motor locked. Returns whether it reached the disk.
+     */
+    fun markLockedUntilReboot(context: Context): Boolean = markLockedUntilReboot(context, INSTALL_LOCK_PHASE)
+
+    /** The phase of an install's reboot lock ([markLockedUntilReboot]): never one a later process discards. */
+    internal val INSTALL_LOCK_PHASE = PendingPowerRecord.Phase.DISPATCH_POSSIBLE
+
+    /**
+     * [PendingPowerRecord.Store.write].
+     * Never [PendingPowerRecord.Phase.PREPARING] (a later process discards that) while
+     * [installLocked]: a Restart / Shut Down shares the record with an install's reboot lock. Read
+     * under [recordLock], so the check and the write are one step: an install sets its flag before it
+     * writes, so either this sees the flag, or the install's own write comes after this one.
+     */
+    internal fun recordWrite(
+        store: PendingPowerRecord.Store,
+        phase: PendingPowerRecord.Phase,
+        installLocked: () -> Boolean = { false }
+    ): Boolean = synchronized(recordLock) {
+        runCatching { store.write(if (installLocked()) INSTALL_LOCK_PHASE else phase) }.getOrDefault(false)
+    }
+
+    /**
+     * One writer of the record file at a time: a Restart / Shut Down and an install's reboot lock
+     * share it, from different threads, and [android.util.AtomicFile] isn't safe for concurrent writers.
+     */
+    private val recordLock = Any()
     private val lockKeeper = LockKeeper(scope, locked = { lockedUntilReboot.get() })
 
     /**
-     * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
-     * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
-     * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
-     * daemon acknowledges, then every 5 s. Stops by itself once [lockedUntilReboot] is cleared.
+     * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): a daemon
+     * from before its lock file (#254) holds it in memory only, so it is lost if that daemon restarts,
+     * and it isn't taken yet if the daemon wasn't reachable when the kiosk restored this state.
+     * Retries 1 s after a request that wasn't acknowledged, and 5 s after one that was (not at once on
+     * a reconnect). Stops by itself once [lockedUntilReboot] is cleared.
      * Does nothing while a Restart / Shut Down attempt is live ([LockKeeper]): the attempt is the
      * only lock writer then, even if the activity is recreated, and restarts the keeper when it ends.
      * Main thread only.
@@ -211,11 +248,27 @@ object DevicePower {
      * [lockedUntilReboot] stays set and the caller must keep holding the motor locked (a later
      * kiosk process in this boot would restore the record).
      */
-    fun clearLockedUntilReboot(context: Context): Boolean {
-        val cleared = PendingPowerRecord.discard(recordStore(context))
-        if (cleared) lockedUntilReboot.set(false)
-        return cleared
-    }
+    fun clearLockedUntilReboot(context: Context, installLocked: () -> Boolean = { false }): Boolean =
+        clearRecord(recordStore(context), installLocked)
+
+    /**
+     * [clearLockedUntilReboot] on [store]. Refused (false: keep holding) while [installLocked], whose
+     * record it is then too, read under [recordLock] with the clear: an install that sets its flag
+     * after the first read writes its record after this clear, and [lockedUntilReboot] is set again
+     * if the flag shows up by the end, so the install's lock holds in memory and on disk.
+     */
+    internal fun clearRecord(store: PendingPowerRecord.Store, installLocked: () -> Boolean = { false }): Boolean =
+        synchronized(recordLock) {
+            if (installLocked()) return@synchronized false
+            val cleared = PendingPowerRecord.discard(store)
+            if (!cleared) return@synchronized false
+            lockedUntilReboot.set(false)
+            if (installLocked()) {
+                lockedUntilReboot.set(true)
+                return@synchronized false
+            }
+            true
+        }
 
     /** Shown when [clearLockedUntilReboot] couldn't remove the record after a rollback. */
     const val RECORD_NOT_CLEARED_MESSAGE =
@@ -241,6 +294,13 @@ object DevicePower {
     /** The startup restore couldn't read the pending-power record, so it holds the lock (fail closed). */
     val restoreFailed = AtomicBoolean(false)
 
+    /**
+     * Set when the startup restore held a lock until reboot. The record is shared by Restart / Shut Down
+     * and an update's reboot lock, so such a lock's origin is unknown: the kiosk words its refusals for
+     * an update's until it has checked the daemon trees (`AppUpdateManager.lockedUntilRebootMessage`).
+     */
+    val lockRestoredAtStartup = AtomicBoolean(false)
+
     /** Shown when [restoreFailed]. */
     const val RECORD_UNREADABLE_MESSAGE =
         "Swonal couldn't read its power-action record from storage, so weight stays locked until Swonal " +
@@ -261,6 +321,7 @@ object DevicePower {
             true
         }
         if (!holds) return false
+        lockRestoredAtStartup.set(true)
         lockedUntilReboot.set(true)
         actionInProgress.set(true)
         return true
@@ -334,6 +395,52 @@ object DevicePower {
         StockTonalControl.ownershipChangeInProgress.get() ||
             StockTonalControl.ownershipUncertainty.isUncertain() ||
             !com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()
+
+    /** This boot's locked-until-reboot record as read from disk ([rebootMarker]). */
+    enum class RebootMarker { MARKED, NOT_MARKED, UNKNOWN }
+
+    /**
+     * Whether this boot's locked-until-reboot record is on disk, read as [restoreLockedUntilReboot]
+     * reads it, without changing anything: [RebootMarker.UNKNOWN] when the read fails (an I/O error,
+     * or any other exception). Not [lockedUntilReboot]: that is set in memory before the record is
+     * written, also when writing it then fails.
+     *
+     * Its one caller is the startup install recovery
+     * ([com.swonal.kiosk.net.PendingInstall.decideAtStartup]), where only [RebootMarker.MARKED] lets a
+     * committed install's record be cleared with no daemon handoff, on the strength of this record. An
+     * unknown marker never clears it: a record not yet handed over gets the handoff, which keeps the
+     * motor locked until the new daemon is confirmed (or until reboot), and a handed-over one stays
+     * locked until reboot. If the startup restore already holds a lock until reboot, the recovery runs
+     * no handoff and keeps the record for a later process
+     * ([com.swonal.kiosk.net.PendingInstall.runsHandoffAtStartup]).
+     */
+    fun rebootMarker(context: Context): RebootMarker =
+        markerThisBoot(recordStore(context), bootId(), SystemClock.elapsedRealtime())
+
+    /** [rebootMarker] on [store], with this boot's [currentBootId] and uptime [nowElapsedMs]. */
+    internal fun markerThisBoot(
+        store: PendingPowerRecord.Store,
+        currentBootId: String?,
+        nowElapsedMs: Long
+    ): RebootMarker {
+        // Not a suspend function, so nothing here can throw a CancellationException.
+        val stored = try {
+            store.read()
+        } catch (_: Exception) {
+            return RebootMarker.UNKNOWN
+        } ?: return RebootMarker.NOT_MARKED
+        val sameBoot = if (stored.bootId.isNotEmpty() && currentBootId != null) {
+            stored.bootId == currentBootId
+        } else {
+            nowElapsedMs >= stored.elapsedMs
+        }
+        return if (sameBoot && stored.phase != PendingPowerRecord.Phase.PREPARING.name) RebootMarker.MARKED
+        else RebootMarker.NOT_MARKED
+    }
+
+    /** Whether [markerThisBoot] reads [RebootMarker.MARKED]; a failed read is not marked. */
+    internal fun markedThisBoot(store: PendingPowerRecord.Store, currentBootId: String?, nowElapsedMs: Long): Boolean =
+        markerThisBoot(store, currentBootId, nowElapsedMs) == RebootMarker.MARKED
 
     const val LOCKED_UNTIL_REBOOT_MESSAGE =
         "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."

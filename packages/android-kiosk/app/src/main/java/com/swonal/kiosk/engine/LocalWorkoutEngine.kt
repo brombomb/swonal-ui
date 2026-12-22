@@ -1,6 +1,11 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.upgradeLibrarySlots
+
 import com.swonal.kiosk.db.BuiltInExerciseCatalog
+import com.swonal.kiosk.db.ProgramImport
+import com.swonal.kiosk.db.addProgramMovements
+import com.swonal.kiosk.db.recoverPendingCatalogImport
 import com.swonal.kiosk.db.CatalogReconcileReport
 import com.swonal.kiosk.db.LOCAL_AUTH_API_TOKEN_SETTING
 import com.swonal.kiosk.db.LOCAL_AUTH_HASH_SETTING
@@ -22,6 +27,8 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.SetPlan
+import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
@@ -37,6 +44,8 @@ import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -109,6 +118,9 @@ class LocalWorkoutEngine(
     private var sessionState = SharedSessionState()
     // Stopping and re-enabling even the same roster revokes the old pair's pending loads.
     private var pairRevision = 0L
+    // Bumped by every change of the active lifter (under stateLock): a state seen before tells a lifter it had then from
+    // one it came back to since.
+    private var lifterRevision = 0L
     internal fun workInRevision(): Long? = synchronized(stateLock) {
         pairRevision.takeIf { sessionState.partnerModeEnabled }
     }
@@ -121,6 +133,10 @@ class LocalWorkoutEngine(
 
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
+    private val authGeneration = MutableStateFlow(0L)
+    private val authMutex = Mutex()
+    internal val authSessionGeneration: Long get() = authGeneration.value
+    internal val authSessionGenerationFlow = authGeneration.asStateFlow()
 
     /**
      * Runs at every start: reconciles the built-in exercises with [catalog] (packages/catalog), then
@@ -133,7 +149,32 @@ class LocalWorkoutEngine(
         /** Server sync configured: catalog writes are queued for the push. */
         catalogInsertsDirty: Boolean = false
     ): CatalogReconcileReport? {
-        val report = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, catalog, catalogInsertsDirty)
+        val report = db.programLibrary.importing.withLock {
+            try {
+                db.recoverPendingCatalogImport()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the journal for retry. ProgramLibrary hides the interrupted catalog;
+                // core exercises and standalone sessions must still initialize.
+            }
+            val core = catalog?.let {
+                db.programLibrary.definitions = it.entries
+                BuiltInExerciseCatalog(it.entries.filterNot { e -> e.key in ProgramImport.rules.programKeys }, it.legacy)
+            }
+            val seeded = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, core, catalogInsertsDirty)
+            if (catalog != null && !db.programLibrary.recoveryPending) {
+                try {
+                    db.addProgramMovements(db.programLibrary.movementEntries(), catalogInsertsDirty)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // An unavailable optional catalog must never block lifting.
+                }
+            }
+            if (!db.programLibrary.recoveryPending) db.upgradeLibrarySlots(db.listTemplates(archived = ArchivedFilter.ONLY))
+            seeded
+        }
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }
@@ -150,6 +191,10 @@ class LocalWorkoutEngine(
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
+
+    /** The session state and its [lifterRevision], read together. */
+    internal fun sessionStateWithLifterRevision(): Pair<SharedSessionState, Long> =
+        synchronized(stateLock) { sessionState to lifterRevision }
 
     /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
     @Volatile
@@ -197,6 +242,7 @@ class LocalWorkoutEngine(
             if (next.partnerModeEnabled != sessionState.partnerModeEnabled || next.partnerUserIds != sessionState.partnerUserIds) {
                 pairRevision++
             }
+            if (next.activeUserId != sessionState.activeUserId) lifterRevision++
             sessionState = next
             beforeSessionStatePublishForTest?.invoke()
             _sessionStateFlow.value = sessionState
@@ -840,11 +886,22 @@ class LocalWorkoutEngine(
         rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
         partnerNextStep: PartnerNextStep? = null,
         /** The routine's plan for this set; [SetPlan.NONE] for a free lift. Bad values are stored as null. */
-        plan: SetPlan = SetPlan.NONE
+        plan: SetPlan = SetPlan.NONE,
+        /**
+         * Lighter reps an assist gave the set, apart from [repsCompleted] (full-weight reps only), and
+         * their volume; null = not measured. Clamped as [SetVolume] says; records still use
+         * [repsCompleted] alone, the volume counts both.
+         */
+        assistedReps: Int? = null,
+        assistedVolumeLb: Double? = null,
+        /** Called once the set transaction commits, before rotation or other follow-up work. */
+        onCommitted: (SwonalDatabase.DbLoggedSetOutcome) -> Unit = {}
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
-        val safeReps = repsCompleted.coerceIn(0, 500)
-        val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
+        val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
+        val safeAssistedReps = SetVolume.assistedReps(assistedReps, safeReps)
+        val safeAssistedVolumeLb = SetVolume.assistedVolumeLb(safeWeight, safeAssistedReps, assistedVolumeLb)
+        val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb)
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val (state, revision) = withSessionStateLocked { it to workInRevision() }
         // An explicit lifter must be a live profile (the session owner included), as on the server.
@@ -881,7 +938,10 @@ class LocalWorkoutEngine(
             volumeLb = volumeLb,
             rpe = rpe?.coerceIn(1.0, 10.0),
             oneRepMaxEst = oneRepMaxEst,
-            plan = plan.sanitized()
+            plan = plan.sanitized(),
+            assistedReps = safeAssistedReps,
+            assistedVolumeLb = safeAssistedVolumeLb,
+            onCommitted = onCommitted
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
@@ -1033,7 +1093,9 @@ class LocalWorkoutEngine(
     ): Double? =
         try {
             beforeLookup?.invoke()
-            partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
+            // Program steps already account for this partner's records, rep goal and warm-up percentage.
+            if (next.program) Units.clampWeightForDynamicMode(next.prescribedWeightLb(userId), next.mode, next.modifierPct)
+            else partnerTargetLb(userId, next.exerciseId, setWeightLb, next.mode, next.modifierPct, prescribedWeightLb = next.prescribedWeightLb)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -1270,7 +1332,7 @@ class LocalWorkoutEngine(
         }
 
         val sb = StringBuilder()
-        sb.append("SessionId,Routine,StartedAt,Exercise,MuscleGroup,Set,Mode,Weight($unit),Reps,Volume($unit),Timestamp\n")
+        sb.append("SessionId,Routine,StartedAt,Exercise,MuscleGroup,Set,Mode,Weight($unit),Reps,Volume($unit),Timestamp,AssistedReps,AssistedVolume($unit)\n")
         for (s in sessions) {
             val routine = s.template?.name ?: "Free Lift"
             for (log in s.setLogs) {
@@ -1286,7 +1348,10 @@ class LocalWorkoutEngine(
                         Units.formatCompactWeight(log.weightLb, unit),
                         log.repsCompleted.toString(),
                         Units.formatCompactWeight(log.volumeLb ?: (log.weightLb * log.repsCompleted), unit, exact = true),
-                        escapeCsv(log.timestamp)
+                        escapeCsv(log.timestamp),
+                        SetVolume.assistedReps(log.assistedReps, log.repsCompleted)?.toString().orEmpty(),
+                        SetVolume.countedAssistedVolumeLb(log.weightLb, log.repsCompleted, log.assistedReps, log.assistedVolumeLb)
+                            ?.let { Units.formatCompactWeight(it, unit, exact = true) }.orEmpty()
                     ).joinToString(",")
                 ).append('\n')
             }
@@ -1327,6 +1392,12 @@ class LocalWorkoutEngine(
                                     put("reps", l.repsCompleted)
                                     put("volume", Units.formatDisplayWeight(l.volumeLb ?: (l.weightLb * l.repsCompleted), unit, exact = true))
                                     put("timestamp", l.timestamp)
+                                    put("assistedReps", SetVolume.assistedReps(l.assistedReps, l.repsCompleted))
+                                    put(
+                                        "assistedVolume",
+                                        SetVolume.countedAssistedVolumeLb(l.weightLb, l.repsCompleted, l.assistedReps, l.assistedVolumeLb)
+                                            ?.let { Units.formatDisplayWeight(it, unit, exact = true) }
+                                    )
                                 })
                             }
                         })
@@ -1377,28 +1448,53 @@ class LocalWorkoutEngine(
         enabled: Boolean? = null,
         passcode: String? = null,
         trustLocalhost: Boolean? = null
-    ): AuthStatus {
+    ): AuthStatus = authMutex.withLock {
         if (trustLocalhost != null) {
             db.setSetting(SETTING_AUTH_TRUST_LOCALHOST, if (trustLocalhost) "true" else "false")
         }
         if (enabled == false) {
-            db.deleteSetting(SETTING_AUTH_HASH)
+            withContext(NonCancellable) {
+                db.deleteSetting(SETTING_AUTH_HASH)
+                authGeneration.value += 1
+            }
         } else if (!passcode.isNullOrBlank()) {
             val clean = passcode.trim()
             require(clean.length in 4..200) { "Passcode must be 4..200 characters" }
-            db.setSetting(SETTING_AUTH_HASH, CryptoCompat.hashPasscode(clean))
+            withContext(NonCancellable) {
+                db.setSetting(SETTING_AUTH_HASH, CryptoCompat.hashPasscode(clean))
+                authGeneration.value += 1
+            }
         } else if (enabled == true && db.getSetting(SETTING_AUTH_HASH).isNullOrBlank()) {
             throw IllegalArgumentException("Provide a 4+ character passcode to enable lock")
         }
         if (db.getSetting(SETTING_LOCAL_API_TOKEN).isNullOrBlank()) {
             db.setSetting(SETTING_LOCAL_API_TOKEN, CryptoCompat.randomHex(24))
         }
-        return getAuthStatus(isLoopbackClient = true, isSessionAuthenticated = true)
+        getAuthStatus(isLoopbackClient = true, isSessionAuthenticated = true)
     }
 
-    suspend fun verifyPasscode(passcode: String, clientKey: String = "local"): Result<Boolean> {
+    /** Commit a credential-dependent action only while its original auth generation is current. */
+    internal suspend fun withAuthGeneration(generation: Long, action: suspend () -> Boolean): Boolean =
+        authMutex.withLock { generation == authSessionGeneration && action() }
+
+    /** Verify the current passcode and issue a session before another configuration can commit. */
+    internal suspend fun <T> loginWithPasscode(
+        passcode: String,
+        clientKey: String,
+        issueSession: suspend (Long) -> T
+    ): Result<T?> = authMutex.withLock {
+        verifyPasscode(passcode, clientKey, requireConfigured = true).map { verified ->
+            if (verified) issueSession(authSessionGeneration) else null
+        }
+    }
+
+    suspend fun verifyPasscode(
+        passcode: String,
+        clientKey: String = "local",
+        requireConfigured: Boolean = false
+    ): Result<Boolean> {
         val hash = db.getLocalAuthSettings()[SETTING_AUTH_HASH]
-        if (hash.isNullOrBlank()) return Result.success(true)
+        if (hash.isNullOrBlank()) return Result.success(!requireConfigured)
 
         val now = System.currentTimeMillis()
         var state = loginAttempts[clientKey]

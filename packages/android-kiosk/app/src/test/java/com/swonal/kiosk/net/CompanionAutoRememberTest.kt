@@ -96,6 +96,11 @@ class CompanionAutoRememberTest {
         awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
     }
 
+    private fun firstSetOnly(on: Boolean) {
+        assertEquals(true, repo.setAutoAdjustFirstSetOnly(on, "u-alex"))
+        assertEquals(on, repo.isAutoAdjustFirstSetOnly("u-alex"))
+    }
+
     /**
      * A session for Alex, the kiosk showing the seated row in Free Lift (what it shows while a Companion runs a
      * routine on it), and one lift of [reps] at 50 lb in standard, released: the session's id.
@@ -115,9 +120,11 @@ class CompanionAutoRememberTest {
 
     /**
      * Alex's phone logs set [setNumber] of the row at 50 lb, [reps] reps, step 0 of a routine planned at [planReps]
-     * reps, with [autoStep]: the status.
+     * reps, with [autoStep] (and [assisted], more body fields such as lighter reps): the status.
      */
-    private fun postSet(sessionId: String, reps: Int, autoStep: String?, planReps: Int = 10, setNumber: Int = 1): Int {
+    private fun postSet(
+        sessionId: String, reps: Int, autoStep: String?, planReps: Int = 10, setNumber: Int = 1, assisted: String = ""
+    ): Int {
         val mediaDir = Files.createTempDirectory("swonal-companion-auto-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
@@ -126,7 +133,7 @@ class CompanionAutoRememberTest {
         try {
             val auto = autoStep?.let { ""","autoStep":$it""" } ?: ""
             val body = """{"userId":"u-alex","exerciseId":"$ROW","setNumber":$setNumber,"mode":"standard","modifierPct":0,""" +
-                """"weightLb":50,"repsCompleted":$reps,"targetReps":$planReps,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
+                """"weightLb":50,"repsCompleted":$reps$assisted,"targetReps":$planReps,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
             val conn = java.net.URL("http://127.0.0.1:${server.listeningPort}/api/sessions/$sessionId/sets").openConnection()
                 as java.net.HttpURLConnection
             try {
@@ -155,6 +162,30 @@ class CompanionAutoRememberTest {
     }
 
     @Test
+    fun `goal 8, a Companion's own split of 8 full reps with 5 lighter ones apart keeps the AUTO weight`() {
+        autoAdjust(true)
+        // A regression guard, not proof of the kiosk's split: a phone's log passes no full reps of the kiosk's own
+        // (adjustReps null), so this holds on main too. The kiosk counted all 13 (no motor fields here); the Companion
+        // logs 8 full with 5 lighter apart, and only the 8 it sends as reps count toward the goal: met, not beaten by 2
+        val sessionId = companionRowLifted(reps = 13)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
+            assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 8 }
+        assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
+    }
+
+    @Test
+    fun `goal 8, a Companion's own split of 10 full reps with 5 lighter ones apart adds 10 percent`() {
+        autoAdjust(true)
+        // A regression guard (the phone's own split, as above): holds on main too
+        val sessionId = companionRowLifted(reps = 15)
+        assertEquals(201, postSet(sessionId, reps = 10, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
+            assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 10 }
+        assertEquals(55.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
+    }
+
+    @Test
     fun `a Companion's second log of the same lift doesn't adjust its AUTO weight again`() {
         autoAdjust(true)
         val sessionId = companionRowLifted(reps = 8)
@@ -164,6 +195,50 @@ class CompanionAutoRememberTest {
         settleSaves()
         // Adjusted once (50 -> 45), not again from that (-> 40.5): no newer lift was seen on the kiosk
         assertEquals(45.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `with First Set Only, a Companion's first AUTO set adjusts and a later one doesn't`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        val sessionId = companionRowLifted(reps = 8)
+        val auto = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb == 45.0 }
+        // Set 2 lifted on the kiosk, 12 of 10: not the exercise's first logged set, so no adjustment from it
+        frame(on = true)
+        frame(on = true, reps = 12)
+        frame(on = false)
+        assertEquals(201, postSet(sessionId, reps = 12, autoStep = auto, setNumber = 2))
+        settleSaves()
+        // Set 2's lift was seen: it is their Free Lift weight on the row now
+        assertEquals(12, savedPref("u-alex", ROW, ExercisePref.SCOPE_FREE_LIFT)?.lastReps)
+        assertEquals(45.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+        assertEquals(8, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.lastReps)
+    }
+
+    @Test
+    fun `with First Set Only, a Companion's first AUTO set logged with no lift on the kiosk uses up the adjustment`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        val sessionId = runBlocking {
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            session.id
+        }
+        frame(on = false)
+        val auto = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        // Set 1: reps entered on the phone, nothing lifted on the kiosk
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = auto))
+        // Set 2 lifted on the kiosk, 12 of 10: not the exercise's first logged set, so its AUTO weight stays unset
+        frame(on = true)
+        frame(on = true, reps = 12)
+        frame(on = false)
+        assertEquals(201, postSet(sessionId, reps = 12, autoStep = auto, setNumber = 2))
+        settleSaves()
+        // Set 2's lift was seen: it is their Free Lift weight on the row now
+        assertEquals(12, savedPref("u-alex", ROW, ExercisePref.SCOPE_FREE_LIFT)?.lastReps)
+        assertNull(savedPref("u-alex", ROW, ExercisePref.routineScope(10)))
     }
 
     @Test

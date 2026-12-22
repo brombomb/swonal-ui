@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import com.swonal.kiosk.util.BoundedShell
+import com.swonal.kiosk.util.hasPosixSh
+import com.swonal.kiosk.util.requireHostCapability
 import java.io.File
 
 class DaemonDeployerTest {
@@ -17,6 +19,7 @@ class DaemonDeployerTest {
      * A Tonal's file system under a temporary [root], for running the real deploy command in host `sh`:
      * stand-ins for `id` (root) and `chown` on PATH, a Termux python3 that can or can't import the
      * daemon's dependencies, and a staged bundle whose start-daemon.sh only records that it ran.
+     * Skipped where there is no POSIX `sh` or temp paths aren't POSIX paths (Windows); CI runs it on Linux.
      */
     private class FakeTonal(val root: File) {
         val bin = File(root, "fakebin")
@@ -27,6 +30,9 @@ class DaemonDeployerTest {
         private val started = File(root, "started.log")
 
         init {
+            requireHostCapability(hasPosixSh(), "needs a POSIX /bin/sh")
+            // deployCommand accepts only POSIX absolute paths for the stage dir and root.
+            requireHostCapability(root.absolutePath.startsWith("/"), "needs POSIX temp paths")
             script(File(bin, "id"), "echo 0")
             script(File(bin, "chown"), "exit 0")
             python(importsOk = true)
@@ -211,6 +217,30 @@ class DaemonDeployerTest {
             if (existing != File(tonal.daemonDir, "src/main.py")) assertFalse(tonal.daemonDir.exists(), installMarker)
             assertEquals(0, tonal.starts(expected = 0), installMarker)
         }
+    }
+
+    @Test
+    fun `force deploy upgrades a foreign install while preserving config`(@TempDir dir: File) {
+        val tonal = FakeTonal(dir)
+        val existingMain = File(tonal.daemonDir, "src/main.py")
+        existingMain.parentFile.mkdirs()
+        existingMain.writeText("# installed by install-device.sh\n")
+        File(tonal.daemonDir, "config.yaml").writeText("server:\n  host: \"127.0.0.1\"\n# keep-me\n")
+        val cmd = DaemonDeployer.deployCommand(
+            tonal.stage.absolutePath,
+            hash,
+            takeOverMotor = false,
+            root = tonal.root.absolutePath,
+            force = true
+        )
+        val proc = ProcessBuilder("/bin/sh", "-c", cmd).apply {
+            environment()["PATH"] = "${tonal.bin.absolutePath}:/usr/bin:/bin"
+        }.start()
+        val stdout = proc.inputStream.bufferedReader().readText()
+        val exitCode = proc.waitFor()
+        assertEquals(DaemonDeployer.Outcome.DEPLOYED, DaemonDeployer.parseOutcome(exitCode, stdout))
+        assertEquals("# daemon 1\n", File(tonal.daemonDir, "src/main.py").readText())
+        assertEquals("server:\n  host: \"127.0.0.1\"\n# keep-me\n", File(tonal.daemonDir, "config.yaml").readText())
     }
 
     @Test

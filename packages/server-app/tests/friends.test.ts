@@ -382,6 +382,22 @@ describe('Decentralized Peer-to-Peer Friends System (Nostr Protocol)', () => {
             repsCompleted: 8,
             volumeLb: 1800,
           },
+          // 6 full reps + 4 lighter Burnout reps: all 10 count in the rep total.
+          {
+            exercise: { name: 'Bench Press' },
+            weightLb: 200,
+            repsCompleted: 6,
+            assistedReps: 4,
+            volumeLb: 1950,
+          },
+          // A negative lighter-rep count adds nothing.
+          {
+            exercise: { name: 'Bench Press' },
+            weightLb: 200,
+            repsCompleted: 5,
+            assistedReps: -3,
+            volumeLb: 1000,
+          },
         ],
       });
 
@@ -394,6 +410,8 @@ describe('Decentralized Peer-to-Peer Friends System (Nostr Protocol)', () => {
       const parsed = JSON.parse(event.content);
       expect(parsed.routineName).toBe('Chest Hypertrophy');
       expect(parsed.totalVolumeLb).toBe(18500);
+      expect(parsed.setsCount).toBe(3);
+      expect(parsed.repsCount).toBe(23);
       expect(parsed.prs).toContain('Bench Press');
     });
 

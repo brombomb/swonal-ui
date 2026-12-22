@@ -118,6 +118,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         // PR and first-time celebrations alone: these sets' awards are AwardCelebrationTest's.
         repo.awardCelebrations.skipChecksForTest = true
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
@@ -223,6 +224,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -280,6 +282,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -394,6 +397,7 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -578,6 +582,18 @@ class CompanionPrCelebrationTest {
                 found!!
             }
             assertEquals(2, haEvent["payload"]!!.jsonObject["prCount"]!!.jsonPrimitive.int)
+        }
+
+    @Test
+    fun `the kiosk's summary and the publish give each PR the record it beat`() =
+        withWorkout("kiosk-finish-previous-record") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            // The workout's first set (100 x 8) is the record this one beats.
+            assertTrue(companionSet(110.0).newPr)
+            val expected = listOf(Triple(110.0, 100.0, 8))
+            assertEquals(expected, kioskFinish().prHits.map { Triple(it.weightLb, it.prevWeightLb, it.prevReps) })
+            assertEquals(expected, withTimeout(10_000) { published.await() }.map { Triple(it.weightLb, it.prevWeightLb, it.prevReps) })
         }
 
     @Test

@@ -218,12 +218,14 @@ describe('expect_accessory with a daemon link', () => {
         daemonSocket!.send(JSON.stringify({ type: 'safety_event', reason, source: 'button', timestamp: 1 }));
       const relayed = (reason: string) =>
         until(`${reason} relayed`, () => client.got.some((m) => m.type === 'safety_event' && m.reason === reason));
-      // Sent in this order: once the cutout is relayed, the two held presses before it were handled too.
+      // Sent in this order: once the cutout is relayed, the held presses before it were handled too.
       send('ACCESSORY_PENDING');
       send('STEP_LOAD_PENDING');
+      send('MODE_SWITCH_IN_PROGRESS');
       send('BAR_TILT_CUTOUT');
       await relayed('ACCESSORY_PENDING');
       await relayed('STEP_LOAD_PENDING');
+      await relayed('MODE_SWITCH_IN_PROGRESS');
       await relayed('BAR_TILT_CUTOUT');
       expect(published.mock.calls).toEqual([
         ['safety_cutout', expect.objectContaining({ reason: 'BAR_TILT_CUTOUT' })],

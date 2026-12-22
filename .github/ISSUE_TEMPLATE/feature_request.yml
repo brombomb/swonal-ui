@@ -1,0 +1,57 @@
+name: Feature Request
+description: Propose a new feature, Tonal parity capability, accessory, or workflow improvement for Swonal
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping shape Swonal! Please fill out the details below so contributors can scope the design, offline-first behavior, and any hardware safety implications.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem or Goal
+      description: What problem does this solve, or what Tonal / lifting workflow are you trying to enable?
+      placeholder: e.g. I want to import my historical Tonal workouts and PRs into Swonal without re-entering them manually.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working from a lifter's perspective.
+      placeholder: Walk through the UI, controls, sync flow, or API behavior you expect.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: components
+    attributes:
+      label: Affected Components
+      description: Select all parts of Swonal that this feature would touch.
+      options:
+        - label: Android Kiosk (`packages/android-kiosk`)
+        - label: Tonal Motor Daemon (`packages/tonal-daemon`)
+        - label: Android Phone & Wear OS Companion (`packages/wear-companion`)
+        - label: Home / Cloud Sync Server & Web UI (`packages/server-app`)
+        - label: Exercise Catalog & Media (`packages/catalog`)
+        - label: Setup Scripts / Docs
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Hardware Safety & Offline-First Considerations
+      description: Check any that apply.
+      options:
+        - label: Touches motorized resistance, weight engagement/disengage, or accessories
+        - label: Works 100% offline in Standalone mode (or degrades gracefully when offline)
+        - label: Uses a generic/standard protocol first (with optional vendor adapter)
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or References
+      description: Link to similar Tonal features, open-source tools, protocols, or mockups (optional).
+      placeholder: e.g. Links to repos, screenshots, or existing Swonal issues/PRs.

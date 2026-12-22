@@ -36,7 +36,9 @@ internal const val CATALOG_INSERT_UPDATED_AT_MS = 1L
 internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     c: SQLiteConnection,
     catalog: BuiltInExerciseCatalog,
-    insertsDirty: Boolean
+    insertsDirty: Boolean,
+    insertOnly: Boolean = false,
+    animation: (String, String?) -> String? = { _, _ -> null }
 ): CatalogReconcileReport {
     val errors = catalog.validate()
     if (errors.isNotEmpty()) return CatalogReconcileReport(errors = errors)
@@ -195,6 +197,9 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     val pendingKey = mutableMapOf<String, String>()
 
     for (entry in catalog.entries) {
+        // Only the exact bundled category diagram is a placeholder. Preserve custom SVGs too.
+        fun canUseDemo(url: String?) = url.isNullOrBlank() ||
+            (url == entry.mediaUrl && url.startsWith("/media/") && url.endsWith(".svg"))
         val target = entry.managed()
         val targetHash = target.managedHash()
         val old = catalog.legacyOf(entry)
@@ -223,7 +228,8 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 s.bindInt(7, entry.recommendedAngle)
                 s.bindInt(8, if (entry.unilateral) 1 else 0)
                 s.bindText(9, entry.notes)
-                s.bindText(10, entry.mediaUrl)
+                val demo = if (insertOnly && canUseDemo(entry.mediaUrl)) animation(entry.key, null) else null
+                s.bindText(10, demo ?: entry.mediaUrl)
                 s.bindLong(11, CATALOG_INSERT_UPDATED_AT_MS)
                 s.bindInt(12, dirty)
                 s.bindText(13, ArmPositionSets.toCsv(entry.allowedHeights.sorted()))
@@ -245,6 +251,17 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             byId[created.id] = created
             byName[created.name] = created
             inserted++
+        }
+
+        if (insertOnly) {
+            val existing = byKey(entry.key)
+            if (existing == null) {
+                if (entry.id !in byId && rows.none { it.name.equals(entry.name, true) }) insert()
+            } else if (existing.deletedAtMs == null) {
+                val protectedUrl = existing.exercise.mediaUrl.takeUnless { canUseDemo(it) }
+                animation(entry.key, protectedUrl)?.let { write(existing, listOf("media_url" to it), stamped = true) }
+            }
+            continue
         }
 
         // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.

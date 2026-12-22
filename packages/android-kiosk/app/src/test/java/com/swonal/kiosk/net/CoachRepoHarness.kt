@@ -125,7 +125,23 @@ internal class CoachRepoHarness(
         assertTrue(repo.isWeightCurrentlyEngaged(), "the kiosk never read the weight on")
     }
 
+    /** Sends a weight-off telemetry frame from the mock local daemon socket. */
+    fun sendLocalFrame(lb: Double, mode: String = "standard", pct: Int = 0) {
+        val payload = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"profile_mode":"$mode","modifier_pct":$pct}"""
+        synchronized(daemonSockets) { daemonSockets.forEach { it.send(payload) } }
+    }
+
     /** Has the daemon report its motor board link down, with the weight off, and waits until the kiosk reads it. */
+    /** The daemon reports its motor board link back (weight off), and the kiosk read it. */
+    suspend fun reportBoardLinkBack(targetLb: Double = 45.0) {
+        synchronized(daemonSockets) {
+            daemonSockets.forEach {
+                it.send("""{"type":"telemetry","weight_enabled":false,"link_lost":false,"target_weight_lb":$targetLb}""")
+            }
+        }
+        withTimeoutOrNull(AWAIT_MS) { while (repo.latestTelemetryFrame().linkLost) delay(10) }
+    }
+
     suspend fun reportBoardLinkLost() {
         synchronized(daemonSockets) {
             daemonSockets.forEach {
@@ -197,7 +213,11 @@ private class MemoryPrefs : SharedPreferences {
  * Runs [body] against a fresh [CoachRepoHarness] whose lifter, Alex, is active and lifts in [unit].
  * Nothing sent while connecting counts.
  */
-internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.() -> Unit) {
+/**
+ * @param legacyWeightRange the 5-200 lb motor range these tests were written for ([useLegacyWeightRangeForTest]);
+ *   false: the real per-model rule (a Tonal 1's 100 lb until the fake daemon's /health says otherwise).
+ */
+internal fun withCoachRepo(unit: String = "LB", legacyWeightRange: Boolean = true, body: suspend CoachRepoHarness.() -> Unit) {
     val seedJson = CoachRepoHarness.seedJson(unit)
     val tempDir = Files.createTempDirectory("swonal-coach-test-").toFile()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -264,6 +284,7 @@ internal fun withCoachRepo(unit: String = "LB", body: suspend CoachRepoHarness.(
         seedCatalogJson = seedJson,
         secretCipherOverride = PlaintextTestCipher
     )
+    if (legacyWeightRange) repo.useLegacyWeightRangeForTest()
     val messages = Collections.synchronizedList(mutableListOf<String>())
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
         repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }

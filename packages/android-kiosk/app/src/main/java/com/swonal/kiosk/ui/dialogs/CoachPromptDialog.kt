@@ -320,8 +320,14 @@ class CoachPromptDialog : BaseSwonalDialog() {
                 am.mode = AudioManager.MODE_NORMAL
             }
         }
+        // Silent Mode per the kiosk state, which can be a moment ahead of the controller's hold: no reply. A hold
+        // already applied gets its 0 put back, as the speech check below would.
+        if (repo.uiStateFlow.value.silentModeActive) {
+            app.deviceVolume.reapplySilentHold()
+            return
+        }
         // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
-        // the speaker icon: then the reply isn't played (it still shows on screen).
+        // the speaker icon or Silent Mode is on: then the reply isn't played (it still shows on screen).
         if (!app.deviceVolume.ensureAudibleForSpeech()) return
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)

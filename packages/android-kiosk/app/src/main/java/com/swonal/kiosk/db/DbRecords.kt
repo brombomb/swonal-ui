@@ -169,7 +169,9 @@ data class StoredTemplateSyncRecord(
      * local value is kept (applyPulledSync), so a round trip through such a peer never drops it.
      * Records built from this database always carry the stored value, never [ARCHIVED_UNKNOWN].
      */
-    val archivedAtMs: Long? = ARCHIVED_UNKNOWN
+    val archivedAtMs: Long? = ARCHIVED_UNKNOWN,
+    /** JSON backups store native prescriptions separately so legacy readers see an empty routine. */
+    val nativeBlocksJson: String? = null
 ) {
     companion object {
         /** "The sender didn't say": the server also reads a negative value as absent. */
@@ -226,6 +228,9 @@ data class StoredSetLogSyncRecord(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** Lighter reps an assist gave the set ([com.swonal.kiosk.model.SetVolume]); absent from older peers = null. */
+    val assistedReps: Int? = null,
+    val assistedVolumeLb: Double? = null,
     val timestamp: String = "",
     val updatedAtMs: Long = 0L,
     /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
@@ -307,6 +312,8 @@ data class SyncPushRequest(
     val pushedAtMs: Long = 0L,
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programShelves: List<ProgramShelf> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
@@ -333,10 +340,13 @@ data class SyncPushResponse(
 
 @Serializable
 data class SyncPullResponse(
+    val programCatalogSha256: String? = null,
     val syncProtocolVersion: Int? = null,
     val serverTimeMs: Long = 0L,
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programShelves: List<ProgramShelf> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
@@ -351,6 +361,8 @@ data class RestoreBundleDto(
     val exportedAt: String = "",
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),
+    val programShelves: List<ProgramShelf> = emptyList(),
+    val programs: List<TrainingProgram> = emptyList(),
     val templates: List<StoredTemplateSyncRecord> = emptyList(),
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
