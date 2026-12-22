@@ -25,7 +25,20 @@ class RoutineBuilderRemoveItemSourceTest {
     fun `both rows use the one Remove pill`() {
         assertEquals(2, Regex("""addView\(makeRemoveItemPill\(blk, iIdx\)\)""").findAll(source).count())
         assertEquals(1, Regex("""makePillButton\("Remove"\)""").findAll(source).count())
-        assertTrue(source.substringAfter("private fun makeRemoveItemPill", "").substringBefore("}.apply {", "").contains("if (blk.items.size > 1 && iIdx in blk.items.indices) {"))
+        assertTrue(source.substringAfter("private fun makeRemoveItemPill", "").substringBefore("}.apply {", "").contains("if (!doubleTap && blk.items.size > 1 && iIdx in blk.items.indices) {"))
+    }
+
+    @Test
+    fun `a double tap can't also remove the item that moved up`() {
+        val pill = source.substringAfter("private fun makeRemoveItemPill", "").substringBefore("}.apply {", "")
+        assertTrue(pill.contains("val doubleTap = SystemClock.uptimeMillis() - lastItemRemovedAtMs < REMOVE_ITEM_GUARD_MS"))
+        // The guard starts once the new rows are drawn, only after a real removal, and lives on the dialog, not on
+        // the pill they replace.
+        val removal = pill.substringAfter("iIdx in blk.items.indices) {", "").substringBefore("\n        }", "")
+        assertTrue(removal.substringAfter("renderBlocks()", "").contains("lastItemRemovedAtMs = SystemClock.uptimeMillis()"))
+        val guardMs = Regex("""REMOVE_ITEM_GUARD_MS = (\d+)L""").find(source)?.groupValues?.get(1)?.toLong()
+        assertTrue(guardMs != null && guardMs in 300L..1000L, "longer than a double tap, not in the way of deliberate taps: $guardMs")
+        assertTrue(source.contains("\n    private var lastItemRemovedAtMs = 0L\n"))
     }
 
     @Test
