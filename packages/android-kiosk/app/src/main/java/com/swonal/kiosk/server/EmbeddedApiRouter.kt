@@ -660,6 +660,19 @@ class EmbeddedApiRouter(
     }
 
     private suspend fun handlePrograms(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        if (segs.size == 3 && m == Method.DELETE) {
+            if (!programWritesAllowed()) throw ProgramWriteDenied()
+            val userId = requireNotNull(queryParam(session, "userId")) { "Missing userId" }
+            // A revision that isn't a number is refused, never read as "none given".
+            val revision = queryParam(session, "revision")?.let { requireNotNull(it.toLongOrNull()) { "Invalid revision" } }
+            if (!engine.db.deleteProgram(ProgramChange(userId, segs[2], "delete", revision), ::programWritesAllowed)) {
+                return server.jsonError(Status.NOT_FOUND, "Program not found")
+            }
+            repo.notifyDirtySync()
+            repo.refreshAppState()
+            server.broadcastWsEvent("templates_updated")
+            return jsonOk("""{"deleted":true}""")
+        }
         require(segs.size == 2)
         if (m == Method.GET) {
             val plans = engine.db.listPrograms(requireNotNull(queryParam(session, "userId")))
@@ -668,16 +681,6 @@ class EmbeddedApiRouter(
         require(m == Method.POST)
         if (!programWritesAllowed()) throw ProgramWriteDenied()
         val body = parseJsonBody(session)
-        if ((body["action"] as? JsonPrimitive)?.contentOrNull == "delete") {
-            val change = SwonalJson.decodeFromJsonElement(ProgramChange.serializer(), body)
-            if (!engine.db.deleteProgram(change, ::programWritesAllowed)) {
-                return server.jsonError(Status.NOT_FOUND, "Program not found")
-            }
-            repo.notifyDirtySync()
-            repo.refreshAppState()
-            server.broadcastWsEvent("templates_updated")
-            return jsonOk("""{"deleted":true}""")
-        }
         val sourceId = body["libraryId"]?.jsonPrimitive?.contentOrNull
         val plan = if ("action" in body) {
             engine.db.changeProgram(SwonalJson.decodeFromJsonElement(ProgramChange.serializer(), body), ::programWritesAllowed)

@@ -655,15 +655,20 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, r.code)
                 assertTrue(repo.setsLoggedFlow.value > calendarVersion)
             }
-            // Deleting it: same endpoint and checks as the other program actions, and the calendar redraws.
+            // Deleting it: same checks as the other program actions, and the calendar redraws.
             val calendarPlan = runBlocking { repo.localDb.listPrograms("u-alex") }.single { it.name == "Calendar" }
-            fun deleteProgram(id: String, extra: String = "", userId: String = "u-alex") = http.newCall(
-                Request.Builder().url("$baseUrl/api/programs")
-                    .post("""{"action":"delete","userId":"$userId","programId":"$id"$extra}""".toRequestBody(jsonType))
-                    .build()
+            fun deleteProgram(id: String, query: String = "?userId=u-alex") = http.newCall(
+                Request.Builder().url("$baseUrl/api/programs/$id$query").delete().build()
             ).execute().use { r -> r.code to r.body?.string().orEmpty() }
             assertEquals(404, deleteProgram(java.util.UUID.randomUUID().toString()).first)
-            assertEquals(400, deleteProgram(calendarPlan.id, ""","revision":1""").first)
+            assertEquals(400, deleteProgram(calendarPlan.id, "").first, "no lifter named")
+            assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=1").first)
+            assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=x").first)
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"action":"delete","userId":"u-alex","programId":"${calendarPlan.id}"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> assertEquals(400, r.code, "delete is not a POST action") }
             assertEquals(1, runBlocking { repo.localDb.listPrograms("u-alex") }.size)
             val beforeDelete = repo.setsLoggedFlow.value
             assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id))
