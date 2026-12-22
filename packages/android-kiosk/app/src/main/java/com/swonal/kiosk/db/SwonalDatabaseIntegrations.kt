@@ -1127,13 +1127,13 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
+    // Before the programs: a program deleted anywhere is skipped, whatever its revision.
+    applyProgramDeletions(c, pull.programDeletions)
     for (item in pull.programShelves) {
         if (c.prepare("SELECT 1 FROM users WHERE id=?").useStmt { it.bindText(1,item.userId); it.step() }) {
             storeShelf(c,item,false)
         }
     }
-    // Deletions first: a program deleted anywhere is skipped, whatever its revision.
-    applyProgramDeletions(c, pull.programDeletions)
     for (plan in pull.programs) insertProgram(c, plan, false)
 
     // 4. Sessions & SetLogs (union; edits and deletion marks from an edit-aware server apply

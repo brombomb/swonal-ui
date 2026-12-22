@@ -283,9 +283,9 @@ class CloudSyncManager(
         checkRemoteProtocolVersion(pushResp.syncProtocolVersion)
         val acknowledged = pushBundle.copy(
             programs = if ("programs" in pushResp.acceptedCounts) pushBundle.programs else emptyList(),
+            programShelves = if ("programShelves" in pushResp.acceptedCounts) pushBundle.programShelves else emptyList(),
             // A server that predates deletions leaves this out: keep them queued until it is updated.
-            programDeletions = if ("programDeletions" in pushResp.acceptedCounts) pushBundle.programDeletions else emptyList(),
-            programShelves = if ("programShelves" in pushResp.acceptedCounts) pushBundle.programShelves else emptyList()
+            programDeletions = if ("programDeletions" in pushResp.acceptedCounts) pushBundle.programDeletions else emptyList()
         )
         db.markPushedClean(acknowledged, pushResp.exerciseIdRemap)
         return pushResp

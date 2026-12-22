@@ -124,7 +124,7 @@ internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceI
         withTx { c ->
             requireProgramWrite(authorized)
             val started = readPrograms(c, userId).firstOrNull { it.state.root == id }
-            val planId = started?.id ?: if (programDeletedUnlocked(c, id)) UUID.randomUUID().toString() else id
+            val planId = started?.id ?: if (programDeletedUnlocked(c, id, userId)) UUID.randomUUID().toString() else id
             if (started == null) {
                 require(listUsersUnlocked(c).any { it.id == userId })
                 val templateIds = mutableMapOf<Int, String>()

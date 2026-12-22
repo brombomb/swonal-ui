@@ -3,6 +3,13 @@ package com.swonal.kiosk.sync
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.SyncPushRequest
+import com.swonal.kiosk.db.TrainingProgram
+import com.swonal.kiosk.db.ProgramChange
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.createProgram
+import com.swonal.kiosk.db.deleteProgram
+import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.StoredExerciseSyncRecord
 import com.swonal.kiosk.db.StoredPrSyncRecord
 import com.swonal.kiosk.db.StoredSessionSyncRecord
@@ -12,12 +19,6 @@ import com.swonal.kiosk.db.StoredTemplateSyncRecord
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.SyncPullResponse
-import com.swonal.kiosk.db.SyncPushRequest
-import com.swonal.kiosk.db.TrainingProgram
-import com.swonal.kiosk.db.ProgramChange
-import com.swonal.kiosk.db.createProgram
-import com.swonal.kiosk.db.deleteProgram
-import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -347,8 +348,15 @@ class CloudSyncManagerTest {
                 val routine = db.createTemplate(user.id, "Upper", null, emptyList())
                 val plan = db.createProgram(TrainingProgram(user.id, "Build", listOf(listOf(routine.id))))
                 sync()
-                remote.set(plan.copy(run = plan.run!!.copy(revision = plan.run!!.revision + 1_000_000)))
+                val reply = plan.copy(run = plan.run!!.copy(revision = plan.run!!.revision + 1_000_000))
                 db.deleteProgram(ProgramChange(user.id, plan.id, "delete"))
+                // Ignored, with nothing sent back: only the missing count keeps it queued.
+                repeat(2) {
+                    sync()
+                    assertEquals(listOf(plan.id), pushed.get().programDeletions.map { it.id })
+                }
+                assertEquals(1, db.collectSyncPushRequest().programDeletions.size)
+                remote.set(reply)
                 repeat(2) {
                     sync()
                     assertEquals(listOf(plan.id), pushed.get().programDeletions.map { it.id })

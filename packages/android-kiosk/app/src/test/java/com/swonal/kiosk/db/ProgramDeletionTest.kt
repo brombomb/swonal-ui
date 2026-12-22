@@ -122,6 +122,8 @@ class ProgramDeletionTest {
         db.applyPulledSync(SyncPullResponse(programDeletions = listOf(deletion), programs = listOf(plan)))
         assertTrue(db.listPrograms(user.id).isEmpty())
         assertTrue(db.collectSyncPushRequest().programs.isEmpty())
+        db.markPushedClean(db.collectSyncPushRequest())
+        assertTrue(db.collectSyncPushRequest().programDeletions.isEmpty())
         db.markAllLocalDataDirtyForInitialPush()
         assertEquals(listOf(deletion), db.collectSyncPushRequest().programDeletions)
 
@@ -141,6 +143,16 @@ class ProgramDeletionTest {
             ProgramDeletion(plan.id, other.id, 5), ProgramDeletion("nope", user.id, 5), ProgramDeletion(plan.id, user.id, 0))))
         assertEquals(listOf(plan), db.listPrograms(user.id))
         assertTrue(db.deletions().isEmpty())
+        val bundle = db.exportRestoreBundle()
+        withDb { fresh ->
+            // The program isn't here yet to check the lifter against.
+            fresh.applyPulledSync(SyncPullResponse(users = bundle.users, templates = bundle.templates,
+                programs = bundle.programs, programDeletions = listOf(ProgramDeletion(plan.id, other.id, 5))))
+            assertEquals(listOf(plan), fresh.listPrograms(user.id))
+            assertTrue(fresh.delete(plan))
+            assertTrue(fresh.listPrograms(user.id).isEmpty())
+            assertEquals(listOf(user.id), fresh.collectSyncPushRequest().programDeletions.map { it.userId })
+        }
     }
 
     @Test
@@ -216,9 +228,13 @@ class ProgramDeletionTest {
         val user = db.createUser("Lifter")
         val first = db.program(user.id, "First", db.routine(user.id))
         val second = db.program(user.id, "Second", db.routine(user.id, "Lower"))
-        val before = db.listPrograms(user.id).single { it.id == first.id }
+        // Two programs made in the same millisecond overlap, so the kept run may get a new revision.
+        suspend fun shown() = db.listPrograms(user.id).single { it.id == first.id }.let { it.copy(run = it.state.copy(revision = 1)) }
+        val before = shown()
+        assertEquals("paused", before.state.status)
         db.delete(second)
-        assertEquals(listOf(before), db.listPrograms(user.id))
+        assertEquals(before, shown())
+        assertEquals(1, db.listPrograms(user.id).size)
     }
 
     @Test

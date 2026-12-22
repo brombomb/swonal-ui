@@ -108,11 +108,11 @@ internal fun requireProgramTemplateOwners(c: SQLiteConnection, plan: TrainingPro
 }
 
 internal fun insertProgram(c: SQLiteConnection, plan: TrainingProgram, dirty: Boolean) {
-    if (programDeletedUnlocked(c, plan.id)) {
-        resendProgramDeletion(c, plan.id)
+    plan.validate()
+    if (programDeletedUnlocked(c, plan.id, plan.userId)) {
+        resendProgramDeletion(c, plan.id, plan.userId)
         return
     }
-    plan.validate()
     require(UUID.fromString(plan.id).toString() == plan.id && plan.createdAtMs > 0)
     requireProgramTemplateOwners(c, plan)
     c.prepare("SELECT user_id FROM training_programs WHERE id=?").useStmt { stmt ->

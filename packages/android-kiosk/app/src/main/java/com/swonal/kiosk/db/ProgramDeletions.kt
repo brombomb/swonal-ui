@@ -14,12 +14,14 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ProgramDeletion(val id: String, val userId: String, val deletedAtMs: Long)
 
-// No foreign key: a mark can arrive before its lifter does, and has to outlive the program.
+// No foreign key: a mark can arrive before its lifter does, and has to outlive the program. Keyed by lifter
+// too, so a mark naming the wrong one never hides or blocks the owner's.
 internal fun ensureProgramDeletionTable(c: SQLiteConnection) = c.execSQL(
     """
     CREATE TABLE IF NOT EXISTS program_deletions (
-        id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
-        deleted_at_ms INTEGER NOT NULL, dirty_sync INTEGER NOT NULL DEFAULT 0
+        id TEXT NOT NULL, user_id TEXT NOT NULL,
+        deleted_at_ms INTEGER NOT NULL, dirty_sync INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (id, user_id)
     )
     """.trimIndent()
 )
@@ -30,23 +32,26 @@ internal fun readProgramDeletions(c: SQLiteConnection, dirtyOnly: Boolean = fals
             buildList { while (s.step()) add(ProgramDeletion(s.getText(0), s.getText(1), s.getLong(2))) }
         }
 
-internal fun programDeletedUnlocked(c: SQLiteConnection, id: String, userId: String? = null): Boolean =
-    c.prepare("SELECT user_id FROM program_deletions WHERE id = ?").useStmt { s ->
+internal fun programDeletedUnlocked(c: SQLiteConnection, id: String, userId: String): Boolean =
+    c.prepare("SELECT 1 FROM program_deletions WHERE id = ? AND user_id = ?").useStmt { s ->
         s.bindText(1, id)
-        s.step() && (userId == null || s.getText(0) == userId)
+        s.bindText(2, userId)
+        s.step()
     }
 
 /** A peer still sends this program, so it hasn't stored the deletion (or lost it): send it again. */
-internal fun resendProgramDeletion(c: SQLiteConnection, id: String) =
-    c.prepare("UPDATE program_deletions SET dirty_sync = 1 WHERE id = ?").useStmt { s ->
+internal fun resendProgramDeletion(c: SQLiteConnection, id: String, userId: String) =
+    c.prepare("UPDATE program_deletions SET dirty_sync = 1 WHERE id = ? AND user_id = ?").useStmt { s ->
         s.bindText(1, id)
+        s.bindText(2, userId)
         s.step()
     }
 
 internal fun markProgramDeletionsPushed(c: SQLiteConnection, pushed: List<ProgramDeletion>) {
-    c.prepare("UPDATE program_deletions SET dirty_sync = 0 WHERE id = ?").useStmt { s ->
+    c.prepare("UPDATE program_deletions SET dirty_sync = 0 WHERE id = ? AND user_id = ?").useStmt { s ->
         for (row in pushed) {
             s.bindText(1, row.id)
+            s.bindText(2, row.userId)
             s.step()
             s.reset()
         }
@@ -72,7 +77,7 @@ internal fun deleteProgramUnlocked(c: SQLiteConnection, deletion: ProgramDeletio
     }
     // Keeps an unsent mark's dirty flag when the same deletion arrives from elsewhere.
     c.prepare(
-        "INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING"
+        "INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync) VALUES(?,?,?,?) ON CONFLICT(id, user_id) DO NOTHING"
     ).useStmt { s ->
         s.bindText(1, deletion.id)
         s.bindText(2, deletion.userId)
