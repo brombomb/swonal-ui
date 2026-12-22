@@ -99,9 +99,10 @@ import {
   HomeAssistantBusStatus,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
+import { sidesOf, sidesTag, upNextLabel } from '../utils/sidesLabel';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
+import { routineSetLine, switchSidesHint, upNextSideSuffix } from '../utils/perSide';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
 import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
@@ -168,6 +169,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     currentStep,
     currentStepIdx,
     restSecondsRemaining,
+    freeLiftSide,
+    toggleFreeLiftSide,
     musicProviders,
     musicConfigured,
     musicState,
@@ -1598,14 +1601,21 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   routine.
                 </span>
               ) : currentStep ? (
-                <span>
-                  Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
-                  {currentStep.targetReps} reps{sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
-                </span>
+                <span>{routineSetLine(currentStep, sidesOf(activeExercise))}</span>
               ) : (
                 <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
               )}
             </div>
+            {freeLiftSide !== null && (
+              <button
+                type="button"
+                onClick={toggleFreeLiftSide}
+                className="mt-2 h-12 px-4 rounded-2xl elevated-pill inline-flex items-center text-base font-bold hover:opacity-90"
+                aria-label={`Logging side ${freeLiftSide} of a one-side move. Tap to switch sides.`}
+              >
+                Side {freeLiftSide} ⇄
+              </button>
+            )}
           </div>
 
           <div className="w-[316px] flex flex-col items-stretch justify-center gap-2.5 shrink-0">
@@ -1923,7 +1933,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 >
                   <div>
                     <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                      Rest Timer
+                      {switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled) ?? 'Rest Timer'}
                     </p>
                     <p
                       className="font-mono tabular-nums text-4xl font-black"
@@ -2303,7 +2313,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
                     {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetReps} reps
+                    {nextStep.targetReps} reps{upNextSideSuffix(nextStep)}
                   </p>
                 </>
               ) : (

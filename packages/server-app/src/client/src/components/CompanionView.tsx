@@ -73,8 +73,9 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
+import { isOneSideMove, perSideToStore, routineSetLine, switchSidesHint } from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
+import { sidesOf, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
@@ -194,6 +195,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     activeAccessory,
     currentStep,
     restSecondsRemaining,
+    freeLiftSide,
+    toggleFreeLiftSide,
     vbtMetrics,
     symmetryMetrics,
     soundMuted,
@@ -2044,9 +2047,27 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     {(currentStep || !cameraEnabled) && (
                       <p className="text-xs font-semibold opacity-80 mt-0.5">
                         {currentStep
-                          ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps${sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}`
+                          ? routineSetLine(currentStep, sidesOf(activeExercise))
                           : 'Free Lift Mode'}
                       </p>
+                    )}
+                    {(() => {
+                      const hint = switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled);
+                      return hint ? (
+                        <p className="text-xs font-black mt-0.5" style={{ color: 'var(--accent-ink)' }} role="status">
+                          {hint}
+                        </p>
+                      ) : null;
+                    })()}
+                    {freeLiftSide !== null && (
+                      <button
+                        type="button"
+                        onClick={toggleFreeLiftSide}
+                        className="mt-1 h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center text-xs font-bold hover:opacity-90"
+                        aria-label={`Logging side ${freeLiftSide} of a one-side move. Tap to switch sides.`}
+                      >
+                        Side {freeLiftSide} ⇄
+                      </button>
                     )}
                   </div>
                   {(!cameraEnabled || !cameraUsesTonalReps) && (
@@ -2912,6 +2933,22 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 {ex?.name ?? 'Exercise'}
                               </span>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {/* One-side moves run each set on both sides (Side 1, then Side 2) unless set to one side. */}
+                                {ex && (isOneSideMove(ex) || typeof item.perSide === 'boolean') && (() => {
+                                  const bothSides = item.perSide ?? isOneSideMove(ex);
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateBlockItem(bIdx, iIdx, { perSide: perSideToStore(!bothSides, ex) })
+                                      }
+                                      className="elevated-pill px-1.5 py-1 rounded-lg text-xs font-bold"
+                                      aria-label={`${ex.name}: ${bothSides ? 'both sides, each set as Side 1 then Side 2' : 'one side per set'}. Tap to change.`}
+                                    >
+                                      {bothSides ? 'Both sides' : 'One side'}
+                                    </button>
+                                  );
+                                })()}
                                 {/* Bodyweight moves take no attachment (keep a pick that was already saved). */}
                                 {ex && (ex.accessory.toUpperCase() !== 'BODYWEIGHT' || item.accessory) && (
                                   <select
