@@ -40,6 +40,7 @@ data class TrainingProgram(
 }
 
 internal fun ensureProgramTables(c: SQLiteConnection) {
+    ensureProgramDeletionTable(c)
     c.execSQL("""CREATE TABLE IF NOT EXISTS program_shelves (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         data TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, dirty_sync INTEGER NOT NULL DEFAULT 0)""")
@@ -107,6 +108,10 @@ internal fun requireProgramTemplateOwners(c: SQLiteConnection, plan: TrainingPro
 }
 
 internal fun insertProgram(c: SQLiteConnection, plan: TrainingProgram, dirty: Boolean) {
+    if (programDeletedUnlocked(c, plan.id)) {
+        resendProgramDeletion(c, plan.id)
+        return
+    }
     plan.validate()
     require(UUID.fromString(plan.id).toString() == plan.id && plan.createdAtMs > 0)
     requireProgramTemplateOwners(c, plan)

@@ -397,7 +397,7 @@ private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLo
 }
 
 suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
-    val tables = listOf("users", "exercises", "workout_templates", "program_shelves", "training_programs", "workout_sessions", "set_logs", "personal_records", "friends")
+    val tables = listOf("users", "exercises", "workout_templates", "program_shelves", "training_programs", "program_deletions", "workout_sessions", "set_logs", "personal_records", "friends")
     var total = 0L
     for (t in tables) {
         total += queryLongUnlocked(c, "SELECT COUNT(*) FROM $t WHERE dirty_sync = 1")
@@ -530,6 +530,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         exercises = exercises,
         programShelves = readShelves(c, dirty = true),
         programs = readPrograms(c, dirtyOnly = true),
+        programDeletions = readProgramDeletions(c, dirtyOnly = true),
         templates = templates,
         sessions = sessions,
         setLogs = setLogs,
@@ -585,6 +586,7 @@ suspend fun SwonalDatabase.markPushedClean(
             it.step()
         }
     }
+    markProgramDeletionsPushed(c, pushed.programDeletions)
     for (plan in pushed.programs) {
         c.prepare("UPDATE training_programs SET dirty_sync = 0 WHERE id = ? AND run_revision = ?").useStmt { s ->
             s.bindText(1, plan.id)
@@ -853,6 +855,7 @@ suspend fun SwonalDatabase.markAllLocalDataDirtyForInitialPush() = withTx { c ->
         SELECT id FROM users WHERE dirty_sync=1)""")
     for (table in listOf(
         "training_programs",
+        "program_deletions",
         "workout_templates",
         "workout_sessions",
         "set_logs",
@@ -1129,6 +1132,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             storeShelf(c,item,false)
         }
     }
+    // Deletions first: a program deleted anywhere is skipped, whatever its revision.
+    applyProgramDeletions(c, pull.programDeletions)
     for (plan in pull.programs) insertProgram(c, plan, false)
 
     // 4. Sessions & SetLogs (union; edits and deletion marks from an edit-aware server apply
@@ -1398,6 +1403,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         exercises = exercises,
         programShelves = readShelves(c),
         programs = readPrograms(c),
+        programDeletions = readProgramDeletions(c),
         templates = templates,
         sessions = sessions,
         setLogs = setLogs,

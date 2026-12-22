@@ -1,0 +1,120 @@
+package com.swonal.kiosk.db
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.execSQL
+import java.util.UUID
+import kotlinx.serialization.Serializable
+
+/**
+ * A deleted program. The program's own rows are removed, so an older app version can't show it again;
+ * this mark stays and syncs. A deletion is final whatever the revision of a copy that arrives later:
+ * peers raise a program's revision on their own (starting one pauses the others), so "newest wins"
+ * would bring a deleted program back. Starting the same library program again makes a new run.
+ */
+@Serializable
+data class ProgramDeletion(val id: String, val userId: String, val deletedAtMs: Long)
+
+// No foreign key: a mark can arrive before its lifter does, and has to outlive the program.
+internal fun ensureProgramDeletionTable(c: SQLiteConnection) = c.execSQL(
+    """
+    CREATE TABLE IF NOT EXISTS program_deletions (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
+        deleted_at_ms INTEGER NOT NULL, dirty_sync INTEGER NOT NULL DEFAULT 0
+    )
+    """.trimIndent()
+)
+
+internal fun readProgramDeletions(c: SQLiteConnection, dirtyOnly: Boolean = false): List<ProgramDeletion> =
+    c.prepare("SELECT id, user_id, deleted_at_ms FROM program_deletions${if (dirtyOnly) " WHERE dirty_sync = 1" else ""}")
+        .useStmt { s ->
+            buildList { while (s.step()) add(ProgramDeletion(s.getText(0), s.getText(1), s.getLong(2))) }
+        }
+
+internal fun programDeletedUnlocked(c: SQLiteConnection, id: String, userId: String? = null): Boolean =
+    c.prepare("SELECT user_id FROM program_deletions WHERE id = ?").useStmt { s ->
+        s.bindText(1, id)
+        s.step() && (userId == null || s.getText(0) == userId)
+    }
+
+/** A peer still sends this program, so it hasn't stored the deletion (or lost it): send it again. */
+internal fun resendProgramDeletion(c: SQLiteConnection, id: String) =
+    c.prepare("UPDATE program_deletions SET dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        s.bindText(1, id)
+        s.step()
+    }
+
+internal fun markProgramDeletionsPushed(c: SQLiteConnection, pushed: List<ProgramDeletion>) {
+    c.prepare("UPDATE program_deletions SET dirty_sync = 0 WHERE id = ?").useStmt { s ->
+        for (row in pushed) {
+            s.bindText(1, row.id)
+            s.step()
+            s.reset()
+        }
+    }
+}
+
+/**
+ * Removes a program and leaves its mark. Its routines (library copies included), sessions and sets
+ * are untouched. Another lifter's program under the same id is left alone.
+ */
+internal fun deleteProgramUnlocked(c: SQLiteConnection, deletion: ProgramDeletion, dirty: Boolean) {
+    val owner = c.prepare("SELECT user_id FROM training_programs WHERE id = ?").useStmt { s ->
+        s.bindText(1, deletion.id)
+        if (s.step()) s.getText(0) else null
+    }
+    if (owner != null && owner != deletion.userId) return
+    if (owner != null) {
+        keepRunsAsShown(c, deletion)
+        c.prepare("DELETE FROM training_programs WHERE id = ?").useStmt { s ->
+            s.bindText(1, deletion.id)
+            s.step()
+        }
+    }
+    // Keeps an unsent mark's dirty flag when the same deletion arrives from elsewhere.
+    c.prepare(
+        "INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING"
+    ).useStmt { s ->
+        s.bindText(1, deletion.id)
+        s.bindText(2, deletion.userId)
+        s.bindLong(3, deletion.deletedAtMs)
+        s.bindInt(4, if (dirty) 1 else 0)
+        s.step()
+    }
+}
+
+/**
+ * A run started later pauses an earlier one even when only [resolveRunWindows] knows it (two peers each
+ * started one offline). Without the deleted run the earlier one would become active again and could
+ * take credit for its workouts, so what it shows now is stored first.
+ */
+private fun keepRunsAsShown(c: SQLiteConnection, deletion: ProgramDeletion) {
+    val plans = readPrograms(c, deletion.userId)
+    val shown = plans.zip(resolveRunWindows(plans)).filter { it.first.id != deletion.id }
+    val alone = resolveRunWindows(shown.map { it.first })
+    shown.forEachIndexed { i, (plan, run) ->
+        if (run != alone[i]) {
+            saveRun(c, plan, run.copy(revision = maxOf(deletion.deletedAtMs, plan.state.revision + 1)), true)
+        }
+    }
+}
+
+/** Deletes under the same checks as [changeProgram]. False when the lifter has no such program; repeating is fine. */
+suspend fun SwonalDatabase.deleteProgram(q: ProgramChange, authorized: () -> Boolean = { true }): Boolean = withTx { c ->
+    requireProgramWrite(authorized)
+    require(liveUserExistsUnlocked(c, q.userId)) { "Profile unavailable" }
+    val plan = readPrograms(c, q.userId).firstOrNull { it.id == q.programId }
+        ?: return@withTx programDeletedUnlocked(c, q.programId, q.userId)
+    require(q.revision == null || q.revision == plan.state.revision) { "Refresh this program." }
+    deleteProgramUnlocked(c, ProgramDeletion(plan.id, q.userId, System.currentTimeMillis()), true)
+    requireProgramWrite(authorized)
+    true
+}
+
+/** Marks from sync or a backup. One unusable row (a hand-edited backup) must not block the rest. */
+internal fun applyProgramDeletions(c: SQLiteConnection, rows: List<ProgramDeletion>) {
+    for (row in rows) {
+        val valid = row.userId.isNotBlank() && row.deletedAtMs > 0 &&
+            runCatching { UUID.fromString(row.id).toString() == row.id }.getOrDefault(false)
+        if (valid) deleteProgramUnlocked(c, row, false)
+    }
+}

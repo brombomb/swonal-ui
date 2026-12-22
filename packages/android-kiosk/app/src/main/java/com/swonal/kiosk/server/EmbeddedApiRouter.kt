@@ -11,6 +11,7 @@ import com.swonal.kiosk.db.TrainingProgram
 import com.swonal.kiosk.db.createProgram
 import com.swonal.kiosk.db.enrollLibraryProgram
 import com.swonal.kiosk.db.changeProgram
+import com.swonal.kiosk.db.deleteProgram
 import com.swonal.kiosk.db.ProgramChange
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.RestoreBundleDto
@@ -667,6 +668,16 @@ class EmbeddedApiRouter(
         require(m == Method.POST)
         if (!programWritesAllowed()) throw ProgramWriteDenied()
         val body = parseJsonBody(session)
+        if ((body["action"] as? JsonPrimitive)?.contentOrNull == "delete") {
+            val change = SwonalJson.decodeFromJsonElement(ProgramChange.serializer(), body)
+            if (!engine.db.deleteProgram(change, ::programWritesAllowed)) {
+                return server.jsonError(Status.NOT_FOUND, "Program not found")
+            }
+            repo.notifyDirtySync()
+            repo.refreshAppState()
+            server.broadcastWsEvent("templates_updated")
+            return jsonOk("""{"deleted":true}""")
+        }
         val sourceId = body["libraryId"]?.jsonPrimitive?.contentOrNull
         val plan = if ("action" in body) {
             engine.db.changeProgram(SwonalJson.decodeFromJsonElement(ProgramChange.serializer(), body), ::programWritesAllowed)
@@ -1015,6 +1026,7 @@ class EmbeddedApiRouter(
                     exercises = bundle.exercises,
                     programShelves = bundle.programShelves,
                     programs = bundle.programs,
+                    programDeletions = bundle.programDeletions,
                     templates = bundle.templates,
                     sessions = bundle.sessions,
                     setLogs = bundle.setLogs,

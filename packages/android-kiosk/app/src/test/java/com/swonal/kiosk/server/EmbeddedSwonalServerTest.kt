@@ -1,6 +1,7 @@
 package com.swonal.kiosk.server
 
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
+import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
@@ -654,6 +655,22 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, r.code)
                 assertTrue(repo.setsLoggedFlow.value > calendarVersion)
             }
+            // Deleting it: same endpoint and checks as the other program actions, and the calendar redraws.
+            val calendarPlan = runBlocking { repo.localDb.listPrograms("u-alex") }.single { it.name == "Calendar" }
+            fun deleteProgram(id: String, extra: String = "", userId: String = "u-alex") = http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"action":"delete","userId":"$userId","programId":"$id"$extra}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            assertEquals(404, deleteProgram(java.util.UUID.randomUUID().toString()).first)
+            assertEquals(400, deleteProgram(calendarPlan.id, ""","revision":1""").first)
+            assertEquals(1, runBlocking { repo.localDb.listPrograms("u-alex") }.size)
+            val beforeDelete = repo.setsLoggedFlow.value
+            assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id))
+            assertTrue(repo.setsLoggedFlow.value > beforeDelete)
+            assertEquals(200, deleteProgram(calendarPlan.id).first)
+            assertTrue(runBlocking { repo.localDb.listPrograms("u-alex") }.isEmpty())
+            assertTrue(repo.uiStateFlow.value.templates.any { it.id == routineId })
             val createdUserId: String
             http.newCall(
                 Request.Builder().url("$baseUrl/api/users")
