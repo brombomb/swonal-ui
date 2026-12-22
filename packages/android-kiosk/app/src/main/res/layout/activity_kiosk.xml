@@ -13,7 +13,7 @@
         android:layout_height="match_parent" />
 
     <!-- Layer 1: Main Portrait Kiosk Column -->
-    <LinearLayout
+    <com.swonal.kiosk.ui.views.WorkoutColumnLayout
         android:id="@+id/mainColumn"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -1680,7 +1680,8 @@
                         android:layout_height="wrap_content"
                         android:layout_gravity="center" />
 
-                    <!-- Floating Rest Timer Overlay anchored at bottom of dial -->
+                    <!-- Floating Rest Timer Overlay anchored at bottom of dial: one short row, so it fits below the
+                         dial's WEIGHT ON/OFF pill even at kiosk_dial_min_size -->
                     <LinearLayout
                         android:id="@+id/restTimerOverlay"
                         android:layout_width="wrap_content"
@@ -1689,36 +1690,31 @@
                         android:layout_marginBottom="4dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingHorizontal="20dp"
-                        android:paddingVertical="10dp"
+                        android:paddingHorizontal="14dp"
+                        android:paddingVertical="4dp"
                         android:visibility="gone">
 
-                        <LinearLayout
+                        <TextView
+                            android:id="@+id/tvRestLabel"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginEnd="16dp"
-                            android:orientation="vertical">
+                            android:layout_marginEnd="8dp"
+                            android:letterSpacing="0.1"
+                            android:text="REST"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
 
-                            <TextView
-                                android:id="@+id/tvRestLabel"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:letterSpacing="0.1"
-                                android:text="REST TIMER"
-                                android:textSize="10sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:id="@+id/tvRestCountdown"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:minHeight="48dp"
-                                android:gravity="center_vertical"
-                                android:fontFamily="monospace"
-                                android:text="1:00"
-                                android:textSize="26sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
+                        <TextView
+                            android:id="@+id/tvRestCountdown"
+                            android:layout_width="wrap_content"
+                            android:layout_height="48dp"
+                            android:layout_marginEnd="12dp"
+                            android:fontFamily="monospace"
+                            android:gravity="center_vertical"
+                            android:maxLines="1"
+                            android:text="1:00"
+                            android:textSize="26sp"
+                            android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/btnRestAdd15"
@@ -2504,7 +2500,7 @@
                 </LinearLayout>
             </LinearLayout>
         </LinearLayout>
-    </LinearLayout>
+    </com.swonal.kiosk.ui.views.WorkoutColumnLayout>
 
     <LinearLayout
         android:id="@+id/trainerCameraPanel"

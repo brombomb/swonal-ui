@@ -1,6 +1,8 @@
 package com.swonal.kiosk.ui
 
 import com.swonal.kiosk.model.WorkoutCard
+import com.swonal.kiosk.ui.views.WorkoutColumnLayout
+import com.swonal.kiosk.ui.views.dialRoomBelowPill
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -45,7 +47,8 @@ class WorkoutScreenLayoutXmlTest {
     @Test
     fun `the main column is a plain non-scrolling column`() {
         val main = byId("mainColumn") ?: error("no mainColumn")
-        assertEquals("LinearLayout", main.tagName)
+        // A LinearLayout that also folds optional rows when the dial would get too small
+        assertEquals(WorkoutColumnLayout::class.java.name, main.tagName)
         assertEquals("vertical", main.getAttribute("android:orientation"))
         // Nothing between the root and the dial scrolls
         var node: org.w3c.dom.Node? = byId("loadDialView")!!.parentNode
@@ -106,6 +109,37 @@ class WorkoutScreenLayoutXmlTest {
         val weighted = rows.filter { it.getAttribute("android:layout_weight").isNotEmpty() }
         assertTrue("loadDialView" in weighted.single().descendantIds())
         assertTrue("btnStepMinusLarge" !in weighted.single().descendantIds())
+    }
+
+    @Test
+    fun `the rest timer never reaches the dial's WEIGHT pill, even on the smallest dial`() {
+        fun Element.dp(attr: String): Float = getAttribute("android:$attr").removeSuffix("dp").toFloatOrNull() ?: 0f
+        val timer = byId("restTimerOverlay")!!
+        // One row of single views, so it is as tall as the tallest of them.
+        assertEquals("horizontal", timer.getAttribute("android:orientation"))
+        assertTrue(timer.children().all { it.id().isNotEmpty() }, "the timer's row holds an unnamed stack")
+        val row = timer.children().maxOf { it.dp("layout_height") }
+        assertEquals(48f, byId("tvRestCountdown")!!.dp("layout_height"), "the countdown (tap to pause) is a 48dp target")
+        val needed = row + 2 * timer.dp("paddingVertical") + timer.dp("layout_marginBottom")
+        val dimens = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/values/dimens.xml"))
+            .getElementsByTagName("dimen").let { nodes -> (0 until nodes.length).map { nodes.item(it) as Element } }
+        val minDial = dimens.first { it.getAttribute("name") == "kiosk_dial_min_size" }.textContent.removeSuffix("dp").toFloat()
+        val room = dialRoomBelowPill(minDial)
+        assertTrue(needed <= room, "the timer needs $needed dp but a $minDial dp dial leaves $room dp under the pill")
+    }
+
+    @Test
+    fun `only optional rows fold to make room for the dial`() {
+        val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
+        val folding = Regex("""YIELDING_ROWS = intArrayOf\(([^)]*)\)""").find(source)!!.groupValues[1]
+            .split(",").map { it.trim().removePrefix("R.id.") }
+        val rows = byId("mainColumn")!!.children().map { it.id() }
+        folding.forEach { id ->
+            assertTrue(id in rows, "$id is not a row of the main column, so it can't fold")
+            assertTrue("Banner" !in id, "$id is a warning")
+            val spine = (byId(id)!!.descendantIds() + id).filter { it in WorkoutCard.SAFETY_SPINE_VIEWS }
+            assertTrue(spine.isEmpty(), "folding $id would hide $spine")
+        }
     }
 
     @Test

@@ -1,0 +1,95 @@
+package com.swonal.kiosk.ui.views
+
+import android.content.Context
+import android.graphics.Canvas
+import android.util.AttributeSet
+import android.view.View
+import android.widget.LinearLayout
+import com.swonal.kiosk.R
+
+/**
+ * The workout screen's main column. The load dial (WEIGHT ON/OFF) takes the height the other rows
+ * leave, so banners, the program strip or a long title could squeeze it. When that would make the
+ * dial smaller than `kiosk_dial_min_size`, this folds the rows in [YIELDING_ROWS] to no height, one
+ * at a time in that order, until the dial fits. They come back as soon as there is room.
+ *
+ * Folding never touches a row's visibility, which stays the activity's to set. A folded row is not
+ * drawn and has no area to tap. Rows not listed (warnings, setup, reps, the load stage) never fold.
+ */
+class WorkoutColumnLayout @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : LinearLayout(context, attrs, defStyleAttr) {
+
+    private val minDialPx = resources.getDimensionPixelSize(R.dimen.kiosk_dial_min_size)
+    private val yieldingRows = arrayOfNulls<View>(YIELDING_ROWS.size)
+    private val rowTopMargins = IntArray(YIELDING_ROWS.size)
+    private var dial: View? = null
+
+    /** How many of [yieldingRows], from the first, are folded. */
+    private var foldedCount = 0
+
+    override fun onFinishInflate() {
+        super.onFinishInflate()
+        dial = findViewById(R.id.loadDialView)
+        YIELDING_ROWS.forEachIndexed { i, id ->
+            val row: View? = findViewById(id)
+            yieldingRows[i] = row
+            rowTopMargins[i] = (row?.layoutParams as? MarginLayoutParams)?.topMargin ?: 0
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        foldedCount = 0
+        for (i in yieldingRows.indices) setTopMargin(i, rowTopMargins[i])
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val dial = dial ?: return
+        while (dial.measuredHeight < minDialPx && foldedCount < yieldingRows.size) {
+            val i = foldedCount++
+            val row = yieldingRows[i] ?: continue
+            if (row.visibility == View.GONE) continue
+            setTopMargin(i, 0)
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    /** Set in place: this runs while measuring, so it must not request another layout. */
+    private fun setTopMargin(index: Int, px: Int) {
+        (yieldingRows[index]?.layoutParams as? MarginLayoutParams)?.topMargin = px
+    }
+
+    private fun isFolded(child: View): Boolean {
+        for (i in 0 until foldedCount) if (yieldingRows[i] === child) return true
+        return false
+    }
+
+    override fun measureChildWithMargins(
+        child: View,
+        parentWidthMeasureSpec: Int,
+        widthUsed: Int,
+        parentHeightMeasureSpec: Int,
+        heightUsed: Int
+    ) {
+        if (isFolded(child)) {
+            // Its usual width, so its text isn't laid out again when it comes back
+            val lp = child.layoutParams as MarginLayoutParams
+            val sides = paddingLeft + paddingRight + lp.leftMargin + lp.rightMargin + widthUsed
+            child.measure(
+                getChildMeasureSpec(parentWidthMeasureSpec, sides, lp.width),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY)
+            )
+        } else {
+            super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed)
+        }
+    }
+
+    // The column doesn't clip its children, so a folded row's contents would still be painted.
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean =
+        if (isFolded(child)) false else super.drawChild(canvas, child, drawingTime)
+
+    internal companion object {
+        /** Rows that give their height to the dial, first to fold first. */
+        val YIELDING_ROWS = intArrayOf(R.id.footerRow, R.id.telemetryStrip, R.id.musicDock, R.id.programStrip)
+    }
+}
