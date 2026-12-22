@@ -46,12 +46,6 @@
       "groupName": "wear-companion Gradle dependencies"
     },
     {
-      "description": "Keep GeckoView updates isolated for careful Android 6.0 (API 23) testing",
-      "matchManagers": ["gradle"],
-      "matchPackagePatterns": ["^org\\.mozilla\\.geckoview"],
-      "groupName": "GeckoView ESR"
-    },
-    {
       "description": "Group Docker base image patch/minor updates",
       "matchManagers": ["dockerfile"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
