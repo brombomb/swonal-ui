@@ -541,7 +541,6 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         }
     }
 
-    /** Inserts a deep copy of the block directly below the original, so it can be tweaked in place. */
     /** Takes the item at [iIdx] out of [blk]. For blocks of two or more items: the last one leaves with its block (✕). */
     private fun makeRemoveItemPill(blk: DraftBlock, iIdx: Int): TextView = makePillButton("Remove") {
         // Two Removes tapped at once: the second runs after the first already redrew the rows.
@@ -552,9 +551,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     }.apply {
         textSize = 10.5f
         setTextColor(palette.criticalText)
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
     }
 
+    /** Inserts a deep copy of the block directly below the original, so it can be tweaked in place. */
     private fun duplicateBlock(bIdx: Int) {
         val src = draftBlocks.getOrNull(bIdx) ?: return
         draftBlocks.add(

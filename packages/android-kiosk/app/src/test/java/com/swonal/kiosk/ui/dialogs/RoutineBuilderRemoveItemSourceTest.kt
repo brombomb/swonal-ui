@@ -27,4 +27,10 @@ class RoutineBuilderRemoveItemSourceTest {
         assertEquals(1, Regex("""makePillButton\("Remove"\)""").findAll(source).count())
         assertTrue(source.substringAfter("private fun makeRemoveItemPill", "").substringBefore("}.apply {", "").contains("if (blk.items.size > 1 && iIdx in blk.items.indices) {"))
     }
+
+    @Test
+    fun `the Remove pill is a 48dp touch target`() {
+        val pill = source.substringAfter("private fun makeRemoveItemPill", "").substringBefore("private fun ", "")
+        assertTrue(pill.contains("LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))"))
+    }
 }
