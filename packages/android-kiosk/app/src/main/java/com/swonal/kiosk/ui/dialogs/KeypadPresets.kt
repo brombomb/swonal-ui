@@ -7,12 +7,25 @@ import com.swonal.kiosk.model.Units
  * [RoutineStepKeypadDialog], so the two keypads offer the same numbers.
  */
 object KeypadPresets {
-    /** Quick weights in lb. */
-    val WEIGHT_LB: List<Int> = listOf(20, 45, 65, 95, 135, 185)
+    private const val MODEL_TONAL2 = "tonal2"
 
-    /** Quick weights in kg. */
-    val WEIGHT_KG: List<Int> = listOf(10, 20, 30, 45, 60, 80)
+    // Per cable, each list up to near its machine's own limit (100 lb on a Tonal 1, 125 lb on a Tonal 2).
+    // Same numbers as the web client's quickWeights (utils/units.ts).
+    private val TONAL1_LB = listOf(10, 25, 35, 50, 75, 100)
+    private val TONAL1_KG = listOf(5, 10, 15, 25, 35, 45)
+    private val TONAL2_LB = listOf(10, 25, 50, 75, 100, 125)
+    private val TONAL2_KG = listOf(5, 10, 20, 30, 45, 55)
 
-    /** The quick weights for [unit] ("KG" in any case is kg; anything else is lb). */
-    fun weights(unit: String): List<Int> = if (Units.isKg(unit)) WEIGHT_KG else WEIGHT_LB
+    /**
+     * The quick weights for [unit] ("KG" in any case is kg; anything else is lb) on [machineModel], the
+     * daemon's `/health` machine_model: a Tonal 1's unless it is "tonal2".
+     */
+    fun weights(unit: String, machineModel: String?): List<Int> {
+        val kg = Units.isKg(unit)
+        return if (machineModel == MODEL_TONAL2) {
+            if (kg) TONAL2_KG else TONAL2_LB
+        } else {
+            if (kg) TONAL1_KG else TONAL1_LB
+        }
+    }
 }
