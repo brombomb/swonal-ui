@@ -86,7 +86,23 @@ export interface Exercise {
   catalogRev?: number | null;
 }
 
+export interface SetTarget {
+  reps?: number | null;
+  seconds?: number | null;
+  mode?: DynamicMode | null;
+  modifierPct?: number | null;
+  programLoadPct?: number | null;
+  restSeconds?: number | null;
+  sourceSet?: string | null;
+  note?: string | null;
+}
+
 export interface WorkoutBlockItem {
+  setTargets?: SetTarget[] | null;
+  note?: string | null;
+  targetSeconds?: number | null;
+  sourceSet?: string | null;
+  programLoadPct?: number | null;
   exerciseId: string;
   sets: number;
   targetReps: number;
@@ -250,6 +266,7 @@ export interface StepLoadStatus {
     | 'LINK_LOST'
     | 'NO_MOTOR'
     | 'USER_CHANGED'
+    | 'SESSION_CHANGED'
     | 'INVALID'
     | 'LOCKED'
     | 'SET_UNLOGGED'
@@ -335,6 +352,10 @@ export interface MusicDevice {
 }
 
 export interface RoutineStep {
+  note?: string | null;
+  targetSeconds?: number | null;
+  sourceSet?: string | null;
+  programLoadPct?: number | null;
   stepIndex: number;
   blockIndex: number;
   blockType: BlockType;

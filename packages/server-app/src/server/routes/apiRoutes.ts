@@ -240,8 +240,13 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
  * whose peak goes over it is refused by the daemon, and the previous lifter's weight would stay on). The step's
  * stored % is not changed; only what is sent. Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
+ * [offTonal]: the exercise is done off the Tonal (dumbbells, bodyweight), so only the motor's lowest weight, in
+ * standard, goes out: the weight logged for it is a dumbbell's, never one for the cables.
  */
-function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, offTonal = false) {
+  if (offTonal) {
+    return { type: 'set_weight', weight_lb: MIN_WEIGHT_LB, profile: 'standard', modifier_pct: 0, require_disengaged: true };
+  }
   const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
   const baseLb = safeBaseWeightLb(rawTarget);
   return {
@@ -1055,13 +1060,28 @@ const PUBLIC_USER_SELECT = {
         // would save the set twice.
         const partnerMaxLbs = new Map<string, number | null>();
         const failedLookups = new Set<string>();
+        // The looked-up exercises done off the Tonal: their rotation load is the motor's lowest weight (rotationLoad).
+        const offTonalExercises = new Set<string>();
+        // The exercises whose place couldn't be read (so not known to be done on the Tonal).
+        const placeUnknown = new Set<string>();
         const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
+          let placeRead = false;
           try {
+            const exercise = await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { place: true } });
+            placeRead = true;
+            // Done off the Tonal: its load is the lowest weight whatever the partner's best, which isn't looked up, so a
+            // failed best-weight lookup can't make it give way to the logged set's weight.
+            if (exercise?.place === 'off-tonal') {
+              offTonalExercises.add(exerciseId);
+              partnerMaxLbs.set(exerciseId, null);
+              return;
+            }
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
             failedLookups.add(exerciseId);
+            if (!placeRead) placeUnknown.add(exerciseId);
           }
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
@@ -1076,34 +1096,51 @@ const PUBLIC_USER_SELECT = {
           await lookUpPartnerMax(next.exerciseId);
           await lookUpPartnerMax(loggedStep.exerciseId);
         }
+        // A next step of another exercise whose place couldn't be read may be done off the Tonal: it gets the motor's
+        // lowest weight, as one done off the Tonal does (errs light), never the logged set's weight under it.
+        if (next && next.exerciseId !== loggedStep.exerciseId && placeUnknown.has(next.exerciseId)) {
+          failedLookups.delete(next.exerciseId);
+          partnerMaxLbs.set(next.exerciseId, null);
+          offTonalExercises.add(next.exerciseId);
+        }
         // A next step whose lookup failed gives way to the logged set, looked up only then.
         if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
         // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
         // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
         // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
-        // lifter's weight would stay on).
-        let partnerStep = partnerLoadStep(parsed);
+        // lifter's weight would stay on). A next step done off the Tonal goes out in standard whatever its mode
+        // (rotationLoad), so the experimental gate is no reason to pass it over: it is chosen as a standard step.
+        const forPartner =
+          next && offTonalExercises.has(next.exerciseId)
+            ? { ...parsed, nextStep: { ...next, mode: 'standard' as const, modifierPct: 0 } }
+            : parsed;
+        let partnerStep = partnerLoadStep(forPartner);
         let gaveWay = false;
         if (failedLookups.has(partnerStep.exerciseId)) {
           partnerStep = loggedStep;
           gaveWay = true;
         }
+        // The mode a step's rotation load goes out in: standard for one done off the Tonal (rotationLoad), whatever mode
+        // it was logged or planned in, so the experimental gates below never pass over (or drop) a lowest weight that
+        // the daemon would take.
+        const sentMode = (step: { exerciseId: string; mode: string }) =>
+          offTonalExercises.has(step.exerciseId) ? 'standard' : step.mode;
         const noPartnerLoad =
           failedLookups.has(partnerStep.exerciseId) ||
-          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
+          (gaveWay && isExperimentalSetMode(sentMode(partnerStep)) && !getExperimentalModesEnabled());
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
-        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, offTonalExercises.has(partnerStep.exerciseId));
         const partnerTargetLb = rotationWeight.weight_lb;
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
         // on); with no load that isn't experimental, it drops the held one.
         // (Not if the logged set's lookup failed: then the held weight is dropped.)
         const heldFallback =
-          isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
+          isExperimentalSetMode(sentMode(partnerStep)) && !isExperimentalSetMode(sentMode(loggedStep)) &&
           partnerMaxLbs.has(loggedStep.exerciseId)
-            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null, offTonalExercises.has(loggedStep.exerciseId))
             : undefined;
         // [exerciseId]: the exercise the weight is for, the step the partner lifts next when it was loaded for that.
         const announceRotation = (exerciseId: string) =>

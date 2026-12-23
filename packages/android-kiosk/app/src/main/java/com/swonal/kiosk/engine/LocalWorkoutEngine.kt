@@ -1231,6 +1231,9 @@ class LocalWorkoutEngine(
 
     suspend fun getPrs(userId: String): List<PersonalRecord> = db.listPrs(userId)
 
+    /** [SwonalDatabase.lastSetWeightLb]: the weight of [userId]'s newest live set of [exerciseId], or null. */
+    suspend fun lastSetWeightLb(userId: String, exerciseId: String): Double? = db.lastSetWeightLb(userId, exerciseId)
+
     /** Remembered settings for one scope: Free Lift (default) or a routine rep goal ([ExercisePref.routineScope]). */
     suspend fun getExercisePref(
         userId: String,
