@@ -1,6 +1,10 @@
 package com.swonal.kiosk.server
 
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
+import com.swonal.kiosk.db.state
+import com.swonal.kiosk.db.ProgramDeletion
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
@@ -654,6 +658,29 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, r.code)
                 assertTrue(repo.setsLoggedFlow.value > calendarVersion)
             }
+            // Deleting it: same checks as the other program actions, and the calendar redraws.
+            val calendarPlan = runBlocking { repo.localDb.listPrograms("u-alex") }.single { it.name == "Calendar" }
+            fun deleteProgram(id: String, query: String = "?userId=u-alex") = http.newCall(
+                Request.Builder().url("$baseUrl/api/programs/$id$query").delete().build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            assertEquals(404, deleteProgram(java.util.UUID.randomUUID().toString()).first)
+            assertEquals(400, deleteProgram(calendarPlan.id, "").first, "no lifter named")
+            for (revision in listOf("1", "x", "", "%20")) {
+                assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$revision").first, "revision=$revision")
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"action":"delete","userId":"u-alex","programId":"${calendarPlan.id}"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> assertEquals(400, r.code, "delete is not a POST action") }
+            assertEquals(1, runBlocking { repo.localDb.listPrograms("u-alex") }.size)
+            val beforeDelete = repo.setsLoggedFlow.value
+            val current = calendarPlan.state.revision
+            assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$current"))
+            assertTrue(repo.setsLoggedFlow.value > beforeDelete)
+            assertEquals(200, deleteProgram(calendarPlan.id).first)
+            assertTrue(runBlocking { repo.localDb.listPrograms("u-alex") }.isEmpty())
+            assertTrue(repo.uiStateFlow.value.templates.any { it.id == routineId })
             val createdUserId: String
             http.newCall(
                 Request.Builder().url("$baseUrl/api/users")
@@ -972,14 +999,19 @@ class EmbeddedSwonalServerTest {
                 assertEquals(listOf<Any?>(3, 300.0), listOf(planned.assistedReps, planned.assistedVolumeLb))
                 assertEquals(null, bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 1 }.targetReps)
             }
+            // The backup also knows a deletion from another trainer. The server still has to hear of it.
+            val deletion = ProgramDeletion(java.util.UUID.randomUUID().toString(), "u-alex", 5)
+            val backup = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), bundleRaw)
+                .let { it.copy(programDeletions = it.programDeletions + deletion) }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/admin/restore/json")
-                    .post(bundleRaw.toRequestBody(jsonType))
+                    .post(SwonalJson.encodeToString(RestoreBundleDto.serializer(), backup).toRequestBody(jsonType))
                     .build()
             ).execute().use { r ->
                 assertEquals(200, r.code)
                 assertTrue(r.body?.string().orEmpty().contains(""""ok":true"""))
             }
+            assertTrue(deletion in runBlocking { repo.localDb.collectSyncPushRequest() }.programDeletions)
 
             // 6. Real OkHttp WebSocket on /ws + ping/pong + safe close while Kiosk UI alive
             repo.markUiHeartbeat(true)

@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
  * Exact target weight keypad dialog matching `KioskView.tsx`:
  * - Supports decimal `.` entry in KG mode (`0.5 kg` increments) and a range hint: the daemon's
  *   configured weight range ([WeightLimits]; `5–100 LB` / `2.5–45.5 KG` until it reports one)
- * - 6 unit-aware quick presets; those above the top of that range stay in the grid but can't be picked
+ * - 6 quick presets for the unit and machine ([KeypadPresets]); those above the top of that range stay in the grid but can't be picked
  * - On a Smart Bar move ([BarWeight]) the value is the bar total ("LB TOTAL", range twice the per-arm one) and
  *   the motor gets half. The keypad reads the value the way it was opened: if the move becomes or stops being a
  *   bar move while it is open, the value is not sent.
@@ -27,6 +27,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     private var activeUnit: String = "LB"
     private var isKg: Boolean = false
     private var limits: WeightLimits = WeightLimits.MACHINE_DEFAULT
+    private var machineModel: String? = null
     /** The lifter shown as the keypad opened: its unit is theirs, and its weight is set for them only. */
     private var openedFor: String? = null
     /** The move was a bar move when the keypad opened: the value typed is the bar total. */
@@ -41,7 +42,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
             (if (barTotal) " total, half on each arm" else "") + if (isKg) " (0.5 KG steps)" else ""
     override val submitLabel: String = "Set Weight"
     override val presets: List<Preset>
-        get() = KeypadPresets.weights(activeUnit).map { Preset("$it", it.toDouble()) }
+        get() = KeypadPresets.weights(activeUnit, machineModel, barTotal).map { Preset("$it", it.toDouble()) }
     override val allowDecimal: Boolean
         get() = isKg
 
@@ -50,6 +51,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         activeUnit = ui.activeUnit
         isKg = Units.isKg(activeUnit)
         limits = ui.weightLimits
+        machineModel = ui.machineModel
         openedFor = ui.activeUser?.id
         barTotal = ui.activeBarMove
     }
@@ -57,9 +59,9 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     override fun initialDraft(): String =
         Units.formatDialWeightString(BarWeight.shownLb(repo.telemetryFlow.value.targetWeightLb, barTotal), activeUnit, exact = false)
 
-    /** Presets above the daemon's cap stay in the grid but can't be picked. */
+    /** Presets above the daemon's live cap (twice it on a bar move) stay in the grid but can't be picked. */
     override fun isPresetEnabled(preset: Preset): Boolean =
-        preset.value <= BarWeight.shownLimits(limits, barTotal).maxDisplay(activeUnit) + 1e-9
+        BarWeight.shownLimits(repo.uiStateFlow.value.weightLimits, barTotal).fitsMax(preset.value, activeUnit)
 
     /**
      * Set for the lifter the keypad opened for only (`repo.enterWeight`'s forLifterId): with another lifter shown now
@@ -71,6 +73,15 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    repo.uiStateFlow.collect { ui ->
+                        if (ui.weightLimits != limits || ui.machineModel != machineModel) {
+                            limits = ui.weightLimits
+                            machineModel = ui.machineModel
+                            refreshPresets()
+                        }
+                    }
+                }
                 dismissWhenWeightEngages(
                     telemetry = repo.telemetryFlow,
                     localTelemetry = repo.localDaemon.localTelemetry,

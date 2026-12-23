@@ -120,9 +120,11 @@ class CompanionAutoRememberTest {
 
     /**
      * Alex's phone logs set [setNumber] of the row at 50 lb, [reps] reps, step 0 of a routine planned at [planReps]
-     * reps, with [autoStep]: the status.
+     * reps, with [autoStep] (and [assisted], more body fields such as lighter reps): the status.
      */
-    private fun postSet(sessionId: String, reps: Int, autoStep: String?, planReps: Int = 10, setNumber: Int = 1): Int {
+    private fun postSet(
+        sessionId: String, reps: Int, autoStep: String?, planReps: Int = 10, setNumber: Int = 1, assisted: String = ""
+    ): Int {
         val mediaDir = Files.createTempDirectory("swonal-companion-auto-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
@@ -131,7 +133,7 @@ class CompanionAutoRememberTest {
         try {
             val auto = autoStep?.let { ""","autoStep":$it""" } ?: ""
             val body = """{"userId":"u-alex","exerciseId":"$ROW","setNumber":$setNumber,"mode":"standard","modifierPct":0,""" +
-                """"weightLb":50,"repsCompleted":$reps,"targetReps":$planReps,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
+                """"weightLb":50,"repsCompleted":$reps$assisted,"targetReps":$planReps,"targetWeightLb":null,"blockIndex":0,"stepIndex":0$auto}"""
             val conn = java.net.URL("http://127.0.0.1:${server.listeningPort}/api/sessions/$sessionId/sets").openConnection()
                 as java.net.HttpURLConnection
             try {
@@ -157,6 +159,30 @@ class CompanionAutoRememberTest {
         // 2 short of 10 at 50 lb: -10%, remembered at this rep goal, as after the kiosk's own AUTO set
         awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb == 45.0 }
         assertEquals(8, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.lastReps)
+    }
+
+    @Test
+    fun `goal 8, a Companion's own split of 8 full reps with 5 lighter ones apart keeps the AUTO weight`() {
+        autoAdjust(true)
+        // A regression guard, not proof of the kiosk's split: a phone's log passes no full reps of the kiosk's own
+        // (adjustReps null), so this holds on main too. The kiosk counted all 13 (no motor fields here); the Companion
+        // logs 8 full with 5 lighter apart, and only the 8 it sends as reps count toward the goal: met, not beaten by 2
+        val sessionId = companionRowLifted(reps = 13)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
+            assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 8 }
+        assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
+    }
+
+    @Test
+    fun `goal 8, a Companion's own split of 10 full reps with 5 lighter ones apart adds 10 percent`() {
+        autoAdjust(true)
+        // A regression guard (the phone's own split, as above): holds on main too
+        val sessionId = companionRowLifted(reps = 15)
+        assertEquals(201, postSet(sessionId, reps = 10, autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0}""", planReps = 8,
+            assisted = ""","assistedReps":5,"assistedVolumeLb":175"""))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 10 }
+        assertEquals(55.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
     }
 
     @Test

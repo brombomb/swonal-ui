@@ -111,6 +111,8 @@ import {
   getContrastTextColor,
   MIN_WEIGHT_LB,
   motorTopLb,
+  quickWeightFits,
+  quickWeights,
 } from '../utils/units';
 import {
   isBarExerciseId,
@@ -118,6 +120,7 @@ import {
   barPerArmLimits,
   barRangeLabel,
   perArmFromShown,
+  shownLimits,
   shownWeight,
   stepPerArm,
   totalSuffix,
@@ -199,6 +202,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     tapModePill,
     applyDaemonHealth,
     machineMaxLb,
+    machineModel,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -3361,23 +3365,28 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         )}
 
         <div className="grid grid-cols-3 gap-2 mb-3">
-          {(activeUnit === 'KG' ? [10, 20, 30, 45, 60, 80] : [20, 45, 65, 95, 135, 185]).map(
-            (preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => {
-                  if (!keypadMoveUnchanged()) return;
-                  setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));
-                  weightDialogRef.current?.close();
-                }}
-                className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90"
-              >
-                {preset} {activeUnit}
-                {totalSuffix(weightKeypadBar)}
-              </button>
-            )
-          )}
+          {quickWeights(activeUnit, machineModel, weightKeypadBar).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={
+                !quickWeightFits(
+                  preset,
+                  activeUnit,
+                  shownLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }, weightKeypadBar).maxLb
+                )
+              }
+              onClick={() => {
+                if (!keypadMoveUnchanged()) return;
+                setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));
+                weightDialogRef.current?.close();
+              }}
+              className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90 disabled:opacity-40"
+            >
+              {preset} {activeUnit}
+              {totalSuffix(weightKeypadBar)}
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-3 gap-2 mb-4">
