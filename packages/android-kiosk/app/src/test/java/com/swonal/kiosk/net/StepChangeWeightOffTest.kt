@@ -9691,6 +9691,38 @@ class StepChangeWeightOffTest {
         }
 
     @Test
+    fun `a failed next-step lookup before an off-Tonal step holds the logged Tonal step, and Next loads the lowest weight`() =
+        withRepo(seed = workInSeed()) {
+            // As above, with the row done off the Tonal: the bench's load stays with the bench, never under the row
+            val row = repo.uiStateFlow.value.exercises.first { it.name == "Seated Row" }.id
+            repo.localEngine.updateExercise(row, place = "off-tonal")
+            repo.refreshAppState()
+            workInBenchLifted(benchMode = "chains", benchPct = 25)
+            repo.localEngine.partnerNextStepWeightForTest = {
+                repo.localEngine.partnerNextStepWeightForTest = null
+                error("step weight unavailable")
+            }
+            val logFinished = CountDownLatch(1)
+            repo.beforeLogSetFinishForTest = { logFinished.countDown() }
+            repo.logCompletedSet(8)
+            assertTrue(logFinished.await(15, TimeUnit.SECONDS), "the log finished")
+            val held = setLoggedPartnerNextStepUnknown("Bea")
+            withTimeout(5_000) { while (held !in messages) delay(20) }
+            assertOnStep(0, "Bench Press")
+            delay(300) // room for a late send
+            assertEquals(listOf("120.0/chains/25"), weightsSent(), "${motorLog()}")
+            fun holds() = commands("off_tonal_step").map { it["held"]?.jsonPrimitive?.booleanOrNull }
+            assertTrue(true !in holds(), "no off-Tonal hold while the bench shows: ${holds()}")
+            // Next shows the row: only the lowest weight, and handle presses held
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertOnStep(1, "Seated Row")
+            withTimeoutOrNull(5_000) { while (weightsSent().size < 2) delay(20) }
+            assertEquals(listOf("120.0/chains/25", "5.0/standard/0"), weightsSent(), "${motorLog()}")
+            withTimeout(5_000) { while (holds().lastOrNull() != true) delay(20) }
+        }
+
+    @Test
     fun `a held step after a failed next-step lookup never says to turn the weight off while it reads off`() =
         withRepo(seed = workInSeed()) {
             workInBenchLifted(benchMode = "chains", benchPct = 25)

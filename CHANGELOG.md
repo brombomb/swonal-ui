@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.50.0](https://github.com/brombomb/swonal-ui/compare/v2.49.1...v2.50.0) (2026-12-23)
+
+
+### New Features
+
+* **companion:** import catalogs, choose programs and start standalone workouts ([#374](https://github.com/brombomb/swonal-ui/issues/374)) ([9faff76](https://github.com/brombomb/swonal-ui/commit/9faff76f3c4d0fb36840d74c3d40f552116e283a))
+
 ## [2.49.1](https://github.com/brombomb/swonal-ui/compare/v2.49.0...v2.49.1) (2026-12-23)
 
 
