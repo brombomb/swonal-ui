@@ -68,6 +68,9 @@ object ArmPositionSets {
         return asked.filter { it in ROTATION_LOCKS }.ifEmpty { listOf(ex.recommendedRotation.coerceIn(ROTATION_LOCKS)) }
     }
 
+    /** One accepted rotation to put an arm at: the recommended one, or the first accepted when that is storage. */
+    fun rotationTarget(ex: Exercise): Int = rotationSet(ex).let { set -> ex.recommendedRotation.takeIf { it in set } ?: set.first() }
+
     fun angleSet(ex: Exercise): List<Int> = effective(ex.allowedAngles, ex.recommendedAngle)
 
     fun heightMatches(ex: Exercise, h: Int): Boolean = h in heightSet(ex)

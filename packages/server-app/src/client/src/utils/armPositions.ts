@@ -14,6 +14,12 @@ export function acceptedRotations(ex: Pick<Exercise, 'allowedRotations' | 'recom
   return latching.length > 0 ? latching : [Math.min(6, Math.max(2, ex.recommendedRotation))];
 }
 
+/** One accepted rotation to put an arm at: the recommended one, or the first accepted when that is storage. */
+export function rotationTarget(ex: Pick<Exercise, 'allowedRotations' | 'recommendedRotation'>): number {
+  const accepted = acceptedRotations(ex);
+  return accepted.includes(ex.recommendedRotation) ? ex.recommendedRotation : accepted[0];
+}
+
 type SidePair = { left?: number; right?: number } | undefined;
 
 /**

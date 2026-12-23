@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptedRotations, armsMatchExercise, formatArmTarget } from '../src/client/src/utils/armPositions';
+import { acceptedRotations, rotationTarget, armsMatchExercise, formatArmTarget } from '../src/client/src/utils/armPositions';
 import type { Exercise } from '../src/client/src/types';
 
 const base = {
@@ -48,6 +48,9 @@ describe('web arm alignment (sets + one-arm moves)', () => {
     expect(armsMatchExercise(stored, arms([9, 1, 4], [9, 1, 4]))).toBe(false);
     expect(armsMatchExercise(stored, arms([9, 2, 4], [9, 2, 4]))).toBe(true);
     expect(acceptedRotations({ ...base, allowedRotations: [1, 4, 5] } as Exercise)).toEqual([4, 5]);
+    // Simulated arms go to a rotation that matches
+    expect(rotationTarget(stored)).toBe(2);
+    expect(rotationTarget({ ...base, recommendedRotation: 1, allowedRotations: [1, 4, 5] } as Exercise)).toBe(4);
   });
 
   it('formats sets compactly', () => {

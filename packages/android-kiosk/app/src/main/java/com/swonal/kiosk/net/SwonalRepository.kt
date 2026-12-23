@@ -2008,6 +2008,9 @@ class SwonalRepository(
      */
     @Volatile
     private var lastLiveFrameAtMs: Long = 0L
+    /** False until the first live frame: [telemetryFlow] still holds placeholder values, not readings. */
+    val hasLiveTelemetry: Boolean
+        get() = lastLiveFrameAtMs > 0L
     /** From when [isMotorSoftwareUnreachable] counts its startup grace: [start] (monotonic). */
     @Volatile
     private var motorStatusSinceMs: Long = monotonicNowMs()
@@ -4477,7 +4480,7 @@ class SwonalRepository(
         localDaemon.lastLocalTelemetry.value != null || prefs.lastBootMotorOutcome == MotorBootOutcome.TAKEN_OVER
 
     /** Whether any motor software should be answering: a local daemon, or a server frame came this run. */
-    private fun motorSoftwareExpected(): Boolean = localDaemonExpected() || lastLiveFrameAtMs > 0L
+    private fun motorSoftwareExpected(): Boolean = localDaemonExpected() || hasLiveTelemetry
 
     /**
      * No motor at all: no motor software expected ([motorSoftwareExpected]) and no motor link up or within its grace
