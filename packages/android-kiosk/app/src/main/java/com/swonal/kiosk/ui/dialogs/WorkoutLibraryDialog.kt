@@ -50,6 +50,7 @@ import com.swonal.kiosk.db.compatibleWith
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.RoutineCopy
@@ -2367,7 +2368,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             val metaText = buildString {
                 append("${ex.accessory} • ${ArmPositionSets.targetCoords(ex)}")
                 if (oneRmLb != null && oneRmLb > 0) {
-                    append(" • 1RM ${Units.formatCompactWeight(oneRmLb, unit)} $unit")
+                    // A Smart Bar move's 1RM as the bar total ([BarWeight]), like its dial.
+                    val bar = BarWeight.isBarMove(ex)
+                    append(" • 1RM ${BarWeight.compact(oneRmLb, unit, bar)} ${BarWeight.unitLabel(unit, bar)}")
                 }
             }
             addView(TextView(requireContext()).apply {

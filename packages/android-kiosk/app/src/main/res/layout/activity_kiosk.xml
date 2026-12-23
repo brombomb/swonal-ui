@@ -1872,7 +1872,7 @@
                     android:fontFamily="monospace"
                     android:gravity="center"
                     android:letterSpacing="0.06"
-                    android:maxLines="1"
+                    android:maxLines="2"
                     android:text="5–200 LB"
                     android:textSize="12sp"
                     android:textStyle="bold" />

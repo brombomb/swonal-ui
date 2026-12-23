@@ -18,14 +18,16 @@ object KeypadPresets {
 
     /**
      * The quick weights for [unit] ("KG" in any case is kg; anything else is lb) on [machineModel], the
-     * daemon's `/health` machine_model: a Tonal 1's unless it is "tonal2".
+     * daemon's `/health` machine_model: a Tonal 1's unless it is "tonal2". With [barTotal] (a Smart Bar move,
+     * [com.swonal.kiosk.model.BarWeight]) they are bar totals: twice the per-cable numbers.
      */
-    fun weights(unit: String, machineModel: String?): List<Int> {
+    fun weights(unit: String, machineModel: String?, barTotal: Boolean = false): List<Int> {
         val kg = Units.isKg(unit)
-        return if (machineModel == MODEL_TONAL2) {
+        val perCable = if (machineModel == MODEL_TONAL2) {
             if (kg) TONAL2_KG else TONAL2_LB
         } else {
             if (kg) TONAL1_KG else TONAL1_LB
         }
+        return if (barTotal) perCable.map { it * 2 } else perCable
     }
 }

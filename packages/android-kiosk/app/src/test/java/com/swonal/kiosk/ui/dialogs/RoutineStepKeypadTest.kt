@@ -298,6 +298,11 @@ class RoutineStepKeypadTest {
         }
         assertEquals(listOf(10, 25, 50, 75, 100, 125), KeypadPresets.weights("LB", "tonal2"))
         assertEquals(listOf(5, 10, 20, 30, 45, 55), KeypadPresets.weights("kg", "tonal2"))
+        // A Smart Bar move's are totals: the same loads per arm
+        assertEquals(listOf(20, 50, 70, 100, 150, 200), KeypadPresets.weights("LB", "tonal1", barTotal = true))
+        assertEquals(listOf(10, 20, 30, 50, 70, 90), KeypadPresets.weights("KG", "tonal1", barTotal = true))
+        assertEquals(listOf(20, 50, 100, 150, 200, 250), KeypadPresets.weights("LB", "tonal2", barTotal = true))
+        assertEquals(listOf(10, 20, 40, 60, 90, 110), KeypadPresets.weights("KG", "tonal2", barTotal = true))
         assertEquals(listOf(1, 2, 3, 4, 5, 6, 8, 10), RoutineStepKeypad.SETS_PRESETS)
         assertEquals(listOf(5, 6, 8, 10, 12, 15, 20, 25), RoutineStepKeypad.REPS_PRESETS)
         // Every count choice is one the keypad saves as is

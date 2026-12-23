@@ -758,7 +758,12 @@ data class CoachSuggestedAction(
      * as itself), which its label shows. A tap sends exactly this, or nothing. Kiosk-side only, never
      * in a payload.
      */
-    @Transient val offeredLb: Double? = null
+    @Transient val offeredLb: Double? = null,
+    /**
+     * The suggestion was made and labelled for a Smart Bar move ([BarWeight]): its label shows bar totals (its
+     * numbers are per arm). A tap applies it only while the move still is one. Kiosk-side only, never in a payload.
+     */
+    @Transient val barTotal: Boolean = false
 )
 
 @Serializable

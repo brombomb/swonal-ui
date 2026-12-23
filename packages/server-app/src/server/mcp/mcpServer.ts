@@ -16,7 +16,7 @@ import {
   WorkoutHistoryArgsSchema,
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
+import { isBarMove, Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
 import {
   createExercise,
   CreateExerciseSchema,
@@ -44,6 +44,7 @@ import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
   MODIFIER_PCT_DESCRIPTION,
+  PER_ARM_READ_NOTE,
   RESISTANCE_MODES,
   resistanceModesDocument,
   RETURNED_WEIGHTS_NOTE,
@@ -83,7 +84,7 @@ export type WorkoutBlockInput = z.infer<typeof WorkoutBlockSchema>;
 
 /** Appended to the tools that take workout blocks, so agents see the mode rules without reading the resource. */
 const WORKOUT_ITEM_TOOL_NOTE =
-  'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm), in the call\'s unit (left out: the lifter\'s own setting, so send unit LB for pounds). mode defaults to standard (constant weight); ' +
+  'Each item: targetWeightLb is the base weight per arm (what each cable pulls; Smart Bar moves show twice it as the bar total, so send half of a bar total), in the call\'s unit (left out: the lifter\'s own setting, so send unit LB for pounds). mode defaults to standard (constant weight); ' +
   'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
   'spotter and burnout are motor-firmware assists that ignore modifierPct; one of them can be added to eccentric, chains or smart_flex (e.g. chains+burnout, modifierPct as for chains). Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
@@ -214,6 +215,7 @@ export async function getUserProfileAndPrs(userId: string) {
       exerciseId: pr.exerciseId,
       exerciseName: pr.exercise.name,
       muscleGroup: pr.exercise.muscleGroup,
+      ...(isBarMove(pr.exercise) ? { barMove: true } : {}),
       maxWeightLb: pr.maxWeightLb,
       oneRepMaxEstLb: pr.oneRepMaxEst,
       displayUnit: unit,
@@ -287,6 +289,12 @@ export async function getUserStrengthHistory(params: {
       }
     : null;
 
+  // Flags a Smart Bar move: its weights below are per arm, and the apps show twice them as the bar total.
+  const exercise = await prisma.exercise.findUnique({
+    where: { id: params.exerciseId },
+    select: { accessory: true, sides: true, unilateral: true },
+  });
+
   const setLogs = await prisma.setLog.findMany({
     where: {
       ...LIVE_SET,
@@ -300,6 +308,7 @@ export async function getUserStrengthHistory(params: {
 
   return {
     unit: effectiveUnit,
+    ...(exercise && isBarMove(exercise) ? { barMove: true } : {}),
     personalRecord: pr
       ? {
           ...pr,
@@ -615,7 +624,8 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
       title: 'User Profile & Personal Records',
       description:
         'User profile preferences, 1RM estimates, max weights, and recent volume trends. ' +
-        'For recent workouts with new records, next-weight hints and effort, call get_workout_history.',
+        'For recent workouts with new records, next-weight hints and effort, call get_workout_history. ' +
+        PER_ARM_READ_NOTE,
       mimeType: 'application/json',
     },
     async (uri, variables) => {
@@ -762,7 +772,8 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
         'Retrieve past performance logs and 1RM metrics for a specific user and exercise. ' +
         'unit (the call\'s, else the lifter\'s own setting) is the unit of the display* fields only: ' +
         'the raw weights (recentLogs weightLb, targetWeightLb and volumeLb; personalRecord maxWeightLb and oneRepMaxEst) are always pounds, ' +
-        'so send unit "LB" with those to the workout tools.',
+        'so send unit "LB" with those to the workout tools. ' +
+        PER_ARM_READ_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         exerciseId: z.string().uuid(),
