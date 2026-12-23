@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.47.1](https://github.com/brombomb/swonal-ui/compare/v2.47.0...v2.47.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **daemon:** a press made while the weight is on never engages ([#419](https://github.com/brombomb/swonal-ui/issues/419)) ([6747d45](https://github.com/brombomb/swonal-ui/commit/6747d4508c846e77791adeff54827e64930f7a45))
+* **daemon:** an engage waiting behind a safety cutoff is refused, not sent after it ([#423](https://github.com/brombomb/swonal-ui/issues/423)) ([9b4121e](https://github.com/brombomb/swonal-ui/commit/9b4121ec4ffdf841bcbea40af7b30d88215839b8))
+* **daemon:** lock the motor port again before every open ([#416](https://github.com/brombomb/swonal-ui/issues/416)) ([84b88a4](https://github.com/brombomb/swonal-ui/commit/84b88a4a4cd6e7d42b464c8cb84fc8fab441dd1a))
+* **daemon:** the profile echo leaves out the byte the board fills in ([#421](https://github.com/brombomb/swonal-ui/issues/421)) ([61b1af0](https://github.com/brombomb/swonal-ui/commit/61b1af062d39e758c69f2106b579cbde1e33f937))
+* **kiosk:** a weight-off counts as done only when the daemon acknowledged it ([#420](https://github.com/brombomb/swonal-ui/issues/420)) ([43a9f4f](https://github.com/brombomb/swonal-ui/commit/43a9f4f6f110a1bd0a3471f84e5c328b85f03b74))
+* **kiosk:** let a routine item with per-set targets be removed from its block ([#411](https://github.com/brombomb/swonal-ui/issues/411)) ([f105f8e](https://github.com/brombomb/swonal-ui/commit/f105f8e477f909367c571206d9f1652f07849dbd))
+
 ## [2.47.0](https://github.com/brombomb/swonal-ui/compare/v2.46.0...v2.47.0) (2026-12-22)
 
 
