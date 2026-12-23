@@ -72,6 +72,7 @@ enum class WorkoutCard(
             "safetyCutoutBanner",
             "motorUnreachableBanner",
             "bootMotorNoticeBanner",
+            "startPointBanner",
             "centerLoadStage",
             "loadDialView",
             "leftCableBar",

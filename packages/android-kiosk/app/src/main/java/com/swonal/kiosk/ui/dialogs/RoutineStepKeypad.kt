@@ -86,10 +86,9 @@ object RoutineStepKeypad {
         return onGrid.coerceIn(limits.minDisplay(unit), limits.maxDisplay(unit))
     }
 
-    /** Whether the quick weight [presetDisplay] (in [unit]) is inside both ends of [limits]. */
+    /** Whether the quick weight [presetDisplay] (in [unit]) is inside both ends of [limits], compared in unrounded lb. */
     fun isWeightPresetEnabled(presetDisplay: Double, unit: String, limits: WeightLimits): Boolean =
-        presetDisplay >= limits.minDisplay(unit) - WEIGHT_EPSILON &&
-            presetDisplay <= limits.maxDisplay(unit) + WEIGHT_EPSILON
+        limits.fitsMin(presetDisplay, unit) && limits.fitsMax(presetDisplay, unit)
 
     /**
      * Whether tapping AUTO may make the step AUTO: always for a step that already is ([stepIsAuto]),

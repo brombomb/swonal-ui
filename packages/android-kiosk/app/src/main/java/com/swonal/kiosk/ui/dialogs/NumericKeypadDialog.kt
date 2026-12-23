@@ -24,6 +24,8 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     /** The typed number: it opens on [initialDraft], and the first digit (or ".") typed replaces it. */
     private lateinit var entry: KeypadEntry
     private lateinit var draftDisplay: TextView
+    private lateinit var rangeHintView: TextView
+    private lateinit var presetGrid: LinearLayout
 
     protected abstract val headerTitle: String
     protected abstract val unitLabel: String
@@ -115,7 +117,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
         root.addView(displayBox)
 
         // Valid range hint
-        root.addView(TextView(requireContext()).apply {
+        rangeHintView = TextView(requireContext()).apply {
             text = rangeHint
             textSize = 11f
             typeface = SwonalFonts.monoMedium(requireContext())
@@ -125,43 +127,21 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
-        })
+        }
+        root.addView(rangeHintView)
 
         addAbovePresets(root)
 
         // Quick presets grid
-        val cols = presetColumns.coerceAtLeast(1)
-        presets.chunked(cols).forEach { rowPresets ->
-            val row = LinearLayout(requireContext()).apply {
-                orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            }
-            rowPresets.forEachIndexed { colIdx, preset ->
-                val isNumeric = preset.label.all { it.isDigit() || it == '.' }
-                val btn = makePillButton(preset.label, active = isPresetActive(preset), mono = isNumeric) {
-                    if (onValueChosen(preset.value)) dismiss()
-                }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f).apply {
-                        if (colIdx < cols - 1) marginEnd = dp(8)
-                    }
-                    if (!isPresetEnabled(preset)) {
-                        isEnabled = false
-                        alpha = 0.35f
-                    }
-                }
-                row.addView(btn)
-            }
-            // Keep a short last row's buttons the same width as the full rows above.
-            repeat(cols - rowPresets.size) {
-                row.addView(View(requireContext()).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f)
-                })
-            }
-            root.addView(row)
+        presetGrid = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
+        populatePresetGrid()
+        root.addView(presetGrid)
 
         // 3x4 Numeric Keypad
         val bottomRow = if (allowDecimal) {
@@ -218,5 +198,52 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
 
     private fun handleKey(key: String) {
         draftDisplay.text = entry.press(key)
+    }
+
+    /** Rebuilds the range hint and quick-preset grid (e.g. when live limits or machine model change). */
+    protected fun refreshPresets() {
+        if (!::rangeHintView.isInitialized || !::presetGrid.isInitialized) return
+        rangeHintView.text = rangeHint
+        populatePresetGrid()
+    }
+
+    private fun populatePresetGrid() {
+        presetGrid.removeAllViews()
+        val cols = presetColumns.coerceAtLeast(1)
+        presets.chunked(cols).forEach { rowPresets ->
+            val row = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            rowPresets.forEachIndexed { colIdx, preset ->
+                val isNumeric = preset.label.all { it.isDigit() || it == '.' }
+                val btn = makePillButton(preset.label, active = isPresetActive(preset), mono = isNumeric) {
+                    if (!isPresetEnabled(preset)) {
+                        refreshPresets()
+                        return@makePillButton
+                    }
+                    if (onValueChosen(preset.value)) dismiss()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f).apply {
+                        if (colIdx < cols - 1) marginEnd = dp(8)
+                    }
+                    if (!isPresetEnabled(preset)) {
+                        isEnabled = false
+                        alpha = 0.35f
+                    }
+                }
+                row.addView(btn)
+            }
+            // Keep a short last row's buttons the same width as the full rows above.
+            repeat(cols - rowPresets.size) {
+                row.addView(View(requireContext()).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f)
+                })
+            }
+            presetGrid.addView(row)
+        }
     }
 }

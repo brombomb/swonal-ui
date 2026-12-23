@@ -119,8 +119,25 @@ data class TelemetryFrame(
     /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
      *  (older daemons never send them). Read only to tell which reps an assist made lighter ([AssistedRepTracker]); never to drive the motor. */
     @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
-    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null
+    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null,
+    /**
+     * The motor board moved the load's start point to where the cables were held still: no pull until they go in past
+     * it, with the weight still on. Set by the daemon until the load is back or the weight is off; older daemons never
+     * send it. Shown as a notice ([StartPointNotice]); never a reason to send the motor anything.
+     */
+    @SerialName("start_point_moved") val startPointMoved: Boolean = false
 )
+
+/** When the "start point moved" notice shows. */
+object StartPointNotice {
+    /**
+     * Only for a live frame with the weight on. [motorUnreachable]: frames stopped, so the last one says nothing about
+     * now. Under a motor fault or a lost link the red banner has the screen to itself.
+     */
+    fun isShown(frame: TelemetryFrame, motorUnreachable: Boolean): Boolean =
+        frame.startPointMoved && frame.weightEnabled && !frame.snapshot && !motorUnreachable &&
+            !frame.linkLost && frame.motorState != "FAULT"
+}
 
 @Serializable
 data class User(
