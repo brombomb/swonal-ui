@@ -71,10 +71,12 @@ class StartPointNoticeTest {
         val all = root.getElementsByTagName("*").let { n -> (0 until n.length).map { n.item(it) as Element } }
         fun Element.id() = getAttribute("android:id").substringAfter("@+id/")
         val banner = all.single { it.id() == "startPointBanner" }
-        val main = banner.parentNode as Element
-        assertEquals("mainColumn", main.id())
+        val stack = banner.parentNode as Element
+        assertEquals("warningStack", stack.id())
+        val main = all.single { it.id() == "mainColumn" }
         val column = (0 until main.childNodes.length).mapNotNull { main.childNodes.item(it) as? Element }.map { it.id() }
-        assertTrue(column.indexOf("startPointBanner") < column.indexOf("centerLoadStage"))
+        val stackHost = stack.parentNode as Element
+        assertTrue(column.indexOf(stackHost.id()) < column.indexOf("centerLoadStage"))
         val inside = banner.getElementsByTagName("*").let { n -> (0 until n.length).map { n.item(it) as Element } }
         assertTrue((inside + banner).none { it.getAttribute("android:clickable") == "true" })
         assertEquals("gone", banner.getAttribute("android:visibility"))
