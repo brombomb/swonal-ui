@@ -4491,7 +4491,8 @@ class SwonalRepository(
      *   waits behind it.
      * - All from one frame: the other checks read the weight, the link and the stamps one after another,
      *   so a frame published between them could pair its "off" with the arrival of the frame before it.
-     *   [reconcilingServerFrame] is read last: a frame published by then holds the change.
+     *   [reconcilingServerFrame] is read after them, then the frame again: a newer one published by
+     *   then, still being taken in or already done, holds the change.
      * - Not a paired kiosk's frame: the server shows those in place of its daemon's while that kiosk
      *   streams, but this kiosk's commands go to the daemon.
      */
@@ -4499,7 +4500,7 @@ class SwonalRepository(
         val last = lastReconciledServerFrame ?: return false
         return _uiStateFlow.value.wsConnected && !last.fromPairedKiosk && !last.frame.linkLost &&
             MotorAccessoryGate.confirmsWeightOff(last.frame.weightEnabled, nowMs, last.arrivedAtMs, lastEngageRequestAtMs()) &&
-            !reconcilingServerFrame
+            !reconcilingServerFrame && lastReconciledServerFrame === last
     }
 
     /**
