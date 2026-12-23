@@ -173,6 +173,27 @@ async def test_the_jump_is_no_cable_velocity(replay):
     )
 
 
+def test_a_speed_the_board_measured_is_left_alone(replay):
+    """Only a velocity derived from the positions has the jump in it."""
+    bridge, clock = replay.bridge, motor_bridge.time
+
+    def tick(sample):
+        clock.now += 0.04
+        bridge._controller.telemetry = sample
+        frame = bridge._build_frame_from_swolectl()
+        bridge._note_start_point(frame)
+        return frame
+
+    for _ in range(700):
+        tick(_sample(209.0, 205.0))
+    assert tick(_sample(0.4, -0.2)).left_cable.velocity == 0.1
+    moving = _sample(0.4, -0.2)
+    moving.left_cable_speed = -30.0
+    frame = tick(moving)
+    assert bridge._start_point_spike[0] > 100.0  # still fading
+    assert (frame.left_cable.velocity, frame.right_cable.velocity) == (-30.0, 0.1)
+
+
 async def test_the_inactivity_cutoff_sees_what_it_always_did(replay, monkeypatch):
     """The cutoff counts the jump as movement (reported in #300); the notice doesn't change that."""
 

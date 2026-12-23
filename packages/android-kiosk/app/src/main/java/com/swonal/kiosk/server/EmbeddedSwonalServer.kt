@@ -877,6 +877,7 @@ class EmbeddedSwonalServer(
                             put("arm_positions", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.ArmPositions.serializer(), frame.armPositions))
                             put("link_lost", frame.linkLost)
                             frame.motorState?.let { put("motor_state", it) }
+                            put("start_point_moved", frame.startPointMoved)
                             // Replayed on connect, not just sent by the daemon (see TelemetryFrame.snapshot).
                             put("snapshot", true)
                         }
