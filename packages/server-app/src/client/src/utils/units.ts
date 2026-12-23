@@ -111,11 +111,12 @@ export function quickWeights(unit: WeightUnit, machineModel: string | null): rea
 }
 
 /**
- * Whether quick weight [preset] is within the per-cable top [maxLb], compared as the dial shows that top in [unit]
- * (same as the kiosk's isPresetEnabled). An owner's lower cap can put some of a machine's quick weights above it.
+ * Whether quick weight [preset] (in [unit]) is within the per-cable top [maxLb], compared in unrounded lb: under a
+ * 99 lb top the dial's rounded 45 kg is really 99.2 lb, so it isn't. Same as the kiosk's WeightLimits.fitsMax. An
+ * owner's lower cap can put some of a machine's quick weights above it.
  */
 export function quickWeightFits(preset: number, unit: WeightUnit, maxLb: number): boolean {
-  return preset <= formatDisplayWeight(maxLb, unit) + 1e-9;
+  return (unit === 'KG' ? preset * KG_TO_LB : preset) <= maxLb + 1e-9;
 }
 
 export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = false): number {

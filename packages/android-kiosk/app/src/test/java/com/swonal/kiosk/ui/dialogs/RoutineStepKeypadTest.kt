@@ -168,6 +168,21 @@ class RoutineStepKeypadTest {
     }
 
     @Test
+    fun `a kg quick weight whose real weight is over the cap can't be picked, though the dial rounds the cap up to it`() {
+        // 99 lb reads 45 KG on the dial, but 45 kg is 99.2 lb
+        val cap99 = WeightLimits.fromDaemon(5.0, 99.0, 100.0)
+        assertEquals(45.0, cap99.maxDisplay("KG"))
+        assertEquals(
+            listOf(5 to true, 10 to true, 15 to true, 25 to true, 35 to true, 45 to false),
+            enabled("KG", cap99)
+        )
+        // Just over 45 kg, it fits
+        assertTrue(enabled("KG", WeightLimits.fromDaemon(5.0, 99.3, 100.0)).all { it.second })
+        // The low end too: 11.1 lb reads 5 KG, but 5 kg is 11.0 lb
+        assertFalse(RoutineStepKeypad.isWeightPresetEnabled(5.0, "KG", WeightLimits(11.1, 100.0)))
+    }
+
+    @Test
     fun `each machine's own limit leaves all six of its quick weights usable`() {
         val limits = mapOf(
             "tonal1" to WeightLimits.fromDaemon(5.0, 100.0, 100.0),

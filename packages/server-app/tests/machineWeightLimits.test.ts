@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   askedPctForShown,
   cappedModifierPct,
+  formatDisplayWeight,
   KG_TO_LB,
   liveModifierPctStep,
   machineMaxFromHealth,
@@ -75,6 +76,14 @@ describe('weight keypad quick weights (web client)', () => {
     expect(fits(capped, 'KG')).toEqual([5, 10, 20]);
     // A cap equal to a quick weight keeps it.
     expect(fits({ ...TONAL2_HEALTH, maximum_resistance_lb: 75 }, 'LB')).toEqual([10, 25, 50, 75]);
+    // 99 lb reads 45 KG on the dial, but 45 kg is 99.2 lb.
+    const cap99 = { ...TONAL1_HEALTH, maximum_resistance_lb: 99 };
+    expect(formatDisplayWeight(99, 'KG')).toBe(45);
+    expect(fits(cap99, 'KG')).toEqual([5, 10, 15, 25, 35]);
+    expect(fits({ ...cap99, maximum_resistance_lb: 99.3 }, 'KG')).toEqual([5, 10, 15, 25, 35, 45]);
+    // A doubled top (a Smart Bar's total: 198 lb reads 90 KG, but 90 kg is 198.4 lb).
+    expect(quickWeightFits(90, 'KG', 198)).toBe(false);
+    expect(quickWeightFits(89.5, 'KG', 198)).toBe(true);
     // At the machine's own top, all six.
     for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
       expect(fits(health, 'LB')).toHaveLength(6);
@@ -82,6 +91,29 @@ describe('weight keypad quick weights (web client)', () => {
     }
     const view = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8');
     expect(view).toContain('disabled={!quickWeightFits(preset, activeUnit, machineMaxLb)}');
+  });
+
+  it('SAFETY: no quick or typed weight is ever sent over the cap, whatever the rounding', () => {
+    const over: string[] = [];
+    for (let tenths = 50; tenths <= 1250; tenths++) {
+      const maxLb = tenths / 10;
+      for (const unit of ['LB', 'KG'] as const) {
+        const toLb = (shown: number) => (unit === 'KG' ? shown * KG_TO_LB : shown);
+        for (const model of ['tonal1', 'tonal2']) {
+          for (const w of quickWeights(unit, model)) {
+            if (quickWeightFits(w, unit, maxLb) && toLb(w) > maxLb + 1e-9) over.push(`${w} ${unit} offered under ${maxLb}`);
+          }
+        }
+        // Every half step, well past the top: what goes to the motor, a mode's extra load included.
+        for (let halves = 1; halves <= 300; halves++) {
+          for (const mode of ['standard', 'eccentric', 'chains']) {
+            const sent = setWeightCommand(toLb(halves / 2), mode, 25, maxLb);
+            if (sent.weight_lb * (1 + sent.modifier_pct / 100) > maxLb) over.push(`${halves / 2} ${unit} ${mode} under ${maxLb}`);
+          }
+        }
+      }
+    }
+    expect(over).toEqual([]);
   });
 
   it('are the same numbers as the kiosk keypad', () => {

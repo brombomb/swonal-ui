@@ -52,7 +52,7 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         Units.formatDialWeightString(repo.telemetryFlow.value.targetWeightLb, activeUnit, exact = false)
 
     /** Presets above the daemon's cap stay in the grid but can't be picked. */
-    override fun isPresetEnabled(preset: Preset): Boolean = preset.value <= limits.maxDisplay(activeUnit) + 1e-9
+    override fun isPresetEnabled(preset: Preset): Boolean = limits.fitsMax(preset.value, activeUnit)
 
     /**
      * Set for the lifter the keypad opened for only (`repo.enterWeight`'s forLifterId): with another lifter shown now
