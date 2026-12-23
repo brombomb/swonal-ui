@@ -23,13 +23,20 @@ data class ArmAlignmentState(
 
 /**
  * Acceptable arm-position sets per exercise. Tonal V1 scales: height 1 (bottom) … 9 (top, up to 12 allowed),
- * rotation 1 (stowed) … 6, angle 0 (folded, live reading only) / 1 (down) … 5 (up).
+ * rotation 2 … 6 (1 is storage, never a target: see [ROTATION_LOCKS]), angle 0 (folded, live reading only) / 1 (down) … 5 (up).
  * An empty allowed list means only the recommended value counts.
  */
 object ArmPositionSets {
     val HEIGHT_RANGE = 1..12
     val ROTATION_RANGE = 1..6
     val ANGLE_RANGE = 1..5
+
+    /**
+     * The rotation positions that lock. 1 is storage, the arm folded away behind the machine: it is sensed but doesn't
+     * lock, so a loose arm there can swing into someone or damage its own lock. It is never a place to lift from,
+     * whatever an exercise's stored values say.
+     */
+    val ROTATION_LOCKS = 2..6
     const val ANGLE_FOLDED = 0
 
     /** Parses a stored comma list ("4, 5") into sorted distinct ints, ignoring junk and out-of-range values. */
@@ -52,7 +59,11 @@ object ArmPositionSets {
     fun effective(allowed: List<Int>, recommended: Int): List<Int> = allowed.ifEmpty { listOf(recommended) }
 
     fun heightSet(ex: Exercise): List<Int> = effective(ex.allowedHeights, ex.recommendedHeight)
-    fun rotationSet(ex: Exercise): List<Int> = effective(ex.allowedRotations, ex.recommendedRotation)
+
+    /** Only positions that lock: a stored 1 becomes 2, the nearest one that does. */
+    fun rotationSet(ex: Exercise): List<Int> =
+        effective(ex.allowedRotations, ex.recommendedRotation).map { it.coerceIn(ROTATION_LOCKS) }.distinct()
+
     fun angleSet(ex: Exercise): List<Int> = effective(ex.allowedAngles, ex.recommendedAngle)
 
     fun heightMatches(ex: Exercise, h: Int): Boolean = h in heightSet(ex)

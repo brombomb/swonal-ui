@@ -25,6 +25,10 @@ data class ArmGuideArm(
     /** All three settings in the allowed sets and the arm locked (same rule as [ArmAlignmentHelper]). */
     val matched: Boolean
 ) {
+    /** Folded away behind the machine, where the arm is sensed but doesn't lock. */
+    val stored: Boolean
+        get() = rotation !in ArmPositionSets.ROTATION_LOCKS
+
     /** In position but not locked: the only thing left to do is lock it. */
     val needsLock: Boolean
         get() = used && unlocked && heightStatus == ArmPartStatus.IN_SET &&
@@ -46,7 +50,7 @@ data class ArmGuideState(
 
 /**
  * Pure state for the arm guides beside the load dial. Scales are the Tonal V1 ones in [ArmPositionSets]:
- * height 1 (bottom) … 9 (top), rotation 1 stowed / 2–6 latches, angle 0 folded / 1 (down) … 5 (up).
+ * height 1 (bottom) … 9 (top), rotation 2–6 (1 is storage, [ArmPositionSets.ROTATION_LOCKS]), angle 0 folded / 1 (down) … 5 (up).
  */
 object ArmGuide {
     const val RAIL_TOP_V1 = 9
@@ -83,7 +87,7 @@ object ArmGuide {
             return ArmGuideArm(
                 // Between notches the reading is 0: keep pointing at the last real notch so nothing jumps.
                 height = if (h > 0) h else prev?.height ?: 1,
-                rotation = if (r > 0) r else prev?.rotation ?: 1,
+                rotation = if (r > 0) r else prev?.rotation ?: ArmPositionSets.ROTATION_LOCKS.first,
                 angle = a,
                 heightStatus = status(ArmPositionSets.heightMatches(ex, h)),
                 rotationStatus = status(ArmPositionSets.rotationMatches(ex, r)),
@@ -125,7 +129,7 @@ object ArmGuide {
             !arm.used -> "$side not used"
             arm.matched -> "$side set"
             arm.needsLock -> "$side: lock it"
-            else -> "$side: move ${moves.joinToString(", ")}"
+            else -> "$side: ${if (arm.stored) "not latched, " else ""}move ${moves.joinToString(", ")}"
         }
     }
 }
