@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.48.0](https://github.com/brombomb/swonal-ui/compare/v2.47.1...v2.48.0) (2026-12-23)
+
+
+### New Features
+
+* **kiosk:** delete a training program ([#415](https://github.com/brombomb/swonal-ui/issues/415)) ([ece76bf](https://github.com/brombomb/swonal-ui/commit/ece76bfb3e6e1b47c4ff4a9d7e0b5a9b8e11b6eb))
+* **kiosk:** regroup the workout screen by task and keep the load dial clear ([#425](https://github.com/brombomb/swonal-ui/issues/425)) ([915368c](https://github.com/brombomb/swonal-ui/commit/915368cf3266f7fd7f11c2c3201d2194b8ae8e52))
+
 ## [2.47.1](https://github.com/brombomb/swonal-ui/compare/v2.47.0...v2.47.1) (2026-12-23)
 
 
