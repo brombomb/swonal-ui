@@ -2183,6 +2183,8 @@ class MotorBridge:
         self._start_point: Optional[StartPointWatch] = StartPointWatch()
         # What a start-point jump added to _smoothed_cable_vel, fading with it.
         self._start_point_spike: tuple[float, float] = (0.0, 0.0)
+        # Whether the last frame's velocities are the board's own speeds, not derived from positions.
+        self._board_speeds: tuple[bool, bool] = (False, False)
         # The board sample the last frame was built from (the reader thread replaces the newest one
         # at any time).
         self._frame_sample: Any = None
@@ -7361,8 +7363,9 @@ class MotorBridge:
         """Take a start-point jump out of the velocity clients see. The cables didn't move, but
         _build_frame_from_swolectl() derives velocity from the position change, so the jump reads
         as ~420, fading over ~1.3 s, and would stand as the set's peak velocity. Its smoothing is
-        linear, so what the jump added can be subtracted, and real movement meanwhile stays. The
-        inactivity cutoff still sees the velocity it always did (it runs before this).
+        linear, so what the jump added can be subtracted, and real movement meanwhile stays. A speed
+        the board measured itself has no jump in it and is left alone. The inactivity cutoff still
+        sees the velocity it always did (it runs before this).
 
         Still reads as 0.1 meanwhile, not 0: at 0 the kiosk's VbtTracker derives a velocity of its
         own from the same position jump."""
@@ -7372,8 +7375,10 @@ class MotorBridge:
             return
         left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
         self._start_point_spike = (left, right)
-        for cable, spike in ((frame.left_cable, left), (frame.right_cable, right)):
-            if spike > 0.0:
+        for cable, spike, board_speed in zip(
+            (frame.left_cable, frame.right_cable), self._start_point_spike, self._board_speeds
+        ):
+            if spike > 0.0 and not board_speed:
                 rest = round(cable.velocity - spike, 1)
                 cable.velocity = rest if rest >= 1.5 else 0.1
 
@@ -7452,6 +7457,7 @@ class MotorBridge:
             )
             left_vel = round(float(getattr(motor_t, "left_cable_speed", 0.0)), 1)
             right_vel = round(float(getattr(motor_t, "right_cable_speed", 0.0)), 1)
+            self._board_speeds = (abs(left_vel) >= 0.1, abs(right_vel) >= 0.1)
             now_mono = time.monotonic()
             if self._prev_cable_pos is not None and self._prev_cable_ts > 0.0:
                 dt = now_mono - self._prev_cable_ts

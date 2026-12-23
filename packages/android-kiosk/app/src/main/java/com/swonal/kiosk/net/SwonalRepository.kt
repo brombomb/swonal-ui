@@ -2077,6 +2077,7 @@ class SwonalRepository(
                                 // The daemon's motor board link is down: the weight state isn't live.
                                 put("link_lost", frame.linkLost)
                                 frame.motorState?.let { put("motor_state", it) }
+                                put("start_point_moved", frame.startPointMoved)
                             }
                         )
                     )
