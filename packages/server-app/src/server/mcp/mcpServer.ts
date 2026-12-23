@@ -292,7 +292,7 @@ export async function getUserStrengthHistory(params: {
   // Flags a Smart Bar move: its weights below are per arm, and the apps show twice them as the bar total.
   const exercise = await prisma.exercise.findUnique({
     where: { id: params.exerciseId },
-    select: { accessory: true, sides: true, unilateral: true },
+    select: { accessory: true, sides: true, unilateral: true, place: true },
   });
 
   const setLogs = await prisma.setLog.findMany({

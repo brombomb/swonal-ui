@@ -75,11 +75,14 @@ export function barPerArmLimits(limits: WeightLimits = machinePerArmLimits()): W
 }
 
 /** The fields of an exercise the rule reads. */
-export type BarMoveFields = Pick<Exercise, 'accessory' | 'unilateral'> & Partial<Pick<Exercise, 'sides'>>;
+export type BarMoveFields = Pick<Exercise, 'accessory' | 'unilateral'> & Partial<Pick<Exercise, 'sides' | 'place'>>;
 
-/** Whether [exercise] is a Smart Bar move: accessory BAR and both arms together. Null/unknown: false. */
+/**
+ * Whether [exercise] is a Smart Bar move: accessory BAR and both arms together. Null/unknown: false, and so is a
+ * move done off the Tonal: its weight is the barbell's as picked up and logged, never one arm's.
+ */
 export function isBarMove(exercise: BarMoveFields | null | undefined): boolean {
-  if (!exercise) return false;
+  if (!exercise || exercise.place === 'off-tonal') return false;
   const accessory = typeof exercise.accessory === 'string' ? exercise.accessory.trim().toUpperCase() : '';
   return accessory === 'BAR' && sidesOf(exercise) === 'together';
 }

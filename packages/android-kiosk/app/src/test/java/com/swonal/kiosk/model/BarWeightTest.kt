@@ -37,6 +37,13 @@ class BarWeightTest {
     }
 
     @Test
+    fun `a barbell move done off the Tonal is not a bar move, its weight is the one picked up`() {
+        assertFalse(BarWeight.isBarMove(ex().copy(place = "off-tonal")))
+        assertFalse(BarWeight.isBarMove("ex", listOf(ex().copy(place = "off-tonal"))))
+        assertTrue(BarWeight.isBarMove(ex().copy(place = "tonal")))
+    }
+
+    @Test
     fun `no move, or a move not in the library, is not a bar move`() {
         assertFalse(BarWeight.isBarMove(null as Exercise?))
         assertFalse(BarWeight.isBarMove(null, listOf(ex())))
@@ -46,16 +53,16 @@ class BarWeightTest {
 
     @Test
     fun `a stored sides value wins over unilateral, an unknown one follows unilateral`() {
-        assertFalse(BarWeight.isBarMove("BAR", "one-side", unilateral = false))
-        assertTrue(BarWeight.isBarMove("BAR", null, unilateral = false))
-        assertFalse(BarWeight.isBarMove("BAR", null, unilateral = true))
-        assertFalse(BarWeight.isBarMove("BAR", "sideways", unilateral = true))
+        assertFalse(BarWeight.isBarWithSidesTogether("BAR", "one-side", unilateral = false))
+        assertTrue(BarWeight.isBarWithSidesTogether("BAR", null, unilateral = false))
+        assertFalse(BarWeight.isBarWithSidesTogether("BAR", null, unilateral = true))
+        assertFalse(BarWeight.isBarWithSidesTogether("BAR", "sideways", unilateral = true))
     }
 
     @Test
     fun `the catalog's bar moves are its BAR moves with both sides together`() {
         val catalog = ExerciseCatalogTest.catalog()
-        val bar = catalog.filter { BarWeight.isBarMove(it.accessory, it.sides.ifEmpty { null }, it.unilateral) }
+        val bar = catalog.filter { BarWeight.isBarWithSidesTogether(it.accessory, it.sides.ifEmpty { null }, it.unilateral) }
         assertEquals(
             catalog.filter { it.accessory == "BAR" && it.sides == "together" }.map { it.key },
             bar.map { it.key }
