@@ -140,15 +140,15 @@ class RoutineStepKeypadTest {
     @Test
     fun `quick weights can be picked only inside both ends of the range`() {
         assertEquals(
-            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to true, 95 to true),
+            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to true, 100 to true),
             enabled("LB", default)
         )
         assertEquals(
-            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to false, 95 to false),
+            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to false, 100 to false),
             enabled("LB", cap60)
         )
         assertEquals(
-            listOf(10 to false, 25 to true, 35 to true, 50 to true, 75 to true, 95 to true),
+            listOf(10 to false, 25 to true, 35 to true, 50 to true, 75 to true, 100 to true),
             enabled("LB", from25)
         )
         assertEquals(
@@ -277,8 +277,8 @@ class RoutineStepKeypadTest {
     fun `quick choices are the main keypad's weights and fixed counts`() {
         // Tonal 1's unless the daemon says "tonal2": also with no model (an older daemon) or an unknown one
         listOf("tonal1", null, "", "tonal9").forEach { model ->
-            assertEquals(listOf(10, 25, 35, 50, 75, 95), KeypadPresets.weights("LB", model))
-            assertEquals(listOf(10, 25, 35, 50, 75, 95), KeypadPresets.weights("lb", model))
+            assertEquals(listOf(10, 25, 35, 50, 75, 100), KeypadPresets.weights("LB", model))
+            assertEquals(listOf(10, 25, 35, 50, 75, 100), KeypadPresets.weights("lb", model))
             assertEquals(listOf(5, 10, 15, 25, 35, 45), KeypadPresets.weights("KG", model))
         }
         assertEquals(listOf(10, 25, 50, 75, 100, 125), KeypadPresets.weights("LB", "tonal2"))

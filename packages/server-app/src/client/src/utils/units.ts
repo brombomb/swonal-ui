@@ -101,7 +101,7 @@ export function machineModelFromHealth(health: unknown): string | null {
 
 // Per cable, each list up to near its machine's own limit. Same numbers as the kiosk's KeypadPresets.
 const QUICK_WEIGHTS = {
-  tonal1: { LB: [10, 25, 35, 50, 75, 95], KG: [5, 10, 15, 25, 35, 45] },
+  tonal1: { LB: [10, 25, 35, 50, 75, 100], KG: [5, 10, 15, 25, 35, 45] },
   tonal2: { LB: [10, 25, 50, 75, 100, 125], KG: [5, 10, 20, 30, 45, 55] },
 } as const;
 

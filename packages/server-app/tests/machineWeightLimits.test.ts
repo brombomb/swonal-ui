@@ -48,7 +48,7 @@ describe('weight keypad quick weights (web client)', () => {
     expect(quickWeights('KG', machineModelFromHealth(TONAL2_HEALTH))).toEqual([5, 10, 20, 30, 45, 55]);
     // A Tonal 1, an older daemon with no model, an unknown or unreadable model, and no reply.
     for (const health of [TONAL1_HEALTH, OLD_DAEMON_HEALTH, { machine_model: 'tonal9' }, { machine_model: 2 }, null]) {
-      expect(quickWeights('LB', machineModelFromHealth(health))).toEqual([10, 25, 35, 50, 75, 95]);
+      expect(quickWeights('LB', machineModelFromHealth(health))).toEqual([10, 25, 35, 50, 75, 100]);
       expect(quickWeights('KG', machineModelFromHealth(health))).toEqual([5, 10, 15, 25, 35, 45]);
     }
     // Offline, the per-cable top is a Tonal 1's again, so the quick weights are too.

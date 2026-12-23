@@ -11,7 +11,7 @@ object KeypadPresets {
 
     // Per cable, each list up to near its machine's own limit (100 lb on a Tonal 1, 125 lb on a Tonal 2).
     // Same numbers as the web client's quickWeights (utils/units.ts).
-    private val TONAL1_LB = listOf(10, 25, 35, 50, 75, 95)
+    private val TONAL1_LB = listOf(10, 25, 35, 50, 75, 100)
     private val TONAL1_KG = listOf(5, 10, 15, 25, 35, 45)
     private val TONAL2_LB = listOf(10, 25, 50, 75, 100, 125)
     private val TONAL2_KG = listOf(5, 10, 20, 30, 45, 55)
