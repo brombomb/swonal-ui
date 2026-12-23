@@ -2214,7 +2214,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
+                      aria-label="Less extra load"
+                      className="surface-card min-h-12 min-w-12 rounded-lg"
                     >
                       -5%
                     </button>
@@ -2226,7 +2227,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         if (nextPct === null) return;
                         setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
                       }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
+                      aria-label="More extra load"
+                      className="surface-card min-h-12 min-w-12 rounded-lg"
                     >
                       +5%
                     </button>

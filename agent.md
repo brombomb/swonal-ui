@@ -94,6 +94,7 @@ Deep architecture, target-device quirks, browser compatibility rules, and operat
 - **Companion Layout (`CompanionView.tsx`)**:
   - Compact header without unit switcher; status dot tucked in an `elevated-pill`; bottom nav anchored with `border-t border-white/10`, `pb-[env(safe-area-inset-bottom)]`, and `--bg-secondary-bar`.
   - Workout card header aligns `Saved Workouts`, arm/accessory badge, `< Prev`, and `Next >` in a single `h-8` row; `WEIGHT OFF` pad uses `.swonal-carbon-pad`.
+  - The Remote tab follows the kiosk's workout screen: exercise, setup (mode, then assist), set, symmetry and velocity, weight. While the weight is on, the `WEIGHT OFF` pad is `sticky` to both edges at `z-30`: keep it a direct child of the column (a card would stop it sticking) and everything else in the column below `z-30`.
 
 ---
 
