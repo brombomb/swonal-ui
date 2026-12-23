@@ -59,6 +59,12 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the attachments read bar, handles, rope, straps`() {
+        val row = byId("btnAccBar")!!.parentNode as Element
+        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps"), row.children().map { it.id() })
+    }
+
+    @Test
     fun `only the load stage takes up spare height`() {
         val main = byId("mainColumn")!!
         val weighted = main.children().filter { it.getAttribute("android:layout_weight").isNotEmpty() }
