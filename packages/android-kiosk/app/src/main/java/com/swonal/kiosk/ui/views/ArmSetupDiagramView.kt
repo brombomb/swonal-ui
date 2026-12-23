@@ -21,9 +21,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Arm-setup diagram for the workout header: a front view of the tower's two rails (carriage dot at the
+ * Arm-setup diagram for the workout screen's setup card: a front view of the tower's two rails (carriage dot at the
  * arm's height, the arm tilted at its angle) in the middle, and on each arm's side a top-down rotation
- * fan with that arm's live numbers under it. Laid out wide and short so the header card keeps its height.
+ * fan with that arm's live numbers under it. Drawn at [DESIGN_W_DP] x [DESIGN_H_DP] and scaled up to fit a larger view.
  * Target = faint ghost, live arm = solid; each part is green inside the exercise's allowed set, amber
  * when not yet. All state and geometry come from [com.swonal.kiosk.model.ArmSetupDiagram]; this view
  * only draws it.
@@ -38,8 +38,11 @@ class ArmSetupDiagramView @JvmOverloads constructor(
     private var state: ArmSetupDiagramState? = null
 
     private val density = context.resources.displayMetrics.density
-    private fun dp(v: Float) = v * density
-    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+    /** How much larger than the design size the drawing is (set in onSizeChanged, never below 1). */
+    private var drawScale = 1f
+    private fun dp(v: Float) = v * density * drawScale
+    private fun sp(v: Float) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics) * drawScale
 
     // Layout (set in onSizeChanged)
     private var railLeftX = 0f
@@ -69,17 +72,14 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         typeface = SwonalFonts.monoExtraBold(context)
         fontFeatureSettings = "tnum"
         letterSpacing = 0.04f
-        textSize = sp(HEADER_SP)
     }
     private val sidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoBold(context)
         letterSpacing = 0.08f
-        textSize = sp(9.5f)
     }
     private val numberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoExtraBold(context)
         fontFeatureSettings = "tnum"
-        textSize = sp(12f)
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -123,6 +123,9 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         val wf = w.toFloat()
         val hf = h.toFloat()
         val cx = wf * 0.5f
+        drawScale = minOf(wf / (DESIGN_W_DP * density), hf / (DESIGN_H_DP * density)).coerceIn(1f, MAX_DRAW_SCALE)
+        sidePaint.textSize = sp(9.5f)
+        numberPaint.textSize = sp(12f)
         headerY = dp(10f)
         // Centred header must clear the info icon (22dp) at the top right on both sides.
         headerMaxWidth = wf - dp(52f)
@@ -321,6 +324,9 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         if (status == ArmPartStatus.NEUTRAL) palette.textPrimary else partColor(status)
 
     private companion object {
+        const val DESIGN_W_DP = 228f
+        const val DESIGN_H_DP = 90f
+        const val MAX_DRAW_SCALE = 1.6f
         const val HEADER_SP = 10.5f
         const val HEADER_MIN_SP = 8.5f
     }

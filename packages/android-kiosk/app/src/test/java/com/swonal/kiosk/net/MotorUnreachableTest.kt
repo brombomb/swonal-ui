@@ -100,6 +100,8 @@ class MotorUnreachableTest {
         val streaming: AtomicReference<Boolean?>,
         /** While set, the daemon answers nothing but errors: its socket and HTTP disengage are gone. */
         val gone: AtomicBoolean,
+        /** While set, the socket stays up and takes commands, but every HTTP disengage fails. */
+        val disableUnacknowledged: AtomicBoolean,
         private val daemonSocket: AtomicReference<WebSocket?>
     ) {
         fun commandTypes(): List<String> = synchronized(wsCommands) {
@@ -135,6 +137,7 @@ class MotorUnreachableTest {
         val wsCommands = mutableListOf<JsonObject>()
         val streaming = AtomicReference<Boolean?>(null)
         val gone = AtomicBoolean(false)
+        val disableUnacknowledged = AtomicBoolean(false)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val openSockets = AtomicInteger(0)
         val socketListener = object : WebSocketListener() {
@@ -169,6 +172,9 @@ class MotorUnreachableTest {
                 if (gone.get()) return MockResponse().setResponseCode(503)
                 if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
                 synchronized(paths) { paths += path }
+                if (disableUnacknowledged.get() && (path == "/api/motor/disable" || path == "/api/mock/ble-event")) {
+                    return MockResponse().setResponseCode(503)
+                }
                 return MockResponse().setResponseCode(200).setBody("{}")
             }
         }
@@ -206,7 +212,7 @@ class MotorUnreachableTest {
                 repo.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
-                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, daemonSocket).body()
+                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket).body()
             }
         } finally {
             streaming.set(null)
@@ -434,6 +440,20 @@ class MotorUnreachableTest {
         assertFalse(WEIGHT_OFF_UNANSWERED in shown, "$shown")
         assertTrue(shown.single().startsWith("Waiting for the motor's status"), "$shown")
         assertFalse("enable_weight" in commandTypes())
+    }
+
+    @Test
+    fun `a disengage the socket took but the daemon never acknowledged is not confirmed`() = withRepo {
+        streamFrames(weightOn = true)
+        disableUnacknowledged.set(true)
+        clearCommands()
+        // What the "Switch to Stock" buttons gate on: the weight still reads on, so not safe.
+        assertFalse(repo.disableWeightAndAwait())
+        assertTrue("disable_weight" in commandTypes())
+        assertEquals(listOf(WEIGHT_OFF_UNANSWERED), messagesFrom(1) { repo.disableWeight(reportIfUnanswered = true) })
+
+        disableUnacknowledged.set(false)
+        assertTrue(repo.disableWeightAndAwait())
     }
 
     @Test

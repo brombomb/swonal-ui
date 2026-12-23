@@ -49,6 +49,7 @@ export interface RuntimeSettingsData {
   apiToken?: string | null;
   favoritePlaylistsByUser?: Record<string, string[]>;
   demoPipByUser?: Record<string, boolean>;
+  lastRestoreAtMs?: number;
   experimentalModesEnabled?: boolean;
   aiCoach?: PersistedAiCoachConfig;
   homeAssistant?: PersistedHomeAssistantConfig;
@@ -164,15 +165,72 @@ export function toggleFavoritePlaylistId(userId: string, playlistId: string): st
 }
 
 export function getDemoPipEnabled(userId: string): boolean {
+  const pending = pendingRestoreDemoPip.get(userId);
+  if (pending !== undefined) return pending;
   const data = readSettingsFile();
   return data.demoPipByUser?.[userId] ?? true;
 }
 
+const pendingRestoreDemoPip = new Map<string, boolean>();
+let pendingRestoreAtMs: number | null = null;
+
 export function setDemoPipEnabled(userId: string, enabled: boolean): boolean {
   const data = readSettingsFile();
-  const map = { ...(data.demoPipByUser ?? {}), [userId]: enabled };
-  writeSettingsFile({ ...data, demoPipByUser: map });
+  const map = { ...(data.demoPipByUser ?? {}) };
+  for (const [k, v] of pendingRestoreDemoPip) {
+    map[k] = v;
+  }
+  map[userId] = enabled;
+  const next: RuntimeSettingsData = {
+    ...data,
+    demoPipByUser: map,
+    ...(pendingRestoreAtMs !== null
+      ? { lastRestoreAtMs: Math.max(data.lastRestoreAtMs ?? 0, pendingRestoreAtMs) }
+      : {}),
+  };
+  writeSettingsFile(next);
+  pendingRestoreDemoPip.clear();
+  pendingRestoreAtMs = null;
   return enabled;
+}
+
+export function getLastRestoreAtMs(): number {
+  const persisted = readSettingsFile().lastRestoreAtMs ?? 0;
+  return Math.max(persisted, pendingRestoreAtMs ?? 0);
+}
+
+/**
+ * Atomically persists post-commit restore settings (Demo PiP preferences + lastRestoreAtMs cursor
+ * invalidation marker). If the disk write fails, pending entries remain queued so a subsequent
+ * retry still flushes them even if the SQLite rows were already committed.
+ */
+export function commitRestoreRuntimeSettings(
+  demoPipUpdates: ReadonlyArray<readonly [string, boolean]>,
+  restoredAtMs: number | null
+): void {
+  for (const [uid, enabled] of demoPipUpdates) {
+    pendingRestoreDemoPip.set(uid, enabled);
+  }
+  if (restoredAtMs !== null) {
+    pendingRestoreAtMs = Math.max(pendingRestoreAtMs ?? 0, restoredAtMs);
+  }
+  if (pendingRestoreDemoPip.size === 0 && pendingRestoreAtMs === null) return;
+
+  const data = readSettingsFile();
+  const map = { ...(data.demoPipByUser ?? {}) };
+  for (const [k, v] of pendingRestoreDemoPip) {
+    map[k] = v;
+  }
+  const next: RuntimeSettingsData = {
+    ...data,
+    demoPipByUser: map,
+    ...(pendingRestoreAtMs !== null
+      ? { lastRestoreAtMs: Math.max(data.lastRestoreAtMs ?? 0, pendingRestoreAtMs) }
+      : {}),
+  };
+  writeSettingsFile(next);
+  pendingRestoreDemoPip.clear();
+  pendingRestoreAtMs = null;
 }
 
 export function getExperimentalModesEnabled(): boolean {

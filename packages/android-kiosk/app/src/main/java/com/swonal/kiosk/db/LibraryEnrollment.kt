@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db
 
+import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ModeCombos
@@ -17,6 +18,20 @@ import kotlinx.serialization.encodeToString
 // Same UUIDv3 input as the server. Repeat requests and independently paired peers agree on IDs.
 internal fun libraryPlanId(userId: String, sourceId: String): String =
     UUID.nameUUIDFromBytes("swonal:program:$userId:$sourceId".toByteArray()).toString()
+
+/**
+ * The routine IDs of one library workout for a lifter: the usual one, then the replacements made after
+ * the lifter deleted the one before. Fixed IDs, so a Work In partner's progress finds them too.
+ */
+internal fun librarySlotIds(c: SQLiteConnection, root: String, number: Int): Sequence<String> = sequence {
+    var n = 0
+    do {
+        val key = if (n == 0) "$root:$number" else "$root:$number:$n"
+        val id = UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+        yield(id)
+        n++
+    } while (templateExistsUnlocked(c, id))
+}
 
 // V1 has a single curve and a single assist. Ambiguous curves never add resistance.
 internal fun libraryMode(raw: String?): String {
@@ -117,31 +132,46 @@ internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceI
             val sets = programLibrary.sets(day.workoutId, exercises)
             day.workoutId to libraryBlocks(sets, byId)
         }
-        fun templateId(day: LibraryDay) = UUID.nameUUIDFromBytes("$id:${day.number}".toByteArray()).toString()
-        val weeks = (1..source.weeks).map { week -> days.filter { it.week == week }.map(::templateId) }
         val now = System.currentTimeMillis()
         val weekdays = days.first().cadence?.split(",")?.map { it.toInt() }?.sorted().orEmpty()
-        val plan = TrainingProgram(userId, source.name, weeks, source.description, source.level, id, now,
-            run=ProgramRun(id,now,weekdays=preferred,libraryId=sourceId),cadence = weekdays.map { it - weekdays.first() })
-        plan.validate()
         val iso = IsoTime.formatUtc(now)
         withTx { c ->
             requireProgramWrite(authorized)
-            if (readPrograms(c, userId).none { it.id == id }) {
+            val started = readPrograms(c, userId).firstOrNull { it.state.root == id }
+            val planId = started?.id ?: if (programDeletedUnlocked(c, id, userId)) UUID.randomUUID().toString() else id
+            if (started == null) {
                 require(listUsersUnlocked(c).any { it.id == userId })
+                val templateIds = mutableMapOf<Int, String>()
                 for (day in days) {
+                    // Deleting a program keeps its routines, so starting it again uses them. A slot the
+                    // lifter deleted since is made anew under the next ID.
+                    val templateId = librarySlotIds(c, id, day.number)
+                        .first { !templateExistsUnlocked(c, it) || liveTemplateUnlocked(c, it)?.userId == userId }
+                    templateIds[day.number] = templateId
+                    if (templateExistsUnlocked(c, templateId)) continue
                     val blocks = workouts.getValue(day.workoutId)
                     requireKnownExercisesUnlocked(c, blocks)
                     val name = "W${day.week} D${day.day} · ${day.title}".take(120)
-                    insertTemplateUnlocked(c, templateId(day), userId, name, source.name,
+                    insertTemplateUnlocked(c, templateId, userId, name, source.name,
                         SwonalJson.encodeToString(blocks), "[]", now, iso, archived = true)
                 }
-                insertProgram(c, plan, true)
+                val weeks = (1..source.weeks).map { week ->
+                    days.filter { it.week == week }.map { templateIds.getValue(it.number) }
+                }
+                insertProgram(c, TrainingProgram(userId, source.name, weeks, source.description, source.level, planId, now,
+                    run = ProgramRun(id, now, weekdays = preferred, libraryId = sourceId),
+                    cadence = weekdays.map { it - weekdays.first() }), true)
             }
-            val enrolled = listProgramsUnlocked(c, userId).single { it.id == id }
+            val enrolled = listProgramsUnlocked(c, userId).single { it.id == planId }
             requireProgramWrite(authorized)
             enrolled
         }
+    }
+
+private fun templateExistsUnlocked(c: SQLiteConnection, id: String): Boolean =
+    c.prepare("SELECT 1 FROM workout_templates WHERE id = ?").useStmt { s ->
+        s.bindText(1, id)
+        s.step()
     }
 
 // Upgrade only archived, deterministic library slots whose entire prescription still matches
@@ -160,10 +190,10 @@ internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swon
         val exercises = listExercises()
         val byId = exercises.associateBy { it.id }
         for (plan in plans) {
-            val source = catalog.find { libraryPlanId(plan.userId, it.id) == plan.id } ?: continue
+            val source = catalog.find { libraryPlanId(plan.userId, it.id) == plan.state.root } ?: continue
             val slots = plan.weeks.flatten().toSet()
             for (day in programLibrary.days(source.id)) {
-                val id = UUID.nameUUIDFromBytes("${plan.id}:${day.number}".toByteArray()).toString()
+                val id = UUID.nameUUIDFromBytes("${plan.state.root}:${day.number}".toByteArray()).toString()
                 val old = candidates[id] ?: continue
                 if (id !in slots || old.userId != plan.userId) continue
                 val rows = programLibrary.sets(day.workoutId, exercises)

@@ -115,7 +115,11 @@ data class TelemetryFrame(
      * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
      * "STOCK_MODE"). Older daemons omit this field.
      */
-    @SerialName("motor_state") val motorState: String? = null
+    @SerialName("motor_state") val motorState: String? = null,
+    /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
+     *  (older daemons never send them). Read only to tell which reps an assist made lighter ([AssistedRepTracker]); never to drive the motor. */
+    @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
+    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null
 )
 
 @Serializable

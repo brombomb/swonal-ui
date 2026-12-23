@@ -14,8 +14,6 @@ import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -567,39 +565,26 @@ class LocalDaemonFailSafeClient(
     fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
 
     /**
-     * Safety-first emergency disengage:
-     * Fires verified-open WS `disable_weight` AND fast loopback HTTP fallback in parallel,
-     * retrying up to 3 times if neither confirms delivery.
+     * Safety-first emergency disengage, over both local paths: a WS `disable_weight` (best effort,
+     * queued first so it stays ahead of anything sent next on this socket) and the daemon's
+     * dedicated loopback HTTP endpoint, up to 3 attempts 80 ms apart, the WS send repeated on each.
+     *
+     * Returns true only once the daemon has acknowledged it: the HTTP endpoint answers after the
+     * daemon's disable write. A WS send only proves the message was queued (the socket can be
+     * half-dead), so it never counts and never skips a retry. Callers that gate a hand-off on this
+     * (e.g. [SwonalRepository.disableWeightAndAwait] before Stock mode) rely on that.
      */
-    suspend fun emergencyDisableWeight(): Boolean = coroutineScope {
-        val wsSent = sendIfOpen(buildJsonObject { put("type", "disable_weight") })
-        val httpJob = async(Dispatchers.IO) {
-            postEmergencyDisableHttp()
-        }
-        val httpOk = httpJob.await()
-        if (wsSent || httpOk) return@coroutineScope true
-
-        repeat(2) {
-            delay(80L)
-            if (sendIfOpen(buildJsonObject { put("type", "disable_weight") })) return@coroutineScope true
-            if (postEmergencyDisableHttp()) return@coroutineScope true
-        }
-        false
-    }
-
-    /**
-     * Disengages and returns true only once the daemon has acknowledged it: its HTTP disable
-     * endpoint responds after the motor has been disabled. A WS send is also made, best effort,
-     * but only proves the request was queued, so it never counts.
-     */
-    suspend fun disableWeightAcknowledged(): Boolean {
-        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
+    suspend fun emergencyDisableWeight(): Boolean {
         repeat(3) { attempt ->
+            sendIfOpen(buildJsonObject { put("type", "disable_weight") })
             if (postEmergencyDisableHttp()) return true
             if (attempt < 2) delay(80L)
         }
         return false
     }
+
+    /** Same as [emergencyDisableWeight]: true only once the daemon's HTTP disable endpoint answered. */
+    suspend fun disableWeightAcknowledged(): Boolean = emergencyDisableWeight()
 
     fun enableWeightDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "enable_weight") })
