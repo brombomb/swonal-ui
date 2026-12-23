@@ -442,17 +442,20 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     @Test
-    fun `a server frame still being taken in or without its board link holds a pack's font and corners`() = withServerOnlyRepo { r, server ->
-        // CodeRabbit on #367: the frame before one being taken in must not vouch for it.
+    fun `one server frame, with its board link up, answers whether a pack's font and corners may change`() = withServerOnlyRepo { r, server ->
+        // CodeRabbit on #367: the frame before one being taken in must not vouch for it, nor (Neon review)
+        // the one before a frame taken in while the gate was reading.
         val src = java.io.File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText()
         val gate = src.substringAfter("private fun serverFrameConfirmsOff(").substringBefore("\n    }\n")
-        assertTrue(gate.trimEnd().endsWith("!reconcilingServerFrame"), "read last: $gate")
+        assertTrue(gate.trimEnd().endsWith("!reconcilingServerFrame && lastReconciledServerFrame === last"), "read last: $gate")
         assertFalse("_telemetryFlow" in gate || "isWeightCurrentlyEngaged" in gate, "one frame answers it all: $gate")
 
         server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":83}""")
         awaitTrue("a fresh frame lets the style change") { r.themeStyleMayChange() }
         server.send("""{"type":"telemetry","weight_enabled":false,"link_lost":true,"target_weight_lb":84}""")
-        awaitTrue("the frame without its board link in") { r.telemetryFlow.value.targetWeightLb == 84.0 }
+        awaitTrue("the frame without its board link reconciled") {
+            r.telemetryFlow.value.targetWeightLb == 84.0 && r.weightOffConfirmedForTest()
+        }
         assertFalse(r.themeStyleMayChange(), "an off reading without the motor board link let the style change")
     }
 
