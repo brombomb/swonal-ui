@@ -1233,6 +1233,8 @@ class EmbeddedApiRouter(
                 val prompt = b["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 require(prompt.isNotBlank()) { "Prompt is required" }
                 val telemetry = repo.latestTelemetryFrame()
+                // A JSON true or false, as server-app's z.boolean() takes it; anything else (the string "true") is a 400.
+                val askedBar = optionalJsonBoolean(b, "barTotal") == true
                 val res = repo.localAiCoach.askFullJson(
                     userId = uid,
                     prompt = prompt,
@@ -1242,7 +1244,10 @@ class EmbeddedApiRouter(
                     repCount = b["repCount"]?.jsonPrimitive?.intOrNull ?: telemetry.repCount,
                     meanVelocity = b["meanVelocity"]?.jsonPrimitive?.doubleOrNull,
                     velocityDropPct = b["velocityDropPct"]?.jsonPrimitive?.doubleOrNull,
-                    weightLimits = repo.coachWeightLimits()
+                    weightLimits = repo.coachWeightLimits(),
+                    // The asking screen shows a Smart Bar move's weights as bar totals: spoken weights are totals.
+                    // The returned deltaLb / targetLb stay per arm. Absent: per arm, as before.
+                    barTotal = askedBar
                 )
                 // Clamp / sanitize HTTP-returned Coach actions against sudden load spikes or remote motor engagement
                 val rawAct = res["suggestedAction"] as? JsonObject
@@ -1282,6 +1287,9 @@ class EmbeddedApiRouter(
                     for ((k, v) in res) {
                         if (k == "suggestedAction") put("suggestedAction", cleanAction) else put(k, v)
                     }
+                    // Echoed, as server-app does: the web client drops a bar move's weight action from a coach
+                    // that didn't read the spoken weight as a bar total (it would send the total per arm).
+                    if (askedBar) put("barTotal", true)
                 }
                 jsonOk(SwonalJson.encodeToString(sanitized))
             }
@@ -1632,4 +1640,16 @@ class EmbeddedApiRouter(
             else -> server.jsonError(Status.NOT_FOUND, "Agent call route not found")
         }
     }
+}
+
+/**
+ * An optional boolean field: absent or null -> null; a JSON `true` / `false` -> it; anything else (a string such as
+ * "true", a number, an object or array) -> IllegalArgumentException, which the router answers with a 400. Same as
+ * server-app's `z.boolean().optional()`.
+ */
+internal fun optionalJsonBoolean(b: JsonObject, key: String): Boolean? {
+    val el = b[key]
+    if (el == null || el is JsonNull) return null
+    val v = (el as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+    return v ?: throw IllegalArgumentException("$key must be true or false")
 }

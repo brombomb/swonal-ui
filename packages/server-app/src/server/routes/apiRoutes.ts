@@ -1759,6 +1759,8 @@ const PUBLIC_USER_SELECT = {
         repCount: z.number().optional(),
         meanVelocity: z.number().optional(),
         velocityDropPct: z.number().optional(),
+        // The active move is a Smart Bar move: spoken weights are bar totals (the action stays per arm).
+        barTotal: z.boolean().optional(),
       });
       const parsed = schema.parse(req.body);
       const userId = parsed.userId ?? sessionCoordinator.getState().activeUserId;
