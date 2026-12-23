@@ -661,7 +661,6 @@
 
                         <!-- Fallback centered step progress & inline Show Form Demo restore chip -->
                         <LinearLayout
-                            android:id="@+id/stepperCenterFallback"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_gravity="center"
@@ -696,8 +695,8 @@
                     </FrameLayout>
                 </LinearLayout>
 
-                <!-- 3B. SETUP CARD: arms + attachment beside mode + assist. Fixed height: the modifier row takes its room
-                     from the arm diagram, so changing mode never moves the reps or the load dial below. -->
+                <!-- 3B. SETUP CARD: mode, then attachment beside assist. Nothing in it changes height, so changing mode
+                     never moves the reps or the load dial below. The arm guides are beside the dial. -->
                 <LinearLayout
                     android:id="@+id/setupCard"
                     android:layout_width="match_parent"
@@ -707,64 +706,187 @@
                     android:paddingHorizontal="16dp"
                     android:paddingVertical="10dp">
 
-                    <!-- Fixed-height resistance mode helper text (always visible to prevent UI judder) -->
-                    <TextView
-                        android:id="@+id/tvModeDescription"
+                    <!-- What the mode does, and its modifier % (Eccentric / Chains / Smart Flex) on the same fixed-height row -->
+                    <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="20dp"
+                        android:layout_height="@dimen/kiosk_mode_info_height"
                         android:layout_marginBottom="6dp"
-                        android:ellipsize="end"
-                        android:gravity="center"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvModeDescription"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="Standard — Constant resistance through the full range of motion"
+                            android:textSize="11.5sp" />
+
+                        <LinearLayout
+                            android:id="@+id/modifierControlRow"
+                            android:layout_width="wrap_content"
+                            android:layout_height="match_parent"
+                            android:layout_marginStart="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:id="@+id/btnModifierMinus"
+                                android:layout_width="48dp"
+                                android:layout_height="match_parent"
+                                android:layout_marginEnd="8dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:fontFamily="monospace"
+                                android:gravity="center"
+                                android:text="-5%"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvModifierValue"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:gravity="center"
+                                android:minWidth="120dp"
+                                android:text="+25% (+11.5 LB)"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnModifierPlus"
+                                android:layout_width="48dp"
+                                android:layout_height="match_parent"
+                                android:layout_marginStart="8dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:fontFamily="monospace"
+                                android:gravity="center"
+                                android:text="+5%"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- A weight mode (pick one) -->
+                    <TextView
+                        android:id="@+id/tvModeHeader"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
                         android:maxLines="1"
-                        android:text="Standard — Constant resistance through the full range of motion"
-                        android:textSize="11.5sp" />
+                        android:text="MODE · pick one"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
-                        android:layout_height="@dimen/kiosk_setup_height"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnModeStandard"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="Standard"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnModeEccentric"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="Eccentric"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnModeChains"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="Chains"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnModeSmartFlex"
+                            android:layout_width="0dp"
+                            android:layout_height="match_parent"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="Smart Flex"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- The attachment, then an assist on top of the mode (Spotter / Burnout: tap to turn on or off) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
                         android:baselineAligned="false"
                         android:orientation="horizontal">
 
                         <LinearLayout
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
-                            android:layout_weight="1"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1.6"
                             android:orientation="vertical">
 
-                            <!-- Arm-setup diagram (front view of the rails + rotation fans) + Info button -->
-                            <FrameLayout
-                                android:id="@+id/btnArmSync"
+                            <LinearLayout
                                 android:layout_width="match_parent"
-                                android:layout_height="0dp"
-                                android:layout_weight="1"
-                                android:clickable="true"
-                                android:focusable="true"
-                                android:paddingHorizontal="6dp"
-                                android:paddingVertical="4dp">
+                                android:layout_height="24dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
 
-                                <com.swonal.kiosk.ui.views.ArmSetupDiagramView
-                                    android:id="@+id/armSetupDiagram"
-                                    android:layout_width="match_parent"
-                                    android:layout_height="match_parent" />
+                                <TextView
+                                    android:id="@+id/tvAttachmentHeader"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:maxLines="1"
+                                    android:text="ATTACHMENT"
+                                    android:textSize="10.5sp"
+                                    android:textStyle="bold" />
 
                                 <ImageView
                                     android:id="@+id/btnArmInfo"
-                                    android:layout_width="22dp"
-                                    android:layout_height="22dp"
-                                    android:layout_gravity="top|end"
-                                    android:layout_marginTop="-4dp"
-                                    android:layout_marginEnd="-2dp"
+                                    android:layout_width="48dp"
+                                    android:layout_height="match_parent"
                                     android:clickable="true"
+                                    android:contentDescription="Arm positions"
                                     android:focusable="true"
-                                    android:padding="3dp"
+                                    android:paddingVertical="4dp"
+                                    android:scaleType="fitEnd"
                                     android:src="@drawable/ic_info" />
-                            </FrameLayout>
+                            </LinearLayout>
 
-                            <!-- Attachment 4-column selector: BAR | HANDLES | ROPE | STRAPS (ankle straps) -->
+                            <!-- BAR | HANDLES | ROPE | STRAPS (ankle straps) -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="48dp"
-                                android:layout_marginTop="8dp"
+                                android:layout_marginTop="2dp"
                                 android:orientation="horizontal">
 
                                 <TextView
@@ -823,66 +945,6 @@
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
-
-                            <!-- Dynamic Mode Modifier % / Extra Load Control Row (Eccentric / Chains / Smart Flex) -->
-                            <LinearLayout
-                                android:id="@+id/modifierControlRow"
-                                android:layout_width="match_parent"
-                                android:layout_height="34dp"
-                                android:layout_marginTop="6dp"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:visibility="gone">
-
-                                <TextView
-                                    android:id="@+id/tvModifierModeLabel"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:letterSpacing="0.06"
-                                    android:maxLines="2"
-                                    android:text="EXTRA LOAD"
-                                    android:textSize="11sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/btnModifierMinus"
-                                    android:layout_width="48dp"
-                                    android:layout_height="30dp"
-                                    android:layout_marginEnd="8dp"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:fontFamily="monospace"
-                                    android:gravity="center"
-                                    android:text="-5%"
-                                    android:textSize="11.5sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/tvModifierValue"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:fontFamily="monospace"
-                                    android:gravity="center"
-                                    android:minWidth="120dp"
-                                    android:text="+25% (+11.5 LB)"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/btnModifierPlus"
-                                    android:layout_width="48dp"
-                                    android:layout_height="30dp"
-                                    android:layout_marginStart="8dp"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:fontFamily="monospace"
-                                    android:gravity="center"
-                                    android:text="+5%"
-                                    android:textSize="11.5sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
                         </LinearLayout>
 
                         <View
@@ -891,93 +953,17 @@
                             android:layout_height="match_parent"
                             android:layout_marginHorizontal="14dp" />
 
-                        <!-- A weight mode (pick one), then an assist on top of it (Spotter / Burnout: tap to turn on or off) -->
                         <LinearLayout
                             android:layout_width="0dp"
-                            android:layout_height="match_parent"
+                            android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:orientation="vertical">
 
                             <TextView
-                                android:id="@+id/tvModeHeader"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:maxLines="1"
-                                android:text="MODE · pick one"
-                                android:textSize="10.5sp"
-                                android:textStyle="bold" />
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="0dp"
-                                android:layout_marginTop="4dp"
-                                android:layout_weight="1"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:id="@+id/btnModeStandard"
-                                    android:layout_width="0dp"
-                                    android:layout_height="match_parent"
-                                    android:layout_marginEnd="8dp"
-                                    android:layout_weight="1"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:gravity="center"
-                                    android:text="Standard"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/btnModeEccentric"
-                                    android:layout_width="0dp"
-                                    android:layout_height="match_parent"
-                                    android:layout_weight="1"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:gravity="center"
-                                    android:text="Eccentric"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="0dp"
-                                android:layout_marginTop="6dp"
-                                android:layout_weight="1"
-                                android:orientation="horizontal">
-
-                                <TextView
-                                    android:id="@+id/btnModeChains"
-                                    android:layout_width="0dp"
-                                    android:layout_height="match_parent"
-                                    android:layout_marginEnd="8dp"
-                                    android:layout_weight="1"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:gravity="center"
-                                    android:text="Chains"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:id="@+id/btnModeSmartFlex"
-                                    android:layout_width="0dp"
-                                    android:layout_height="match_parent"
-                                    android:layout_weight="1"
-                                    android:clickable="true"
-                                    android:focusable="true"
-                                    android:gravity="center"
-                                    android:text="Smart Flex"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <TextView
                                 android:id="@+id/tvAssistHeader"
                                 android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="7dp"
+                                android:layout_height="24dp"
+                                android:gravity="center_vertical"
                                 android:maxLines="1"
                                 android:text="ASSIST · optional, adds to mode"
                                 android:textSize="10.5sp"
@@ -985,9 +971,8 @@
 
                             <LinearLayout
                                 android:layout_width="match_parent"
-                                android:layout_height="0dp"
-                                android:layout_marginTop="4dp"
-                                android:layout_weight="1"
+                                android:layout_height="48dp"
+                                android:layout_marginTop="2dp"
                                 android:orientation="horizontal">
 
                                 <TextView
@@ -1796,41 +1781,67 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:clipChildren="false"
             android:gravity="center"
             android:orientation="vertical">
 
             <!-- Dial & Flanking Cable Travel Row: takes what the steppers & PR row leave, so a short stage
                  shrinks the dial and never squeezes the weight buttons -->
-            <LinearLayout
+            <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
-                android:gravity="center"
-                android:orientation="horizontal">
+                android:clipChildren="false">
 
-                <com.swonal.kiosk.ui.views.CableTravelView
-                    android:id="@+id/leftCableBar"
-                    android:layout_width="@dimen/kiosk_cable_width"
-                    android:layout_height="wrap_content" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:orientation="horizontal">
 
-                <FrameLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="16dp"
-                    android:clipChildren="false">
+                    <com.swonal.kiosk.ui.views.CableTravelView
+                        android:id="@+id/leftCableBar"
+                        android:layout_width="@dimen/kiosk_cable_width"
+                        android:layout_height="wrap_content" />
 
-                    <com.swonal.kiosk.ui.views.LoadDialView
-                        android:id="@+id/loadDialView"
-                        android:layout_width="@dimen/kiosk_dial_size"
+                    <FrameLayout
+                        android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_gravity="center" />
-                </FrameLayout>
+                        android:layout_marginHorizontal="16dp"
+                        android:clipChildren="false">
 
-                <com.swonal.kiosk.ui.views.CableTravelView
-                    android:id="@+id/rightCableBar"
-                    android:layout_width="@dimen/kiosk_cable_width"
-                    android:layout_height="wrap_content" />
-            </LinearLayout>
+                        <com.swonal.kiosk.ui.views.LoadDialView
+                            android:id="@+id/loadDialView"
+                            android:layout_width="@dimen/kiosk_dial_size"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="center" />
+                    </FrameLayout>
+
+                    <com.swonal.kiosk.ui.views.CableTravelView
+                        android:id="@+id/rightCableBar"
+                        android:layout_width="@dimen/kiosk_cable_width"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+
+                <!-- Where to move each arm, in the empty space outside the bars, on down beside the
+                     weight buttons (the negative margin): takes no touches, gone once set
+                     and whenever the weight is on -->
+                <com.swonal.kiosk.ui.views.ArmGuideView
+                    android:id="@+id/leftArmGuide"
+                    android:layout_width="@dimen/kiosk_arm_guide_width"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="start"
+                    android:layout_marginBottom="-56dp"
+                    android:visibility="invisible" />
+
+                <com.swonal.kiosk.ui.views.ArmGuideView
+                    android:id="@+id/rightArmGuide"
+                    android:layout_width="@dimen/kiosk_arm_guide_width"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="end"
+                    android:layout_marginBottom="-56dp"
+                    android:visibility="invisible" />
+            </FrameLayout>
 
             <!-- Direct Weight Stepper Strip (-5 / -1 / center info / +1 / +5) -->
             <LinearLayout
