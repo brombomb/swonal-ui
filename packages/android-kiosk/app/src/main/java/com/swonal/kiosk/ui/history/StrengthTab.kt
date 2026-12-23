@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.db.history.strengthReportFor
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.strength.StrengthReport
 import com.swonal.kiosk.strength.StrengthScore
@@ -52,7 +53,13 @@ class StrengthTab : HistoryPage {
 private data class StrengthLoaded(val key: StrengthTabModel.LoadKey, val report: StrengthReport)
 
 /** What the content on screen was rendered from, so an equal result leaves the views untouched. */
-private data class StrengthShown(val report: StrengthReport, val unit: String, val card: StrengthTabModel.ScoreCard?)
+/** What the tab shows; [barMoves] ([BarWeight.barMoveIds]): a move becoming a bar move changes how its weights read. */
+private data class StrengthShown(
+    val report: StrengthReport,
+    val unit: String,
+    val card: StrengthTabModel.ScoreCard?,
+    val barMoves: Set<String>
+)
 
 /**
  * The Strength tab's body for one lifter, loaded as [AwardsPanel] loads: one loader ([load]) reads on
@@ -232,7 +239,7 @@ private class StrengthPanel(
     private fun show(report: StrengthReport, key: StrengthTabModel.LoadKey): Boolean {
         return try {
             val card = StrengthTabModel.scoreCard(report, System.currentTimeMillis(), TimeZone.getDefault())
-            val next = StrengthShown(report, key.unit, card)
+            val next = StrengthShown(report, key.unit, card, BarWeight.barMoveIds(key.exercises))
             if (hasContent && next == shown) return true
             render(report, key, card)
             true
@@ -252,9 +259,9 @@ private class StrengthPanel(
         addScoreCard(card)
         StrengthChartSection.addTo(body, host, report)
         addRegionCards(report.current)
-        StrengthMovesSection.addTo(body, host, report, key.unit)
+        StrengthMovesSection.addTo(body, host, report, key.unit, key.exercises)
         hasContent = true
-        shown = StrengthShown(report, key.unit, card)
+        shown = StrengthShown(report, key.unit, card, BarWeight.barMoveIds(key.exercises))
         // After layout, so the content is tall enough to scroll back to where it was.
         scroller.post {
             scroller.scrollTo(0, memory.restoreTarget())

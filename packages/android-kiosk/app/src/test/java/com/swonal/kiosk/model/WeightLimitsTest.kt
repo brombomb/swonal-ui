@@ -102,6 +102,15 @@ class WeightLimitsTest {
                         val lb = if (unit == "KG") it * Units.KG_TO_LB else it.toDouble()
                         assertTrue(lb <= limits.maxLb + 1e-9, "$it $unit offered under ${limits.maxLb} lb")
                     }
+                    // A Smart Bar move's: half of a total goes to each cable, never over the cap or more than picked
+                    KeypadPresets.weights(unit, model, barTotal = true)
+                        .filter { BarWeight.shownLimits(limits, true).fitsMax(it.toDouble(), unit) }
+                        .forEach {
+                            val total = if (unit == "KG") it * Units.KG_TO_LB else it.toDouble()
+                            val perArm = BarWeight.perArmFromShown(it.toDouble(), unit, true, limits)
+                            assertTrue(perArm <= limits.maxLb + 1e-9, "$it $unit total sends $perArm under ${limits.maxLb} lb")
+                            assertTrue(perArm * 2 <= total + 1e-9 || perArm == limits.minLb, "$it $unit total sends $perArm per arm")
+                        }
                 }
                 // Every half step the keypad takes, well past the top: what goes to the motor, extra load included
                 for (halves in 1..300) {

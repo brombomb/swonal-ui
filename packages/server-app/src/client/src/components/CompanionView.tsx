@@ -90,8 +90,17 @@ import {
   routineModifierPctForModeChange,
   routineModifierPctShown,
   routineStepWeightLb,
-  stepDisplayWeight,
 } from '../utils/units';
+import {
+  isBarExerciseId,
+  isBarMove,
+  routineStepBarPerArmFromEntry,
+  shownWeight,
+  stepPerArm,
+  storedBarInputRange,
+  totalSuffix,
+  unitLabel,
+} from '../utils/barWeight';
 import {
   COACH_LOAD_WHILE_ENGAGED_REPLY,
   companionSpeechMayBeHeard,
@@ -115,6 +124,8 @@ import {
   voiceWorkoutPosition,
   VOICE_WORKOUT_CHANGED_REPLY,
   voiceActionRangeReply,
+  voiceActionBarChanged,
+  VOICE_BAR_CHANGED_REPLY,
   VOICE_NOT_SENT_REPLY,
   VOICE_NOT_SENT_TAP_AGAIN_REPLY,
   VOICE_UNCONFIRMED_REPLY,
@@ -252,6 +263,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     isSyncHub,
     tonalSyncConnected,
   } = swonal;
+  // Smart Bar move (accessory BAR, both sides together): weights show and are spoken as the bar total, sent per arm.
+  const activeBar = isBarMove(activeExercise);
+  // Stable, so the memoized progression charts don't re-render for it.
+  const isBarExercise = useCallback((exerciseId: string) => isBarExerciseId(exercises, exerciseId), [exercises]);
 
   const [tab, setTab] = useState<CompanionTab>(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
@@ -674,6 +689,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
+        bar: activeBar,
         exercises,
         // Coach loads are flagged require_disengaged: refused under load even if this phone's telemetry is stale.
         setTargetWeight: setCoachWeight,
@@ -692,6 +708,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     [
       telemetry.target_weight_lb,
       activeUnit,
+      activeBar,
       exercises,
       setCoachWeight,
       setWeightEnabled,
@@ -709,6 +726,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const voiceLatestRef = useRef({
     soundMuted,
     activeUnit,
+    bar: activeBar,
     profileMode: telemetry.profile_mode as string,
     modifierPct: telemetry.modifier_pct,
     targetWeightLb: telemetry.target_weight_lb,
@@ -722,6 +740,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     voiceLatestRef.current = {
       soundMuted,
       activeUnit,
+      bar: activeBar,
       profileMode: telemetry.profile_mode,
       modifierPct: telemetry.modifier_pct,
       targetWeightLb: telemetry.target_weight_lb,
@@ -790,6 +809,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
     const {
       activeUnit: unit,
+      bar,
       profileMode,
       modifierPct,
       targetWeightLb,
@@ -800,8 +820,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       setVoiceCoachReply(VOICE_WORKOUT_CHANGED_REPLY);
       return;
     }
+    // A weight heard as a bar total (or not) while the move has changed that since: not offered.
+    if (voiceActionBarChanged(action, bar)) {
+      setVoiceCoachReply(VOICE_BAR_CHANGED_REPLY);
+      return;
+    }
     pendingVoiceHeardAtRef.current = { workoutAt, restAt };
-    setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb));
+    setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb, bar));
     setVoiceCoachReply(VOICE_SUGGESTION_REPLY);
   };
 
@@ -824,16 +849,24 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       showToast(VOICE_WORKOUT_CHANGED_REPLY);
       return;
     }
+    // A weight offered as a bar total (or not) for a move that has changed that since: nothing is sent.
+    if (voiceActionBarChanged(action, activeBar)) {
+      setPendingVoiceAction((current) => (current === action ? null : current));
+      setVoiceCoachReply(VOICE_BAR_CHANGED_REPLY);
+      showToast(VOICE_BAR_CHANGED_REPLY);
+      return;
+    }
     // A load the dial no longer sends as its button shows (the mode or its percentage changed since, a step would
     // pass the range, or a mode change would now send another weight than the one it named, or lower one it named
     // none for) sends nothing, and the offer goes.
-    if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {
+    if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {
       const reply = voiceActionRangeReply(
         action,
         activeUnit,
         telemetry.profile_mode,
         telemetry.modifier_pct,
-        telemetry.target_weight_lb
+        telemetry.target_weight_lb,
+        activeBar
       );
       setPendingVoiceAction((current) => (current === action ? null : current));
       setVoiceCoachReply(reply);
@@ -884,7 +917,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
     if (!activeUser) return;
 
-    const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
+    // On a bar move spoken weights are bar totals; the coach is told so (barTotal) and its actions are marked with it.
+    // The move as the first words were heard: one changed during the pause after them doesn't reinterpret them.
+    const askedBar = heardAt.bar ?? activeBar;
+    const fastAction = matchClientVoiceCommand(trimmed, activeUnit, askedBar);
     const handledClientSide = fastAction !== null;
     if (fastAction) {
       await takeHeardVoiceAction(fastAction, ask, workoutAt, restAt);
@@ -902,14 +938,24 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           repCount: telemetry.rep_count,
           meanVelocity: vbtMetrics.currentVelocity,
           velocityDropPct: vbtMetrics.velocityDropPct,
+          ...(askedBar ? { barTotal: true } : {}),
         }),
       });
       if (res.ok) {
         const data = (await res.json()) as {
           reply: string;
           suggestedAction?: CoachSuggestedAction | null;
+          barTotal?: boolean;
         };
-        const rawServerAction = data.suggestedAction ?? null;
+        const serverAction = data.suggestedAction ?? null;
+        // A server that didn't read spoken weights as bar totals (no barTotal echo) would send the total per arm:
+        // drop its weight action. Otherwise mark the action with the move it was heard for.
+        const serverWeightUnconfirmed =
+          askedBar &&
+          data.barTotal !== true &&
+          (serverAction?.type === 'set_weight_delta' || serverAction?.type === 'set_weight_target');
+        const rawServerAction =
+          serverAction && !serverWeightUnconfirmed ? { ...serverAction, bar: askedBar } : null;
         const safeServerAction =
           rawServerAction &&
           rawServerAction.type !== 'toggle_weight' &&
@@ -1042,12 +1088,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         if (trimmed) {
           const pendingHeardAt = voicePendingHeardAtRef.current;
           if (!voicePendingRef.current || !pendingHeardAt) {
-            const { workoutAt, restAt, lifterId } = voiceLatestRef.current;
+            const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;
             voicePendingHeardAtRef.current = {
               workoutAt,
               restAt,
               lifterId,
               overOwnSpeech: companionSpeechMayBeHeard(),
+              bar,
             };
           } else if (!pendingHeardAt.overOwnSpeech && companionSpeechMayBeHeard()) {
             // The Companion started speaking during the utterance: its words may be in it too.
@@ -1125,9 +1172,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;
   const stepLarge = activeUnit === 'KG' ? 2.5 : 5;
-  const displayCurrentWeight = formatDisplayWeight(
+  const displayCurrentWeight = shownWeight(
     telemetry.weight_enabled ? telemetry.applied_resistance_lb : telemetry.target_weight_lb,
     activeUnit,
+    activeBar,
     telemetry.weight_enabled
   );
   const displayTargetWeight = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
@@ -1163,8 +1211,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   // What is being typed in a step's weight field, keyed by `${blockIdx}-${itemIdx}`. Committed on blur or
   // Enter, so a partial value (the "1" of "120") is never clamped while typing. The unit is the one active
   // at the first keystroke, so a lifter / unit change before the commit can't reinterpret the number.
+  // Also whether the step's move was a bar move at the first keystroke ([bar]): a bar total typed must not be read
+  // as a per-arm weight, so a change of that before the commit sends nothing.
   const [weightDraft, setWeightDraft] = useState<
-    Record<string, { text: string; unit: 'LB' | 'KG' }>
+    Record<string, { text: string; unit: 'LB' | 'KG'; bar?: boolean }>
   >({});
 
   // Called whenever blocks or steps shift position or a different routine loads, so search text and
@@ -1290,8 +1340,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     const val = Number(draft.text);
     // Empty or not a number: change nothing (an AUTO step stays AUTO)
     if (draft.text.trim() === '' || !Number.isFinite(val)) return;
-    // Stored as entered, 5-200 lb: the machine's top applies only to what is sent to the motor.
-    const lb = routineStepWeightLb(val, draft.unit);
+    const bar = isBarExerciseId(exercises, blocks[blockIdx]?.items[itemIdx]?.exerciseId);
+    if ((draft.bar ?? false) !== bar) {
+      showToast('The exercise changed since that weight was typed. Enter it again.');
+      return;
+    }
+    // Stored as entered, 5-200 lb: the machine's top applies only to what is sent to the motor. A bar move's total
+    // is halved (rounded down) to the per-arm weight the step stores, within the bar's stored range: the machine's
+    // bar total (storedBarPerArmLimits: 200 lb on a Tonal 1, 250 on a Tonal 2). The number the field showed, typed
+    // again, keeps the step's weight exactly (20 lb per arm shows as 18 KG TOTAL; 18 again stays 20, not 19.5).
+    const item = blocks[blockIdx]?.items[itemIdx];
+    const lb = bar
+      ? routineStepBarPerArmFromEntry(val, draft.unit, item && !item.autoWeight ? item.targetWeightLb : null)
+      : routineStepWeightLb(val, draft.unit);
     updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false, programLoadPct: undefined });
   };
 
@@ -2129,7 +2190,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 >
                   <span className="inline-flex items-baseline gap-1.5 font-mono tabular-nums leading-none">
                     <span className={`font-black ${cameraEnabled ? 'text-2xl' : 'text-5xl'}`}>{displayCurrentWeight}</span>
-                    <span className={`font-bold opacity-75 ${cameraEnabled ? 'text-xs' : 'text-2xl'}`}>{activeUnit}</span>
+                    <span className={`font-bold opacity-75 ${cameraEnabled ? 'text-xs' : 'text-2xl'}`}>
+                      {unitLabel(activeUnit, activeBar)}
+                    </span>
                   </span>
                   <span className={`text-xs uppercase tracking-widest font-extrabold ${cameraEnabled ? 'text-right' : 'mt-2'}`}>
                     {telemetry.weight_enabled
@@ -2195,13 +2258,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               {/* Weight Adjustment Stepper */}
               <div>
                 <div className="flex items-center justify-between text-xs uppercase tracking-widest font-bold opacity-65 mb-2">
-                  <span>Target Resistance</span>
+                  <span>Target Resistance{activeBar ? ' (bar total)' : ''}</span>
                 </div>
                 <div className="grid grid-cols-4 gap-2">
                   <button
                     type="button"
                     onClick={() =>
-                      setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepLarge, activeUnit))
+                      setWeight(stepPerArm(telemetry.target_weight_lb, -stepLarge, activeUnit, activeBar))
                     }
                     className="elevated-pill py-3 rounded-2xl font-mono font-bold"
                   >
@@ -2210,7 +2273,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <button
                     type="button"
                     onClick={() =>
-                      setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))
+                      setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))
                     }
                     className="elevated-pill py-3 rounded-2xl font-mono font-bold"
                   >
@@ -2219,7 +2282,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <button
                     type="button"
                     onClick={() =>
-                      setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepSmall, activeUnit))
+                      setWeight(stepPerArm(telemetry.target_weight_lb, stepSmall, activeUnit, activeBar))
                     }
                     className="elevated-pill py-3 rounded-2xl font-mono font-bold"
                   >
@@ -2228,7 +2291,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <button
                     type="button"
                     onClick={() =>
-                      setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepLarge, activeUnit))
+                      setWeight(stepPerArm(telemetry.target_weight_lb, stepLarge, activeUnit, activeBar))
                     }
                     className="elevated-pill py-3 rounded-2xl font-mono font-bold"
                   >
@@ -2944,10 +3007,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <div className="space-y-2">
                       {block.items.map((item, iIdx) => {
                         const ex = exercises.find((e) => e.id === item.exerciseId);
-                        const shownItemWeight = formatDisplayWeight(
-                          item.targetWeightLb,
-                          activeUnit
-                        );
+                        // Smart Bar move: the field shows and takes the bar total (stored per arm).
+                        const itemBar = isBarMove(ex);
+                        const shownItemWeight = shownWeight(item.targetWeightLb, activeUnit, itemBar);
                         const draft = weightDraft[`${bIdx}-${iIdx}`];
                         const fieldUnit = draft?.unit ?? activeUnit;
                         const experimentalOptions = experimentalRoutineModeOptions(
@@ -3028,11 +3090,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="opacity-65">{fieldUnit}</span>
+                                <span className="opacity-65">{unitLabel(fieldUnit, itemBar)}</span>
                                 <input
                                   type="number"
-                                  min={fieldUnit === 'KG' ? 2.5 : 5}
-                                  max={fieldUnit === 'KG' ? 91 : 200}
+                                  // A bar move: the bar total the machine can save ([storedBarInputRange]: 200 lb on
+                                  // a Tonal 1, 250 on a Tonal 2), as the commit holds it; any other move 5-200 lb.
+                                  min={itemBar ? storedBarInputRange(fieldUnit).min : fieldUnit === 'KG' ? 2.5 : 5}
+                                  max={itemBar ? storedBarInputRange(fieldUnit).max : fieldUnit === 'KG' ? 91 : 200}
                                   step={fieldUnit === 'KG' ? 0.5 : 5}
                                   // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
                                   // entering a weight turns the step into a fixed weight
@@ -3042,7 +3106,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                   placeholder={item.autoWeight ? 'AUTO' : undefined}
                                   title={
                                     item.autoWeight
-                                      ? `AUTO: lifters with Auto-Adjust Weights turned on in kiosk Settings (off by default) get their own weight, adjusted after each set. Everyone else gets the routine's stored weight (${shownItemWeight} ${activeUnit === 'KG' ? 'kg' : 'lb'}). Enter a weight to make it fixed.`
+                                      ? `AUTO: lifters with Auto-Adjust Weights turned on in kiosk Settings (off by default) get their own weight, adjusted after each set. Everyone else gets the routine's stored weight (${shownItemWeight} ${activeUnit === 'KG' ? 'kg' : 'lb'}${totalSuffix(itemBar)}). Enter a weight to make it fixed.`
                                       : undefined
                                   }
                                   onChange={(e) => {
@@ -3050,7 +3114,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     const key = `${bIdx}-${iIdx}`;
                                     setWeightDraft((prev) => ({
                                       ...prev,
-                                      [key]: { text, unit: prev[key]?.unit ?? activeUnit },
+                                      [key]: {
+                                        text,
+                                        unit: prev[key]?.unit ?? activeUnit,
+                                        bar: prev[key] ? prev[key].bar : itemBar,
+                                      },
                                     }));
                                   }}
                                   onBlur={() => commitWeightDraft(bIdx, iIdx)}
@@ -3231,6 +3299,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               sessions={sessions}
               personalRecords={personalRecords}
               unit={activeUnit}
+              isBarExercise={isBarExercise}
             />
 
             <section className="surface-card rounded-3xl p-5 space-y-3">
@@ -3241,7 +3310,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </h2>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {personalRecords.map((pr) => (
+                {personalRecords.map((pr) => {
+                  // Smart Bar moves show the bar total (per arm x 2): the catalog's move first (another client may
+                  // have made it a bar move since the records were read), else the one the record kept.
+                  const bar = isBarExerciseId(exercises, pr.exerciseId, pr.exercise);
+                  return (
                   <div
                     key={pr.id}
                     className="elevated-pill rounded-2xl p-3.5 flex items-center justify-between"
@@ -3257,14 +3330,17 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         className="text-base font-black"
                         style={{ color: 'var(--accent-ink)' }}
                       >
-                        {formatDisplayWeight(pr.oneRepMaxEst, activeUnit)} {activeUnit} 1RM
+                        {shownWeight(pr.oneRepMaxEst, activeUnit, bar)} {activeUnit}
+                        {totalSuffix(bar)} 1RM
                       </p>
                       <p className="text-xs opacity-65">
-                        Max {formatDisplayWeight(pr.maxWeightLb, activeUnit)} {activeUnit}
+                        Max {shownWeight(pr.maxWeightLb, activeUnit, bar)} {activeUnit}
+                        {totalSuffix(bar)}
                       </p>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
 

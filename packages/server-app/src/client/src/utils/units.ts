@@ -105,9 +105,13 @@ const QUICK_WEIGHTS = {
   tonal2: { LB: [10, 25, 50, 75, 100, 125], KG: [5, 10, 20, 30, 45, 55] },
 } as const;
 
-/** The weight keypad's quick weights in [unit]: a Tonal 1's unless [machineModel] is "tonal2". */
-export function quickWeights(unit: WeightUnit, machineModel: string | null): readonly number[] {
-  return QUICK_WEIGHTS[machineModel === 'tonal2' ? 'tonal2' : 'tonal1'][unit];
+/**
+ * The weight keypad's quick weights in [unit]: a Tonal 1's unless [machineModel] is "tonal2". With [barTotal] (a
+ * Smart Bar move, utils/barWeight.ts) they are bar totals: twice the per-cable numbers.
+ */
+export function quickWeights(unit: WeightUnit, machineModel: string | null, barTotal = false): readonly number[] {
+  const perCable: readonly number[] = QUICK_WEIGHTS[machineModel === 'tonal2' ? 'tonal2' : 'tonal1'][unit];
+  return barTotal ? perCable.map((w) => w * 2) : perCable;
 }
 
 /**
@@ -130,10 +134,11 @@ export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = 
 /**
  * The line under the kiosk dial's number: "Target LB per side" / "Applied LB per side" (shown uppercase). The weight
  * is what each cable pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the
- * LEFT/RIGHT cable bars show no weight of their own.
+ * LEFT/RIGHT cable bars show no weight of their own. On a Smart Bar move ([bar]) the dial shows the bar's total (twice
+ * the per-cable weight, barWeight.ts), so the line is "Target LB total" / "Applied LB total" instead.
  */
-export function dialUnitLabel(weightEnabled: boolean, unit: WeightUnit): string {
-  return `${weightEnabled ? 'Applied' : 'Target'} ${unit} per side`;
+export function dialUnitLabel(weightEnabled: boolean, unit: WeightUnit, bar = false): string {
+  return `${weightEnabled ? 'Applied' : 'Target'} ${unit} ${bar ? 'total' : 'per side'}`;
 }
 
 export function stepDisplayWeight(

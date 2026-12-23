@@ -89,4 +89,20 @@ class WeightKeypadSafetyTest {
         assertTrue("repo.isWeightCurrentlyEngaged()" in src)
         assertTrue("dismissAllowingStateLoss()" in src)
     }
+
+    @Test
+    fun `SAFETY WeightKeypadDialog halves a bar total as typed and has the repository check the move is still one`() {
+        val src = File("src/main/java/com/swonal/kiosk/ui/dialogs/WeightKeypadDialog.kt")
+            .readText()
+            .replace("\r\n", "\n")
+        // The move as the keypad opened decides how the number reads (total or per arm) ...
+        assertTrue("barTotal = ui.activeBarMove" in src)
+        assertTrue("BarWeight.perArmFromShown(value, activeUnit, barTotal, repo.uiStateFlow.value.weightLimits)" in src)
+        // ... and repo.enterWeight sends nothing if the move changed since (BarTotalRepositoryTest covers that side).
+        assertTrue("typedAsBarTotal = barTotal" in src)
+        assertTrue("forLifterId = openedFor" in src)
+        // The range and presets are the bar's on a bar move: twice the motor's per-cable range (200 lb total
+        // on a Tonal 1, 250 on a Tonal 2).
+        assertTrue("BarWeight.shownLimits(limits, barTotal)" in src)
+    }
 }

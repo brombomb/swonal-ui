@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.51.0](https://github.com/brombomb/swonal-ui/compare/v2.50.0...v2.51.0) (2026-12-23)
+
+
+### New Features
+
+* off-Tonal moves never load the cables, and log the weight you used ([#339](https://github.com/brombomb/swonal-ui/issues/339)) ([f1f5e4e](https://github.com/brombomb/swonal-ui/commit/f1f5e4e675c3fc41ce1adafb4ecd3bc8e2662931))
+
 ## [2.50.0](https://github.com/brombomb/swonal-ui/compare/v2.49.1...v2.50.0) (2026-12-23)
 
 

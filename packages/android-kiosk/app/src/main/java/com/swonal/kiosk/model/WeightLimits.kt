@@ -39,6 +39,43 @@ data class WeightLimits(
         return buildRangeLabel(unit, separator)
     }
 
+    /**
+     * The per-arm range on a Smart Bar move: this range, its top held to half of [BarWeight.MAX_TOTAL_LB] (125 lb per
+     * arm, the most any Tonal takes per cable). The motor's range ([fromDaemon]) is already within the model's own
+     * cap, so it is its own bar range: 100 lb per arm on a Tonal 1, 125 on a Tonal 2. A stored bar weight's range is
+     * held to the machine's per-cable top first ([BarWeight.storedPerArmLimits]). A range whose bottom is above the cap (no real daemon reports one) keeps
+     * nothing above it: its bottom comes down to it, and the daemon refuses what it won't take.
+     */
+    val barPerArm: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val top = minOf(maxLb, BarWeight.MAX_TOTAL_LB / BarWeight.FACTOR)
+        if (top == maxLb) this else WeightLimits(minOf(minLb, top), top)
+    }
+
+    /**
+     * [barPerArm] as Smart Bar totals (twice each end, [BarWeight.shownLimits]): 10–200 lb on a Tonal 1, 10–250 on a
+     * Tonal 2. Made once per
+     * range, so its cached labels serve the dial's 30 Hz path too.
+     */
+    val barTotal: WeightLimits by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        WeightLimits(barPerArm.minLb * BarWeight.FACTOR, barPerArm.maxLb * BarWeight.FACTOR)
+    }
+
+    /** [rangeLabel] of [barTotal] plus " TOTAL": "10–200 LB TOTAL", made once per range and unit. */
+    fun barTotalRangeLabel(unit: String): String = if (Units.isKg(unit)) barKgLabel else barLbLabel
+
+    private val barLbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + " TOTAL" }
+    private val barKgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("KG") + " TOTAL" }
+
+    /**
+     * [barTotalRangeLabel] for the dial's slot between the -1 and +1 buttons, on two lines: "10–200 LB" over "TOTAL".
+     * The slot is a fixed width that fits about a dozen monospace characters on one line, so "10–120 LB TOTAL" there
+     * read "10–120 LB TO…" on a Tonal. The range line alone is no wider than a per-arm label ("2.5–90.5 KG").
+     */
+    fun barTotalDialLabel(unit: String): String = if (Units.isKg(unit)) barKgDialLabel else barLbDialLabel
+
+    private val barLbDialLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("LB") + "\nTOTAL" }
+    private val barKgDialLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { barTotal.rangeLabel("KG") + "\nTOTAL" }
+
     // The dial shows the label on its 30 Hz telemetry path; format it once per range.
     private val lbLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("LB", "–") }
     private val kgLabel: String by lazy(LazyThreadSafetyMode.PUBLICATION) { buildRangeLabel("KG", "–") }
@@ -75,7 +112,9 @@ data class WeightLimits(
      * dial's own steps stop at the range). The mode's extra trimmed so the peak fits ([Units.capModifierPct], Tonal's
      * own rule: the base is kept): "Eccentric trimmed to 25% to keep the peak within 100 LB per cable." Both, when
      * both happened. The dial's half pounds, a weight raised to the minimum, or a lowering that doesn't show in
-     * [unit] (100.5 lb and 100 lb both read 45.5 KG) say nothing.
+     * [unit] (100.5 lb and 100 lb both read 45.5 KG) say nothing. On a Smart Bar move ([bar]) every number is the
+     * bar total, as the dial shows it there ([BarWeight]): "240 LB total is over the 200 LB total limit. Set to 200
+     * LB total."
      */
     fun loweredLoadMessage(
         askedLb: Double,
@@ -84,19 +123,19 @@ data class WeightLimits(
         askedPct: Int,
         sentPct: Int,
         unit: String,
-        includeBase: Boolean = true
+        includeBase: Boolean = true,
+        bar: Boolean = false
     ): String? {
-        val suffix = if (Units.isKg(unit)) "KG" else "LB"
-        val top = "${Units.formatCompactWeight(maxLb, unit)} $suffix per cable"
+        val unitWord = (if (Units.isKg(unit)) "KG" else "LB") + if (bar) " ${BarWeight.TOTAL_WORD}" else ""
+        // The number as the dial shows it: the bar total on a bar move.
+        fun shown(lb: Double): String = Units.formatCompactWeight(BarWeight.shownLb(lb, bar), unit)
+        val top = if (bar) "${shown(maxLb)} $unitWord" else "${shown(maxLb)} $unitWord per cable"
         val parts = mutableListOf<String>()
         if (includeBase && askedLb.isFinite() && sentLb.isFinite()) {
             val askedOnDial = kotlin.math.round(askedLb * 2.0) / 2.0
             // Only a weight over this top (a top that rose since a load was owed doesn't explain a lower one).
-            if (sentLb < askedOnDial - 1e-9 && askedLb > maxLb + 1e-9 &&
-                Units.formatCompactWeight(askedLb, unit) != Units.formatCompactWeight(sentLb, unit)
-            ) {
-                parts += "${Units.formatCompactWeight(askedLb, unit)} $suffix is over the $top limit. " +
-                    "Set to ${Units.formatCompactWeight(sentLb, unit)} $suffix."
+            if (sentLb < askedOnDial - 1e-9 && askedLb > maxLb + 1e-9 && shown(askedLb) != shown(sentLb)) {
+                parts += "${shown(askedLb)} $unitWord is over the $top limit. Set to ${shown(sentLb)} $unitWord."
             }
         }
         val asked = Units.effectiveModifierPct(mode, askedPct)
