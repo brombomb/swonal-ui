@@ -112,6 +112,8 @@ import {
   KG_TO_LB,
   MIN_WEIGHT_LB,
   motorTopLb,
+  quickWeightFits,
+  quickWeights,
   stepDisplayWeight,
 } from '../utils/units';
 import {
@@ -189,6 +191,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     tapModePill,
     applyDaemonHealth,
     machineMaxLb,
+    machineModel,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -3263,21 +3266,20 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         </div>
 
         <div className="grid grid-cols-3 gap-2 mb-3">
-          {(activeUnit === 'KG' ? [10, 20, 30, 45, 60, 80] : [20, 45, 65, 95, 135, 185]).map(
-            (preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => {
-                  setWeight(activeUnit === 'KG' ? preset * KG_TO_LB : preset);
-                  weightDialogRef.current?.close();
-                }}
-                className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90"
-              >
-                {preset} {activeUnit}
-              </button>
-            )
-          )}
+          {quickWeights(activeUnit, machineModel).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={!quickWeightFits(preset, activeUnit, machineMaxLb)}
+              onClick={() => {
+                setWeight(activeUnit === 'KG' ? preset * KG_TO_LB : preset);
+                weightDialogRef.current?.close();
+              }}
+              className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90 disabled:opacity-40"
+            >
+              {preset} {activeUnit}
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-3 gap-2 mb-4">

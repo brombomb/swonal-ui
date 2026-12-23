@@ -36,6 +36,7 @@ import java.util.Locale
 class RoutineStepKeypadDialog : NumericKeypadDialog() {
 
     private var limits: WeightLimits = WeightLimits.DEFAULT
+    private var machineModel: String? = null
 
     /** Set by the first weight close: both streams can report the engage before the dismiss runs. */
     private var closingForWeight = false
@@ -71,7 +72,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         }
     override val presets: List<Preset>
         get() = when (stepField) {
-            RoutineStepField.WEIGHT -> KeypadPresets.weights(unit).map { Preset("$it", it.toDouble()) }
+            RoutineStepField.WEIGHT -> KeypadPresets.weights(unit, machineModel).map { Preset("$it", it.toDouble()) }
             RoutineStepField.SETS -> RoutineStepKeypad.SETS_PRESETS.map { Preset("$it", it.toDouble()) }
             RoutineStepField.REPS -> RoutineStepKeypad.REPS_PRESETS.map { Preset("$it", it.toDouble()) }
             RoutineStepField.REST -> RestTimerSettings.QUICK_CHOICES_SECONDS.map {
@@ -89,7 +90,9 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override val clearHeightDp: Int = TOUCH_TARGET_DP
 
     override fun prepare() {
-        limits = repo.uiStateFlow.value.weightLimits
+        val ui = repo.uiStateFlow.value
+        limits = ui.weightLimits
+        machineModel = ui.machineModel
     }
 
     /**
