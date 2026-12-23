@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.49.0](https://github.com/brombomb/swonal-ui/compare/v2.48.0...v2.49.0) (2026-12-23)
+
+
+### New Features
+
+* **daemon,kiosk:** say when the motor board moves the load's start point ([#413](https://github.com/brombomb/swonal-ui/issues/413)) ([8fdb4d8](https://github.com/brombomb/swonal-ui/commit/8fdb4d88b183169f6e2ad1fa3d9511233ffcdf68))
+* **kiosk,server-app:** quick weights on the weight keypad by machine ([#426](https://github.com/brombomb/swonal-ui/issues/426)) ([03c2add](https://github.com/brombomb/swonal-ui/commit/03c2add61363ae8cfeb5dce7368b43799e647524))
+
 ## [2.48.0](https://github.com/brombomb/swonal-ui/compare/v2.47.1...v2.48.0) (2026-12-23)
 
 
