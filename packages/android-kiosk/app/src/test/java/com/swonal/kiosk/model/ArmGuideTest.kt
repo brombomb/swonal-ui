@@ -127,6 +127,13 @@ class ArmGuideTest {
     }
 
     @Test
+    fun `simulated arms go to a rotation that counts as in position`() {
+        assertEquals(4, ArmPositionSets.rotationTarget(row))
+        assertEquals(2, ArmPositionSets.rotationTarget(row.copy(recommendedRotation = 1, allowedRotations = emptyList())))
+        assertEquals(4, ArmPositionSets.rotationTarget(row.copy(recommendedRotation = 1, allowedRotations = listOf(1, 4, 5))))
+    }
+
+    @Test
     fun `a rotation reading past 6 is out of place, not stored`() {
         // The daemon passes detents 1 to 7 through
         val s = ArmGuide.build(frame(4 to 4, 7 to 4, 2 to 2), row)

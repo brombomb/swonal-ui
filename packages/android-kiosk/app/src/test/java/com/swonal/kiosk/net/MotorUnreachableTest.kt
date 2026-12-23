@@ -323,6 +323,7 @@ class MotorUnreachableTest {
     fun `frames stopping mid-load turn Next, Log Set and WEIGHT OFF messages into motor-unreachable ones`() = withRepo {
         repo.motorUnansweredStartupGraceMs = 0L
         streamFrames(weightOn = false)
+        assertTrue(repo.hasLiveTelemetry)
         startRoutine()
         streamFrames(weightOn = true)
 
@@ -398,6 +399,8 @@ class MotorUnreachableTest {
         repo.motorUnansweredStartupGraceMs = 0L
         delay(3_500) // past the 2.5 s window and a few 250 ms checks
         assertFalse(repo.isMotorSoftwareUnreachable())
+        // Not unreachable, but the frame shown is only the placeholder: its arm positions are no reading.
+        assertFalse(repo.hasLiveTelemetry)
         assertFalse(repo.motorUnreachableFlow.value)
         // The daemon's HTTP disengage answered, so WEIGHT OFF says nothing either.
         assertEquals(emptyList<String>(), messagesFrom(0) { repo.disableWeight(reportIfUnanswered = true) })
