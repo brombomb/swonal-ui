@@ -25,7 +25,8 @@ import kotlin.math.sin
  * height notch. The lit dots are where the exercise wants the arm, the pointer is where the arm is; both turn
  * green once they meet. A hollow pointer is an unlocked arm.
  *
- * It runs from the top of the dial to the weight buttons. It draws straight on the background, takes no touches and never reaches the load dial.
+ * It runs from the top of the dial to the weight buttons, draws straight on the background, takes no touches and
+ * never reaches the load dial.
  * [com.swonal.kiosk.model.ArmGuideVisibility] decides when it is up.
  */
 class ArmGuideView @JvmOverloads constructor(
@@ -111,7 +112,10 @@ class ArmGuideView @JvmOverloads constructor(
         canvas.restore()
     }
 
-    /** Seen from above, the wall at the top: 2 is nearest the wall, 6 swings furthest out. A stored arm (1) is on none of them: no pointer. */
+    /**
+     * Seen from above, the wall at the top: 2 is nearest the wall, 6 swings furthest out. A stored arm (1) is on
+     * none of them: no pointer.
+     */
     private fun drawRotation(canvas: Canvas, s: ArmGuideState, arm: ArmGuideArm) {
         drawLabel(canvas, "ROTATION", 10.5f, arm.rotationStatus)
         for (n in ArmPositionSets.ROTATION_LOCKS) {

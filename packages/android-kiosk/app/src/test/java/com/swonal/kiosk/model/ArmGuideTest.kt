@@ -121,6 +121,17 @@ class ArmGuideTest {
         val either = ArmGuide.build(frame(4 to 4, 1 to 1, 2 to 2), row.copy(recommendedRotation = 3, allowedRotations = listOf(1, 2, 3)))
         assertEquals(listOf(2, 3), either.rotations)
         assertFalse(either.left.matched || either.right.matched || either.allMatched)
+
+        // Dropping the 1 must not let in a 2 nobody asked for
+        assertEquals(listOf(4, 5), ArmPositionSets.rotationSet(row.copy(allowedRotations = listOf(1, 4, 5))))
+    }
+
+    @Test
+    fun `a rotation reading past 6 is out of place, not stored`() {
+        // The daemon passes detents 1 to 7 through
+        val s = ArmGuide.build(frame(4 to 4, 7 to 4, 2 to 2), row)
+        assertFalse(s.left.stored || s.left.matched)
+        assertEquals("Left arm: move rotation to 4–5", ArmGuide.describe(s, isLeft = true))
     }
 
     @Test

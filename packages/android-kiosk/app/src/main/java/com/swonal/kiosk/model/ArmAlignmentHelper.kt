@@ -23,7 +23,8 @@ data class ArmAlignmentState(
 
 /**
  * Acceptable arm-position sets per exercise. Tonal V1 scales: height 1 (bottom) … 9 (top, up to 12 allowed),
- * rotation 2 … 6 (1 is storage, never a target: see [ROTATION_LOCKS]), angle 0 (folded, live reading only) / 1 (down) … 5 (up).
+ * rotation 2 … 6 (1 is storage, never a target: see [ROTATION_LOCKS]), angle 0 (folded, live reading only) /
+ * 1 (down) … 5 (up).
  * An empty allowed list means only the recommended value counts.
  */
 object ArmPositionSets {
@@ -60,9 +61,12 @@ object ArmPositionSets {
 
     fun heightSet(ex: Exercise): List<Int> = effective(ex.allowedHeights, ex.recommendedHeight)
 
-    /** Only positions that lock: a stored 1 becomes 2, the nearest one that does. */
-    fun rotationSet(ex: Exercise): List<Int> =
-        effective(ex.allowedRotations, ex.recommendedRotation).map { it.coerceIn(ROTATION_LOCKS) }.distinct()
+    /** Only positions that lock: a 1 is dropped, or becomes 2 (the nearest that locks) when it is all there is. */
+    fun rotationSet(ex: Exercise): List<Int> {
+        val asked = effective(ex.allowedRotations, ex.recommendedRotation)
+        if (asked.all { it in ROTATION_LOCKS }) return asked
+        return asked.filter { it in ROTATION_LOCKS }.ifEmpty { listOf(ex.recommendedRotation.coerceIn(ROTATION_LOCKS)) }
+    }
 
     fun angleSet(ex: Exercise): List<Int> = effective(ex.allowedAngles, ex.recommendedAngle)
 

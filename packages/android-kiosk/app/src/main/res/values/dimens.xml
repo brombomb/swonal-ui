@@ -8,7 +8,7 @@
     <dimen name="kiosk_form_demo_width">364dp</dimen>
     <dimen name="kiosk_form_demo_height">244dp</dimen>
     <!-- Setup card: the mode description and modifier row, the same height with or without the modifier -->
-    <dimen name="kiosk_mode_info_height">34dp</dimen>
+    <dimen name="kiosk_mode_info_height">48dp</dimen>
     <dimen name="kiosk_dial_size">450dp</dimen>
     <!-- Below this, optional rows fold to make room (WorkoutColumnLayout) -->
     <dimen name="kiosk_dial_min_size">220dp</dimen>

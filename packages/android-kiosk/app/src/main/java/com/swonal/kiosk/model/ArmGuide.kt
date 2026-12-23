@@ -27,7 +27,7 @@ data class ArmGuideArm(
 ) {
     /** Folded away behind the machine, where the arm is sensed but doesn't lock. */
     val stored: Boolean
-        get() = rotation !in ArmPositionSets.ROTATION_LOCKS
+        get() = rotation < ArmPositionSets.ROTATION_LOCKS.first
 
     /** In position but not locked: the only thing left to do is lock it. */
     val needsLock: Boolean
@@ -50,7 +50,8 @@ data class ArmGuideState(
 
 /**
  * Pure state for the arm guides beside the load dial. Scales are the Tonal V1 ones in [ArmPositionSets]:
- * height 1 (bottom) … 9 (top), rotation 2–6 (1 is storage, [ArmPositionSets.ROTATION_LOCKS]), angle 0 folded / 1 (down) … 5 (up).
+ * height 1 (bottom) … 9 (top), rotation 2–6 (1 is storage, [ArmPositionSets.ROTATION_LOCKS]),
+ * angle 0 folded / 1 (down) … 5 (up).
  */
 object ArmGuide {
     const val RAIL_TOP_V1 = 9
@@ -78,7 +79,9 @@ object ArmGuide {
             }
         }
 
-        fun arm(h: Int, r: Int, a: Int, unlocked: Boolean, used: Boolean, matched: Boolean, prev: ArmGuideArm?): ArmGuideArm {
+        fun arm(
+            h: Int, r: Int, a: Int, unlocked: Boolean, used: Boolean, matched: Boolean, prev: ArmGuideArm?
+        ): ArmGuideArm {
             fun status(inSet: Boolean) = when {
                 !used -> ArmPartStatus.IDLE
                 inSet -> ArmPartStatus.IN_SET

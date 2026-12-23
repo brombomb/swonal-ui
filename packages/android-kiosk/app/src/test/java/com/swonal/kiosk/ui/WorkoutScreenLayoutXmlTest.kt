@@ -85,7 +85,7 @@ class WorkoutScreenLayoutXmlTest {
     @Test
     fun `the attachments read bar, handles, rope, straps`() {
         val row = byId("btnAccBar")!!.parentNode as Element
-        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps"), row.children().map { it.id() })
+        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps", "btnArmInfo"), row.children().map { it.id() })
     }
 
     @Test
