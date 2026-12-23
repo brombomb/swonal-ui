@@ -702,13 +702,13 @@
                     android:layout_marginTop="10dp"
                     android:orientation="vertical"
                     android:paddingHorizontal="16dp"
-                    android:paddingVertical="10dp">
+                    android:paddingTop="4dp"
+                    android:paddingBottom="10dp">
 
                     <!-- What the mode does, and its modifier % (Eccentric / Chains / Smart Flex) on the same fixed-height row -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="@dimen/kiosk_mode_info_height"
-                        android:layout_marginBottom="6dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
@@ -852,35 +852,17 @@
                             android:layout_weight="1.6"
                             android:orientation="vertical">
 
-                            <LinearLayout
+                            <TextView
+                                android:id="@+id/tvAttachmentHeader"
                                 android:layout_width="match_parent"
                                 android:layout_height="24dp"
                                 android:gravity="center_vertical"
-                                android:orientation="horizontal">
+                                android:maxLines="1"
+                                android:text="ATTACHMENT"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
 
-                                <TextView
-                                    android:id="@+id/tvAttachmentHeader"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:maxLines="1"
-                                    android:text="ATTACHMENT"
-                                    android:textSize="10.5sp"
-                                    android:textStyle="bold" />
-
-                                <ImageView
-                                    android:id="@+id/btnArmInfo"
-                                    android:layout_width="48dp"
-                                    android:layout_height="match_parent"
-                                    android:clickable="true"
-                                    android:contentDescription="Arm positions"
-                                    android:focusable="true"
-                                    android:paddingVertical="4dp"
-                                    android:scaleType="fitEnd"
-                                    android:src="@drawable/ic_info" />
-                            </LinearLayout>
-
-                            <!-- BAR | HANDLES | ROPE | STRAPS (ankle straps) -->
+                            <!-- BAR | HANDLES | ROPE | STRAPS (ankle straps), then the arm position pop-up -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="48dp"
@@ -942,6 +924,16 @@
                                     android:text="STRAPS"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
+
+                                <ImageView
+                                    android:id="@+id/btnArmInfo"
+                                    android:layout_width="48dp"
+                                    android:layout_height="match_parent"
+                                    android:clickable="true"
+                                    android:contentDescription="Arm positions"
+                                    android:focusable="true"
+                                    android:padding="14dp"
+                                    android:src="@drawable/ic_info" />
                             </LinearLayout>
                         </LinearLayout>
 

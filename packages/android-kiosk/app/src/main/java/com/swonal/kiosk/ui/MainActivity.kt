@@ -196,6 +196,8 @@ class MainActivity : AppCompatActivity() {
     private var lastArmGuideExercise: Exercise? = null
     private var lastArmGuideArms: ArmPositions? = null
     private val armGuideVisibility = ArmGuideVisibility()
+    /** Weight on by any telemetry at the last [renderArmGuides]; [onWeightObserved] renders again when it changes. */
+    private var armGuideWeightOn = false
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
@@ -1101,6 +1103,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         listOf(binding.leftCableBar, binding.rightCableBar).forEach { bar ->
+            bar.contentDescription = "${bar.label} cable: show or hide the arm guides"
             bar.setOnClickListener {
                 armGuideVisibility.toggle()
                 renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
@@ -2624,10 +2627,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
+     * Per telemetry frame: hides the arm guides and closes the audio popup while the weight is on, applies a held layout (or
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        // The local daemon's frames can report the weight before (or without) one on telemetryFlow.
+        if (engagedNow != armGuideWeightOn) {
+            renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
+        }
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
         if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
@@ -2854,10 +2861,11 @@ class MainActivity : AppCompatActivity() {
             lastArmGuide = ex?.let { ArmGuide.build(frame, it, lastArmGuide) }
         }
         val guide = lastArmGuide
+        armGuideWeightOn = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
         val phase = armGuideVisibility.update(
             exerciseKey = ex?.id,
             allMatched = guide?.allMatched == true,
-            live = readingsLive && !frame.weightEnabled && !repo.isWeightCurrentlyEngaged()
+            live = readingsLive && !armGuideWeightOn
         )
         if (guide != null) {
             binding.leftArmGuide.update(guide)

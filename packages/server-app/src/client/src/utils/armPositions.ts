@@ -5,6 +5,15 @@ export function acceptedPositions(allowed: number[] | undefined, recommended: nu
   return allowed && allowed.length > 0 ? allowed : [recommended];
 }
 
+/**
+ * Accepted rotations that latch (2–6), as on the kiosk: 1 is storage, where the arm is loose. A 1 is dropped, or
+ * becomes 2 (the nearest that latches) when it is all there is.
+ */
+export function acceptedRotations(ex: Pick<Exercise, 'allowedRotations' | 'recommendedRotation'>): number[] {
+  const latching = acceptedPositions(ex.allowedRotations, ex.recommendedRotation).filter((r) => r >= 2 && r <= 6);
+  return latching.length > 0 ? latching : [Math.min(6, Math.max(2, ex.recommendedRotation))];
+}
+
 type SidePair = { left?: number; right?: number } | undefined;
 
 /**
@@ -16,7 +25,7 @@ export function armsMatchExercise(
   arms: { height?: SidePair; rotation?: SidePair; angle?: SidePair } | undefined,
 ): boolean {
   const okH = acceptedPositions(ex.allowedHeights, ex.recommendedHeight);
-  const okR = acceptedPositions(ex.allowedRotations, ex.recommendedRotation);
+  const okR = acceptedRotations(ex);
   const okA = acceptedPositions(ex.allowedAngles, ex.recommendedAngle);
   const sideOk = (side: 'left' | 'right') =>
     okH.includes(Math.round(arms?.height?.[side] ?? -1)) &&
@@ -42,7 +51,7 @@ export function formatPositionSet(allowed: number[] | undefined, recommended: nu
 export function formatArmTarget(ex: Exercise): string {
   return [
     `H${formatPositionSet(ex.allowedHeights, ex.recommendedHeight)}`,
-    `R${formatPositionSet(ex.allowedRotations, ex.recommendedRotation)}`,
+    `R${formatPositionSet(acceptedRotations(ex), ex.recommendedRotation)}`,
     `A${formatPositionSet(ex.allowedAngles, ex.recommendedAngle)}`,
   ].join(' ');
 }
