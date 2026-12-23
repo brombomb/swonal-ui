@@ -191,12 +191,13 @@ describe('Companion Voice: tap to apply', () => {
   it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {
     const apply = body('applyPendingVoiceAction');
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThanOrEqual(0);
     const refused = apply.slice(fits, apply.indexOf('return;', fits)).replace(/\s+/g, ' ');
+    // The range in bar totals on a Smart Bar move.
     expect(refused).toContain(
-      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb );'
+      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb, activeBar );'
     );
     const take = body('takeHeardVoiceAction');
     expect(take).toContain('targetWeightLb,');
@@ -320,7 +321,9 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb));');
+    const offer = take.indexOf(
+      'setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb, bar));'
+    );
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
@@ -338,7 +341,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
     // A load the dial no longer sends as shown sends nothing.
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(applied).toBeGreaterThan(apply.indexOf('return;', fits));
@@ -494,9 +497,9 @@ describe('Companion Voice: tap to apply', () => {
     const capture = result.indexOf('if (!voicePendingRef.current || !pendingHeardAt) {');
     expect(capture).toBeGreaterThanOrEqual(0);
     const captureBody = result.slice(capture, result.indexOf('} else if', capture));
-    expect(captureBody).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(captureBody).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
     expect(captureBody.replace(/\s+/g, ' ')).toContain(
-      'voicePendingHeardAtRef.current = { workoutAt, restAt, lifterId, overOwnSpeech: companionSpeechMayBeHeard(), };'
+      'voicePendingHeardAtRef.current = { workoutAt, restAt, lifterId, overOwnSpeech: companionSpeechMayBeHeard(), bar, };'
     );
     expect(capture).toBeLessThan(result.indexOf('voicePendingRef.current = trimmed;'));
     // ...and the pause hands it on with the words.
@@ -795,7 +798,7 @@ describe('Companion Voice: tap to apply', () => {
 
   it('judges pending words for the lifter they were heard for: another lifter gets only a weight off', () => {
     // The lifter is taken with the first words, as the workout position is.
-    expect(onResult()).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(onResult()).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
     // Both copies of the latest state (the first render's and every later one's) carry it.
     expect(view.match(/lifterId: activeUser\?\.id \?\? null,/g)?.length).toBe(2);
     const ask = body('askCompanionCoach');

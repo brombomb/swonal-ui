@@ -44,6 +44,7 @@ import {
 } from '../types';
 import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
+import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
 
 // The theme library (Profiles → Themes, with the theme codec, fonts and built-ins it brings) loads only when it's opened.
 const ThemesPanel = lazy(() => import('./ThemesPanel').then((m) => ({ default: m.ThemesPanel })));
@@ -1571,6 +1572,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                                   {(block.items || []).map((item, iIdx) => {
                                     const exerciseName =
                                       exerciseMap.get(item.exerciseId) || item.exerciseId;
+                                    // Smart Bar moves show the bar total (stored per arm).
+                                    const bar = isBarExerciseId(exercises, item.exerciseId);
                                     return (
                                       <div
                                         key={iIdx}
@@ -1583,7 +1586,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                                           <span>
                                             {item.sets} × {item.targetReps} reps
                                           </span>
-                                          <span>@ {item.autoWeight ? 'AUTO' : `${item.targetWeightLb} lb`}</span>
+                                          <span>
+                                            @{' '}
+                                            {item.autoWeight
+                                              ? 'AUTO'
+                                              : `${shownLb(item.targetWeightLb, bar)} lb${totalSuffix(bar)}`}
+                                          </span>
                                           {item.mode && String(item.mode).toLowerCase() !== 'standard' && (
                                             <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-[var(--accent-primary)]/20 text-[var(--accent-primary)]">
                                               {liveModeLabel(String(item.mode))}

@@ -20,6 +20,16 @@ class DialUnitLabelTest {
         assertEquals("APPLIED KG PER SIDE", dialUnitLabel(enabled = true, unit = "KG"))
     }
 
+    @Test
+    fun `on a Smart Bar move the dial's unit line says total, not per side`() {
+        // The dial shows the bar's total on a bar move (twice the per-cable weight, BarWeight), so its line is TOTAL.
+        assertEquals("TARGET LB TOTAL", dialUnitLabel(enabled = false, unit = "LB", bar = true))
+        assertEquals("APPLIED LB TOTAL", dialUnitLabel(enabled = true, unit = "LB", bar = true))
+        assertEquals("TARGET KG TOTAL", dialUnitLabel(enabled = false, unit = "kg", bar = true))
+        assertEquals("APPLIED KG TOTAL", dialUnitLabel(enabled = true, unit = "KG", bar = true))
+        assertEquals("TARGET LB PER SIDE", dialUnitLabel(enabled = false, unit = "LB", bar = false))
+    }
+
     private fun source(name: String) =
         File("src/main/java/com/swonal/kiosk/ui/views/$name").readText().replace("\r\n", "\n")
 
@@ -28,7 +38,7 @@ class DialUnitLabelTest {
         val dial = source("LoadDialView.kt")
         // The motor's look takes it; an off-Tonal step's look (#339) shows the move's own target line there instead.
         assertTrue(
-            Regex("""cachedUnitLabel = when \{\s*statusUnknown -> UNKNOWN_STATUS_LABEL\s*offTonal != null -> offTonal\.label\s*else -> dialUnitLabel\(enabled, activeUnit\)\s*\}""")
+            Regex("""cachedUnitLabel = when \{\s*statusUnknown -> UNKNOWN_STATUS_LABEL\s*offTonal != null -> offTonal\.label\s*else -> dialUnitLabel\(enabled, activeUnit, barTotal\)\s*\}""")
                 .containsMatchIn(dial),
             "LoadDialView must take its unit line from dialUnitLabel"
         )

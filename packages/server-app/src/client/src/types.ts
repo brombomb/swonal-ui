@@ -480,6 +480,11 @@ export interface CoachSuggestedAction {
   label: string;
   /** Companion only: the weight a voice mode change's button names, when the new mode changes the current one. */
   offeredLb?: number;
+  /**
+   * Client only: the action's numbers were offered for a bar move (spoken weights are bar totals; deltaLb/targetLb
+   * stay per arm). A weight action is not sent if the move's bar status differs when it runs.
+   */
+  bar?: boolean;
 }
 
 export interface AiCoachPublicConfig {

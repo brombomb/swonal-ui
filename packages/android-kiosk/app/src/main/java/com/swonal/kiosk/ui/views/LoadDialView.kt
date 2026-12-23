@@ -14,6 +14,7 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.Units
@@ -60,6 +61,8 @@ class LoadDialView @JvmOverloads constructor(
     private var targetWeightLb: Double = 25.0
     private var appliedResistanceLb: Double = 0.0
     private var activeUnit: String = "LB"
+    /** A Smart Bar move: the number is the bar total, twice the per-arm weight the motor gets ([BarWeight]). */
+    private var barTotal: Boolean = false
     /** The motor software isn't answering: the last frame's weight state is shown as unknown. */
     private var statusUnknown: Boolean = false
 
@@ -176,7 +179,8 @@ class LoadDialView @JvmOverloads constructor(
         targetLb: Double,
         appliedLb: Double,
         unit: String,
-        maxLb: Double = Units.MAX_WEIGHT_LB
+        maxLb: Double = Units.MAX_WEIGHT_LB,
+        barTotal: Boolean = false
     ) {
         val lookBefore = engagedLook
         weightEnabled = enabled
@@ -184,6 +188,7 @@ class LoadDialView @JvmOverloads constructor(
         appliedResistanceLb = appliedLb
         activeUnit = unit
         maxWeightLb = maxLb
+        this.barTotal = barTotal
 
         refreshLabels()
         if (engagedLook != lookBefore) animateEngagedLook()
@@ -230,10 +235,11 @@ class LoadDialView @JvmOverloads constructor(
 
         val offTonal = offTonalTarget?.takeIf { offTonalLook }
         // Off the Tonal (weight off): the move's target, never the motor's load, which goes on the motor line.
+        // On a motor move, the ring is a fraction of the per-arm range; the number is the bar total on a bar move.
         val newWeightStr = when {
             statusUnknown -> UNKNOWN_WEIGHT
             offTonal != null -> offTonal.value
-            else -> Units.formatDialWeightString(shown, activeUnit, exact = enabled)
+            else -> Units.formatDialWeightString(BarWeight.shownLb(shown, barTotal), activeUnit, exact = enabled)
         }
         // An action, not a state, while the status is unknown: "WEIGHT OFF" there would read as "the weight is off".
         val newPillLabel = when {
@@ -255,10 +261,11 @@ class LoadDialView @JvmOverloads constructor(
             cachedPillLabel = newPillLabel
             recomputeWeightTextMetrics()
         }
+        // "TARGET LB PER SIDE", or "TARGET LB TOTAL" on a bar move ([dialUnitLabel]).
         cachedUnitLabel = when {
             statusUnknown -> UNKNOWN_STATUS_LABEL
             offTonal != null -> offTonal.label
-            else -> dialUnitLabel(enabled, activeUnit)
+            else -> dialUnitLabel(enabled, activeUnit, barTotal)
         }
     }
 
@@ -639,10 +646,11 @@ class LoadDialView @JvmOverloads constructor(
 /**
  * The line under the dial's number: "TARGET LB PER SIDE" / "APPLIED LB PER SIDE". The weight is what each cable
  * pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the LEFT/RIGHT panels
- * show no weight of their own, so the dial says it here.
+ * show no weight of their own, so the dial says it here. On a Smart Bar move ([bar]) the dial shows the bar's total
+ * (twice the per-cable weight, [BarWeight]), so the line says "TARGET LB TOTAL" / "APPLIED LB TOTAL" instead.
  */
-internal fun dialUnitLabel(enabled: Boolean, unit: String): String =
-    "${if (enabled) "APPLIED" else "TARGET"} ${unit.uppercase()} PER SIDE"
+internal fun dialUnitLabel(enabled: Boolean, unit: String, bar: Boolean = false): String =
+    "${if (enabled) "APPLIED" else "TARGET"} ${BarWeight.unitLabel(unit, bar)}${if (bar) "" else " PER SIDE"}"
 
 /** What a finished tap on the load dial does. */
 internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }

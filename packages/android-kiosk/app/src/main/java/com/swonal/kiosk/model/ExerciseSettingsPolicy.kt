@@ -279,32 +279,34 @@ object ExerciseSettingsPolicy {
     /**
      * Message for a weight change. [exerciseName] is shown when the next set isn't this exercise's AUTO set
      * (superset, last set, end of workout), so the lifter never mistakes it for the weight that loads next.
-     * [lifterName] prefixes it when someone else lifts next.
+     * [lifterName] prefixes it when someone else lifts next. On a Smart Bar move ([barTotal]) the weights are bar
+     * totals ([BarWeight]).
      */
     fun changeMessage(
         change: WeightChange,
         unit: String,
         exerciseName: String?,
         nextSetIsSameExercise: Boolean,
-        lifterName: String? = null
+        lifterName: String? = null,
+        barTotal: Boolean = false
     ): String {
         val prefix = if (nextSetIsSameExercise || exerciseName == null) null else exerciseName
         val text = when (change) {
             is WeightChange.Adjusted -> {
                 val reason = AutoAdjust.describe(AutoAdjust.Result(change.newWeightLb, change.pctChange, change.repDelta))
                 val head = if (prefix != null) "$prefix next time" else "Next set"
-                "$head: ${format(change.newWeightLb, unit)} ($reason)"
+                "$head: ${format(change.newWeightLb, unit, barTotal)} ($reason)"
             }
             is WeightChange.AtMaximum ->
-                (if (prefix != null) "$prefix: m" else "M") + "aximum weight reached (${format(change.weightLb, unit)})"
+                (if (prefix != null) "$prefix: m" else "M") + "aximum weight reached (${format(change.weightLb, unit, barTotal)})"
             is WeightChange.AtMinimum ->
-                (if (prefix != null) "$prefix: m" else "M") + "inimum weight reached (${format(change.weightLb, unit)})"
+                (if (prefix != null) "$prefix: m" else "M") + "inimum weight reached (${format(change.weightLb, unit, barTotal)})"
         }
         return if (lifterName != null) "$lifterName: $text" else text
     }
 
-    fun format(weightLb: Double, unit: String): String =
-        "${Units.formatCompactWeight(weightLb, unit)} ${if (Units.isKg(unit)) "kg" else "lb"}"
+    fun format(weightLb: Double, unit: String, barTotal: Boolean = false): String =
+        "${BarWeight.compact(weightLb, unit, barTotal)} ${BarWeight.unitWord(unit, barTotal)}"
 
     /** 85% of a best weight, rounded to 5 lb (the existing Work-In / profile-switch suggestion). */
     fun prBasedStartLb(prMaxWeightLb: Double): Double =

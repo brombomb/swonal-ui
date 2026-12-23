@@ -23,6 +23,7 @@ import {
   stepDisplayWeight,
   weightClampNotice,
 } from '../src/client/src/utils/units';
+import { perArmFromShown, shownLimits } from '../src/client/src/utils/barWeight';
 import { routineStepLoad, setWeightMessage, stepLoadMessage } from '../src/client/src/utils/motorCommands';
 import { flaggedStepLoadMessages } from '../src/client/src/utils/owedStepLoad';
 import { executeCoachSuggestedAction, voiceActionFitsDial, voiceDialRangeReply, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
@@ -66,6 +67,25 @@ describe('weight keypad quick weights (web client)', () => {
     }
   });
 
+  it("are bar totals on a Smart Bar move: the same loads per arm, all within the bar's range", () => {
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      const model = machineModelFromHealth(health);
+      const limits = { minLb: 5, maxLb: machineMaxFromHealth(health) };
+      const top = shownLimits(limits, true).maxLb;
+      for (const unit of ['LB', 'KG'] as const) {
+        const totals = quickWeights(unit, model, true);
+        expect(totals).toEqual(quickWeights(unit, model).map((w) => w * 2));
+        expect(totals.every((w) => quickWeightFits(w, unit, top))).toBe(true);
+      }
+      expect(quickWeights('LB', model, true).map((w) => perArmFromShown(w, 'LB', true, limits))).toEqual([
+        ...quickWeights('LB', model),
+      ]);
+    }
+    // An owner's 60 lb cap is 120 lb on the bar.
+    const capped = shownLimits({ minLb: 5, maxLb: 60 }, true).maxLb;
+    expect(quickWeights('LB', 'tonal1', true).filter((w) => quickWeightFits(w, 'LB', capped))).toEqual([20, 50, 70, 100]);
+  });
+
   it("can't be picked above an owner's lower cap", () => {
     const fits = (health: object, unit: 'LB' | 'KG') =>
       quickWeights(unit, machineModelFromHealth(health)).filter((w) =>
@@ -90,7 +110,9 @@ describe('weight keypad quick weights (web client)', () => {
       expect(fits(health, 'KG')).toHaveLength(6);
     }
     const view = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8');
-    expect(view).toContain('disabled={!quickWeightFits(preset, activeUnit, machineMaxLb)}');
+    expect(view).toMatch(
+      /!quickWeightFits\(\s*preset,\s*activeUnit,\s*shownLimits\(\{ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb \}, weightKeypadBar\)\.maxLb\s*\)/
+    );
   });
 
   it('SAFETY: no quick or typed weight is ever sent over the cap, whatever the rounding', () => {
@@ -444,9 +466,10 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     expect(companion).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);');
     expect(companion).toContain('setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);');
     // The dial taps name no %, so they start from the asked one.
-    expect(companion).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    // On a bar move the step moves the bar total (#380's stepPerArm); still no %.
+    expect(companion).toContain('setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))');
     const kiosk = read('../src/client/src/components/KioskView.tsx');
-    expect(kiosk).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    expect(kiosk).toContain('setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))');
     expect(kiosk).toContain('onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}');
   });
 });
@@ -466,8 +489,10 @@ describe('a routine step stores what was entered (5-200 lb), not the machine top
 
   it("is what the routine builder's weight entry commits, with the 5-200 lb input range", () => {
     const companion = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8');
-    expect(companion).toContain('const lb = routineStepWeightLb(val, draft.unit);');
-    expect(companion).toContain("max={fieldUnit === 'KG' ? 91 : 200}");
+    // A bar move's total is halved within the stored range held to the bar's top (#380); any other entry as is.
+    expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
+    // The bar's input range follows the machine's bar total (CodeRabbit #380); other moves keep 5-200 lb.
+    expect(companion).toContain("max={itemBar ? storedBarInputRange(fieldUnit).max : fieldUnit === 'KG' ? 91 : 200}");
     expect(companion).not.toMatch(/Math\.min\(machineMaxLb,/);
   });
 });
