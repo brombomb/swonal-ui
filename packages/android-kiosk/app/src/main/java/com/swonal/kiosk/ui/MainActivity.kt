@@ -73,6 +73,7 @@ import com.swonal.kiosk.model.WorkoutLayoutGate
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
+import com.swonal.kiosk.model.StartPointNotice
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import kotlinx.serialization.encodeToString
@@ -288,6 +289,7 @@ class MainActivity : AppCompatActivity() {
                 binding.safetyCutoutBanner,
                 binding.motorUnreachableBanner,
                 binding.bootMotorNoticeBanner,
+                binding.startPointBanner,
                 binding.centerLoadStage
             )
         )
@@ -1956,6 +1958,18 @@ class MainActivity : AppCompatActivity() {
         binding.loadDialView.setMotorStatusUnknown(unreachable)
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
+        renderStartPointNotice(app.repository.telemetryFlow.value)
+    }
+
+    /**
+     * Shows or hides the "start point moved" notice ([StartPointNotice]). Information only: no sound, nothing to tap,
+     * and like the warnings it floats over the exercise and setup cards (warningStack), so the WEIGHT OFF dial stays
+     * uncovered. Runs on every telemetry frame; does nothing unless it changed.
+     */
+    private fun renderStartPointNotice(frame: TelemetryFrame) {
+        val shown = StartPointNotice.isShown(frame, app.repository.motorUnreachableFlow.value)
+        val visibility = if (shown) View.VISIBLE else View.GONE
+        if (binding.startPointBanner.visibility != visibility) binding.startPointBanner.visibility = visibility
     }
 
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
@@ -2114,6 +2128,7 @@ class MainActivity : AppCompatActivity() {
             lastMotorFaultBannerMode = faultBannerMode
             renderSafetyAndFaultBanner(ui, frame)
         }
+        renderStartPointNotice(frame)
         val unit = ui.activeUnit
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
@@ -3181,6 +3196,13 @@ class MainActivity : AppCompatActivity() {
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
         binding.btnDismissBootMotorNotice.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
+
+        binding.startPointBanner.background = overCards(p.accentMutedDrawable(d, 14f, 1f, interactive = false))
+        (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
+        (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
+            (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
+            (textCol.getChildAt(1) as? TextView)?.setTextColor(p.textPrimary)
+        }
 
         // Top Bar Icon Pills
         binding.btnCompanionQr.background = p.elevatedPillDrawable(d, 12f)

@@ -62,7 +62,7 @@ describe('a lifter switch during a routine', () => {
     expect(body).toMatch(/if \(currentStep\) \{\s*load = routineStepLoad\(currentStep\);\s*\} else \{/);
     // The best is read only in a free lift (the else branch).
     expect(body.indexOf('/api/prs/')).toBeGreaterThan(body.indexOf('load = routineStepLoad(currentStep);'));
-    expect(body).toMatch(/sendStepIntent\(null, load, userId, lifterSeq\)/);
+    expect(body).toMatch(/sendStepIntent\(null, load, userId, lifterSeq, undefined, records\)/);
     // The switch's step load joins the step's earlier loads, counted at the step's own count.
     expect(body).toMatch(
       /stepLoadsForStepRef\.current = stepLoadsWithSwitchLoad\(\s*stepLoadsForStepRef\.current,\s*sameStepLoads,\s*appLoadSeqAtStepChangeRef\.current\s*\);/
@@ -109,7 +109,7 @@ describe('a lifter switch during a routine', () => {
     expect(stepLoadAnswerEffect(refused, 'switch-1', null, afterRotation)).toBeNull();
     const effectStart = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
     expect(effectStart).toBeGreaterThan(-1);
-    const effect = hook.slice(effectStart, hook.indexOf('}, [stepKey, routineSteps]);', effectStart));
+    const effect = hook.slice(effectStart, hook.indexOf('}, [stepKey, installedSteps]);', effectStart));
     expect(effect).toContain('(load) => load.seq > appLoadSeqAtStepChangeRef.current');
     expect(effect.indexOf('(load) => load.seq > appLoadSeqAtStepChangeRef.current')).toBeLessThan(
       effect.indexOf('appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;')
@@ -219,7 +219,7 @@ describe('a lifter switch during a routine', () => {
     const condition = body.slice(sendIf, body.indexOf('const sameStepLoads', sendIf));
     expect(condition).toContain('switchWeightStillDue(userId, activeAtSwitch, reportedLifterRef.current)');
     expect(body.indexOf('if (!asked) showMotorNotice(LOAD_NOT_SENT);')).toBeGreaterThan(
-      body.indexOf('const asked = sendStepIntent(null, load, userId);')
+      body.indexOf('const asked = sendStepIntent(null, load, userId, lifterSeq, undefined, records);')
     );
   });
 

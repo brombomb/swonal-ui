@@ -1,5 +1,10 @@
 import type { RoutineStep } from '../types';
 
+// Timed-only steps carry one placeholder rep. Mixed targets still count reps.
+export function isTimedOnly(step: Pick<RoutineStep, 'targetSeconds' | 'targetReps'> | null | undefined) {
+  return !!step?.targetSeconds && step.targetReps === 1;
+}
+
 /** The routine's plan saved with a logged set (SetLog.targetReps etc.; null = no plan). */
 export interface SetPlanFields {
   targetReps: number | null;
@@ -58,6 +63,7 @@ export interface AutoStepField {
  */
 export function autoStepFieldForLog(step: RoutineStep | null | undefined, exerciseId: string): AutoStepField {
   if (!step || step.exerciseId !== exerciseId || step.autoWeight !== true) return {};
+  if (step.targetSeconds != null || (step.programLoadPct != null && (step.programLoadPct !== 100 || step.blockType === 'WARMUP'))) return {};
   return { autoStep: { targetReps: step.targetReps, mode: step.mode, modifierPct: step.modifierPct } };
 }
 
@@ -70,6 +76,7 @@ export interface NextStepField {
     targetWeightLb: number;
     targetReps: number;
     autoWeight?: true;
+    programLoadPct?: number;
   };
 }
 
@@ -87,6 +94,7 @@ export function nextStepFieldForLog(next: RoutineStep | null | undefined): NextS
       modifierPct: next.modifierPct,
       targetWeightLb: next.targetWeightLb,
       targetReps: next.targetReps,
+      ...(next.programLoadPct != null ? { programLoadPct: next.programLoadPct } : {}),
       ...(next.autoWeight === true ? { autoWeight: true as const } : {}),
     },
   };

@@ -57,6 +57,18 @@ data class WeightLimits(
     fun maxDisplay(unit: String): Double = Units.formatDisplayWeight(maxLb, unit)
 
     /**
+     * Whether [displayValue] (in [unit]) is at most [maxLb], compared in unrounded lb: under a 99 lb top the dial's
+     * rounded 45 kg is really 99.2 lb, so it isn't. Same as the web client's quickWeightFits.
+     */
+    fun fitsMax(displayValue: Double, unit: String): Boolean = displayToLb(displayValue, unit) <= maxLb + EPSILON_LB
+
+    /** Whether [displayValue] (in [unit]) is at least [minLb], compared as [fitsMax] compares. */
+    fun fitsMin(displayValue: Double, unit: String): Boolean = displayToLb(displayValue, unit) >= minLb - EPSILON_LB
+
+    private fun displayToLb(displayValue: Double, unit: String): Double =
+        if (Units.isKg(unit)) displayValue * Units.KG_TO_LB else displayValue
+
+    /**
      * What the lifter is told when a load they or the kiosk asked for ([askedLb] in [mode] at [askedPct]) goes out as
      * [sentLb] at [sentPct] because of this range, or null when nothing they could see changed. The base over the top
      * per cable: "185 LB is over the 100 LB per cable limit. Set to 100 LB." (not with [includeBase] false: the
@@ -107,6 +119,9 @@ data class WeightLimits(
         String.format(Locale.US, "%.1f", value).removeSuffix(".0")
 
     companion object {
+        /** Tolerance for comparing weights in lb, for the kg conversion's float noise. */
+        private const val EPSILON_LB = 1e-9
+
         /**
          * What a stored or remote weight may hold (a routine, a template, a web client's `set_weight`): 5–200 lb.
          * Not what goes to the motor ([MACHINE_DEFAULT], [fromDaemon]): a heavier weight is lowered as it loads.
