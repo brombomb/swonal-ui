@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.49.1](https://github.com/brombomb/swonal-ui/compare/v2.49.0...v2.49.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **daemon,kiosk:** leave the board's own cable speed alone, relay start_point_moved ([#431](https://github.com/brombomb/swonal-ui/issues/431)) ([4f27101](https://github.com/brombomb/swonal-ui/commit/4f2710175fabfa72b33b259938963dbe5df6eaa9))
+
 ## [2.49.0](https://github.com/brombomb/swonal-ui/compare/v2.48.0...v2.49.0) (2026-12-23)
 
 
