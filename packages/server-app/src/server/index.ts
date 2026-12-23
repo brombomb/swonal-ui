@@ -34,6 +34,7 @@ import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { LiveHeartRateStore } from './services/heartRate';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
+import { SqliteBackupImportError } from './services/sqliteBackupImport';
 import { musicRegistry } from './music/Registry';
 import { createApiRouter } from './routes/apiRoutes';
 import { createDaemonRouter } from './routes/daemonRoutes';
@@ -187,7 +188,16 @@ export async function createSwonalServer(
       },
     })
   );
-  app.use(express.json({ limit: '2mb' }));
+  const jsonParserDefault = express.json({ limit: '2mb' });
+  app.use((req, res, next) => {
+    // /api/admin/restore/* uses route-specific larger body parsers mounted after /api auth.
+    const restorePath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (restorePath === '/api/admin/restore/json' || restorePath === '/api/admin/restore/db') {
+      next();
+      return;
+    }
+    jsonParserDefault(req, res, next);
+  });
 
   homeAssistantBus.init();
 
@@ -1205,6 +1215,7 @@ export async function createSwonalServer(
       {
         sendToDaemon,
         broadcastToClients,
+        notifyTonalSyncPoke: () => broadcastToSyncClients({ type: 'sync_poke' }),
         isDaemonConnected: () => daemonConnected,
         isTonalSyncConnected: () => tonalSyncClients.size > 0,
         disableResistance,
@@ -1363,6 +1374,18 @@ export async function createSwonalServer(
     }
     if (err instanceof UnknownExerciseError) {
       res.status(400).json(unknownExerciseErrorBody(err));
+      return;
+    }
+    if (err instanceof SqliteBackupImportError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    if (err instanceof SyntaxError && 'status' in err && typeof err.status === 'number') {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    if (typeof err === 'object' && err !== null && 'status' in err && (err as { status?: unknown }).status === 413) {
+      res.status(413).json({ error: 'Payload too large' });
       return;
     }
     const message = err instanceof Error ? err.message : 'Internal server error';

@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.dialogs
 import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -88,6 +89,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
     /** Set once [closeWithLibraryForWeight] has run, so a second call doesn't toast again. */
     private var closedForWeight = false
+
+    /** When Remove last took an item out of a block (uptime), for the double-tap guard. */
+    private var lastItemRemovedAtMs = 0L
 
     private lateinit var blocksContainer: LinearLayout
     private lateinit var scheduleContainer: LinearLayout
@@ -394,7 +398,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
                 // A single reps/mode picker would silently overwrite a variable prescription.
                 if (item.setTargets != null) {
-                    itemRow.addView(makeSectionLabel("$exName · ${item.sets} sets"))
+                    val heading = makeSectionLabel("$exName · ${item.sets} sets")
+                    if (blk.items.size > 1) {
+                        // Its sets can't be edited here, but the item can still leave the block.
+                        itemRow.addView(LinearLayout(requireContext()).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                topMargin = dp(10)
+                                bottomMargin = dp(6)
+                                marginEnd = dp(6)
+                            })
+                            addView(makeRemoveItemPill(blk, iIdx))
+                        })
+                    } else {
+                        itemRow.addView(heading)
+                    }
                     item.setTargets.forEachIndexed { n, target ->
                         val seconds = target.seconds ?: item.targetSeconds.takeIf { target.reps == null }
                         val reps = target.reps ?: if (target.seconds != null) 1 else item.targetReps
@@ -434,14 +453,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     })
                 }
                 if (blk.items.size > 1) {
-                    nameRow.addView(makePillButton("Remove") {
-                        blk.items.removeAt(iIdx)
-                        renderBlocks()
-                    }.apply {
-                        textSize = 10.5f
-                        setTextColor(p.criticalText)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
-                    })
+                    nameRow.addView(makeRemoveItemPill(blk, iIdx))
                 }
                 itemRow.addView(nameRow)
 
@@ -531,6 +543,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
             blocksContainer.addView(card)
         }
+    }
+
+    /** Takes the item at [iIdx] out of [blk]. For blocks of two or more items: the last one leaves with its block (✕). */
+    private fun makeRemoveItemPill(blk: DraftBlock, iIdx: Int): TextView = makePillButton("Remove") {
+        // A removal redraws the rows, so the second tap of a double tap lands on the next item's new pill. The
+        // time is kept on the dialog because the pill itself is replaced.
+        val doubleTap = SystemClock.uptimeMillis() - lastItemRemovedAtMs < REMOVE_ITEM_GUARD_MS
+        if (!doubleTap && blk.items.size > 1 && iIdx in blk.items.indices) {
+            blk.items.removeAt(iIdx)
+            renderBlocks()
+            lastItemRemovedAtMs = SystemClock.uptimeMillis() // after the redraw, which takes part of the time
+        }
+    }.apply {
+        textSize = 10.5f
+        setTextColor(palette.criticalText)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
     }
 
     /** Inserts a deep copy of the block directly below the original, so it can be tweaked in place. */
@@ -813,6 +841,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
 
         /** How faint a step button is while it can't be tapped (the assist when the mode can't take one). */
         private const val DISABLED_STEPPER_ALPHA = 0.35f
+
+        /** Longer than a double tap (Android counts one up to 300 ms), short enough to remove several items in a row. */
+        private const val REMOVE_ITEM_GUARD_MS = 400L
 
         fun newInstance(templateId: String? = null, onSaved: (() -> Unit)? = null): RoutineBuilderDialog {
             return RoutineBuilderDialog().apply {

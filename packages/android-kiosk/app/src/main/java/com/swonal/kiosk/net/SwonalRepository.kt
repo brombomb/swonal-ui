@@ -2075,6 +2075,7 @@ class SwonalRepository(
                                 // The daemon's motor board link is down: the weight state isn't live.
                                 put("link_lost", frame.linkLost)
                                 frame.motorState?.let { put("motor_state", it) }
+                                put("start_point_moved", frame.startPointMoved)
                             }
                         )
                     )
@@ -4659,8 +4660,8 @@ class SwonalRepository(
      * [reportIfUnanswered]: the lifter pressed a WEIGHT OFF control. The command goes out exactly as
      * without it, and then the kiosk says it may not have worked ([WEIGHT_OFF_UNANSWERED]) when the
      * motor software isn't answering ([isMotorSoftwareUnreachable], told at once), or when the local
-     * daemon took neither the socket nor the HTTP disengage and no live server telemetry shows
-     * another route to it (told once that is known; [WEIGHT_OFF_NO_MOTOR_LINK] instead when no motor
+     * daemon didn't acknowledge the HTTP disengage (a send queued on its socket doesn't count) and no
+     * live server telemetry shows another route to it (told once that is known; [WEIGHT_OFF_NO_MOTOR_LINK] instead when no motor
      * software was expected, e.g. stock Tonal drives the motor). Internal disengages (a step change,
      * the screen going to sleep, the kiosk leaving the foreground) leave it off: they say what they
      * did themselves.
