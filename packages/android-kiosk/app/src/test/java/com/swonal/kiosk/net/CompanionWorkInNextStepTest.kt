@@ -341,6 +341,20 @@ class CompanionWorkInNextStepTest {
         assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
     }
 
+    @Test
+    fun `a Companion's log of a set off the Tonal answers with the weight the motor gets, the lowest`() {
+        // The row is done off the Tonal (dumbbells): while the kiosk shows it, only the motor's lowest weight goes out,
+        // so the partner's rotation weight the response reports is that, not 85% of Sam's bench PR for the next step.
+        runBlocking {
+            repo.localEngine.updateExercise(ROW, place = "off-tonal")
+            repo.refreshAppState()
+        }
+        val sessionId = companionRoutineOnRow()
+        val response = postSet(sessionId, ROW, """{"exerciseId":"$BENCH","mode":"standard","modifierPct":0,"targetWeightLb":60,"targetReps":8}""")
+        assertEquals(repo.uiStateFlow.value.weightLimits.minLb, rotationWeightIn(response))
+        awaitSamLoaded(repo.uiStateFlow.value.weightLimits.minLb, "standard", 0)
+    }
+
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {

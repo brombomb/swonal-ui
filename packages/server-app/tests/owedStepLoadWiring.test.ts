@@ -257,7 +257,9 @@ describe('the web client owes a step load refused while the weight is on (server
     const weight = callback('setWeight');
     const pickedWeight = weight.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_weight'));");
     expect(pickedWeight).toBeGreaterThanOrEqual(0);
-    expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage('));
+    // Before the lifter's own weight goes out (an off-Tonal move's lowest weight, sent before it, cancels nothing:
+    // a step weight owed there is that lowest weight too).
+    expect(pickedWeight).toBeLessThan(weight.indexOf('sendWs(setWeightMessage(weightLb, profile, modifierPct));'));
     const accessory = callback('setAccessory');
     const picked = accessory.indexOf("owedLoadEmptied(owedStepLoad.lifterPicked('set_accessory'));");
     expect(picked).toBeGreaterThanOrEqual(0);
@@ -364,7 +366,7 @@ describe('the web client owes a step load refused while the weight is on (server
     );
     expect(taken).toBeGreaterThan(0);
     expect(taken).toBeLessThan(log.indexOf('await '));
-    expect(log.replace(/\s+/g, ' ')).toContain('routineStepLoad(nextStep, routineSteps.length), lifterId, lifterSeq, sessionId );');
+    expect(log.replace(/\s+/g, ' ')).toContain('loadForExercise(ex, routineStepLoad(nextStep, routineSteps.length)), lifterId, lifterSeq, sessionId );');
     // So do a workout start's first step (count taken before its request) and a switch's suggested weight (taken
     // right after its own lifterChosen, so only a later change drops it); nothing else does.
     expect(hook.match(/sendStepIntent\([^;]*lifterSeq/g)).toHaveLength(3);
@@ -372,7 +374,7 @@ describe('the web client owes a step load refused while the weight is on (server
     const start = callback('startWorkoutTemplate');
     expect(start.indexOf(takenPlain)).toBeGreaterThan(start.indexOf('const seq = ++workoutStartSeqRef.current;'));
     expect(start.indexOf(takenPlain)).toBeLessThan(start.indexOf('await '));
-    expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep, steps.length), targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
+    expect(start.replace(/\s+/g, ' ')).toContain('loadForExercise(ex, routineStepLoad(firstStep, steps.length)), targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
     expect(switchUser.indexOf(takenPlain)).toBeGreaterThan(switchUser.indexOf('lifterChosen(userId);'));
     expect(switchUser.indexOf(takenPlain)).toBeLessThan(switchUser.indexOf('await '));
     expect(switchUser).toContain('const records = await refreshUserHistory(userId)');
