@@ -2,7 +2,9 @@ package com.swonal.kiosk.ui.views
 
 import android.content.Context
 import android.graphics.Canvas
+import android.os.SystemClock
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import com.swonal.kiosk.R
@@ -16,8 +18,9 @@ import com.swonal.kiosk.R
  * The telemetry slot folds only down to the rest timer while that shows.
  *
  * Folding never touches a row's visibility, which stays the activity's to set. A folded row is not
- * drawn and has no area to tap. Rows not listed (setup, reps, the load stage) never fold. Warnings
- * take no height here: they float over the exercise and setup cards.
+ * drawn and has no area to tap, and a press already held on it is canceled. Rows not listed (setup,
+ * reps, the load stage) never fold. Warnings take no height here: they float over the exercise and
+ * setup cards.
  */
 class WorkoutColumnLayout @JvmOverloads constructor(
     context: Context,
@@ -34,6 +37,9 @@ class WorkoutColumnLayout @JvmOverloads constructor(
 
     /** How many of [yieldingRows], from the first, are folded. */
     private var foldedCount = 0
+
+    /** Which of [yieldingRows] had no height at the last layout. */
+    private val wasCollapsed = BooleanArray(YIELDING_ROWS.size)
 
     override fun onFinishInflate() {
         super.onFinishInflate()
@@ -58,6 +64,24 @@ class WorkoutColumnLayout @JvmOverloads constructor(
             if (foldedHeight(row) == 0) setTopMargin(i, 0)
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        for (i in yieldingRows.indices) {
+            val row = yieldingRows[i] ?: continue
+            val collapsed = i < foldedCount && foldedHeight(row) == 0
+            if (collapsed && !wasCollapsed[i]) cancelPress(row)
+            wasCollapsed[i] = collapsed
+        }
+    }
+
+    /** A button held while its row folds away would still click on release: Android keeps the touch. */
+    private fun cancelPress(row: View) {
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        row.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     /** Set in place: this runs while measuring, so it must not request another layout. */
