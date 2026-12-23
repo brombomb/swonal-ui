@@ -11,6 +11,7 @@ import com.swonal.kiosk.model.ArmGuideArm
 import com.swonal.kiosk.model.ArmGuideState
 import com.swonal.kiosk.model.ArmGuideVisibility
 import com.swonal.kiosk.model.ArmPartStatus
+import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -20,7 +21,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * One arm's setup guide, in the empty space outside its cable bar: a dot per rotation latch, angle step and
+ * One arm's setup guide, in the empty space outside its cable bar: a dot per rotation that locks, angle step and
  * height notch. The lit dots are where the exercise wants the arm, the pointer is where the arm is; both turn
  * green once they meet. A hollow pointer is an unlocked arm.
  *
@@ -110,12 +111,16 @@ class ArmGuideView @JvmOverloads constructor(
         canvas.restore()
     }
 
-    /** Seen from above, the wall at the top: stowed runs along the wall, higher latches swing out from it. */
+    /** Seen from above, the wall at the top: 2 is nearest the wall, 6 swings furthest out. A stored arm (1) is on none of them: no pointer. */
     private fun drawRotation(canvas: Canvas, s: ArmGuideState, arm: ArmGuideArm) {
         drawLabel(canvas, "ROTATION", 10.5f, arm.rotationStatus)
-        for (n in 1..ROTATIONS) {
+        for (n in ArmPositionSets.ROTATION_LOCKS) {
             val a = rotationAngle(n)
             drawDot(canvas, arcX(ROT_CX, ROT_R, a), arcY(ROT_CY, ROT_R, a), n in s.rotations, arm.rotationStatus)
+        }
+        if (arm.stored) {
+            drawWarning(canvas, "UNLATCHED", 104f)
+            return
         }
         val a = rotationAngle(arm.rotation)
         drawPointer(canvas, arcX(ROT_CX, ROT_R, a), arcY(ROT_CY, ROT_R, a), a, arm.rotationStatus, arm.unlocked)
@@ -138,15 +143,16 @@ class ArmGuideView @JvmOverloads constructor(
         for (n in 1..s.railTop) drawDot(canvas, RAIL_X, RAIL_BOTTOM - (n - 1) * step, n in s.heights, arm.heightStatus)
         val y = RAIL_BOTTOM - (arm.height.coerceIn(1, s.railTop) - 1) * step
         drawPointer(canvas, RAIL_X, y, 180f, arm.heightStatus, arm.unlocked)
-        if (arm.needsLock) drawLabel(canvas, "LOCK ARM", DESIGN_H - 3f, ArmPartStatus.ADJUST)
+        if (arm.needsLock) drawWarning(canvas, "LOCK ARM", DESIGN_H - 3f)
     }
 
     private fun drawLabel(canvas: Canvas, text: String, y: Float, status: ArmPartStatus) {
-        label.color = when {
-            status == ArmPartStatus.IN_SET -> setColor()
-            text == "LOCK ARM" -> adjustColor()
-            else -> ColorMath.withAlpha(palette.textPrimary, 0.72f)
-        }
+        label.color = if (status == ArmPartStatus.IN_SET) setColor() else ColorMath.withAlpha(palette.textPrimary, 0.72f)
+        canvas.drawText(text, side(LABEL_X), y, label)
+    }
+
+    private fun drawWarning(canvas: Canvas, text: String, y: Float) {
+        label.color = adjustColor()
         canvas.drawText(text, side(LABEL_X), y, label)
     }
 
@@ -193,7 +199,6 @@ class ArmGuideView @JvmOverloads constructor(
         const val DESIGN_W = 78f
         const val DESIGN_H = 427f
 
-        private const val ROTATIONS = 6
         private const val ANGLES = 5
         private const val LABEL_X = 37f
         private const val ROT_CX = 59f
@@ -213,8 +218,9 @@ class ArmGuideView @JvmOverloads constructor(
         private const val SET_HOLD_MS = 1000L
         private const val FADE_OUT_MS = 500L
 
-        /** Canvas angle (clockwise from +x) of latch [rotation]; out-of-scale readings stay on the arc. */
-        internal fun rotationAngle(rotation: Int): Float = 176f - (rotation.coerceIn(1, ROTATIONS) - 1) * 19.5f
+        /** Canvas angle (clockwise from +x) of [rotation]; readings past 6 stay on the arc. */
+        internal fun rotationAngle(rotation: Int): Float =
+            176f - (rotation.coerceIn(ArmPositionSets.ROTATION_LOCKS) - 2) * 23f
 
         /** Canvas angle of arm step [angle]: 0 (folded) sits one step below 1 (down). */
         internal fun tiltAngle(angle: Int): Float = 180f - (3 - angle.coerceIn(0, ANGLES)) * 26f

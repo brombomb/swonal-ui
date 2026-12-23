@@ -105,7 +105,22 @@ class ArmGuideTest {
         val still = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, moving)
         assertEquals(5 to 5, still.left.height to still.left.rotation)
         val fresh = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2), row)
-        assertEquals(1 to 1, fresh.left.height to fresh.left.rotation)
+        assertEquals(1 to 2, fresh.left.height to fresh.left.rotation)
+    }
+
+    @Test
+    fun `SAFETY a stored arm (rotation 1) is never set, even if the exercise asks for it`() {
+        val ex = row.copy(recommendedRotation = 1, allowedRotations = emptyList())
+        val stored = ArmGuide.build(frame(4 to 4, 1 to 2, 2 to 2), ex)
+        assertEquals(listOf(2), stored.rotations, "the nearest position that locks")
+        assertTrue(stored.left.stored && !stored.left.matched && !stored.allMatched)
+        assertEquals(ArmPartStatus.ADJUST, stored.left.rotationStatus)
+        assertEquals("Left arm: not latched, move rotation to 2", ArmGuide.describe(stored, isLeft = true))
+        assertTrue(stored.right.matched && !stored.right.stored)
+
+        val either = ArmGuide.build(frame(4 to 4, 1 to 1, 2 to 2), row.copy(recommendedRotation = 3, allowedRotations = listOf(1, 2, 3)))
+        assertEquals(listOf(2, 3), either.rotations)
+        assertFalse(either.left.matched || either.right.matched || either.allMatched)
     }
 
     @Test
