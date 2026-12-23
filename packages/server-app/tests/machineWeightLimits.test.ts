@@ -11,6 +11,7 @@ import {
   machineModelFromHealth,
   motorTopLb,
   nextWeightClampNotice,
+  quickWeightFits,
   quickWeights,
   routineStepWeightLb,
   safeBaseWeightLb,
@@ -62,6 +63,25 @@ describe('weight keypad quick weights (web client)', () => {
       expect(quickWeights('LB', model).every((lb) => lb <= top)).toBe(true);
       expect(quickWeights('KG', model).every((kg) => kg * KG_TO_LB <= top)).toBe(true);
     }
+  });
+
+  it("can't be picked above an owner's lower cap", () => {
+    const fits = (health: object, unit: 'LB' | 'KG') =>
+      quickWeights(unit, machineModelFromHealth(health)).filter((w) =>
+        quickWeightFits(w, unit, machineMaxFromHealth(health))
+      );
+    const capped = { ...TONAL2_HEALTH, maximum_resistance_lb: 60 };
+    expect(fits(capped, 'LB')).toEqual([10, 25, 50]);
+    expect(fits(capped, 'KG')).toEqual([5, 10, 20]);
+    // A cap equal to a quick weight keeps it.
+    expect(fits({ ...TONAL2_HEALTH, maximum_resistance_lb: 75 }, 'LB')).toEqual([10, 25, 50, 75]);
+    // At the machine's own top, all six.
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      expect(fits(health, 'LB')).toHaveLength(6);
+      expect(fits(health, 'KG')).toHaveLength(6);
+    }
+    const view = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8');
+    expect(view).toContain('disabled={!quickWeightFits(preset, activeUnit, machineMaxLb)}');
   });
 
   it('are the same numbers as the kiosk keypad', () => {

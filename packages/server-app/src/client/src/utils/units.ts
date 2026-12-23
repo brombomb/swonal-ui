@@ -110,6 +110,14 @@ export function quickWeights(unit: WeightUnit, machineModel: string | null): rea
   return QUICK_WEIGHTS[machineModel === 'tonal2' ? 'tonal2' : 'tonal1'][unit];
 }
 
+/**
+ * Whether quick weight [preset] is within the per-cable top [maxLb], compared as the dial shows that top in [unit]
+ * (same as the kiosk's isPresetEnabled). An owner's lower cap can put some of a machine's quick weights above it.
+ */
+export function quickWeightFits(preset: number, unit: WeightUnit, maxLb: number): boolean {
+  return preset <= formatDisplayWeight(maxLb, unit) + 1e-9;
+}
+
 export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = false): number {
   if (unit === 'KG') {
     const kg = weightLb * LB_TO_KG;
