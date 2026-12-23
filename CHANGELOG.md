@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.52.0](https://github.com/brombomb/swonal-ui/compare/v2.51.0...v2.52.0) (2026-12-23)
+
+
+### New Features
+
+* **kiosk,server-app:** show Smart Bar weights as the bar total and send half to the motor, like stock Tonal ([#380](https://github.com/brombomb/swonal-ui/issues/380)) ([035a50d](https://github.com/brombomb/swonal-ui/commit/035a50dcec7c14c1c8fa9f685d1150d3edce86a9))
+
 ## [2.51.0](https://github.com/brombomb/swonal-ui/compare/v2.50.0...v2.51.0) (2026-12-23)
 
 
