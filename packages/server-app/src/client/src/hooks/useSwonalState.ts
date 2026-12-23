@@ -1,4 +1,7 @@
-import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
+import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
+import { useProgramInterval } from './useProgramInterval';
+import { requiresProgramTargets } from '../../../routineCompatibility';
+import { programWeight } from '../../../programModes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AccessoryType,
@@ -48,6 +51,7 @@ import {
   askedPctForShown,
   hexToRgba,
   machineMaxLb as currentMachineMaxLb,
+  machineModelFromHealth,
   MIN_WEIGHT_LB,
   nextWeightClampNotice,
   sentWeightLoad,
@@ -74,7 +78,7 @@ import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from 
 import { applyCompletedSession } from '../utils/routineList';
 import { canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
-import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, setPlanForStep } from '../utils/setPlan';
+import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -185,6 +189,13 @@ const DEFAULT_TELEMETRY: TelemetryFrame = {
   },
 };
 
+/** Imported set arrays must describe every set before a browser may start the routine. */
+export function hasCompleteProgramTargets(blocks: WorkoutBlock[]): boolean {
+  return blocks.every(block => block.items.every(item => item.setTargets == null ||
+    (Array.isArray(item.setTargets) && item.setTargets.length === item.sets &&
+      item.setTargets.every(target => target != null && typeof target === 'object' && !Array.isArray(target)))));
+}
+
 export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
   const steps: RoutineStep[] = [];
   let stepIndex = 0;
@@ -192,49 +203,38 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
   blocks.forEach((block, blockIndex) => {
     if (!block.items || block.items.length === 0) return;
 
+    const append = (item: WorkoutBlock['items'][number], setNumber: number) => {
+      const target = item.setTargets?.length === item.sets ? item.setTargets[setNumber - 1] : undefined;
+      const mode = target?.mode ?? item.mode;
+      steps.push({
+        stepIndex: stepIndex++,
+        blockIndex,
+        blockType: block.blockType,
+        restSeconds: target?.restSeconds ?? block.restSeconds,
+        setNumber,
+        totalSetsInItem: item.sets,
+        sourceSet: target?.sourceSet ?? item.sourceSet,
+        note: target?.note ?? item.note,
+        programLoadPct: target?.programLoadPct ?? item.programLoadPct,
+        targetSeconds: target?.seconds ?? (target?.reps != null ? null : item.targetSeconds),
+        targetReps: target?.reps ?? (target?.seconds != null ? 1 : item.targetReps),
+        targetWeightLb: item.targetWeightLb,
+        mode,
+        modifierPct: target?.modifierPct ?? (mode === item.mode ? item.modifierPct : modeSupportsModifier(mode) ? 25 : 0),
+        exerciseId: item.exerciseId,
+        accessory: item.accessory ?? null,
+        autoWeight: item.autoWeight === true,
+      });
+    };
     if (block.blockType === 'SUPERSET' || block.blockType === 'CIRCUIT') {
       const maxRounds = Math.max(...block.items.map((item) => item.sets));
       for (let round = 1; round <= maxRounds; round += 1) {
-        block.items.forEach((item) => {
-          if (round <= item.sets) {
-            steps.push({
-              stepIndex: stepIndex++,
-              blockIndex,
-              blockType: block.blockType,
-              restSeconds: block.restSeconds,
-              setNumber: round,
-              totalSetsInItem: item.sets,
-              targetReps: item.targetReps,
-              targetWeightLb: item.targetWeightLb,
-              mode: item.mode,
-              modifierPct: item.modifierPct,
-              exerciseId: item.exerciseId,
-              accessory: item.accessory ?? null,
-              autoWeight: item.autoWeight === true,
-            });
-          }
-        });
+        for (const item of block.items) if (round <= item.sets) append(item, round);
       }
     } else {
-      block.items.forEach((item) => {
-        for (let setNum = 1; setNum <= item.sets; setNum += 1) {
-          steps.push({
-            stepIndex: stepIndex++,
-            blockIndex,
-            blockType: block.blockType,
-            restSeconds: block.restSeconds,
-            setNumber: setNum,
-            totalSetsInItem: item.sets,
-            targetReps: item.targetReps,
-            targetWeightLb: item.targetWeightLb,
-            mode: item.mode,
-            modifierPct: item.modifierPct,
-            exerciseId: item.exerciseId,
-            accessory: item.accessory ?? null,
-            autoWeight: item.autoWeight === true,
-          });
-        }
-      });
+      for (const item of block.items) {
+        for (let set = 1; set <= item.sets; set += 1) append(item, set);
+      }
     }
   });
 
@@ -295,7 +295,7 @@ function buildWorkoutSummary(
 }
 
 /** How a workout start ended: the server started it, or it didn't (refused or unanswered; the lifter is told). */
-export type WorkoutStartOutcome = 'started' | 'failed';
+export type WorkoutStartOutcome = 'started' | 'failed' | 'superseded';
 
 /** A random tag for this page's step_load ids, so two browsers' ids never collide (the counter keeps them apart here). */
 const STEP_LOAD_ID_PREFIX = Math.random().toString(36).slice(2, 10);
@@ -337,6 +337,7 @@ export function useSwonalState() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
+  const currentExercises = useRef<Exercise[] | null>(null);
   const [bootstrapState, setBootstrapState] = useState<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
   const bootstrapStateRef = useRef<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
   bootstrapStateRef.current = bootstrapState;
@@ -346,6 +347,8 @@ export function useSwonalState() {
   const bootstrapTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
+  const recordsRef = useRef(personalRecords);
+  recordsRef.current = personalRecords;
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
 
   const [sessionState, setSessionState] = useState<SharedSessionState>({
@@ -369,7 +372,6 @@ export function useSwonalState() {
    * owed step load's session, sessionSeenForOwedLoad).
    */
   const sessionStateWsSeqRef = useRef(0);
-  const sessionObservationSeqRef = useRef(0);
   const serverModeRef = useRef<'kiosk' | 'sync-hub'>('kiosk');
   const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
   const heartRateStaleTimerRef = useRef<number | null>(null);
@@ -416,12 +418,15 @@ export function useSwonalState() {
   // /api/daemon/health poll: the views pass each reply to applyDaemonHealth. Kept here too so the views re-render
   // their range label and inputs when it changes.
   const [machineMaxLb, setMachineMaxLbState] = useState(currentMachineMaxLb);
+  // The daemon's machine_model from the same poll, for the keypad's quick weights (quickWeights); null: none reported.
+  const [machineModel, setMachineModel] = useState<string | null>(null);
   /**
-   * Reads a /api/daemon/health reply (null: an error status) for the weight top (setMachineMaxFromHealth) and
-   * `composite_modes`. A poll that throws doesn't call it, so both keep their last value.
+   * Reads a /api/daemon/health reply (null: an error status) for the weight top (setMachineMaxFromHealth), the
+   * machine model and `composite_modes`. A poll that throws doesn't call it, so all keep their last value.
    */
   const applyDaemonHealth = useCallback((health: unknown) => {
     setMachineMaxLbState(setMachineMaxFromHealth(health));
+    setMachineModel(machineModelFromHealth(health));
     const h = health && typeof health === 'object' ? (health as { composite_modes?: unknown }) : null;
     setDaemonCompositeModes(h?.composite_modes === true);
   }, []);
@@ -461,9 +466,17 @@ export function useSwonalState() {
 
   // Active routine & exercise state
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>('');
-  const [activeTemplateName, setActiveTemplateName] = useState<string | null>(null);
-  const [routineSteps, setRoutineSteps] = useState<RoutineStep[]>([]);
-  const [currentStepIdx, setCurrentStepIdx] = useState<number>(0);
+  const [installedName, setActiveTemplateName] = useState<string | null>(null);
+  const [installedSteps, setRoutineSteps] = useState<RoutineStep[]>([]);
+  const [installedIndex, setCurrentStepIdx] = useState<number>(0);
+  // The socket can lag a Start reply or replay a provisional end after a failed
+  // Finish. Hide the prescription on a mismatch, keeping exactly one plan so
+  // the matching session can resume at the same step without issuing a load.
+  const [routineSessionId, setRoutineSessionId] = useState<string | null>(null);
+  const showingRoutine = sessionMatchesStart(routineSessionId ?? undefined, sessionState.activeSessionId);
+  const activeTemplateName = showingRoutine ? installedName : null;
+  const routineSteps = useMemo(() => showingRoutine ? installedSteps : [], [showingRoutine, installedSteps]);
+  const currentStepIdx = showingRoutine ? installedIndex : 0;
   const [restSecondsRemaining, setRestSecondsRemaining] = useState<number>(0);
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
@@ -709,6 +722,29 @@ export function useSwonalState() {
     return routineSteps[Math.min(currentStepIdx, routineSteps.length - 1)] ?? null;
   }, [routineSteps, currentStepIdx]);
 
+  const [programUser, setProgramUser] = useState<string>();
+  const programsAvailable = wsConnected && !!activeUser && programUser === activeUser.id;
+  useEffect(() => {
+    setProgramUser(undefined);
+    if (!wsConnected || !activeUser?.id) return;
+    const user = activeUser.id;
+    const controller = new AbortController();
+    let retry: number | undefined;
+    async function checkPrograms() {
+      try {
+        const response = await fetch('/api/programs?userId=' + encodeURIComponent(user), { signal: controller.signal });
+        if (response.ok && Array.isArray(await response.json())) {
+          if (!controller.signal.aborted) setProgramUser(user);
+          return;
+        }
+        if (response.status === 404) return;
+      } catch { /* retry a temporary connection failure */ }
+      if (!controller.signal.aborted) retry = window.setTimeout(checkPrograms, 15000);
+    }
+    void checkPrograms();
+    return () => { controller.abort(); window.clearTimeout(retry); };
+  }, [wsConnected, activeUser?.id]);
+
   const activeExercise = useMemo(() => {
     const targetId = currentStep?.exerciseId || selectedExerciseId;
     if (targetId) {
@@ -718,6 +754,14 @@ export function useSwonalState() {
     }
     return exercises[0] ?? null;
   }, [exercises, currentStep, selectedExerciseId]);
+  const interval = useProgramInterval(
+    JSON.stringify([sessionState.activeSessionId, activeUser?.id, currentStepIdx, currentStep?.exerciseId]),
+    currentStep?.targetSeconds ?? 0,
+    !!activeExercise && activeExercise.accessory !== 'BODYWEIGHT' && !restSecondsRemaining && wsConnected,
+  );
+  const intervalFrame = useRef(interval.frame);
+  intervalFrame.current = interval.frame;
+
 
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
@@ -755,7 +799,7 @@ export function useSwonalState() {
   // The target the rep cues count toward (repCues.ts): the routine step's, as for the weight-off
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
-  repCueTargetRef.current = activeTemplateName && currentStep ? currentStep.targetReps : null;
+  repCueTargetRef.current = activeTemplateName && currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null;
   // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
   // reps counted on it get no countdown cues (repCueTarget).
   const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
@@ -782,8 +826,9 @@ export function useSwonalState() {
     resetSetReps();
     setRepConfirm(null);
   }, [setKey, resetSetReps]);
-  // The step shown, without the lifter: a lifter switch leaves the step, and a refused load of it, as they were.
-  const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;
+  // A provisional session change hides the step without retiring its load.
+  // Preserve both pending replies and sticky refusals until the actual step changes.
+  const stepKey = `${installedIndex}:${installedSteps[installedIndex]?.exerciseId ?? activeExercise?.id ?? 'none'}`;
   // A layout effect, so it runs in the commit that shows the step: a Next pressed after that commit, whose load goes
   // out before a passive effect would have run, can't have its load counted as this step change's
   // (appLoadSeqAtStepChangeRef), which would drop that load from the next step's list and lose its AUTO_UNKNOWN notice.
@@ -809,7 +854,7 @@ export function useSwonalState() {
       (load) => load.seq > appLoadSeqAtStepChangeRef.current
     );
     appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;
-  }, [stepKey, routineSteps]);
+  }, [stepKey, installedSteps]);
   // Another lifter is active: a step weight owed since the weight was on was the previous lifter's, so it is
   // dropped (server-app would refuse it too, as its weight names that lifter). The step's owed attachment stays. The lifter the server
   // last named: wherever a new one comes in (a session_state, the bootstrap's snapshot) it is dropped there, before
@@ -863,6 +908,8 @@ export function useSwonalState() {
     [owedStepLoad, owedLoadEmptied, lifterChosen]
   );
   // The shared session as last reported by the server (bootstrap or `session_state`).
+  const unverifiedSession = useRef<string | null>(null);
+  const installedSession = useRef<string | null>(null);
   const sharedSessionIdRef = useRef<string | null>(null);
   // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
   // session update, which can come before or after the finish's reply, then clears no declaration
@@ -1001,9 +1048,11 @@ export function useSwonalState() {
   }, [activeUser]);
 
   /** Sends [payload] on the socket if it is open; whether it did (nothing is queued while it isn't). */
+
   const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+
       // The lifter's own weight (setWeight, or a coach weight they tapped, setCoachWeight: the only set_weights sent
       // here): a lifter switch's pending load gives way.
       if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
@@ -1151,7 +1200,8 @@ export function useSwonalState() {
       load: WeightLoad | null,
       userId?: string,
       lifterSeq?: number,
-      sessionId?: string | null
+      sessionId?: string | null,
+      records = recordsRef.current
     ): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -1172,7 +1222,12 @@ export function useSwonalState() {
         stepLoadsForStepRef.current = [
           { id, seq: appLoadSeqRef.current, ...(load?.auto?.oneStepRoutine ? { oneStepRoutine: true as const } : {}) },
         ];
-        ws.send(JSON.stringify(stepLoadMessage(id, userId, accessory, load)));
+        // Omitted inherits the current routine. Explicit null means Finish is returning to Free Lift.
+        const installed = installedSession.current;
+        const binding = sessionId === undefined
+          ? installed && installed === sharedSessionIdRef.current ? installed : undefined
+          : sessionId;
+        ws.send(JSON.stringify(stepLoadMessage(id, userId, accessory, load, binding)));
         return true;
       }
       // server-app or an older kiosk: flagged, so it refuses them under load instead of turning the weight off.
@@ -1191,6 +1246,12 @@ export function useSwonalState() {
       const lifter = userId || chosenLifterRef.current;
       const forSessionId = sessionId !== undefined ? sessionId : sharedSessionIdRef.current;
       const sentLoad = forLifter && lifter ? { ...forLifter, forUserId: lifter, forSessionId } : forLifter;
+      const pct = sentLoad?.auto?.programLoadPct;
+      if (lifter && sentLoad?.auto && pct != null) {
+        const { exerciseId, targetReps } = sentLoad.auto;
+        const pr = records.find(r => r.userId === lifter && r.exerciseId === exerciseId);
+        sentLoad.weightLb = programWeight(pct, targetReps, pr?.maxWeightLb, pr?.oneRepMaxEst);
+      }
       owedLoadEmptied(owedStepLoad.sent(accessory, sentLoad, workoutStartSeqRef.current, performance.now()));
       if (!accessory && !sentLoad) return true;
       appLoadSeqRef.current += 1;
@@ -1259,6 +1320,7 @@ export function useSwonalState() {
       serverModeRef.current = nextServerMode;
       setServerMode(nextServerMode);
       setUsers(data.users);
+      currentExercises.current = data.exercises;
       setExercises(data.exercises);
       setExercisesLoaded(true);
       setTemplates(data.templates);
@@ -1269,7 +1331,6 @@ export function useSwonalState() {
         // Its lifter, if another, drops the owed step weight before it is committed (sessionLifterSeen).
         sessionLifterSeen(data.sessionState?.activeUserId);
         sessionSeenForOwedLoad(data.sessionState?.activeSessionId ?? null);
-        sessionObservationSeqRef.current += 1;
         applySharedSessionId(data.sessionState?.activeSessionId);
         setSessionState(data.sessionState);
         if (reportedLifterRef.current === reportedLifterAtStart) {
@@ -1318,8 +1379,10 @@ export function useSwonalState() {
       fetch(`/api/prs/${encodeURIComponent(userId)}`),
       fetch(`/api/sessions?userId=${encodeURIComponent(userId)}`),
     ]);
-    if (prsResp.ok) setPersonalRecords(await prsResp.json());
+    const records = prsResp.ok ? (await prsResp.json()) as PersonalRecord[] : undefined;
+    if (records) setPersonalRecords(records);
     if (sessResp.ok) setSessions(await sessResp.json());
+    return records;
   }, []);
 
   const refreshMusic = useCallback(async (userId: string, providerId: string) => {
@@ -1402,6 +1465,33 @@ export function useSwonalState() {
     }
   }, [activeUser?.id, activeProviderId, refreshUserHistory, refreshMusic]);
 
+  // Both hosts send session and telemetry snapshots separately on connection.
+  // Until both arrive, the previous socket's timer and weight are stale.
+  const [restSnapshotReady, setRestSnapshotReady] = useState(false);
+  const pauseKey = JSON.stringify(['swonal-rest', sessionState.activeSessionId, activeUser?.id]);
+  const [pause, setPause] = useState<{ key: string; seconds: number }>();
+  const pausedRest = pause?.key === pauseKey && !sessionState.restTimerEndsAt && !telemetry.weight_enabled
+    ? pause.seconds : 0;
+  useEffect(() => {
+    if (!wsConnected || !restSnapshotReady) return;
+    if (sessionState.restTimerEndsAt || telemetry.weight_enabled) {
+      setPause(undefined);
+      try { sessionStorage.removeItem(pauseKey); } catch { /* memory only */ }
+      return;
+    }
+    try {
+      const seconds = Number(sessionStorage.getItem(pauseKey));
+      if (seconds > 0 && seconds <= 3600) setPause({ key: pauseKey, seconds });
+    } catch { /* memory only */ }
+  }, [pauseKey, wsConnected, restSnapshotReady, sessionState.restTimerEndsAt, telemetry.weight_enabled]);
+  function rememberRest(seconds: number) {
+    setPause(seconds ? { key: pauseKey, seconds } : undefined);
+    try {
+      if (seconds) sessionStorage.setItem(pauseKey, String(seconds));
+      else sessionStorage.removeItem(pauseKey);
+    } catch { /* memory only */ }
+  }
+
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
     const updateTimer = () => {
@@ -1471,6 +1561,7 @@ export function useSwonalState() {
   // WebSocket hub connection (connects once on mount)
   useEffect(() => {
     let closed = false;
+    let reconnecting = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let pingTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -1483,7 +1574,12 @@ export function useSwonalState() {
       ws.onopen = () => {
         setWsConnected(true);
         ws.send(JSON.stringify({ type: 'ping' }));
-        if (bootstrapStateRef.current.status === 'error') {
+        if (reconnecting) {
+          // We may have missed attachment changes while disconnected.
+          currentExercises.current = null;
+          invalidateWorkoutData();
+        }
+        if (reconnecting || bootstrapStateRef.current.status === 'error') {
           void refreshBootstrapRef.current();
         }
         pingTimer = setInterval(() => {
@@ -1543,7 +1639,10 @@ export function useSwonalState() {
         }
       };
 
+      let receivedSession = false;
+      let receivedTelemetry = false;
       ws.onmessage = (event) => {
+        if (closed || wsRef.current !== ws) return;
         const messageSeq = ++wsMessageSeqRef.current;
         try {
           const msg = JSON.parse(event.data);
@@ -1556,6 +1655,7 @@ export function useSwonalState() {
             const generationBefore = setRepTrackerRef.current.generation;
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
             publishSetReps(setReps);
+            intervalFrame.current(frame);
             if (!frame.snapshot) {
               // A frame's attachment never clears this client's declaration (see AccessoryDeclaration): with a
               // paired kiosk streaming, it can be the kiosk's view rather than the daemon's.
@@ -1648,6 +1748,10 @@ export function useSwonalState() {
               telemetryRef.current = frame;
               lastTelemetryCommitMsRef.current = now;
               setTelemetry(frame);
+            }
+            if (!receivedTelemetry) {
+              receivedTelemetry = true;
+              if (receivedSession) setRestSnapshotReady(true);
             }
           } else if (msg.type === 'load_applied') {
             // The daemon's write of this client's flagged load returned (server-app sends it to its sender only):
@@ -1790,10 +1894,13 @@ export function useSwonalState() {
             sessionLifterSeen((msg.state as SharedSessionState | undefined)?.activeUserId);
             const nextSessionId = (msg.state as SharedSessionState | undefined)?.activeSessionId ?? null;
             sessionStateWsSeqRef.current += 1;
-            sessionObservationSeqRef.current += 1;
             sessionSeenForOwedLoad(nextSessionId);
             applySharedSessionId(nextSessionId);
             setSessionState(msg.state);
+            if (!receivedSession) {
+              receivedSession = true;
+              if (receivedTelemetry) setRestSnapshotReady(true);
+            }
             reportedLifterRef.current = nextActiveLifterReport(
               reportedLifterRef.current,
               (msg.state as SharedSessionState | undefined)?.activeUserId
@@ -1828,6 +1935,7 @@ export function useSwonalState() {
             msg.type === 'templates_updated' ||
             msg.type === 'exercises_updated'
           ) {
+            if (msg.type === 'templates_updated' || msg.type === 'exercises_updated') invalidateWorkoutData();
             void refreshBootstrapRef.current();
           } else if (msg.type === 'themes_updated') {
             setThemesRevision((n) => n + 1);
@@ -1865,6 +1973,9 @@ export function useSwonalState() {
       };
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        reconnecting = true;
+        setRestSnapshotReady(false);
         setWsConnected(false);
         declarationLinkUpRef.current = false;
         accessoryDeclaration.linkDropped();
@@ -2029,12 +2140,19 @@ export function useSwonalState() {
       // A workout another client starts or ends meanwhile (the shared session changes) is newer too.
       const sessionChangesAtSwitch = sharedSessionChangesRef.current;
       // A records read that fails doesn't stop the switch's weight: a routine step's load needs none of it.
-      await refreshUserHistory(userId).catch(() => undefined);
+      // A legacy host computes AUTO here, before React necessarily renders the new records.
+      const records = await refreshUserHistory(userId).catch(() => undefined);
       const target = users.find((u) => u.id === userId);
+      // Never substitute a Free Lift suggestion while the installed routine is hidden.
+      if (installedSession.current && (!currentStep || installedSession.current !== sharedSessionIdRef.current)) return;
       if (target && activeExercise) {
         // In a routine, the step's own load for this lifter, as Next and Prev load it (its weight, mode and %, or
         // their AUTO weight on a kiosk); in a free lift, 85% of their best on the exercise, in the mode shown.
         let load: WeightLoad | null = null;
+        if (currentStep && !canLoadExercise(activeExercise, currentStep.accessory)) {
+          showMotorNotice(LOAD_NOT_SENT);
+          return;
+        }
         if (currentStep) {
           load = routineStepLoad(currentStep);
         } else {
@@ -2068,7 +2186,7 @@ export function useSwonalState() {
         ) {
           const sameStepLoads = stepLoadsForStepRef.current;
           // For this lifter only: a kiosk drops it if another lifter is active by the time it arrives.
-          const asked = sendStepIntent(null, load, userId, lifterSeq);
+          const asked = sendStepIntent(null, load, userId, lifterSeq, undefined, records);
           // The same step: a refusal of a load it followed still speaks for this step, and so does one of the switch's
           // own (an AUTO step's, for this lifter), counted as the step's loads are so it clears with the next step
           // change. Only when a step load went out (it started the list again): a flagged load or a Sync Hub's no-op
@@ -2156,6 +2274,9 @@ export function useSwonalState() {
         return false;
       }
       workoutStartSeqRef.current += 1;
+      unverifiedSession.current = null;
+      installedSession.current = null;
+      setRoutineSessionId(null);
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
@@ -2179,13 +2300,25 @@ export function useSwonalState() {
   );
 
   const startWorkoutTemplate = useCallback(
-    async (template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string }): Promise<WorkoutStartOutcome> => {
-      const targetUserId = template.userId || activeUser?.id;
-      if (!targetUserId) return 'failed';
-      if (requiresProgramTargets(template.blocks)) {
-        showMotorNotice(PROGRAM_TARGETS_TRAINER_NOTICE);
+    async (
+      template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string },
+      replaceQueueOnHub = false
+    ): Promise<WorkoutStartOutcome> => {
+      if (requiresProgramTargets(template.blocks) && !programsAvailable) {
+        showMotorNotice('Connect to a trainer or server with program support to start this workout.');
         return 'failed';
       }
+      if (requiresProgramTargets(template.blocks) && !hasCompleteProgramTargets(template.blocks)) {
+        showMotorNotice('This workout has incomplete per-set targets. Refresh the program before starting.');
+        return 'failed';
+      }
+      if (currentExercises.current !== exercises || template.blocks.some(block => block.items.some(item =>
+        !canLoadExercise(exercises.find(ex => ex.id === item.exerciseId), item.accessory)))) {
+        showMotorNotice('A movement or attachment is unavailable. Refresh before starting this workout.');
+        return 'superseded';
+      }
+      const targetUserId = template.userId || activeUser?.id;
+      if (!targetUserId) return 'failed';
       // With the socket closed the first step's load can't be asked for (nothing resends it): start nothing
       // rather than show a workout whose attachment and weight never come.
       if (wsRef.current?.readyState !== WebSocket.OPEN) {
@@ -2196,12 +2329,13 @@ export function useSwonalState() {
       // Moved on before anything is awaited, as main did: a pick made while the start is out (the exercise library,
       // a voice change) is newer, and the start then leaves it alone; a set log already waiting doesn't advance.
       const seq = ++workoutStartSeqRef.current;
+      const switchSeq = switchUserSeqRef.current;
+      const templateSeq = workoutRevision();
       // Lifter changes counted before the start is out: another lifter chosen while it is (not the one it starts for,
       // which the server makes active) means its first step's weight is never loaded or owed for them.
       const lifterSeq = lifterChangeSeqRef.current;
-      // Server session observation sequence before the start went out: if no session_state or bootstrap snapshot
-      // arrived while the start was in flight, the reply's workout is taken as the server's at once (below).
-      const sessionObsSeq = sessionObservationSeqRef.current;
+      // Count identity changes, not repeated reports of the pre-start session.
+      const sessionChangesAtStart = sharedSessionChangesRef.current;
       // The queued workout shown when the start was tapped: cleared once the start is accepted, by its queuedAt, so a
       // workout queued while the start was out (by another client or the coach) stays queued.
       const queuedWhenTapped = sessionState.queuedWorkout;
@@ -2210,21 +2344,33 @@ export function useSwonalState() {
       setBusy('start');
       startsInFlightRef.current += 1;
       let resp: Response | null = null;
-      // Read before the buttons come back: nothing between here and the routine change below awaits.
+      let verifiedRevision: number | null = templateSeq;
       let body: unknown = null;
       try {
         resp = await fetch('/api/sessions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Swonal-Program-Targets': '1' },
           body: JSON.stringify({ userId: targetUserId, templateId: template.id }),
         });
         body = await resp.json().catch(() => null);
       } catch {
         resp = null;
+      }
+      try {
+        if (templateSeq !== workoutRevision() && seq === workoutStartSeqRef.current) {
+          verifiedRevision = await verifyWorkoutRevision(targetUserId, template, exercises, () =>
+            seq === workoutStartSeqRef.current && switchSeq === switchUserSeqRef.current &&
+            wsRef.current?.readyState === WebSocket.OPEN &&
+            startOwnerMatches(targetUserId, chosenLifterRef.current, lifterChangeSeqRef.current - lifterSeq, false));
+        }
       } finally {
         startsInFlightRef.current -= 1;
         setBusy(null);
       }
+      const ownerMatches = startOwnerMatches(targetUserId, chosenLifterRef.current,
+        lifterChangeSeqRef.current - lifterSeq, switchUserSeqRef.current !== switchSeq);
+      if ((!resp || !resp.ok) && (seq !== workoutStartSeqRef.current || !ownerMatches ||
+          verifiedRevision !== workoutRevision())) return 'superseded';
       if (!resp) {
         // No answer: the server may have started it anyway, and its session_state then brings the workout in.
         showMotorNotice(START_UNREACHABLE);
@@ -2236,20 +2382,31 @@ export function useSwonalState() {
       }
       const session = body as WorkoutSession | null;
       if (session?.id) noteOwnSession(ownSessionChangesRef.current, 'started', session.id);
-      // The server made it the current workout before replying. Taken now, also when the lifter moved on meanwhile
-      // (below), so a step's load sent before its session_state arrives (Next, an exercise picked) names it, not the
-      // workout before, which server-app would refuse (NOT_CURRENT). Not if a session_state since already named another
-      // (a later start elsewhere): that one stays.
-      if (session?.id && sessionObservationSeqRef.current === sessionObsSeq) applySharedSessionId(session.id);
+      // A real replacement (including a start followed by an end) supersedes
+      // this response. A repeated snapshot of the prior session does not.
+      if (session?.id && sharedSessionChangesRef.current === sessionChangesAtStart) {
+        // A bootstrap requested before acceptance must not roll the start back.
+        sessionStateWsSeqRef.current += 1;
+        applySharedSessionId(session.id);
+      }
       // The lifter moved on while it was out: the server started it (its session_state brings the session in), but
       // this client keeps the newer pick and asks for no load.
-      if (seq !== workoutStartSeqRef.current) return 'started';
+      if (seq !== workoutStartSeqRef.current || !ownerMatches) return 'superseded';
+      if (!sessionMatchesStart(session?.id, sharedSessionIdRef.current)) return 'superseded';
+      if (verifiedRevision !== workoutRevision()) {
+        unverifiedSession.current = session?.id ?? null;
+        if (session?.id) setSessionState(prev => ({ ...prev, activeSessionId: session.id }));
+        showMotorNotice('Workout details changed during start. Check the trainer before lifting.');
+        return 'superseded';
+      }
       // Moved on again as the new routine goes in: a set logged on the old routine while the start was out, whose
       // reply comes after this, then doesn't advance the new routine with the old one's step or ask for its load.
       // Sets logged on the new routine read the seq when they start, so they still advance.
       workoutStartSeqRef.current += 1;
 
-      if (queuedWhenTapped) {
+      // The Home Server replaces the queue when it accepts the Companion's separate
+      // queue request. Clearing it here loses the old workout if that request fails.
+      if (queuedWhenTapped && !replaceQueueOnHub) {
         sendWs(
           queuedWhenTapped.queuedAt
             ? { type: 'clear_queued_workout', queuedAt: queuedWhenTapped.queuedAt }
@@ -2257,6 +2414,9 @@ export function useSwonalState() {
         );
       }
       const steps = flattenTemplateBlocks(template.blocks);
+      unverifiedSession.current = null;
+      installedSession.current = session?.id ?? null;
+      setRoutineSessionId(installedSession.current);
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
       setCurrentStepIdx(0);
@@ -2283,6 +2443,7 @@ export function useSwonalState() {
     },
     [
       activeUser?.id,
+      programsAvailable,
       exercises,
       sessionState.queuedWorkout,
       sendWs,
@@ -2339,6 +2500,9 @@ export function useSwonalState() {
           // moved on meanwhile (another workout or exercise, whose own declaration stands).
           if (skippedEndRef.current === sessionId && seq === workoutStartSeqRef.current) {
             sendDeclaration(accessoryDeclaration.workoutEnded());
+            // A lost response may also mean the finish committed. Reconcile the
+            // provisional end even if no further session broadcast arrives.
+            if (sharedSessionIdRef.current === null) void refreshBootstrapRef.current();
           }
         }
         if (skippedEndRef.current === sessionId) skippedEndRef.current = null;
@@ -2375,10 +2539,13 @@ export function useSwonalState() {
         sessionId !== null && sharedSessionIdRef.current !== null && sharedSessionIdRef.current !== sessionId;
       if (
         loadAccessory && wasInRoutine && activeExercise && !replacedElsewhere &&
-        !sendStepIntent(activeExercise.accessory, null, lifterId)
+        !sendStepIntent(activeExercise.accessory, null, lifterId, undefined, null)
       ) {
         showMotorNotice(LOAD_NOT_SENT);
       }
+      unverifiedSession.current = null;
+      installedSession.current = null;
+      setRoutineSessionId(null);
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
@@ -2407,7 +2574,16 @@ export function useSwonalState() {
       /** From the "No reps counted" prompt: the set that opened it; only logged while it is current. */
       expected?: { generation: number; workoutSeq: number }
     ): Promise<LogSetResult> => {
+      if (unverifiedSession.current && unverifiedSession.current === sharedSessionIdRef.current) {
+        showMotorNotice('Select the current workout or a Free Lift exercise before logging.');
+        return 'not_logged';
+      }
       if (!activeUser || !activeExercise) return 'not_logged';
+      // A pending start blocks advancing, not saving reps for the still-active set.
+      // Never open a competing Free Lift session or log under a replacement.
+      if (currentStep
+        ? !canLogRoutineSet(installedSession.current, sessionState.activeSessionId, sharedSessionIdRef.current)
+        : installedSession.current !== null || startsInFlightRef.current > 0) return 'not_logged';
       // A finish is out (the routine is still shown, so a weight-off auto-log or a voice "complete set" can get
       // here): a set posted now could be stored after the server took the finish, in the finished workout but not
       // in its summary. Not logged; its reps stay held, so it can still be logged on this step if the finish fails.
@@ -2431,7 +2607,7 @@ export function useSwonalState() {
 
       // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
       const countedReps = setRepTrackerRef.current.setReps;
-      const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
+      const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps, isTimedOnly(currentStep));
       if (decision.kind === 'confirm') {
         // Nothing counted and no explicit count: never log a guessed rep count; ask instead. The
         // weight stays as it is: the prompt has its own Weight Off button, since it is a modal
@@ -2560,7 +2736,7 @@ export function useSwonalState() {
             // server-app the flagged weight names this lifter and workout and is refused on receipt if either isn't
             // the current one there by then; a kiosk without step loads doesn't check it (known limit 19). With another lifter
             // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
-            const asked = sendStepIntent(
+            const asked = canLoadExercise(ex, nextStep.accessory) && sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
               routineStepLoad(nextStep, routineSteps.length),
               lifterId,
@@ -2647,11 +2823,15 @@ export function useSwonalState() {
   const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
 
   const finishActiveWorkout = useCallback(async () => {
+    if (installedSession.current && !canLogRoutineSet(installedSession.current, sessionState.activeSessionId, sharedSessionIdRef.current)) {
+      if (!motorNoticeStickyRef.current) showMotorNotice('The workout session changed. Check the active session on the trainer before finishing.');
+      return;
+    }
     if (!(await completeWorkout(sessionState.activeSessionId, true))) return;
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }
-  }, [sessionState.activeSessionId, activeUser, completeWorkout, refreshUserHistory]);
+  }, [sessionState.activeSessionId, activeUser, completeWorkout, refreshUserHistory, showMotorNotice]);
 
   /** Reset the board's rep counter and start the current set's count at 0. */
   const resetReps = useCallback(() => {
@@ -2808,25 +2988,32 @@ export function useSwonalState() {
       // With the socket closed the step's load can't be asked for: keep the step rather than show one whose
       // attachment and weight never come.
       const socketOpen = wsRef.current?.readyState === WebSocket.OPEN;
-      if (routineSteps.length > 0) {
+      if (installedSession.current || routineSteps.length > 0) {
         // A finish or start is out (a voice "next" during it): stay put, or the finish would leave this client on
         // that step, and the start would leave the old routine shown over the new workout's session.
         if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return 'unchanged';
+        if (!routineSteps.length || !sessionMatchesStart(installedSession.current ?? undefined, sharedSessionIdRef.current)) {
+          if (!motorNoticeStickyRef.current) showMotorNotice('The workout session changed. Wait for it to reconnect or select an exercise for Free Lift.');
+          return 'unchanged';
+        }
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
         // A press at either end changes nothing, so it leaves a pending start alone.
-        if (nextIdx === currentStepIdx) return 'unchanged';
+        const step = routineSteps[nextIdx];
+        const ex = exercises.find((e) => e.id === step.exerciseId);
+        if (nextIdx === currentStepIdx || !canLoadExercise(ex, step.accessory)) {
+          if (nextIdx !== currentStepIdx) showMotorNotice(LOAD_NOT_SENT);
+          return 'unchanged';
+        }
         if (!socketOpen) {
           showMotorNotice(NOT_CONNECTED);
           return 'not_connected';
         }
         workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
-        const step = routineSteps[nextIdx];
         setSelectedExerciseId(step.exerciseId);
         // Asked for even with the weight on: a kiosk owes it until the weight is off, server-app refuses it (this
         // client then owes it until the weight is off, and the lifter is told). For the lifter shown, so
         // a lifter switch this client hasn't heard of yet drops it rather than loading this step for another.
-        const ex = exercises.find((e) => e.id === step.exerciseId);
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
           routineStepLoad(step, routineSteps.length),
@@ -2902,7 +3089,7 @@ export function useSwonalState() {
 
   useEffect(() => {
     autoLogCallbackRef.current = (setReps: number) => {
-      if (!activeTemplateName || !currentStep) return;
+      if (!activeTemplateName || !currentStep || isTimedOnly(currentStep)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
@@ -3072,6 +3259,8 @@ export function useSwonalState() {
         : null,
     daemonConnected,
     wsConnected,
+    programsAvailable,
+    interval,
     safetyEvent,
     clearSafetyEvent: () => setSafetyEvent(null),
     lastPrBanner,
@@ -3089,7 +3278,13 @@ export function useSwonalState() {
     routineSteps,
     currentStep,
     currentStepIdx,
-    restSecondsRemaining,
+    restSecondsRemaining: pausedRest || restSecondsRemaining,
+    pausedRest,
+    toggleRestPause: () => {
+      if (pausedRest) {
+        if (sendWs({ type: 'start_rest_timer', seconds: pausedRest })) rememberRest(0);
+      } else if (restSecondsRemaining && sendWs({ type: 'skip_rest_timer' })) rememberRest(restSecondsRemaining);
+    },
     musicProviders,
     musicConfigured:
       musicProviders.some((p) => p.configured) || Boolean(musicState.isConnected),
@@ -3113,6 +3308,7 @@ export function useSwonalState() {
     tapModePill,
     setDaemonCompositeModes,
     machineMaxLb,
+    machineModel,
     applyDaemonHealth,
     setAccessory,
     activeAccessory,
@@ -3142,10 +3338,10 @@ export function useSwonalState() {
     dismissUnconfirmedLoad,
     busy,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),
-    skipRestTimer: () => sendWs({ type: 'skip_rest_timer' }),
-    skipRest: () => sendWs({ type: 'skip_rest_timer' }),
+    skipRestTimer: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },
+    skipRest: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },
     extendRestTimer: (sec = 15) =>
-      sendWs({ type: 'start_rest_timer', seconds: restSecondsRemaining + sec }),
+      pausedRest ? rememberRest(Math.min(3600, pausedRest + sec)) : sendWs({ type: 'start_rest_timer', seconds: restSecondsRemaining + sec }),
     toggleMusicPlay,
     nextTrack,
     previousTrack,

@@ -27,6 +27,12 @@ if not hasattr(BaseModel, "model_dump"):
 from src.machine_model import read_android_serial, resolve_machine_limits
 from src.mock_motor import MockMotorSimulator
 from src.profile_modes import COMPOSITE_PROFILES, profile_parts
+from src.start_point import (
+    CLEARED as START_POINT_CLEARED,
+    JUMPED as START_POINT_JUMPED,
+    MOVED as START_POINT_MOVED,
+    StartPointWatch,
+)
 
 logger = logging.getLogger("tonal-daemon.motor")
 
@@ -572,6 +578,9 @@ class TelemetryFrame(BaseModel):
     # What they show under Spotter / Burnout has not been measured on a Tonal.
     motor_base_weight_lb: Optional[float] = None
     spotted_weight_lb: Optional[float] = None
+    # The board moved the load's start point to where the cables were held (see start_point.py): the
+    # pull is slack until the cable goes in past it, with the weight still on. Informational.
+    start_point_moved: bool = False
 
 
 # expected_accessory after a daemon restart when the kept declaration can't be read: matches no
@@ -2171,6 +2180,14 @@ class MotorBridge:
         self._prev_cable_pos: Optional[tuple[float, float]] = None
         self._prev_cable_ts: float = 0.0
         self._smoothed_cable_vel: tuple[float, float] = (0.0, 0.0)
+        self._start_point: Optional[StartPointWatch] = StartPointWatch()
+        # What a start-point jump added to _smoothed_cable_vel, fading with it.
+        self._start_point_spike: tuple[float, float] = (0.0, 0.0)
+        # Whether the last frame's velocities are the board's own speeds, not derived from positions.
+        self._board_speeds: tuple[bool, bool] = (False, False)
+        # The board sample the last frame was built from (the reader thread replaces the newest one
+        # at any time).
+        self._frame_sample: Any = None
         self._mock_sim = MockMotorSimulator(
             min_weight=self.min_weight, max_weight=self.max_weight
         )
@@ -7288,8 +7305,86 @@ class MotorBridge:
         # confirmed the board off meanwhile, and only a failed tick after it enters FAULT again.
         self._dispatch_loop_stop("Telemetry-loop fail-safe", now, report_off=False, escalates=False)
 
+    def _note_start_point(self, frame: TelemetryFrame) -> None:
+        """Report a start point the board moved by itself (see start_point.py): sets the frame's
+        start_point_moved and emits a motor_notice when that changes. Runs after the safety checks,
+        which saw the frame as measured, and only changes what clients are told: it never sends
+        anything to the motor or touches the load, the latch or the state. An error in it ends the
+        notice, not the telemetry tick (failing ticks end in FAULT)."""
+        watch = self._start_point
+        if watch is None:
+            return
+        try:
+            change = watch.update(
+                time.monotonic(),
+                self._frame_sample,
+                bool(frame.weight_enabled),
+                (
+                    frame.left_cable.position + self.cable_zero_offsets["left"],
+                    frame.right_cable.position + self.cable_zero_offsets["right"],
+                ),
+                (frame.target_weight_lb, frame.profile_mode, frame.modifier_pct),
+                frame.rep_count,
+            )
+            self._remove_start_point_spike(frame, jumped=change == START_POINT_JUMPED)
+            frame.start_point_moved = watch.moved
+            if change not in (START_POINT_MOVED, START_POINT_CLEARED):
+                return
+            if watch.moved:
+                logger.info(
+                    "The motor board moved the load's start point to where the cables were held: "
+                    "slack until they go in past it. The weight is still on."
+                )
+            else:
+                logger.info("Start point notice cleared.")
+            self._emit_start_point_notice(watch.moved)
+        except Exception:
+            self._start_point = None
+            logger.exception("Start point notice failed: off until the daemon restarts")
+
+    def _emit_start_point_notice(self, active: bool) -> None:
+        # Not a safety_event: apps show those as a cutout, with a banner and a beep.
+        self._emit_event(
+            {
+                "type": "motor_notice",
+                "notice": "START_POINT_MOVED",
+                "active": active,
+                "timestamp": time.time(),
+            }
+        )
+
+    def _forget_start_point(self) -> None:
+        """No live telemetry (the link is lost, or the loop starts): nothing seen before counts."""
+        self._start_point_spike = (0.0, 0.0)
+        if self._start_point is not None and self._start_point.reset() == START_POINT_CLEARED:
+            self._emit_start_point_notice(False)
+
+    def _remove_start_point_spike(self, frame: TelemetryFrame, jumped: bool) -> None:
+        """Take a start-point jump out of the velocity clients see. The cables didn't move, but
+        _build_frame_from_swolectl() derives velocity from the position change, so the jump reads
+        as ~420, fading over ~1.3 s, and would stand as the set's peak velocity. Its smoothing is
+        linear, so what the jump added can be subtracted, and real movement meanwhile stays. A speed
+        the board measured itself has no jump in it and is left alone. The inactivity cutoff still
+        sees the velocity it always did (it runs before this).
+
+        Still reads as 0.1 meanwhile, not 0: at 0 the kiosk's VbtTracker derives a velocity of its
+        own from the same position jump."""
+        if jumped:
+            self._start_point_spike = self._smoothed_cable_vel
+            frame.left_cable.velocity = frame.right_cable.velocity = 0.1
+            return
+        left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
+        self._start_point_spike = (left, right)
+        for cable, spike, board_speed in zip(
+            (frame.left_cable, frame.right_cable), self._start_point_spike, self._board_speeds
+        ):
+            if spike > 0.0 and not board_speed:
+                rest = round(cable.velocity - spike, 1)
+                cable.velocity = rest if rest >= 1.5 else 0.1
+
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
+        self._forget_start_point()
         while True:
             self._loop_stall.tick()
             try:
@@ -7298,6 +7393,7 @@ class MotorBridge:
                 await self._supervise_loop_stop(time.monotonic())
                 if self._link_lost:
                     self._end_loop_error_streak(recovered=False)
+                    self._forget_start_point()
                     await self._link_recovery_step()
                     await asyncio.sleep(0.2)
                     continue
@@ -7325,6 +7421,7 @@ class MotorBridge:
                     frame.left_cable.velocity,
                     frame.right_cable.velocity,
                 )
+                self._note_start_point(frame)
                 self._emit_event(frame.model_dump())
                 # A good frame ends the frame-error streak only; failed loop stops are counted
                 # apart (_loop_stop_failures).
@@ -7346,6 +7443,7 @@ class MotorBridge:
         ctrl = self._controller
         arm_positions = self._read_swolectl_arm_positions()
         motor_t = getattr(ctrl, "telemetry", None) if ctrl is not None else None
+        self._frame_sample = motor_t
         if motor_t is not None:
             left_pos = round(
                 float(getattr(motor_t, "left_cable_position", 0.0))
@@ -7359,6 +7457,7 @@ class MotorBridge:
             )
             left_vel = round(float(getattr(motor_t, "left_cable_speed", 0.0)), 1)
             right_vel = round(float(getattr(motor_t, "right_cable_speed", 0.0)), 1)
+            self._board_speeds = (abs(left_vel) >= 0.1, abs(right_vel) >= 0.1)
             now_mono = time.monotonic()
             if self._prev_cable_pos is not None and self._prev_cable_ts > 0.0:
                 dt = now_mono - self._prev_cable_ts

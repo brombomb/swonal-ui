@@ -148,9 +148,14 @@ class WorkoutScreenLayoutXmlTest {
         listOf(stage, stack).forEach { assertEquals("wrap_content", it.getAttribute("android:layout_height")) }
         assertEquals("true", stack.getAttribute("android:clickable"), "a tap on a warning would reach a button under it")
         assertEquals(
-            listOf("safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner"),
+            listOf("safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner"),
             stack.children().map { it.id() }
         )
+        // Their fills are see-through, so each one needs the opaque surface behind it
+        val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        stack.children().forEach {
+            assertTrue("binding.${it.id()}.background = overCards(" in activity, "the cards show through ${it.id()}")
+        }
         // Every other banner is a row of its own, and only a queued workout is one
         assertEquals(listOf("queuedWorkoutBanner"), byId("mainColumn")!!.children().map { it.id() }.filter { "Banner" in it })
         val under = stage.descendantIds()

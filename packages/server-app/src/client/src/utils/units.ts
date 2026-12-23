@@ -89,6 +89,36 @@ export function setMachineMaxFromHealth(health: unknown): number {
   return currentMachineMaxLb;
 }
 
+/**
+ * The `machine_model` a daemon /health reply reports ("tonal1" / "tonal2"), or null. Also null for a reply with
+ * nothing to read, as the per-cable top then falls back to a Tonal 1's ([setMachineMaxFromHealth]).
+ */
+export function machineModelFromHealth(health: unknown): string | null {
+  if (healthUnread(health)) return null;
+  const model = (health as Record<string, unknown>).machine_model;
+  return typeof model === 'string' ? model : null;
+}
+
+// Per cable, each list up to near its machine's own limit. Same numbers as the kiosk's KeypadPresets.
+const QUICK_WEIGHTS = {
+  tonal1: { LB: [10, 25, 35, 50, 75, 100], KG: [5, 10, 15, 25, 35, 45] },
+  tonal2: { LB: [10, 25, 50, 75, 100, 125], KG: [5, 10, 20, 30, 45, 55] },
+} as const;
+
+/** The weight keypad's quick weights in [unit]: a Tonal 1's unless [machineModel] is "tonal2". */
+export function quickWeights(unit: WeightUnit, machineModel: string | null): readonly number[] {
+  return QUICK_WEIGHTS[machineModel === 'tonal2' ? 'tonal2' : 'tonal1'][unit];
+}
+
+/**
+ * Whether quick weight [preset] (in [unit]) is within the per-cable top [maxLb], compared in unrounded lb: under a
+ * 99 lb top the dial's rounded 45 kg is really 99.2 lb, so it isn't. Same as the kiosk's WeightLimits.fitsMax. An
+ * owner's lower cap can put some of a machine's quick weights above it.
+ */
+export function quickWeightFits(preset: number, unit: WeightUnit, maxLb: number): boolean {
+  return (unit === 'KG' ? preset * KG_TO_LB : preset) <= maxLb + 1e-9;
+}
+
 export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = false): number {
   if (unit === 'KG') {
     const kg = weightLb * LB_TO_KG;
