@@ -3109,6 +3109,15 @@ class MainActivity : AppCompatActivity() {
         popup.showAsDropDown(anchor)
     }
 
+    /** The start-point banner's icon and texts, found by place (they have no ids, see activity_kiosk.xml). Colors only. */
+    private fun tintStartPointBanner(p: SwonalPalette) {
+        (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
+        (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
+            (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
+            (textCol.getChildAt(1) as? TextView)?.setTextColor(p.textPrimary)
+        }
+    }
+
     private fun applyPaletteToAllViews(p: SwonalPalette) {
         val d = resources.displayMetrics.density
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
@@ -3216,11 +3225,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
 
         binding.startPointBanner.background = overCards(banner.accentMutedDrawable(d, 14f, 1f, interactive = false))
-        (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
-        (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
-            (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
-            (textCol.getChildAt(1) as? TextView)?.setTextColor(p.textPrimary)
-        }
+        tintStartPointBanner(p)
 
         // Top Bar Icon Pills
         binding.btnCompanionQr.background = p.elevatedPillDrawable(d, 12f)
