@@ -7984,6 +7984,24 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Companion's telemetry says when the start point moved, live and on connect`() = withRepo {
+        startRepo()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            assertEquals(false, received.ofType("telemetry").first()["start_point_moved"]?.jsonPrimitive?.booleanOrNull)
+            daemonSends("""{"type":"telemetry","weight_enabled":true,"target_weight_lb":15.0,"accessory":"HANDLES","start_point_moved":true}""")
+            withTimeout(5_000) {
+                while (received.ofType("telemetry").none { it["start_point_moved"]?.jsonPrimitive?.booleanOrNull == true }) delay(20)
+            }
+            ws.close(1000, null)
+            withTimeout(5_000) { while (!repo.telemetryFlow.value.startPointMoved) delay(20) }
+            val (late, lateReceived) = companion(port)
+            assertEquals(true, lateReceived.ofType("telemetry").first()["start_point_moved"]?.jsonPrimitive?.booleanOrNull)
+            late.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion's telemetry says when the motor board link is lost`() = withRepo {
         startRepo()
         withEmbeddedServer { port ->

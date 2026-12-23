@@ -403,13 +403,6 @@ class CompanionRefusalReasonTest {
         }
 
     @Test
-    fun `a Companion that connects late still learns the start point moved`() = withKiosk {
-        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, startPointMoved = true))
-        val (_, received) = companion()
-        assertEquals("true", received.ofType("telemetry").first().str("start_point_moved"))
-    }
-
-    @Test
     fun `a stale experimental step load for a lifter no longer shown is dropped, and the shown lifter's owed step load stays`() =
         withKiosk {
             repo.prefs.experimentalModesEnabled = false
