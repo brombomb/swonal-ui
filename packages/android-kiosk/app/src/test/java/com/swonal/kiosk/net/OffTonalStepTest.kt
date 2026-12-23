@@ -590,6 +590,27 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `the Done off the Tonal prompt starts from the reps set with the rep buttons`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
+        repeat(8) { assertTrue(repo.adjustSetReps(1)) }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(8, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().suggestedReps)
+    }
+
+    @Test
+    fun `the Done off the Tonal prompt ignores reps only the cables counted`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
+        motor.repCount = 3
+        awaitTrue("the board's count is held") { repo.setRepCountFlow.value == 3 }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(12, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().suggestedReps)
+    }
+
+    @Test
     fun `the next off-Tonal set is prefilled with the weight entered last`() = withRepo {
         startRoutine("Dumbbell Curl" to 40.0, "Dumbbell Curl" to 40.0)
         repo.logCompletedSet()

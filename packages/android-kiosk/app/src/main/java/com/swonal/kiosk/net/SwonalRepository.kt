@@ -11937,8 +11937,10 @@ class SwonalRepository(
             var countedAtRead = CountedLift(null)
             var frameAtRead = telemetry
             var liftAtRead = liftAtLog
+            var repsSetByHand = false
             val current = synchronized(telemetryLock) {
                 syncSetRepKey(ui).also {
+                    repsSetByHand = setRepTracker.adjustment != 0
                     countedAtRead = countedLiftLocked()
                     frameAtRead = _telemetryFlow.value
                     liftAtRead = liftAtLogLocked(frameAtRead, ui, liftAtLog.accessory)
@@ -11978,8 +11980,10 @@ class SwonalRepository(
             val offTonalLogWeightLb = offTonalWeightLb ?: noMotorWeightLb
             val offTonalAsk = offTonal && offTonalLogWeightLb == null
             val decision = if (offTonalAsk) {
+                // Prefilled with the count the lifter set with the rep buttons, never one only the cables made.
                 SetRepsPolicy.Decision.Confirm(
-                    repsOverride?.takeIf { it in 1..SetRepsPolicy.MAX_REPS } ?: SetRepsPolicy.suggestedReps(step?.targetReps)
+                    (repsOverride ?: current.reps.takeIf { repsSetByHand })?.takeIf { it in 1..SetRepsPolicy.MAX_REPS }
+                        ?: SetRepsPolicy.suggestedReps(step?.targetReps)
                 )
             } else {
                 SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)
