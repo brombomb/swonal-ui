@@ -87,6 +87,12 @@ import {
   NEXT_LOAD_NOT_SENT,
   NOT_CONNECTED,
   refusalNotice,
+  isOffTonal,
+  loadForExercise,
+  loggedWeightLb,
+  OFF_TONAL_MOTOR_LOWEST,
+  OFF_TONAL_WEIGHT_LB,
+  OFF_TONAL_WEIGHT_ON_REFUSED,
   routineStepLoad,
   SentStepLoad,
   setAccessoryMessage,
@@ -1906,9 +1912,10 @@ export function useSwonalState() {
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
           } else if (msg.type === 'safety_event') {
-            // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING,
-            // MODE_SWITCH_IN_PROGRESS): held, not cut (the daemon's weight off for the press is best effort), so no
-            // banner or cutout cue, as on the kiosk; the lifter is told why.
+            // A Smart Handle / Bar engage the daemon held (ACCESSORY_PENDING, STEP_LOAD_PENDING, OFF_TONAL_STEP,
+            // MODE_SWITCH_IN_PROGRESS): held, not cut, so no banner or cutout cue, as on the kiosk; the lifter is told
+            // why. (A held press whose weight off the daemon couldn't confirm comes as HELD_PRESS_NOT_CONFIRMED_OFF,
+            // a cutout.)
             const held = heldButtonEngageNotice(msg, accessoryDeclaration.current);
             if (held) {
               showMotorNotice(held);
@@ -2010,6 +2017,15 @@ export function useSwonalState() {
   // Motor Actions: the lifter's own changes. The server refuses them while the weight is on (the lifter is told).
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, pct?: number): boolean => {
+      // A move done off the Tonal: only the motor's lowest weight, in standard, flagged. A step weight owed since the
+      // weight was on is that lowest weight too, so it stays owed (it goes out once the weight is off): cancelling it
+      // here, with this send refused under load, would leave the previous step's weight as the motor's. For the same
+      // reason the last load stays the app's: a step load still waiting for its answer (the lowest weight too) is
+      // owed if refused under load, as it would be without this tap.
+      if (isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
+        return sendWs(setWeightMessage(OFF_TONAL_WEIGHT_LB, 'standard', 0, true));
+      }
       const modifierPct = weightChangePct(profile, pct);
       lastLoadWasAppRef.current.set_weight = false;
       // The lifter's own weight cancels a step weight owed since the weight was on.
@@ -2018,39 +2034,68 @@ export function useSwonalState() {
       if (sent) noteWeightClamp(weightLb, profile, modifierPct);
       return sent;
     },
-    [sendWs, owedStepLoad, owedLoadEmptied, noteWeightClamp, weightChangePct, telemetry.profile_mode]
+    [
+      sendWs,
+      owedStepLoad,
+      owedLoadEmptied,
+      noteWeightClamp,
+      weightChangePct,
+      telemetry.profile_mode,
+      activeExercise,
+      showMotorNotice,
+    ]
   );
 
   // A coach suggestion the lifter tapped: flagged, so the motor refuses it under load even when this client's
   // telemetry still reads the weight off.
   const setCoachWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, pct?: number): boolean => {
+      // A move done off the Tonal: a coach load is refused, nothing sent (the motor stays at its lowest weight), so the
+      // last load sent stays what it was (a step load still waiting for its answer keeps its classification).
+      if (isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_MOTOR_LOWEST);
+        return false;
+      }
       const modifierPct = weightChangePct(profile, pct);
       lastLoadWasAppRef.current.set_weight = false;
       const sent = sendWs(setWeightMessage(weightLb, profile, modifierPct, true));
       if (sent) noteWeightClamp(weightLb, profile, modifierPct);
       return sent;
     },
-    [sendWs, noteWeightClamp, weightChangePct, telemetry.profile_mode]
+    [sendWs, noteWeightClamp, weightChangePct, telemetry.profile_mode, activeExercise, showMotorNotice]
   );
 
   // A safety notice is cleared only once the request went out: one that couldn't be sent leaves it showing, and
   // says the connection is down.
   const toggleWeight = useCallback((): boolean => {
+    // A move done off the Tonal: never a toggle, which turns the weight on when it reads off. A WEIGHT OFF goes out
+    // instead (never refused, and it still turns the weight off if this client's telemetry is stale while the
+    // motor is on), and with the weight reading off the lifter is told why nothing engaged.
+    if (isOffTonal(activeExercise)) {
+      const off = sendWs({ type: 'disable_weight' });
+      if (!off) showMotorNotice(NOT_CONNECTED);
+      else if (!telemetry.weight_enabled) showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
+      else setSafetyEvent(null);
+      return off;
+    }
     const sent = sendWs({ type: 'toggle_weight' });
     if (sent) setSafetyEvent(null);
     else showMotorNotice(NOT_CONNECTED);
     return sent;
-  }, [sendWs, showMotorNotice]);
+  }, [sendWs, showMotorNotice, activeExercise, telemetry.weight_enabled]);
 
   const setWeightEnabled = useCallback(
     (enabled: boolean): boolean => {
+      if (enabled && isOffTonal(activeExercise)) {
+        showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
+        return false;
+      }
       const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
       if (sent) setSafetyEvent(null);
       else showMotorNotice(NOT_CONNECTED);
       return sent;
     },
-    [sendWs, showMotorNotice]
+    [sendWs, showMotorNotice, activeExercise]
   );
 
   // Sends ([send], else setWeight) the change [pickFor] makes to the shown mode; returns the pick, or false if unsent.
@@ -2172,6 +2217,8 @@ export function useSwonalState() {
             };
           }
         }
+        // A move done off the Tonal: only the motor's lowest weight, whatever the step or the records say.
+        load = loadForExercise(activeExercise, load);
         if (
           load &&
           seq === workoutStartSeqRef.current &&
@@ -2287,7 +2334,7 @@ export function useSwonalState() {
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null,
+        loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
         activeUser?.id
       );
       return true;
@@ -2424,7 +2471,7 @@ export function useSwonalState() {
         // For the lifter the workout was started for: dropped if another lifter is active by the time it arrives.
         const asked = sendStepIntent(
           ex ? resolveAccessory(ex.accessory, firstStep.accessory) : null,
-          routineStepLoad(firstStep, steps.length),
+          loadForExercise(ex, routineStepLoad(firstStep, steps.length)),
           targetUserId,
           lifterSeq,
           // The workout this reply started: its session_state may not be here yet.
@@ -2646,6 +2693,9 @@ export function useSwonalState() {
         return 'set_changed';
       }
 
+      // Off the Tonal: the step's own weight (the one picked up); the motor only had its lowest. Worked out once, for
+      // the log and the workout summary's PR alike.
+      const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2653,9 +2703,10 @@ export function useSwonalState() {
           userId: activeUser.id,
           exerciseId: activeExercise.id,
           setNumber: currentStep?.setNumber ?? 1,
-          mode: telemetry.profile_mode,
-          modifierPct: telemetry.modifier_pct,
-          weightLb: telemetry.target_weight_lb,
+          // Off the Tonal: in standard (see loggedWeight).
+          mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,
+          modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
+          weightLb: loggedWeight,
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
@@ -2692,13 +2743,13 @@ export function useSwonalState() {
         setTimeout(() => setLastPrBanner(null), 5000);
         const est1Rm =
           repsCompleted <= 1
-            ? telemetry.target_weight_lb
-            : Math.round(telemetry.target_weight_lb * (1 + repsCompleted / 30) * 10) / 10;
+            ? loggedWeight
+            : Math.round(loggedWeight * (1 + repsCompleted / 30) * 10) / 10;
         const prHit: SessionPrHit = {
           exerciseId: activeExercise.id,
           exerciseName: activeExercise.name,
           oneRepMaxEstLb: est1Rm,
-          maxWeightLb: telemetry.target_weight_lb,
+          maxWeightLb: loggedWeight,
         };
         // Kept per session: a workout whose finish failed keeps its PRs out of the next one's summary.
         sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
@@ -2734,7 +2785,7 @@ export function useSwonalState() {
             // chosen since this log began (lifterSeq), the weight is left out, never sent or owed for them.
             const asked = canLoadExercise(ex, nextStep.accessory) && sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
-              routineStepLoad(nextStep, routineSteps.length),
+              loadForExercise(ex, routineStepLoad(nextStep, routineSteps.length)),
               lifterId,
               lifterSeq,
               sessionId
@@ -3012,7 +3063,7 @@ export function useSwonalState() {
         // a lifter switch this client hasn't heard of yet drops it rather than loading this step for another.
         sendStepIntent(
           ex ? resolveAccessory(ex.accessory, step.accessory) : null,
-          routineStepLoad(step, routineSteps.length),
+          loadForExercise(ex, routineStepLoad(step, routineSteps.length)),
           activeUser?.id
         );
         return 'moved';
@@ -3026,7 +3077,7 @@ export function useSwonalState() {
       }
       workoutStartSeqRef.current += 1;
       setSelectedExerciseId(nextEx.id);
-      sendStepIntent(nextEx.accessory, null, activeUser?.id);
+      sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);
       return 'moved';
     },
     [routineSteps, currentStepIdx, exercises, activeExercise, activeUser?.id, sendStepIntent, showMotorNotice]
@@ -3085,11 +3136,13 @@ export function useSwonalState() {
 
   useEffect(() => {
     autoLogCallbackRef.current = (setReps: number) => {
-      if (!activeTemplateName || !currentStep || isTimedOnly(currentStep)) return;
+      // Off the Tonal, a weight-off frame never logs a set: reps on the cables say nothing about it (an engage
+      // another client made), and the set's weight is the dumbbell's. The reps stay held; the lifter logs with Log.
+      if (!activeTemplateName || !currentStep || isTimedOnly(currentStep) || isOffTonal(activeExercise)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
-  }, [activeTemplateName, currentStep, logSetOnce, logCompletedSet]);
+  }, [activeTemplateName, currentStep, activeExercise, logSetOnce, logCompletedSet]);
 
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.

@@ -48,6 +48,7 @@ internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedN
 
 /** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
 private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
+private const val OFF_TONAL_STEP = "off_tonal_step"
 
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
@@ -319,6 +320,26 @@ class LocalDaemonFailSafeClient(
     private var buttonEngageHeld = false
     /** The socket a hold value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
     private var holdSentOn: WebSocket? = null
+    /** The off-Tonal step hold last set with [setOffTonalStep]; replayed as the button-engage hold is. */
+    private var offTonalHeld = false
+    /** The socket an off-Tonal value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
+    private var offTonalSentOn: WebSocket? = null
+
+    /**
+     * Whether the kiosk shows an off-Tonal exercise now (set by the repository before [start]; lock-free, it only reads
+     * the UI state). Read before the off-Tonal hold is first replayed on each socket ([offTonalHeldForReplayLocked]),
+     * so a new client (a kiosk process after a restart) whose repository hasn't set the hold yet never sends a
+     * cleared one first while such an exercise shows: the daemon, which keeps the hold across a kiosk restart, would
+     * let a button press engage until the repository's first frame set it again.
+     */
+    @Volatile
+    var offTonalShownCheck: (() -> Boolean)? = null
+
+    /** Under [expectationLock]: the off-Tonal hold to replay, set first if the exercise shown now is off-Tonal. */
+    private fun offTonalHeldForReplayLocked(): Boolean {
+        if (!offTonalHeld && runCatching { offTonalShownCheck?.invoke() }.getOrNull() == true) offTonalHeld = true
+        return offTonalHeld
+    }
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -400,6 +421,11 @@ class LocalDaemonFailSafeClient(
                 if (buttonEngageHeld && ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(true)))) {
                     holdSentOn = ws
                 }
+                // The off-Tonal step hold likewise: a set one at once, a cleared one on the first pong or frame. Set from
+                // the exercise shown first, so a new client never replays a cleared one while an off-Tonal move shows.
+                if (offTonalHeldForReplayLocked() && ws.send(SwonalJson.encodeToString(offTonalStepPayload(true)))) {
+                    offTonalSentOn = ws
+                }
                 // Counted afresh: pongs answer this socket's pings only.
                 synchronized(pingLock) {
                     pings = SocketPings(ws)
@@ -443,7 +469,8 @@ class LocalDaemonFailSafeClient(
                     val refused = onLoadRefused
                     when {
                         // A refused declaration or hold changes nothing on the motor: not worth a message.
-                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE -> Unit
+                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE ||
+                            msg.command == OFF_TONAL_STEP -> Unit
                         msg.isLoadRefusal && refused != null ->
                             runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
                         else -> _localErrors.tryEmit(msg.message)
@@ -465,8 +492,8 @@ class LocalDaemonFailSafeClient(
          */
         private fun sendHoldOnce(ws: WebSocket) {
             synchronized(expectationLock) {
-                if (holdSentOn === ws) return
-                if (sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
+                if (holdSentOn !== ws && sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
+                if (offTonalSentOn !== ws && sendOn(ws, offTonalStepPayload(offTonalHeldForReplayLocked()))) offTonalSentOn = ws
             }
         }
 
@@ -662,6 +689,32 @@ class LocalDaemonFailSafeClient(
 
     private fun holdButtonEngagePayload(held: Boolean): JsonObject = buildJsonObject {
         put("type", HOLD_BUTTON_ENGAGE)
+        put("held", held)
+    }
+
+    /**
+     * Tells the daemon whether the exercise the kiosk shows is done off the Tonal ([held] true): while it is, a Smart
+     * Handle / Bar press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
+     * OFF_TONAL_STEP instead). A press that turns the weight off is never held. Sent and replayed as
+     * [setButtonEngageHold] is: only when it changes, a set one first thing on every new socket, a cleared one on the
+     * socket's first pong or frame. Cheap when unchanged: called on every telemetry frame. Fire and forget: a daemon
+     * without the command ignores it (the motor's lowest weight, which the kiosk loads on such a step, is then all
+     * a press can engage).
+     */
+    fun setOffTonalStep(held: Boolean) {
+        synchronized(expectationLock) {
+            if (offTonalHeld == held) return
+            offTonalHeld = held
+            val ws = currentSocket() ?: return
+            if (sendOn(ws, offTonalStepPayload(held))) offTonalSentOn = ws
+        }
+    }
+
+    /** The off-Tonal step hold last set with [setOffTonalStep]. */
+    fun offTonalStepHeld(): Boolean = synchronized(expectationLock) { offTonalHeld }
+
+    private fun offTonalStepPayload(held: Boolean): JsonObject = buildJsonObject {
+        put("type", OFF_TONAL_STEP)
         put("held", held)
     }
 

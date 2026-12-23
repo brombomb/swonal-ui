@@ -28,7 +28,7 @@ class SafetySpineFontsTest {
         main.walkTopDown().filter { it.isFile && it.extension == "kt" }.associate { it.relativeTo(main).invariantSeparatorsPath to it.readText().replace("\r\n", "\n") }
     }
 
-    private val bannerIds = listOf("queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner")
+    private val bannerIds = listOf("queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner")
     private val weightOffLabel = Regex("(?i)(emergency )?weight off")
 
     /**
