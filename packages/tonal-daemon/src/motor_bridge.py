@@ -2019,7 +2019,8 @@ class MotorBridge:
         # bring-up that disengaged, so an enable that was already waiting for the lock is refused
         # when it gets it instead of undoing the off. A refused button press's disengage
         # (_disengage_after_held_press_unlocked()) sets it the same way while it waits for the
-        # board to confirm off.
+        # board to confirm off. So does a disengage the daemon sends by itself under the lock (see
+        # disable_resistance(), by_daemon).
         # WEIGHT OFFs waiting for _cmd_lock, woken when the bypass opens (see
         # _cmd_lock_or_weight_off_bypass()). Set before _bring_up_active, whose setter wakes them.
         self._weight_off_bypass_waiters: list = []
@@ -4586,10 +4587,13 @@ class MotorBridge:
         returns before the bring-up's own disengage, which then stays the write its commit
         confirms; one that returns later (or is sent later) can leave the commit unconfirmed
         (FAULT, failing closed)."""
-        await self.disable_resistance(hold_on=None)
+        await self.disable_resistance(hold_on=None, by_daemon=True)
 
     async def disable_resistance(
-        self, report_off: bool = True, hold_on: Optional[bool] = False
+        self,
+        report_off: bool = True,
+        hold_on: Optional[bool] = False,
+        by_daemon: bool = False,
     ) -> None:
         """Zero and disengage motor resistance (serialized under command lock).
 
@@ -4598,13 +4602,19 @@ class MotorBridge:
         telemetry-loop fail-safe only: the same write, but no state change (see
         _disable_resistance_unlocked()). hold_on: a cutoff's stop that must not report the weight
         off either (see _run_loop_stop()); None: decided under the lock (an automatic disengage).
+
+        by_daemon: nobody asked for this one (a cutoff, the fail-safe, an automatic disengage). An
+        engage already waiting for the lock when it ends was asked for without knowing of it, so
+        it is refused instead of turning the weight on again right after the cutoff (_off_epoch,
+        see _refuse_enable_after_weight_off()); one asked for afterwards engages. A WEIGHT OFF
+        someone asked for doesn't do that: a newer engage queued behind it stands.
         """
         if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init), or a refused button press confirming
             # its disengage, holds _cmd_lock on a link that can still take writes. Its handshake
             # can wait seconds for a frame, then up to LINK_DISENGAGE_CONFIRM_SEC for the board to
             # report off: don't queue behind it.
-            await self._disengage_during_bring_up(report_off, hold_on)
+            await self._disengage_during_bring_up(report_off, hold_on, by_daemon)
             return
         # Otherwise wait for the lock. Unlike enable/toggle/set_target, this deliberately does NOT
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
@@ -4621,7 +4631,7 @@ class MotorBridge:
             if bypass:
                 # The bypass opened while this waited for the lock (a refused button press
                 # confirming its disengage, or a bring-up, took it): don't wait behind it.
-                await self._disengage_during_bring_up(report_off, hold_on)
+                await self._disengage_during_bring_up(report_off, hold_on, by_daemon)
                 return
             last_start = self._off_write_last_start
             if (
@@ -4649,8 +4659,15 @@ class MotorBridge:
                 prev = self._loop_fault_disengage_at
                 if prev is None or last_start > prev:
                     self._loop_fault_disengage_at = last_start
+                if by_daemon:
+                    self._off_epoch += 1  # as below: the write before it stands for this one
                 return
-            await self._disable_resistance_unlocked(report_off, hold_on)
+            try:
+                await self._disable_resistance_unlocked(report_off, hold_on)
+            finally:
+                if by_daemon:
+                    # After the write (also a failed one): what was asked for during it is refused.
+                    self._off_epoch += 1
 
     @property
     def _bring_up_active(self) -> bool:
@@ -4763,7 +4780,10 @@ class MotorBridge:
         )
 
     async def _disengage_during_bring_up(
-        self, report_off: bool = True, hold_on: Optional[bool] = False
+        self,
+        report_off: bool = True,
+        hold_on: Optional[bool] = False,
+        by_daemon: bool = False,
     ) -> None:
         """Send the disengage now, without _cmd_lock (see _can_preempt_bring_up()).
 
@@ -4772,7 +4792,8 @@ class MotorBridge:
         serializes the bytes of concurrent writes (its _write_lock), and a disengage waits for no
         reply, so it doesn't disturb the handshake. The lock holder waits for this write before
         releasing the lock, and a failure keeps it in FAULT. Bumping _off_epoch refuses enables
-        queued before this.
+        queued before this; with by_daemon (see disable_resistance()) also those asked for until
+        the write is over.
 
         It also ends a commanded engagement that the bring-up was going to disengage itself: the
         weight was asked off, so a latch that still reads on after this is the guard's again
@@ -4787,6 +4808,11 @@ class MotorBridge:
             off = asyncio.ensure_future(
                 self._disable_resistance_unlocked(report_off, hold_on, self._loop_stop_abandons)
             )
+            if by_daemon and not self._held_press_confirming:
+                # First in line when the write ends, so before the bring-up goes on to release the
+                # lock. Not during a refused press's confirmation: it takes a bump for one more
+                # WEIGHT OFF to confirm, and refuses every enable that waited for it anyway.
+                off.add_done_callback(self._note_off_by_daemon_done)
             self._bring_up_offs.append(off)
         elif not report_off:
             # The telemetry-loop fail-safe's write, sharing a held press's follow-up write:
@@ -4798,6 +4824,11 @@ class MotorBridge:
         # Shielded: if the caller gives up (e.g. a closed request), the write still completes
         # and the bring-up still waits for it and sees its result.
         await asyncio.shield(off)
+
+    def _note_off_by_daemon_done(self, off: asyncio.Future) -> None:
+        """A disengage nobody asked for, sent past a bring-up's lock, is over: refuse the enables
+        asked for during it (see disable_resistance(), by_daemon)."""
+        self._off_epoch += 1
 
     def _held_press_off_to_join(self) -> Optional[asyncio.Future]:
         """While a refused button press confirms its disengage (only then), at most one WEIGHT OFF
@@ -4878,12 +4909,15 @@ class MotorBridge:
 
     def _refuse_enable_after_weight_off(self, epoch: int) -> None:
         """Raise if the weight was turned off after this enable was asked for, by a WEIGHT OFF
-        that went past the lock during a bring-up or by the bring-up's own disengage: the enable
-        was waiting for that lock, and engaging now would undo the off."""
+        that went past the lock during a bring-up, by the bring-up's own disengage, or by a
+        cutoff or automatic disengage that had the lock first (disable_resistance(), by_daemon):
+        the enable was waiting for that lock, and engaging now would undo the off."""
         if self._off_epoch != epoch:
+            if self.state == "FAULT":  # asking again would not help
+                raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
             raise RuntimeError(
-                "Cannot enable resistance: the weight was turned off (WEIGHT OFF or the motor "
-                "bring-up's disengage) while this enable waited; ask again"
+                "Cannot enable resistance: the weight was turned off (WEIGHT OFF, a safety cutoff "
+                "or the motor bring-up's disengage) while this enable waited; ask again"
             )
 
     async def set_maintenance_lock(self, locked: bool) -> dict:
@@ -6963,9 +6997,11 @@ class MotorBridge:
             held = self._cutoff_stop_held()
             try:
                 if held:
-                    await self.disable_resistance(report_off=report_off, hold_on=True)
+                    await self.disable_resistance(
+                        report_off=report_off, hold_on=True, by_daemon=True
+                    )
                 else:
-                    await self.disable_resistance(report_off=report_off)
+                    await self.disable_resistance(report_off=report_off, by_daemon=True)
             except Exception as exc:
                 if escalates:
                     self._note_loop_stop_failure(link_gen, kind, str(exc))

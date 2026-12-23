@@ -2854,9 +2854,9 @@ async def test_the_failsafe_disengage_runs_beside_the_telemetry_loop(monkeypatch
     calls = []
     real_disable = bridge.disable_resistance
 
-    async def counting_disable(report_off=True):
+    async def counting_disable(report_off=True, **kwargs):
         calls.append(report_off)
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", counting_disable)
     try:
@@ -4450,10 +4450,10 @@ async def test_a_queued_failsafe_stop_behind_an_unconfirmed_weight_off_waits_onl
     queued: list = []
     real_disable = bridge.disable_resistance
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
     held = False
@@ -4848,10 +4848,10 @@ async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkey
             raise TypeError("frame build failed")
         return real_build()
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)  # the fail-safe decided to send it
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "_build_frame_from_swolectl", build)
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
@@ -5066,10 +5066,10 @@ async def test_a_queued_failsafe_disengage_leaves_the_retry_to_the_loop_after_a_
         release.wait(timeout=5.0)
         original_enable()
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)  # the fail-safe decided to send it
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
     try:
@@ -9669,6 +9669,149 @@ async def test_press_meant_as_weight_on_that_finds_the_weight_on_turns_it_off():
     assert await press is False
     assert bridge.weight_enabled is False
     assert bridge.state == "IDLE_WEIGHT_OFF"
+
+
+@pytest.mark.parametrize("engage", ["enable", "toggle", "button"])
+@pytest.mark.parametrize("off", ["cutoff", "failsafe", "automatic"])
+async def test_an_engage_queued_behind_a_cutoff_does_not_engage_after_it(monkeypatch, off, engage):
+    """An enable is in flight (it holds _cmd_lock), a disengage nobody asked for waits behind it
+    (a telemetry-loop cutoff, the loop's fail-safe, or the automatic one when the kiosk's
+    WebSocket goes away), and another engage waits behind that. It is refused, not sent right
+    after the cutoff."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    cut = asked = None
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            if off == "automatic":
+                cut = asyncio.ensure_future(bridge.disengage_automatically())
+            else:
+                bridge._dispatch_loop_stop(
+                    "Test cutoff", time.monotonic(), report_off=off == "cutoff"
+                )
+                cut = bridge._loop_stop_task
+            await asyncio.sleep(0)
+            # Asked for while the weight still reads off (the enable in flight has not reported
+            # yet), so a toggle is meant as WEIGHT ON.
+            bridge.weight_enabled = False
+            ctrl.telemetry.device_enabled = False
+            asked = asyncio.ensure_future(
+                bridge.enable_resistance()
+                if engage == "enable"
+                else bridge.toggle_resistance(from_button=engage == "button")
+            )
+            await asyncio.sleep(0)
+            assert not cut.done() and not asked.done()
+        finally:
+            bridge._cmd_lock.release()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(asked, timeout=2.0)
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+
+        await bridge.enable_resistance()  # asked for after the cutoff: engages as before
+        assert bridge.weight_enabled is True
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "enable_resistance"]
+    finally:
+        for task in (cut, asked):
+            if task is not None:
+                await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("by_daemon", [True, False])
+async def test_an_engage_asked_for_during_an_off_past_an_idle_reinit(monkeypatch, by_daemon):
+    """The weight is off and a re-init holds the lock, so a disengage goes past it. An enable asked
+    for while that write runs waits for the re-init. After the automatic disengage (the kiosk's
+    connection went away) it is refused; after a WEIGHT OFF someone asked for, the newer engage
+    stands, as on main."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    writing, release = _slow_first_disable(ctrl)
+    tasks: list = []
+    try:
+        mark = len(log)
+        tasks.append(asyncio.ensure_future(bridge.initialize()))
+        assert await _wait_for(bridge._can_preempt_bring_up)
+        off = bridge.disengage_automatically if by_daemon else bridge.disable_resistance
+        tasks.append(asyncio.ensure_future(off()))
+        assert await _wait_for(writing.is_set)
+        tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+        await asyncio.sleep(0.05)
+        assert not tasks[2].done()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks[:2]), timeout=3.0)
+        if by_daemon:
+            with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+                await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+        else:
+            await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        release.set()
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+async def test_an_engage_queued_behind_a_failsafe_stop_that_needs_no_write_is_refused(monkeypatch):
+    """A WEIGHT OFF someone asked for runs first, so the fail-safe's stop queued behind it leaves
+    its own write out (that one was just sent). The engage behind it is refused all the same."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    tasks: list = []
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            tasks.append(asyncio.ensure_future(bridge.disable_resistance()))
+            tasks.append(
+                asyncio.ensure_future(bridge.disable_resistance(report_off=False, by_daemon=True))
+            )
+            tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+            await asyncio.sleep(0)
+        finally:
+            bridge._cmd_lock.release()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(tasks[2], timeout=2.0)
+        await asyncio.wait_for(asyncio.gather(*tasks[:2]), timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+    finally:
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+async def test_an_engage_asked_for_while_a_cutoff_is_being_sent_does_not_engage(monkeypatch):
+    """The cutoff's write is already running when the enable is asked for: refused too."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    writing, release = _slow_first_disable(ctrl)
+    asked = None
+    try:
+        mark = len(log)
+        bridge._dispatch_loop_stop("Test cutoff", time.monotonic())
+        assert await _wait_for(writing.is_set)
+        asked = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.05)
+        assert not asked.done()
+        release.set()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(asked, timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        release.set()
+        if asked is not None:
+            await _finish_task(asked)
+        await _stop_loop(bridge)
 
 
 async def test_failed_weight_off_during_a_reinit_keeps_fault(monkeypatch):
