@@ -189,7 +189,8 @@ class SafetySpineFontsTest {
         for (id in spineIds) {
             Regex("""binding\.$id\.background\s*=(.*)""").findAll(activity).forEach { m ->
                 val fn = enclosing(activity, m.range.first)
-                val call = Regex("""^ (\w+)\.(\w+)\(""").find(m.groupValues[1])
+                // The floating warnings put an opaque surface behind the same drawable (overCards, checked below).
+                val call = Regex("""^ (?:overCards\()?(\w+)\.(\w+)\(""").find(m.groupValues[1])
                 assertTrue(call != null, "$id background in $fn is${m.groupValues[1]}")
                 val (receiver, drawable) = call!!.destructured
                 assertTrue(
@@ -202,6 +203,9 @@ class SafetySpineFontsTest {
                 "$id background set or changed another way"
             )
         }
+        val overCards = body(activity, "overCards")
+        assertTrue(overCards.contains("cornerRadius = 14f * d"), overCards)
+        assertFalse(overCards.contains("cornerRadiusPx"), overCards)
         assertTrue(paint.contains("val banner = p.standardCorners()"))
         assertTrue(paint.contains("binding.queuedWorkoutBanner.background = banner."))
     }

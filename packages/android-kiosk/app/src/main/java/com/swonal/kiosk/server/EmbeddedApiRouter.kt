@@ -11,6 +11,7 @@ import com.swonal.kiosk.db.TrainingProgram
 import com.swonal.kiosk.db.createProgram
 import com.swonal.kiosk.db.enrollLibraryProgram
 import com.swonal.kiosk.db.changeProgram
+import com.swonal.kiosk.db.deleteProgram
 import com.swonal.kiosk.db.ProgramChange
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.RestoreBundleDto
@@ -659,6 +660,23 @@ class EmbeddedApiRouter(
     }
 
     private suspend fun handlePrograms(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        if (segs.size == 3 && m == Method.DELETE) {
+            if (!programWritesAllowed()) throw ProgramWriteDenied()
+            val userId = requireNotNull(queryParam(session, "userId")) { "Missing userId" }
+            // A revision that is empty or not a number is refused, never read as "none given".
+            val revision = if ("revision" in session.parameters) {
+                requireNotNull(queryParam(session, "revision")?.toLongOrNull()) { "Invalid revision" }
+            } else {
+                null
+            }
+            if (!engine.db.deleteProgram(ProgramChange(userId, segs[2], "delete", revision), ::programWritesAllowed)) {
+                return server.jsonError(Status.NOT_FOUND, "Program not found")
+            }
+            repo.notifyDirtySync()
+            repo.refreshAppState()
+            server.broadcastWsEvent("templates_updated")
+            return jsonOk("""{"deleted":true}""")
+        }
         require(segs.size == 2)
         if (m == Method.GET) {
             val plans = engine.db.listPrograms(requireNotNull(queryParam(session, "userId")))
@@ -1015,6 +1033,7 @@ class EmbeddedApiRouter(
                     exercises = bundle.exercises,
                     programShelves = bundle.programShelves,
                     programs = bundle.programs,
+                    programDeletions = bundle.programDeletions,
                     templates = bundle.templates,
                     sessions = bundle.sessions,
                     setLogs = bundle.setLogs,
@@ -1022,7 +1041,7 @@ class EmbeddedApiRouter(
                     friends = bundle.friends
                 )
                 try {
-                    repo.localDb.applyPulledSync(pull, authorized = {
+                    repo.localDb.applyPulledSync(pull, fromBackup = true, authorized = {
                         !repo.uiStateFlow.value.authRequired && !repo.uiStateFlow.value.authChecking
                     }) { engine.inProgressSessionIds() }
                 } catch (e: IllegalStateException) {

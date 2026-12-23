@@ -81,7 +81,7 @@ class SetRepTracker {
      * board count starts, at its first counted rep (from 0, or from a reset's baseline; it replaces a
      * count held from an earlier engagement). The lifter's corrections don't change it: they edit the
      * count held. A lift's load recorded with this at its release belongs to the count only while it
-     * is unchanged (SwonalRepository logs a set at that load).
+     * is unchanged (SwonalRepository logs a set at that load). Lets [AssistedRepTracker] drop what a new count replaced.
      */
     var countId: Long = 0L
         private set

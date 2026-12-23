@@ -9,6 +9,7 @@ reviews:
     profile: "chill"
     path_filters:
       - "!CHANGELOG.md"
+      - "!.release-please-manifest.json"
       - "!**/package-lock.json"
       - "!**/gradle/wrapper/**"
     auto_approvals:
@@ -21,6 +22,7 @@ reviews:
     code_guidelines:
       enabled: true
       filePatterns:
+        - "AGENTS.md"
         - "agent.md"
         - "CONTRIBUTING.md"
   auto_review:
@@ -28,6 +30,9 @@ reviews:
     drafts: false
     incremental_review: true
     pause_after_reviewed_commits: 5
+    labels:
+      - "!autorelease: pending"
+      - "!skip-review"
   output:
     walkthrough:
       collapse: true

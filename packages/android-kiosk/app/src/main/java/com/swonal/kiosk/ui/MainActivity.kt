@@ -52,6 +52,7 @@ import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
@@ -873,6 +874,7 @@ class MainActivity : AppCompatActivity() {
         listOf(
             binding.tvCompletedReps,
             binding.tvTargetReps,
+            binding.tvLighterReps,
             binding.btnRepMinus,
             binding.btnRepPlus,
             binding.tvRestCountdown,
@@ -1002,6 +1004,8 @@ class MainActivity : AppCompatActivity() {
             binding.btnModeBurnout,
             binding.btnModeSmartFlex
         ).forEach { it.typeface = sansExtraBold }
+        binding.tvModeHeader.typeface = sansBold
+        binding.tvAssistHeader.typeface = sansBold
     }
 
     private fun applyRoundedClip(view: View, radiusPx: Float) {
@@ -1710,15 +1714,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                // 1b. COMPLETED REPS: the held set count (kept after weight off, when the V1 board zeroes
+                // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
+                launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
+
+                // 1b*. COMPLETED REPS: the count's full reps, and beside them the reps an assist made lighter
+                // ("+3 Burnout"). The repository publishes the correction first, so the label never names
+                // one the count shown no longer has.
                 launch {
-                    repo.setRepCountFlow.collect { reps ->
-                        renderCompletedReps(reps)
-                        // With the count: the repository publishes both together, so the label
-                        // never names a correction the count shown no longer has.
+                    repo.lighterRepsFlow.collect { shown ->
                         binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
-                        renderRepAdjust()
+                        renderCompletedReps(shown.fullReps)
+                        renderLighterReps(shown)
                     }
                 }
 
@@ -1941,8 +1948,8 @@ class MainActivity : AppCompatActivity() {
     /**
      * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
      * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
-     * banner only adds itself above the load stage, which shrinks to fit: the WEIGHT OFF dial and
-     * rest timer stay uncovered and tappable.
+     * banner floats over the exercise and setup cards (warningStack): the WEIGHT OFF dial and rest
+     * timer keep their size and stay uncovered and tappable.
      */
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
@@ -2049,10 +2056,22 @@ class MainActivity : AppCompatActivity() {
         lastPartnerKey = ""
     }
 
-    private fun renderCompletedReps(reps: Int) {
-        if (reps != lastRepCount) {
-            lastRepCount = reps
-            binding.tvCompletedReps.text = reps.toString()
+    /** The set's full-weight reps; the lighter ones show beside them ([renderLighterReps]). */
+    private fun renderCompletedReps(full: Int) {
+        if (full != lastRepCount) {
+            lastRepCount = full
+            binding.tvCompletedReps.text = full.toString()
+        }
+    }
+
+    /** "+3 Burnout" beside COMPLETED REPS: a fixed-width slot, kept while the mode has an assist or weight is engaged, so the deck never moves. */
+    private fun renderLighterReps(shown: AssistedRepTracker.Shown) {
+        val label = binding.tvLighterReps
+        label.text = shown.text()
+        label.visibility = when {
+            shown.lighterReps > 0 -> View.VISIBLE
+            shown.slot || app.repository.isWeightCurrentlyEngaged() -> View.INVISIBLE
+            else -> View.GONE
         }
     }
 
@@ -2120,7 +2139,12 @@ class MainActivity : AppCompatActivity() {
         // Kiosk-wide VBT & Symmetry switch, then the lifter's layout (both halves hidden = no strip)
         val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS &&
             (layoutShowsSymmetry || layoutShowsVelocity)
-        val targetVis = if (showTelemetry) View.VISIBLE else View.GONE
+        // The rest timer takes the strip's place, except once the weight is on again (the timer still counts)
+        val showRest = ui.restSecondsRemaining > 0 && !(frame.weightEnabled && showTelemetry)
+        val restVis = if (showRest) View.VISIBLE else View.GONE
+        if (binding.restTimerOverlay.visibility != restVis) binding.restTimerOverlay.visibility = restVis
+        // INVISIBLE keeps the strip's height, so the dial below stays put
+        val targetVis = if (!showTelemetry) View.GONE else if (showRest) View.INVISIBLE else View.VISIBLE
         if (binding.telemetryStrip.visibility != targetVis) {
             binding.telemetryStrip.visibility = targetVis
             if (targetVis == View.VISIBLE) {
@@ -2399,10 +2423,10 @@ class MainActivity : AppCompatActivity() {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
         }
 
-        // 8. Docked Stepper & Form Demo Row (Fixed height = zero layout jump)
+        // 8. Prev / Next & Form Demo (fixed-size slot = zero layout jump)
         val inRoutine = ui.routineSteps.isNotEmpty()
-        binding.tvPrevLabel.text = if (inRoutine) "Prev Step" else "Prev Exercise"
-        binding.tvNextLabel.text = if (inRoutine) "Next Step" else "Next Exercise"
+        binding.btnPrevExercise.contentDescription = if (inRoutine) "Previous step" else "Previous exercise"
+        binding.btnNextExercise.contentDescription = if (inRoutine) "Next step" else "Next exercise"
 
         val mediaUrl = resolveMediaUrl(ui.serverUrl, ex?.mediaUrl)
         if (ui.showDemoPip && !mediaUrl.isNullOrBlank() && ex != null) {
@@ -2437,14 +2461,11 @@ class MainActivity : AppCompatActivity() {
             binding.btnStepPlusLarge.text = "+5"
         }
 
-        // 10. Rest Timer Overlay & Atmospheric Edge Glow
+        // 10. Rest Timer countdown & Atmospheric Edge Glow (shown or hidden by renderTelemetryHotPath, below)
         val restSec = ui.restSecondsRemaining
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
-            binding.restTimerOverlay.visibility = View.VISIBLE
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
-        } else {
-            binding.restTimerOverlay.visibility = View.GONE
         }
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
@@ -3070,7 +3091,6 @@ class MainActivity : AppCompatActivity() {
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)
         // Zero elevation on translucent cards prevents Android 6.0 (API 23) Mali-T860 sharp rectangular
         // shadow bleed behind rounded corners (especially visible in Light mode).
-        val floatElev = 14f * d
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
@@ -3109,6 +3129,7 @@ class MainActivity : AppCompatActivity() {
             it.setTextColor(pillColors)
             it.compoundDrawableTintList = pillColors
         }
+        binding.setupCard.background = p.surfaceCardDrawable(d, 18f)
         binding.setControlDeck.background = p.surfaceCardDrawable(d, 18f)
         binding.musicDock.background = p.secondaryBarDrawable(d, 18f)
         binding.telemetryStrip.background = p.recessedStripDrawable(d, 18f)
@@ -3118,10 +3139,10 @@ class MainActivity : AppCompatActivity() {
             binding.topStatusBar,
             binding.exerciseHeaderCard,
             binding.formDemoCard,
+            binding.setupCard,
             binding.setControlDeck,
             binding.musicDock
         ).forEach { ViewCompat.setElevation(it, 0f) }
-        ViewCompat.setElevation(binding.restTimerOverlay, floatElev)
 
         // Banners: today's corner radii in every pack (the safety spine), like their system font.
         val banner = p.standardCorners()
@@ -3134,19 +3155,27 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartQueued.background = banner.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
 
-        binding.safetyCutoutBanner.background = p.criticalBannerDrawable(d, 14f)
+        // The warnings float over the cards and their fills are see-through: an opaque surface goes behind
+        fun overCards(fill: Drawable): Drawable {
+            val opaque = GradientDrawable().apply {
+                setColor(p.bgSurfaceSolid or 0xFF000000.toInt())
+                cornerRadius = 14f * d
+            }
+            return LayerDrawable(arrayOf(opaque, fill))
+        }
+        binding.safetyCutoutBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
         binding.ivSafetyIcon.setColorFilter(p.criticalBorder)
         binding.tvSafetyTitle.setTextColor(p.criticalText)
         binding.tvSafetyBody.setTextColor(p.criticalText)
         binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
         binding.btnAckSafety.setTextColor(p.textPrimary)
 
-        binding.motorUnreachableBanner.background = p.criticalBannerDrawable(d, 14f)
+        binding.motorUnreachableBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
         binding.ivMotorUnreachableIcon.setColorFilter(p.criticalBorder)
         binding.tvMotorUnreachableTitle.setTextColor(p.criticalText)
         binding.tvMotorUnreachableBody.setTextColor(p.criticalText)
 
-        binding.bootMotorNoticeBanner.background = p.warningPillDrawable(d, 14f)
+        binding.bootMotorNoticeBanner.background = overCards(p.warningPillDrawable(d, 14f))
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
@@ -3180,7 +3209,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnTodayRoutine.background = p.accentPillDrawable(d, 10f)
         binding.tvTodayRoutine.setTextColor(p.accentTextColor)
 
-        // Stepper & Form Demo Row
+        // Prev / Next & Form Demo
         binding.btnPrevExercise.background = p.elevatedPillDrawable(d, 12f)
         binding.ivPrev.setColorFilter(p.accentInk)
         binding.tvPrevLabel.setTextColor(p.textPrimary)
@@ -3189,7 +3218,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvNextLabel.setTextColor(p.textPrimary)
         binding.tvFormDemoLabel.setTextColor(p.textMuted)
         binding.tvFormDemoName.setTextColor(p.textPrimary)
-        binding.btnCloseFormDemo.setColorFilter(p.textMuted)
+        binding.btnCloseFormDemo.setColorFilter(0xFFCBD5E1.toInt()) // over the demo's dark frame in both themes
         binding.tvCenteredStepStatus.setTextColor(p.textMuted)
         binding.btnRestoreFormDemo.background = p.elevatedPillDrawable(d, 10f)
         binding.btnRestoreFormDemo.setTextColor(p.accentInk)
@@ -3244,6 +3273,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvRepsLabel.setTextColor(p.textMuted)
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
+        binding.tvLighterReps.setTextColor(p.textMuted)
         binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
         binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
         lastRepAdjustButtons = null
@@ -3262,6 +3292,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvUpNextTitle.setTextColor(p.textPrimary)
         binding.tvUpNextMeta.setTextColor(p.accentInk)
         binding.deckDivider.setBackgroundColor(p.borderSubtle)
+        binding.tvModeHeader.setTextColor(p.textMuted)
+        binding.tvAssistHeader.setTextColor(p.textMuted)
         binding.tvModeDescription.setTextColor(p.textMuted)
         binding.tvModifierModeLabel.setTextColor(p.textMuted)
         binding.btnModifierMinus.background = p.elevatedPillDrawable(d, 9f)

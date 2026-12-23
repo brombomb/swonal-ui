@@ -235,11 +235,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const isKioskTouchscreen = useMemo(() => {
     if (typeof window === 'undefined') return false;
     const host = window.location.hostname;
-    return (
-      host === '127.0.0.1' ||
-      host === 'localhost' ||
-      /GeckoView/i.test(window.navigator.userAgent)
-    );
+    return host === '127.0.0.1' || host === 'localhost';
   }, []);
 
   const openQrModal = async (title: string, text: string) => {
