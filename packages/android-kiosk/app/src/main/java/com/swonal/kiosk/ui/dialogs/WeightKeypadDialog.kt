@@ -51,8 +51,9 @@ class WeightKeypadDialog : NumericKeypadDialog() {
     override fun initialDraft(): String =
         Units.formatDialWeightString(repo.telemetryFlow.value.targetWeightLb, activeUnit, exact = false)
 
-    /** Presets above the daemon's cap stay in the grid but can't be picked. */
-    override fun isPresetEnabled(preset: Preset): Boolean = limits.fitsMax(preset.value, activeUnit)
+    /** Presets above the daemon's live cap stay in the grid but can't be picked. */
+    override fun isPresetEnabled(preset: Preset): Boolean =
+        repo.uiStateFlow.value.weightLimits.fitsMax(preset.value, activeUnit)
 
     /**
      * Set for the lifter the keypad opened for only (`repo.enterWeight`'s forLifterId): with another lifter shown now
@@ -64,6 +65,15 @@ class WeightKeypadDialog : NumericKeypadDialog() {
         super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    repo.uiStateFlow.collect { ui ->
+                        if (ui.weightLimits != limits || ui.machineModel != machineModel) {
+                            limits = ui.weightLimits
+                            machineModel = ui.machineModel
+                            refreshPresets()
+                        }
+                    }
+                }
                 dismissWhenWeightEngages(
                     telemetry = repo.telemetryFlow,
                     localTelemetry = repo.localDaemon.localTelemetry,
