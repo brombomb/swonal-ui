@@ -156,7 +156,7 @@ describe("the web client's own weight controls off the Tonal", () => {
     const start = hook.indexOf('autoLogCallbackRef.current = (setReps: number) => {');
     expect(start).toBeGreaterThanOrEqual(0);
     const effect = hook.slice(start, hook.indexOf('\n  }, [', start) + 120);
-    expect(effect).toMatch(/if \(!activeTemplateName \|\| !currentStep \|\| isOffTonal\(activeExercise\)\) return;/);
+    expect(effect).toMatch(/if \(!activeTemplateName \|\| !currentStep \|\| isTimedOnly\(currentStep\) \|\| isOffTonal\(activeExercise\)\) return;/);
     expect(effect).toMatch(/\}, \[[^\]]*\bactiveExercise\b[^\]]*\]\);/);
   });
 });
