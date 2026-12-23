@@ -390,10 +390,13 @@ describe('web kiosk and Companion wiring', () => {
   const hook = source('hooks/useSwonalState.ts');
 
   it('lights and taps the live pills through the mode picks', () => {
+    const pill = String.raw`const active = isPillLit\(telemetry\.profile_mode, id\);[\s\S]{0,400}?onClick=\{\(\) => tapModePill\(id\)\}`;
+    expect(kiosk).toMatch(new RegExp(String.raw`\{MODE_PILLS\.map\(\(id\) => \{\s*` + pill));
+    // The Companion shows the same pills in two groups: one weight mode, then the assists.
+    expect(companion).toMatch(new RegExp(String.raw`const modePill = \(id: \(typeof MODE_PILLS\)\[number\]\) => \{\s*` + pill));
+    expect(companion).toMatch(/MODE · pick one[\s\S]{0,120}?\{WEIGHT_MODES\.map\(modePill\)\}/);
+    expect(companion).toMatch(/ASSIST · optional, adds to mode[\s\S]{0,120}?\{ASSISTS\.map\(modePill\)\}/);
     for (const view of [kiosk, companion]) {
-      expect(view).toMatch(
-        /\{MODE_PILLS\.map\(\(id\) => \{\s*const active = isPillLit\(telemetry\.profile_mode, id\);[\s\S]{0,400}?onClick=\{\(\) => tapModePill\(id\)\}/
-      );
       // Voice and coach go through setWeightMode (never turns an assist off), not the pill toggle; the Companion
       // sends its pick as a coach load (refused under load).
       expect(view).toMatch(

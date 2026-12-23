@@ -79,7 +79,7 @@ import {
 } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
+import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
@@ -208,6 +208,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     routineModes,
     activeExercise,
     activeAccessory,
+    activeTemplateName,
+    routineSteps,
     currentStep, currentStepIdx,
     restSecondsRemaining,
     vbtMetrics,
@@ -1476,6 +1478,25 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     showToast(`Triggered BLE ${action}`);
   };
 
+  const nextStep = activeTemplateName ? routineSteps[currentStepIdx + 1] : undefined;
+  const nextExercise = nextStep && exercises.find((e) => e.id === nextStep.exerciseId);
+
+  const modePill = (id: (typeof MODE_PILLS)[number]) => {
+    const active = isPillLit(telemetry.profile_mode, id);
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-pressed={active}
+        onClick={() => tapModePill(id)}
+        className={`min-h-11 px-1 rounded-xl text-xs font-bold ${active ? '' : 'elevated-pill opacity-80'}`}
+        style={active ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor } : undefined}
+      >
+        {modeLabel(id)}
+      </button>
+    );
+  };
+
   const workoutControls = tab === 'remote' && !showInitialBootstrapState && !isSyncHub && (
     <div className="flex items-center justify-between gap-2 flex-wrap">
       <div className="flex items-center gap-2 min-w-0">
@@ -2079,8 +2100,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           ) : null}
 
           {!showInitialBootstrapState && !isSyncHub && tab === 'remote' && (
-          <>
-            <section className={`surface-card rounded-3xl ${cameraEnabled ? 'p-3 space-y-3' : 'p-5 space-y-5'}`}>
+          // Grouped like the kiosk's workout screen: exercise, setup, set, symmetry and velocity, weight.
+          <div className="flex flex-col gap-4 lg:gap-6">
+            {/* Exercise. z-20 keeps the arm info popover above the cards below, under a pinned WEIGHT OFF. */}
+            <section className={`surface-card relative z-20 rounded-3xl ${cameraEnabled ? 'p-3' : 'p-4'}`}>
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
@@ -2135,75 +2158,24 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
                     {!!currentStep?.targetSeconds && <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />}
                   </div>
-                  {!isTimedOnly(currentStep) && (!cameraEnabled || !cameraUsesTonalReps) && (
-                    <div className="text-right font-mono tabular-nums shrink-0">
-                      <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
-                      <p className="text-4xl font-black leading-none mt-0.5">
-                        {setRepCount}
-                        {currentStep ? (
-                          <span className="text-lg opacity-55"> / {currentStep.targetReps}</span>
-                        ) : null}
-                      </p>
-                    </div>
-                  )}
                 </div>
+
+                {!cameraEnabled && nextStep && nextExercise && (
+                  <p className="elevated-pill rounded-xl px-3 py-2 mt-3 text-xs flex items-baseline gap-2 min-w-0">
+                    <span className="text-[10px] uppercase tracking-widest font-extrabold opacity-65 shrink-0">
+                      {upNextLabel(sidesOf(nextExercise))}
+                    </span>
+                    <span className="font-bold truncate">{nextExercise.name}</span>
+                  </p>
+                )}
 
                 {!cameraEnabled && <div className="mt-3">{workoutControls}</div>}
               </div>
+            </section>
 
-              <div className={`flex items-center justify-between gap-4 ${
-                telemetry.weight_enabled ? 'sticky top-0 z-10' : ''
-              }`}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (telemetry.weight_enabled) {
-                      setWeightEnabled(false);
-                    }
-                  }}
-                  onDoubleClick={() => {
-                    if (!telemetry.weight_enabled) {
-                      cancelHoldEngage();
-                      toggleWeight();
-                    }
-                  }}
-                  onPointerDown={beginHoldEngage}
-                  onPointerUp={cancelHoldEngage}
-                  onPointerLeave={cancelHoldEngage}
-                  onPointerCancel={cancelHoldEngage}
-                  className={`flex-1 border-2 transition select-none flex items-center ${
-                    cameraEnabled ? 'min-h-14 justify-between gap-3 rounded-2xl px-4 py-2'
-                      : 'flex-col justify-center rounded-3xl py-6'
-                  } ${telemetry.weight_enabled ? '' : 'elevated-pill swonal-carbon-pad'} ${
-                    holdingEngage ? 'scale-[0.98] opacity-90' : ''
-                  }`}
-                  style={
-                    telemetry.weight_enabled
-                      ? {
-                          backgroundColor: 'var(--accent-primary)',
-                          color: accentTextColor,
-                          borderColor: 'var(--accent-primary)',
-                          boxShadow: '0 0 28px var(--accent-glow)',
-                        }
-                      : undefined
-                  }
-                >
-                  <span className="inline-flex items-baseline gap-1.5 font-mono tabular-nums leading-none">
-                    <span className={`font-black ${cameraEnabled ? 'text-2xl' : 'text-5xl'}`}>{displayCurrentWeight}</span>
-                    <span className={`font-bold opacity-75 ${cameraEnabled ? 'text-xs' : 'text-2xl'}`}>
-                      {unitLabel(activeUnit, activeBar)}
-                    </span>
-                  </span>
-                  <span className={`text-xs uppercase tracking-widest font-extrabold ${cameraEnabled ? 'text-right' : 'mt-2'}`}>
-                    {telemetry.weight_enabled
-                      ? cameraEnabled ? 'Weight off' : 'WEIGHT ON • TAP TO STOP'
-                      : holdingEngage
-                        ? 'HOLDING TO ENGAGE...'
-                        : cameraEnabled ? 'Hold or double-tap to start' : 'WEIGHT OFF • HOLD OR DOUBLE-TAP TO ENGAGE'}
-                  </span>
-                </button>
-              </div>
-
+            {/* Camera: under the exercise while it runs, otherwise a prompt at the end of the page. Only the CSS order
+                changes, so turning it on or off never remounts it. */}
+            <div className={cameraEnabled ? 'surface-card rounded-3xl p-3 space-y-3' : 'order-last'}>
               <LiveRepAnalysis
                 key={activeUser?.id}
                 enabled={cameraEnabled}
@@ -2220,41 +2192,302 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               />
 
               {cameraEnabled && workoutControls}
+            </div>
 
-              {/* Left / Right Cable ROM Mini Bars */}
-              <div className="grid grid-cols-2 gap-3 font-mono tabular-nums text-xs">
-                <div className="elevated-pill rounded-2xl p-3">
-                  <div className="flex justify-between mb-1.5">
-                    <span>LEFT CABLE</span>
-                    <span>{telemetry.left_cable.position.toFixed(0)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-black/25 overflow-hidden">
-                    <div
-                      className="h-full transition-all duration-75"
-                      style={{
-                        width: `${Math.min((telemetry.left_cable.position / 200) * 100, 100)}%`,
-                        backgroundColor: 'var(--accent-primary)',
-                      }}
-                    />
-                  </div>
-                </div>
-                <div className="elevated-pill rounded-2xl p-3">
-                  <div className="flex justify-between mb-1.5">
-                    <span>RIGHT CABLE</span>
-                    <span>{telemetry.right_cable.position.toFixed(0)}</span>
-                  </div>
-                  <div className="h-2 rounded-full bg-black/25 overflow-hidden">
-                    <div
-                      className="h-full transition-all duration-75"
-                      style={{
-                        width: `${Math.min((telemetry.right_cable.position / 200) * 100, 100)}%`,
-                        backgroundColor: 'var(--accent-primary)',
-                      }}
-                    />
-                  </div>
-                </div>
+            {/* Setup: one weight mode, then an optional assist on top of it */}
+            <section className="surface-card rounded-3xl p-4 space-y-3">
+              <div role="group" aria-labelledby="companion-mode-label">
+                <p id="companion-mode-label" className="text-[11px] font-bold opacity-75 mb-2">MODE · pick one</p>
+                <div className="grid grid-cols-4 gap-2">{WEIGHT_MODES.map(modePill)}</div>
               </div>
 
+              {modeSupportsModifier(telemetry.profile_mode) && (
+                <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
+                  <span className="font-bold uppercase tracking-wider opacity-75">
+                    {liveModeLabel(telemetry.profile_mode)} Extra Load
+                  </span>
+                  <div className="flex items-center gap-2 font-mono font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
+                        if (nextPct === null) return;
+                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                      }}
+                      className="surface-card px-2.5 py-1 rounded-lg"
+                    >
+                      -5%
+                    </button>
+                    <span style={{ color: 'var(--accent-ink)' }}>+{telemetry.modifier_pct}%</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
+                        if (nextPct === null) return;
+                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                      }}
+                      className="surface-card px-2.5 py-1 rounded-lg"
+                    >
+                      +5%
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div role="group" aria-labelledby="companion-assist-label" className="border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
+                <p id="companion-assist-label" className="text-[11px] font-bold opacity-75 mb-2">ASSIST · optional, adds to mode</p>
+                <div className="grid grid-cols-2 gap-2">{ASSISTS.map(modePill)}</div>
+              </div>
+
+              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
+              {experimentalModesEnabled && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
+                      EXP
+                    </span>
+                    <span>Experimental Firmware Modes</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                      const active = telemetry.profile_mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          title={m.description}
+                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                              : undefined
+                          }
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Set: rest, reps and logging. z-20 keeps the RPE popover above the card over it. */}
+            <section className="surface-card relative z-20 rounded-3xl p-4 space-y-3">
+              {restSecondsRemaining > 0 && (
+                <div className="elevated-pill rounded-2xl p-3 flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] uppercase font-bold opacity-65">Rest Countdown</p>
+                    <p
+                      className="font-mono tabular-nums text-2xl font-black"
+                      style={{ color: 'var(--accent-ink)' }}
+                    >
+                      {Math.floor(restSecondsRemaining / 60)}:
+                      {String(restSecondsRemaining % 60).padStart(2, '0')}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
+                  <button
+                      type="button"
+                      onClick={() => extendRestTimer(15)}
+                      className="surface-card px-3 py-2 rounded-xl text-xs font-bold"
+                    >
+                      +15s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={skipRestTimer}
+                      className="px-3 py-2 rounded-xl text-xs font-bold text-slate-950 flex items-center gap-1"
+                      style={{ backgroundColor: 'var(--accent-primary)' }}
+                    >
+                      <SkipForward size={14} />
+                      <span>Skip Rest</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center gap-4">
+                {!isTimedOnly(currentStep) && (!cameraEnabled || !cameraUsesTonalReps) && (
+                  <div className="font-mono tabular-nums shrink-0">
+                    <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
+                    <p className="text-4xl font-black leading-none mt-0.5">
+                      {setRepCount}
+                      {currentStep ? (
+                        <span className="text-lg opacity-55"> / {currentStep.targetReps}</span>
+                      ) : null}
+                    </p>
+                  </div>
+                )}
+                <div className="relative flex flex-1 items-center gap-2">
+                  <div className="elevated-pill px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowRpeInfo((v) => !v)}
+                      aria-label="Explain RPE Scale"
+                      className="opacity-75 hover:opacity-100"
+                    >
+                      <Info size={13} />
+                    </button>
+                    <label className="flex items-center gap-1.5">
+                      <span>RPE</span>
+                      <select
+                        value={selectedRpe}
+                        onChange={(e) => setSelectedRpe(Number(e.target.value))}
+                        className="bg-transparent font-mono outline-none"
+                      >
+                        {[6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((v) => (
+                          <option key={v} value={v}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  {showRpeInfo && (
+                    <div className="absolute left-0 bottom-14 w-72 surface-card rounded-xl p-3 shadow-xl border text-[11px] space-y-1 z-30">
+                      <p className="font-bold">RPE (Rate of Perceived Exertion, 6–10)</p>
+                      <p><strong>7:</strong> ~3 reps left in reserve</p>
+                      <p><strong>8:</strong> ~2 reps left (ideal working set)</p>
+                      <p><strong>9:</strong> ~1 rep left • <strong>10:</strong> Max effort</p>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void completeSet(selectedRpe).then((result) => {
+                        if (result === 'logged') showToast('Logged set!');
+                      });
+                    }}
+                    disabled={swonal.busy !== null}
+                    className="flex-1 px-2 py-3 rounded-2xl font-extrabold text-sm leading-tight disabled:opacity-40"
+                    style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                  >
+                    Log Set & Start Rest
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Symmetry, then velocity: read while lifting, right above the weight */}
+            <section className="grid grid-cols-2 gap-3">
+              <div className="surface-card rounded-2xl p-3 space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-mono font-extrabold uppercase tracking-wider opacity-70">
+                    Symmetry
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-black uppercase ${
+                      symmetryMetrics.status === 'critical'
+                        ? 'text-rose-400'
+                        : symmetryMetrics.status === 'drift'
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                    }`}
+                  >
+                    {symmetryMetrics.status}
+                  </span>
+                </div>
+                <p className="text-base sm:text-lg whitespace-nowrap font-mono font-black tabular-nums">
+                  L {Math.round(symmetryMetrics.leftLoadPct)}%{' '}
+                  <span className="opacity-40">/</span> R {Math.round(symmetryMetrics.rightLoadPct)}%
+                </p>
+                <p className="text-[10px] font-mono opacity-65">
+                  Δ {symmetryMetrics.positionDelta.toFixed(1)} ROM
+                </p>
+              </div>
+
+              <div className="surface-card rounded-2xl p-3 space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-mono font-extrabold uppercase tracking-wider opacity-70">
+                    VBT Velocity
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-black ${
+                      vbtMetrics.fatigueAlert ? 'text-amber-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    -{Math.round(vbtMetrics.velocityDropPct)}% Drop
+                  </span>
+                </div>
+                <p className="text-lg font-mono font-black tabular-nums">
+                  {activeUnit === 'LB'
+                    ? (vbtMetrics.currentVelocity / 2.54).toFixed(1)
+                    : vbtMetrics.currentVelocity.toFixed(1)}{' '}
+                  <span className="text-[11px] opacity-70">
+                    {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
+                  </span>
+                </p>
+                <p className="text-[10px] font-mono opacity-65">
+                  Peak{' '}
+                  {activeUnit === 'LB'
+                    ? (vbtMetrics.peakSetVelocity / 2.54).toFixed(1)
+                    : vbtMetrics.peakSetVelocity.toFixed(1)}{' '}
+                  {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
+                </p>
+              </div>
+            </section>
+
+            {/* Weight. While it's on, the button sticks to whichever edge it would scroll past, so WEIGHT OFF is always
+                on screen. It sits in the column itself, not in a card, because sticky stops at its parent's edges. */}
+            <div className={`flex items-center justify-between gap-4 ${cameraEnabled ? 'order-first ' : ''}${
+              telemetry.weight_enabled ? 'sticky top-0 bottom-0 z-30' : ''
+            }`}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (telemetry.weight_enabled) {
+                    setWeightEnabled(false);
+                  }
+                }}
+                onDoubleClick={() => {
+                  if (!telemetry.weight_enabled) {
+                    cancelHoldEngage();
+                    toggleWeight();
+                  }
+                }}
+                onPointerDown={beginHoldEngage}
+                onPointerUp={cancelHoldEngage}
+                onPointerLeave={cancelHoldEngage}
+                onPointerCancel={cancelHoldEngage}
+                className={`flex-1 border-2 transition select-none flex items-center ${
+                  cameraEnabled ? 'min-h-14 justify-between gap-3 rounded-2xl px-4 py-2'
+                    : 'flex-col justify-center rounded-3xl py-6'
+                } ${telemetry.weight_enabled ? '' : 'elevated-pill swonal-carbon-pad'} ${
+                  holdingEngage ? 'scale-[0.98] opacity-90' : ''
+                }`}
+                style={
+                  telemetry.weight_enabled
+                    ? {
+                        backgroundColor: 'var(--accent-primary)',
+                        color: accentTextColor,
+                        borderColor: 'var(--accent-primary)',
+                        boxShadow: '0 0 28px var(--accent-glow)',
+                      }
+                    : undefined
+                }
+              >
+                <span className="inline-flex items-baseline gap-1.5 font-mono tabular-nums leading-none">
+                  <span className={`font-black ${cameraEnabled ? 'text-2xl' : 'text-5xl'}`}>{displayCurrentWeight}</span>
+                  <span className={`font-bold opacity-75 ${cameraEnabled ? 'text-xs' : 'text-2xl'}`}>
+                    {unitLabel(activeUnit, activeBar)}
+                  </span>
+                </span>
+                <span className={`text-xs uppercase tracking-widest font-extrabold ${cameraEnabled ? 'text-right' : 'mt-2'}`}>
+                  {telemetry.weight_enabled
+                    ? cameraEnabled ? 'Weight off' : 'WEIGHT ON • TAP TO STOP'
+                    : holdingEngage
+                      ? 'HOLDING TO ENGAGE...'
+                      : cameraEnabled ? 'Hold or double-tap to start' : 'WEIGHT OFF • HOLD OR DOUBLE-TAP TO ENGAGE'}
+                </span>
+              </button>
+            </div>
+
+            <section className="surface-card rounded-3xl p-4 space-y-4">
               {/* Weight Adjustment Stepper */}
               <div>
                 <div className="flex items-center justify-between text-xs uppercase tracking-widest font-bold opacity-65 mb-2">
@@ -2300,241 +2533,38 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
 
-              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it where combining is available. */}
-              <div className="flex flex-wrap gap-2">
-                {MODE_PILLS.map((id) => {
-                  const active = isPillLit(telemetry.profile_mode, id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => tapModePill(id)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-bold ${
-                        active ? '' : 'elevated-pill opacity-80'
-                      }${id === 'spotter' ? ' ml-2' : ''}`}
-                      style={
-                        active
-                          ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
-                          : undefined
-                      }
-                    >
-                      {modeLabel(id)}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
-              {experimentalModesEnabled && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
-                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
-                      EXP
-                    </span>
-                    <span>Experimental Firmware Modes</span>
+              {/* Left / Right Cable ROM Mini Bars */}
+              <div className="grid grid-cols-2 gap-3 font-mono tabular-nums text-xs">
+                <div className="elevated-pill rounded-2xl p-3">
+                  <div className="flex justify-between mb-1.5">
+                    <span>LEFT CABLE</span>
+                    <span>{telemetry.left_cable.position.toFixed(0)}</span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
-                      const active = telemetry.profile_mode === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          title={m.description}
-                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
-                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
-                          }`}
-                          style={
-                            active
-                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
-                              : undefined
-                          }
-                        >
-                          {m.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {modeSupportsModifier(telemetry.profile_mode) && (
-                <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
-                  <span className="font-bold uppercase tracking-wider opacity-75">
-                    {liveModeLabel(telemetry.profile_mode)} Extra Load
-                  </span>
-                  <div className="flex items-center gap-2 font-mono font-bold">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
-                        if (nextPct === null) return;
-                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                  <div className="h-2 rounded-full bg-black/25 overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-75"
+                      style={{
+                        width: `${Math.min((telemetry.left_cable.position / 200) * 100, 100)}%`,
+                        backgroundColor: 'var(--accent-primary)',
                       }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
-                    >
-                      -5%
-                    </button>
-                    <span style={{ color: 'var(--accent-ink)' }}>+{telemetry.modifier_pct}%</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
-                        if (nextPct === null) return;
-                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                    />
+                  </div>
+                </div>
+                <div className="elevated-pill rounded-2xl p-3">
+                  <div className="flex justify-between mb-1.5">
+                    <span>RIGHT CABLE</span>
+                    <span>{telemetry.right_cable.position.toFixed(0)}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-black/25 overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-75"
+                      style={{
+                        width: `${Math.min((telemetry.right_cable.position / 200) * 100, 100)}%`,
+                        backgroundColor: 'var(--accent-primary)',
                       }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
-                    >
-                      +5%
-                    </button>
+                    />
                   </div>
                 </div>
-              )}
-
-              {/* Rest Timer & Set Logging */}
-              <div className="border-t pt-4 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
-                {restSecondsRemaining > 0 && (
-                  <div className="elevated-pill rounded-2xl p-3 flex items-center justify-between">
-                    <div>
-                      <p className="text-[11px] uppercase font-bold opacity-65">Rest Countdown</p>
-                      <p
-                        className="font-mono tabular-nums text-2xl font-black"
-                        style={{ color: 'var(--accent-ink)' }}
-                      >
-                        {Math.floor(restSecondsRemaining / 60)}:
-                        {String(restSecondsRemaining % 60).padStart(2, '0')}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
-                    <button
-                        type="button"
-                        onClick={() => extendRestTimer(15)}
-                        className="surface-card px-3 py-2 rounded-xl text-xs font-bold"
-                      >
-                        +15s
-                      </button>
-                      <button
-                        type="button"
-                        onClick={skipRestTimer}
-                        className="px-3 py-2 rounded-xl text-xs font-bold text-slate-950 flex items-center gap-1"
-                        style={{ backgroundColor: 'var(--accent-primary)' }}
-                      >
-                        <SkipForward size={14} />
-                        <span>Skip Rest</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="relative flex items-center gap-2">
-                  <div className="elevated-pill px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setShowRpeInfo((v) => !v)}
-                      aria-label="Explain RPE Scale"
-                      className="opacity-75 hover:opacity-100"
-                    >
-                      <Info size={13} />
-                    </button>
-                    <label className="flex items-center gap-1.5">
-                      <span>RPE</span>
-                      <select
-                        value={selectedRpe}
-                        onChange={(e) => setSelectedRpe(Number(e.target.value))}
-                        className="bg-transparent font-mono outline-none"
-                      >
-                        {[6, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((v) => (
-                          <option key={v} value={v}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  {showRpeInfo && (
-                    <div className="absolute left-0 bottom-14 w-72 surface-card rounded-xl p-3 shadow-xl border text-[11px] space-y-1 z-30">
-                      <p className="font-bold">RPE (Rate of Perceived Exertion, 6–10)</p>
-                      <p><strong>7:</strong> ~3 reps left in reserve</p>
-                      <p><strong>8:</strong> ~2 reps left (ideal working set)</p>
-                      <p><strong>9:</strong> ~1 rep left • <strong>10:</strong> Max effort</p>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void completeSet(selectedRpe).then((result) => {
-                        if (result === 'logged') showToast('Logged set!');
-                      });
-                    }}
-                    disabled={swonal.busy !== null}
-                    className="flex-1 py-3 rounded-2xl font-extrabold text-sm disabled:opacity-40"
-                    style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
-                  >
-                    Log Set & Start Rest
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* Live VBT & Symmetry Strip */}
-            <section className="surface-card rounded-3xl p-4 grid grid-cols-2 gap-3">
-              <div className="elevated-pill rounded-2xl p-3 space-y-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[10px] font-mono font-extrabold uppercase tracking-wider opacity-70">
-                    VBT Velocity
-                  </span>
-                  <span
-                    className={`text-[10px] font-mono font-black ${
-                      vbtMetrics.fatigueAlert ? 'text-amber-400' : 'text-emerald-400'
-                    }`}
-                  >
-                    -{Math.round(vbtMetrics.velocityDropPct)}% Drop
-                  </span>
-                </div>
-                <p className="text-lg font-mono font-black tabular-nums">
-                  {activeUnit === 'LB'
-                    ? (vbtMetrics.currentVelocity / 2.54).toFixed(1)
-                    : vbtMetrics.currentVelocity.toFixed(1)}{' '}
-                  <span className="text-[11px] opacity-70">
-                    {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
-                  </span>
-                </p>
-                <p className="text-[10px] font-mono opacity-65">
-                  Peak{' '}
-                  {activeUnit === 'LB'
-                    ? (vbtMetrics.peakSetVelocity / 2.54).toFixed(1)
-                    : vbtMetrics.peakSetVelocity.toFixed(1)}{' '}
-                  {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
-                </p>
-              </div>
-
-              <div className="elevated-pill rounded-2xl p-3 space-y-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[10px] font-mono font-extrabold uppercase tracking-wider opacity-70">
-                    Symmetry
-                  </span>
-                  <span
-                    className={`text-[10px] font-mono font-black uppercase ${
-                      symmetryMetrics.status === 'critical'
-                        ? 'text-rose-400'
-                        : symmetryMetrics.status === 'drift'
-                          ? 'text-amber-400'
-                          : 'text-emerald-400'
-                    }`}
-                  >
-                    {symmetryMetrics.status}
-                  </span>
-                </div>
-                <p className="text-lg font-mono font-black tabular-nums">
-                  L {Math.round(symmetryMetrics.leftLoadPct)}%{' '}
-                  <span className="opacity-40">/</span> R {Math.round(symmetryMetrics.rightLoadPct)}%
-                </p>
-                <p className="text-[10px] font-mono opacity-65">
-                  Δ {symmetryMetrics.positionDelta.toFixed(1)} ROM
-                </p>
               </div>
             </section>
 
@@ -2732,7 +2762,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </details>
             )}
-          </>
+          </div>
         )}
 
         {!showInitialBootstrapState && tab === 'builder' && (
