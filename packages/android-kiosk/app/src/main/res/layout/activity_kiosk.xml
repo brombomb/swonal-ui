@@ -1304,7 +1304,8 @@
                 </LinearLayout>
 
                 <!-- Start Point Moved (the motor board moved the load's start point during a long hold: TelemetryFrame.startPointMoved).
-                     Information only: nothing to tap, clears by itself; above the load stage, which it only shrinks. -->
+                     Information only: nothing to tap, clears by itself. Its views have no ids: the generated
+                     binding takes one constructor parameter per id here, and Java allows 255. -->
                 <LinearLayout
                     android:id="@+id/startPointBanner"
                     android:layout_width="match_parent"

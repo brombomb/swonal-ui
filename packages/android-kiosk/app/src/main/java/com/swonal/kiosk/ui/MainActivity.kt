@@ -1899,8 +1899,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Shows or hides the "start point moved" notice ([StartPointNotice]). Information only: no sound, nothing to tap,
-     * and like the other banners it sits above the load stage, so the WEIGHT OFF dial stays uncovered. Runs on every
-     * telemetry frame; does nothing unless it changed.
+     * and like the warnings it floats over the exercise and setup cards (warningStack), so the WEIGHT OFF dial stays
+     * uncovered. Runs on every telemetry frame; does nothing unless it changed.
      */
     private fun renderStartPointNotice(frame: TelemetryFrame) {
         val shown = StartPointNotice.isShown(frame, app.repository.motorUnreachableFlow.value)
@@ -3143,7 +3143,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnDismissBootMotorNotice.background = p.elevatedPillDrawable(d, 10f)
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
 
-        binding.startPointBanner.background = p.accentMutedDrawable(d, 14f, 1f, interactive = false)
+        binding.startPointBanner.background = overCards(p.accentMutedDrawable(d, 14f, 1f, interactive = false))
         (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
         (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
             (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
