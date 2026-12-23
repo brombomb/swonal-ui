@@ -88,9 +88,12 @@ class SafetySpineFontsTest {
         val dial = source("ui/views/LoadDialView.kt")
         val faces = Regex("""typeface = (.+)""").findAll(dial).map { it.groupValues[1].trim() }.toList()
         assertEquals(
-            listOf("SwonalFonts.monoExtraBold(context)", "SwonalFonts.interExtraBold(context)", "SwonalFonts.interBlack(context)"),
+            listOf(
+                "SwonalFonts.monoExtraBold(context)", "SwonalFonts.interExtraBold(context)", "SwonalFonts.interBlack(context)",
+                "SwonalFonts.interExtraBold(context)"
+            ),
             faces,
-            "weight number, unit label, WEIGHT ON / OFF pill"
+            "weight number, unit label, WEIGHT ON / OFF pill, the off-Tonal motor line"
         )
         assertFalse(dial.contains("SwonalFonts.sans"), "the dial must not use the pack's font")
         assertFalse(dial.contains("activeFamily") || dial.contains("ThemeFontFamily") || dial.contains("fontFamily"))
