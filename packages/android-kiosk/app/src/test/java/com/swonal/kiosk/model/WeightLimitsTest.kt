@@ -1,8 +1,11 @@
 package com.swonal.kiosk.model
 
+import com.swonal.kiosk.ui.dialogs.KeypadPresets
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 
 class WeightLimitsTest {
@@ -72,6 +75,48 @@ class WeightLimitsTest {
         // A one-value range above the machine's limit is empty once capped, so it falls back
         assertEquals(WeightLimits.MACHINE_DEFAULT, WeightLimits.fromDaemon(250.0, 250.0))
         assertEquals(WeightLimits.MACHINE_DEFAULT, WeightLimits.fromDaemon(110.0, 110.0))
+    }
+
+    @Test
+    fun `fitsMax compares in unrounded lb, so a rounded kg top never lets a heavier weight through`() {
+        val cap99 = WeightLimits(5.0, 99.0)
+        assertFalse(cap99.fitsMax(45.0, "KG"))
+        assertTrue(cap99.fitsMax(44.5, "KG"))
+        assertTrue(cap99.fitsMax(99.0, "LB"))
+        assertFalse(cap99.fitsMax(99.1, "LB"))
+        // The top itself fits, in either unit
+        assertTrue(WeightLimits(5.0, 75.0).fitsMax(75.0, "LB"))
+        assertTrue(WeightLimits(5.0, 45.0 * Units.KG_TO_LB).fitsMax(45.0, "KG"))
+        // A doubled range (a Smart Bar's total: 198 lb reads 90 KG, but 90 kg is 198.4 lb)
+        assertFalse(WeightLimits(10.0, 198.0).fitsMax(90.0, "KG"))
+        assertTrue(WeightLimits(10.0, 198.0).fitsMax(89.5, "KG"))
+    }
+
+    @Test
+    fun `SAFETY no quick or typed weight is ever sent over the cap, whatever the rounding`() {
+        for (tenths in 50..1250) {
+            val limits = WeightLimits(5.0, tenths / 10.0)
+            for (unit in listOf("LB", "KG")) {
+                for (model in listOf("tonal1", "tonal2")) {
+                    KeypadPresets.weights(unit, model).filter { limits.fitsMax(it.toDouble(), unit) }.forEach {
+                        val lb = if (unit == "KG") it * Units.KG_TO_LB else it.toDouble()
+                        assertTrue(lb <= limits.maxLb + 1e-9, "$it $unit offered under ${limits.maxLb} lb")
+                    }
+                }
+                // Every half step the keypad takes, well past the top: what goes to the motor, extra load included
+                for (halves in 1..300) {
+                    val typedLb = Units.parseDisplayWeightToLb(halves / 2.0, unit, limits)
+                    for (mode in listOf("standard", "eccentric", "chains")) {
+                        val base = Units.clampWeightForDynamicMode(typedLb, mode, 25, limits)
+                        val pct = Units.capModifierPct(base, mode, 25, limits)
+                        val peak = Units.motorPeakLb(base, mode, pct)
+                        if (base > limits.maxLb || peak > limits.maxLb) {
+                            fail<Unit>("${halves / 2.0} $unit in $mode sent $base lb (peak $peak) under ${limits.maxLb} lb")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test

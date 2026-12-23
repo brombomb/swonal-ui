@@ -18,7 +18,7 @@ export interface WeightLoad {
    * `oneStepRoutine` (this client's own, not sent): the step is its routine's only one, so that refusal can't be
    * answered by going to the step again ([AUTO_UNKNOWN_ONE_STEP]).
    */
-  auto?: { exerciseId: string; targetReps: number; oneStepRoutine?: true };
+  auto?: { exerciseId: string; targetReps: number; programLoadPct?: number; oneStepRoutine?: true };
   /**
    * What this weight is for, as server-app commits it: the lifter, and the workout (null: none, Free Lift). server-app
    * refuses it on receipt (NOT_CURRENT) if either isn't the current one there; one it already forwarded isn't undone.
@@ -29,7 +29,7 @@ export interface WeightLoad {
 
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
 export function routineStepLoad(
-  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>,
+  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'programLoadPct' | 'exerciseId' | 'targetReps'>,
   routineStepCount?: number
 ): WeightLoad {
   const oneStep = routineStepCount === 1 ? { oneStepRoutine: true as const } : {};
@@ -38,7 +38,7 @@ export function routineStepLoad(
     mode: step.mode,
     modifierPct: step.modifierPct,
     ...(step.autoWeight === true
-      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...oneStep } }
+      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...(step.programLoadPct != null ? { programLoadPct: step.programLoadPct } : {}), ...oneStep } }
       : {}),
   };
 }
@@ -94,15 +94,18 @@ export function stepLoadMessage(
   id: string,
   userId: string | null | undefined,
   accessory: AccessoryType | null | undefined,
-  load: WeightLoad | null | undefined
+  load: WeightLoad | null | undefined,
+  sessionId?: string | null
 ): Record<string, unknown> {
   return {
     type: 'step_load',
+    // Explicit null restores Free Lift only if no replacement session has started.
+    ...(sessionId === null ? { requireNoSession: true } : sessionId ? { sessionId } : {}),
     id,
     ...(userId ? { userId } : {}),
     ...(accessory ? { accessory } : {}),
     ...(load ? stepLoadWeightFields(load) : {}),
-    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps } : {}),
+    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps, ...(load.auto.programLoadPct != null ? { programLoadPct: load.auto.programLoadPct } : {}) } : {}),
   };
 }
 

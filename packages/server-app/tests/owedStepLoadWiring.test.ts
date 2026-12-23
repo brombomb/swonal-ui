@@ -268,7 +268,7 @@ describe('the web client owes a step load refused while the weight is on (server
     const finish = callback('completeWorkout');
     const cleared = finish.indexOf('owedStepLoad.clear();');
     expect(cleared).toBeGreaterThan(finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
-    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
+    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId, undefined, null)'));
   });
 
   it('drops the owed weight when the server names another lifter, as the message comes in', () => {
@@ -330,14 +330,15 @@ describe('the web client owes a step load refused while the weight is on (server
     // before replying; its session_state may come later), unless a session_state since named another; taken before
     // the first step's load goes, and noted before the start went out.
     const startCb = callback('startWorkoutTemplate');
-    const adopt = 'if (session?.id && sessionObservationSeqRef.current === sessionObsSeq) applySharedSessionId(session.id);';
+    const adopt = 'applySharedSessionId(session.id);';
+    expect(startCb).toMatch(/if \(session\?\.id && sharedSessionChangesRef.current === sessionChangesAtStart\) \{[^}]*sessionStateWsSeqRef.current \+= 1;[^}]*applySharedSessionId\(session.id\);/);
     expect(startCb).toContain(adopt);
-    expect(startCb.indexOf('const sessionObsSeq = sessionObservationSeqRef.current;')).toBeGreaterThan(-1);
-    expect(startCb.indexOf('const sessionObsSeq = sessionObservationSeqRef.current;')).toBeLessThan(startCb.indexOf("fetch('/api/sessions'"));
+    expect(startCb.indexOf('const sessionChangesAtStart = sharedSessionChangesRef.current;')).toBeGreaterThan(-1);
+    expect(startCb.indexOf('const sessionChangesAtStart = sharedSessionChangesRef.current;')).toBeLessThan(startCb.indexOf("fetch('/api/sessions'"));
     expect(startCb.indexOf(adopt)).toBeGreaterThan(startCb.indexOf("fetch('/api/sessions'"));
     expect(startCb.indexOf(adopt)).toBeLessThan(startCb.indexOf('sendStepIntent('));
     // Also when the lifter moved on while the start was out: the server started it all the same.
-    expect(startCb.indexOf(adopt)).toBeLessThan(startCb.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';"));
+    expect(startCb.indexOf(adopt)).toBeLessThan(startCb.indexOf("if (seq !== workoutStartSeqRef.current || !ownerMatches) return 'superseded';"));
     expect(startCb).toMatch(/\[\s*activeUser\?\.id,[^\]]*applySharedSessionId,\s*\]\s*\);/);
     // A workout start names the workout its reply started (its session_state may come later); a set log, its own.
     expect(callback('startWorkoutTemplate').replace(/\s+/g, ' ')).toContain('targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
@@ -374,7 +375,9 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(start.replace(/\s+/g, ' ')).toContain('routineStepLoad(firstStep, steps.length), targetUserId, lifterSeq, // The workout this reply started: its session_state may not be here yet. session?.id ?? null );');
     expect(switchUser.indexOf(takenPlain)).toBeGreaterThan(switchUser.indexOf('lifterChosen(userId);'));
     expect(switchUser.indexOf(takenPlain)).toBeLessThan(switchUser.indexOf('await '));
-    expect(switchUser.replace(/\s+/g, ' ')).toContain('const asked = sendStepIntent(null, load, userId, lifterSeq);');
+    expect(switchUser).toContain('const records = await refreshUserHistory(userId)');
+    expect(callback('sendStepIntent')).toContain('records.find(r => r.userId === lifter && r.exerciseId === exerciseId)');
+    expect(switchUser.replace(/\s+/g, ' ')).toContain('const asked = sendStepIntent(null, load, userId, lifterSeq, undefined, records);');
     // On server-app the weight is left out of both the record and the send (weightForChosenLifter).
     const send = callback('sendStepIntent');
     const flagged = send.slice(send.indexOf('// server-app or an older kiosk'));
@@ -439,12 +442,10 @@ describe('the web client owes a step load refused while the weight is on (server
     expect(seen).toContain('owedLoadDropped(owedStepLoad.clear(), false);');
     const state = between('session_state', 'workout_queued');
     const counted = state.indexOf('sessionStateWsSeqRef.current += 1;');
-    const obsCounted = state.indexOf('sessionObservationSeqRef.current += 1;');
     const checked = state.indexOf('sessionSeenForOwedLoad(nextSessionId);');
     expect(counted).toBeGreaterThanOrEqual(0);
-    expect(obsCounted).toBeGreaterThanOrEqual(0);
+    expect(callback('applySharedSessionId')).toContain('if ((nextSessionId ?? null) !== sharedSessionIdRef.current) sharedSessionChangesRef.current += 1;');
     expect(checked).toBeGreaterThan(counted);
-    expect(state.indexOf('applySharedSessionId(nextSessionId);')).toBeGreaterThan(obsCounted);
     expect(state.indexOf('applySharedSessionId(nextSessionId);')).toBeGreaterThan(checked);
     const bootstrap = callback('refreshBootstrap');
     const asked = bootstrap.indexOf('const sessionStateSeqAtStart = sessionStateWsSeqRef.current;');

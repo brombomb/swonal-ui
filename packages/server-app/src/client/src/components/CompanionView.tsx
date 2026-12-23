@@ -1,4 +1,7 @@
+import { isTimedOnly } from '../utils/setPlan';
+import { shouldQueueAfterStart } from '../utils/workoutStart';
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
+import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -10,6 +13,7 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CalendarDays,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -44,12 +48,13 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useSwonalState } from '../hooks/useSwonalState';
+import { flattenTemplateBlocks, hasCompleteProgramTargets, useSwonalState } from '../hooks/useSwonalState';
 import { LiveRepAnalysis } from './LiveRepAnalysis';
 import { tracksLegs } from '../utils/poseOverlay';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
+import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
@@ -192,7 +197,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     routineModes,
     activeExercise,
     activeAccessory,
-    currentStep,
+    currentStep, currentStepIdx,
     restSecondsRemaining,
     vbtMetrics,
     symmetryMetrics,
@@ -233,7 +238,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setGeneration,
     skipRestTimer,
     skipRest,
-    extendRestTimer,
+    extendRestTimer, pausedRest, toggleRestPause,
     toggleMusicPlay,
     nextTrack,
     previousTrack,
@@ -304,6 +309,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
 
+  const beginSelection = useWorkoutSelection(activeUser?.id, tab);
   const selectTab = useCallback((nextTab: CompanionTab) => {
     setTab(nextTab);
     if (nextTab !== 'remote') setCameraOwner(null);
@@ -313,7 +319,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const showInitialBootstrapState = shouldShowBootstrapScreen(bootstrapState);
   const cameraProfile = activeUser?.id ?? '';
   const cameraEnabled = cameraOwner === cameraProfile && tab === 'remote' && !isSyncHub && !showInitialBootstrapState;
-  const cameraUsesTonalReps = !!activeExercise && activeExercise.place !== 'off-tonal' && activeExercise.tracking !== 'time';
+  const cameraUsesTonalReps = !!activeExercise && activeExercise.place !== 'off-tonal' &&
+    activeExercise.tracking !== 'time' && !isTimedOnly(currentStep);
   const setCameraEnabled = useCallback((enabled: boolean) => {
     setCameraOwner(enabled ? cameraProfile : null);
   }, [cameraProfile]);
@@ -1285,7 +1292,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     if (draft.text.trim() === '' || !Number.isFinite(val)) return;
     // Stored as entered, 5-200 lb: the machine's top applies only to what is sent to the motor.
     const lb = routineStepWeightLb(val, draft.unit);
-    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
+    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false, programLoadPct: undefined });
   };
 
   const removeBlockItem = (blockIdx: number, itemIdx: number) => {
@@ -1302,6 +1309,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const saveRoutine = async (andQueue: boolean) => {
     if (!activeUser) return;
+    const currentTemplate = templates.find(template => template.id === editingTemplateId);
+    if (requiresProgramTargets(currentTemplate?.blocks) || requiresProgramTargets(blocks)) {
+      showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
+      return;
+    }
     const validBlocks = blocks.filter((b) => b.items.length > 0);
     if (!routineName.trim() || validBlocks.length === 0) {
       showToast('Enter a routine name and add at least one exercise.');
@@ -1316,6 +1328,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       blocks: validBlocks,
     };
 
+    const current = andQueue ? beginSelection(undefined, true) : undefined;
     let savedId = editingTemplateId;
     if (editingTemplateId) {
       const resp = await fetch(`/api/templates/${encodeURIComponent(editingTemplateId)}`, {
@@ -1346,18 +1359,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
     await refreshBootstrap();
 
-    if (andQueue && savedId) {
+    if (current?.() && savedId) {
       await queueTemplateToTonal(savedId, routineName.trim());
     } else {
       showToast(`Saved "${routineName.trim()}"`);
     }
   };
 
-  const queueTemplateToTonal = async (templateId: string, name: string) => {
+  const queueTemplateToTonal = async (templateId: string, name: string, userId = activeUser?.id) => {
+    beginSelection();
+    if (!swonal.programsAvailable && requiresProgramTargets(templates.find(t => t.id === templateId)?.blocks)) {
+      showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
+      return;
+    }
     const resp = await fetch(`/api/templates/${encodeURIComponent(templateId)}/queue`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId: activeUser?.id }),
+      body: JSON.stringify({ userId }),
     });
     if (resp.ok) {
       showToast(`Sent "${name}" to Tonal Kiosk!`);
@@ -1558,6 +1576,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             />
           )}
 
+          {activeUser && swonal.programsAvailable && <button type="button" aria-label="Training calendar" title="Training calendar"
+            className="elevated-pill shrink-0 rounded-full p-2" onClick={() => selectTab('builder')}>
+            <CalendarDays size={16}/>
+          </button>}
           {/* Desktop Navigation Tabs (replaces bottom bar on >= 1024px screens) */}
           <nav aria-label="Desktop navigation" className="hidden lg:flex items-center gap-1 p-1 rounded-2xl elevated-pill">
             {!isSyncHub && (
@@ -2044,12 +2066,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     {(currentStep || !cameraEnabled) && (
                       <p className="text-xs font-semibold opacity-80 mt-0.5">
                         {currentStep
-                          ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps${sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}`
+                          ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${isTimedOnly(currentStep) ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}${currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}`
                           : 'Free Lift Mode'}
                       </p>
                     )}
+                    {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
+                    {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
+                    {!!currentStep?.targetSeconds && <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />}
                   </div>
-                  {(!cameraEnabled || !cameraUsesTonalReps) && (
+                  {!isTimedOnly(currentStep) && (!cameraEnabled || !cameraUsesTonalReps) && (
                     <div className="text-right font-mono tabular-nums shrink-0">
                       <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                       <p className="text-4xl font-black leading-none mt-0.5">
@@ -2121,7 +2146,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 enabled={cameraEnabled}
                 profileId={activeUser?.id}
                 onEnabledChange={setCameraEnabled}
-                targetReps={currentStep?.targetReps}
+                targetReps={currentStep?.targetSeconds ? undefined : currentStep?.targetReps}
                 lowerBody={tracksLegs(activeExercise)}
                 movementKey={`${activeExercise?.id}:${currentStep?.stepIndex ?? ''}`}
                 trackedByTrainer={cameraUsesTonalReps}
@@ -2320,7 +2345,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       </p>
                     </div>
                     <div className="flex gap-2">
-                      <button
+                      <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
+                    <button
                         type="button"
                         onClick={() => extendRestTimer(15)}
                         className="surface-card px-3 py-2 rounded-xl text-xs font-bold"
@@ -2578,22 +2604,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         <button
                           type="button"
                           onClick={() => {
-                            if (requiresProgramTargets(tpl.blocks)) {
-                              workoutPickerDialogRef.current?.close();
-                              showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
+                            workoutPickerDialogRef.current?.close();
+                            if (!hasCompleteProgramTargets(tpl.blocks)) {
+                              showToast('This workout has incomplete per-set targets. Refresh the program before starting.');
                               return;
                             }
-                            // Queued to the kiosk only once the start has been answered: a start that goes ahead
-                            // clears the kiosk's queued workout, which must not wipe this one. A start that failed
-                            // is still queued, so the lifter can start it from the kiosk.
-                            void startWorkoutTemplate(tpl).then(() => queueTemplateToTonal(tpl.id, tpl.name));
-                            workoutPickerDialogRef.current?.close();
+                            const current = beginSelection(tpl.userId, true);
+                            void startWorkoutTemplate(tpl, isSyncHub).then(result => {
+                              if (current() && shouldQueueAfterStart(result, requiresProgramTargets(tpl.blocks))) {
+                                return queueTemplateToTonal(tpl.id, tpl.name, tpl.userId);
+                              }
+                            });
                           }}
                           disabled={swonal.busy !== null}
                           className="px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 shrink-0 disabled:opacity-40"
                           style={{ backgroundColor: 'var(--accent-primary)' }}
                         >
-                          {requiresProgramTargets(tpl.blocks) ? 'Trainer only' : 'Start'}
+                          Start
                         </button>
                       </div>
                     );
@@ -2647,6 +2674,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'builder' && (
           <div className="space-y-4">
+            {activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} companion={!isSyncHub && telemetry.weight_enabled ? 'locked' : 'available'} server={isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+              busy={swonal.busy !== null} onStart={tpl => {
+                const current = beginSelection();
+                void startWorkoutTemplate(tpl, isSyncHub).then(result => {
+                  if (result !== 'started' || !current()) return;
+                  if (!isSyncHub) selectTab('remote');
+                  return queueTemplateToTonal(tpl.id, tpl.name);
+                });
+              }}/>}
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2704,6 +2740,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   }
                   return visibleTemplates.map((tpl) => {
                   const owner = users.find((u) => u.id === tpl.userId);
+                  const nativeTargets = requiresProgramTargets(tpl.blocks);
+                  const targetsComplete = hasCompleteProgramTargets(tpl.blocks);
                   return (
                     <div
                       key={tpl.id}
@@ -2720,21 +2758,36 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         <p className="text-xs opacity-70 truncate mt-0.5">
                           {owner?.name} • {tpl.blocks.length} blocks
                         </p>
+                        {nativeTargets && (
+                          <details className="mt-2 text-xs break-words">
+                            <summary className="cursor-pointer font-bold">View set targets</summary>
+                            {targetsComplete ? flattenTemplateBlocks(tpl.blocks).map(step => (
+                              <p key={step.stepIndex} className="mt-1">
+                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber} · {[
+                                  step.targetSeconds && `${step.targetSeconds} sec`,
+                                  (!step.targetSeconds || step.targetReps > 1) && `${step.targetReps} reps`,
+                                  step.programLoadPct != null && `${step.programLoadPct}%`,
+                                  step.mode,
+                                  `${step.restSeconds} sec rest`,
+                                  step.note,
+                                ].filter(Boolean).join(' · ')}
+                              </p>
+                            )) : <p>Incomplete set targets. Refresh the program.</p>}
+                          </details>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                        <button
+                        {!nativeTargets && <button
                           type="button"
                           onClick={() => loadTemplateIntoBuilder(tpl)}
                           className="surface-card px-3 py-2 rounded-xl text-xs font-bold"
                         >
                           Edit
-                        </button>
+                        </button>}
                         <button
                           type="button"
-                          onClick={() => {
-                            if (requiresProgramTargets(tpl.blocks)) showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
-                            else void queueTemplateToTonal(tpl.id, tpl.name);
-                          }}
+                          disabled={!targetsComplete || (nativeTargets && !swonal.programsAvailable)}
+                          onClick={() => void queueTemplateToTonal(tpl.id, tpl.name)}
                           className="px-3 py-2 rounded-xl text-xs font-extrabold text-slate-950 flex items-center gap-1"
                           style={{ backgroundColor: 'var(--accent-primary)' }}
                         >
