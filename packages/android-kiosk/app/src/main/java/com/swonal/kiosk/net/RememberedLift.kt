@@ -22,6 +22,8 @@ import com.swonal.kiosk.model.Units
  * @param stepMode / [stepModifierPct] the AUTO step's own mode and modifier (the next set loads these).
  * @param unit the lifter's display unit, which the adjustment rounds in.
  * @param safetyCutout a safety cutout counted for this lift ([CutoutAttribution]): never adjusted.
+ * @param adjustReps the full-weight reps among [reps] (the reps an assist made lighter left out), which alone count toward the
+ *   rep goal for Auto-Adjust, never saving more than all of [reps] would (a goal met exactly skips the per-cable top); null = all.
  */
 data class RememberedLift(
     val lifterId: String,
@@ -39,6 +41,7 @@ data class RememberedLift(
     val stepModifierPct: Int? = null,
     val unit: String = "LB",
     val safetyCutout: Boolean = false,
+    val adjustReps: Int? = null,
     /** The motor range's top per cable when the lift was saved: Auto-Adjust's next set never names more. */
     val maxLb: Double = Units.MAX_WEIGHT_LB
 ) {
@@ -61,14 +64,14 @@ data class RememberedLift(
     fun autoStepOutcome(): SetOutcome? {
         val target = routineTargetReps ?: return null
         if (!autoStep) return null
-        return ExerciseSettingsPolicy.autoStepAfterSet(
+        fun outcomeFor(counted: Int) = ExerciseSettingsPolicy.autoStepAfterSet(
             userId = lifterId,
             exerciseId = exerciseId,
             weightLb = weightLb,
             mode = mode,
             modifierPct = modifierPct,
             accessory = accessory,
-            reps = reps,
+            reps = counted,
             routineTargetReps = target,
             unit = unit,
             safetyCutout = safetyCutout,
@@ -76,6 +79,9 @@ data class RememberedLift(
             stepModifierPct = stepModifierPct,
             maxLb = maxLb
         )
+        val outcome = outcomeFor(adjustReps?.coerceIn(0, reps.coerceAtLeast(0)) ?: reps)
+        val all = outcomeFor(reps)
+        return if (all.pref.weightLb < outcome.pref.weightLb) all.copy(pref = all.pref.copy(lastReps = outcome.pref.lastReps)) else outcome
     }
 
     /** The attachment row to save for this lift (Free Lift or routine), or null with no attachment. */

@@ -10,7 +10,12 @@ import {
   clearPendingQueuedWorkout,
   getPendingQueuedWorkout,
 } from '../mcp/mcpServer';
-import { getDemoPipEnabled, setDemoPipEnabled } from '../services/runtimeSettings';
+import {
+  commitRestoreRuntimeSettings,
+  getDemoPipEnabled,
+  getLastRestoreAtMs,
+  setDemoPipEnabled,
+} from '../services/runtimeSettings';
 import {
   clampHistoryMs,
   isNewerRevision,
@@ -62,7 +67,7 @@ const SyncUserSchema = z.object({
   nostrNpub: z.string().nullable().optional(),
   nostrRelays: z.string().nullable().optional(),
   shareWorkouts: z.boolean().default(true),
-  demoPipEnabled: z.boolean().default(true),
+  demoPipEnabled: z.boolean().optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
   updatedAtMs: z.number().nonnegative().default(0),
@@ -167,6 +172,8 @@ const SyncTemplateSchema = z.object({
   name: z.string().min(1).max(120),
   description: z.string().nullable().optional(),
   blocksJson: z.string().default('[]'),
+  // Portable sync exports carry native program targets here when blocksJson is left empty for older readers.
+  nativeBlocksJson: z.string().nullable().optional(),
   scheduleDays: z.array(z.number().int().min(0).max(6)).default([]),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
@@ -319,6 +326,19 @@ function parseJsonOrNull(raw: string): unknown {
   }
 }
 
+function hasWellFormedBlocks(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (blk) =>
+        blk !== null &&
+        typeof blk === 'object' &&
+        Array.isArray((blk as { items?: unknown }).items) &&
+        (blk as { items: unknown[] }).items.every((it) => it !== null && typeof it === 'object')
+    )
+  );
+}
+
 function toSafeDate(ms: number | null | undefined, fallback?: string): Date {
   if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
     return new Date(ms);
@@ -338,534 +358,661 @@ export interface SyncRouterDeps {
   disableResistance: () => Promise<boolean>;
 }
 
-export function createSyncRouter(deps: SyncRouterDeps): Router {
-  const router = Router();
+export interface ApplySyncBundleOptions {
+  /** 'restore' keeps referenced demo seed users and picks a fallback active user if none is set. */
+  mode?: 'sync' | 'restore';
+  /** Whether the sending client supports native program targets (defaults to true for server restores). */
+  supportsProgramTargets?: boolean;
+  broadcastToClients?: BroadcastFn;
+  notifyTonalSyncPoke?: (originDeviceId?: string) => void;
+  disableResistance?: () => Promise<boolean>;
+}
 
-  router.get('/status', async (_req, res, next) => {
-    try {
-      const pending = await getPendingQueuedWorkout();
-      res.json({
-        ok: true,
-        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-        serverTimeMs: Date.now(),
-        tonalSyncConnected: deps.isTonalSyncConnected?.() ?? false,
-        hasPendingQueuedWorkout: pending !== null,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
+export interface ApplySyncBundleResult {
+  exerciseIdRemap: Record<string, string>;
+  acceptedCounts: {
+    users: number;
+    exercises: number;
+    templates: number;
+    sessions: number;
+    setLogs: number;
+    personalRecords: number;
+    friends: number;
+  };
+  rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }>;
+}
 
-  router.post('/push', async (req, res, next) => {
-    try {
-      const bundle = SyncPushSchema.parse(req.body ?? {});
-      const supportsProgramTargets = req.get('X-Swonal-Program-Targets') === '1';
-      const exerciseIdRemap: Record<string, string> = {};
-      const acceptedCounts: Record<string, number> = {
-        users: 0,
-        exercises: 0,
-        templates: 0,
-        sessions: 0,
-        setLogs: 0,
-        personalRecords: 0,
-        friends: 0,
+export async function applySyncBundle(
+  rawBody: unknown,
+  options: ApplySyncBundleOptions = {}
+): Promise<ApplySyncBundleResult> {
+  const bundle = SyncPushSchema.parse(rawBody ?? {});
+  const isRestore = options.mode === 'restore';
+  const supportsProgramTargets = options.supportsProgramTargets ?? isRestore;
+  const exerciseIdRemap: Record<string, string> = {};
+  const acceptedCounts = {
+    users: 0,
+    exercises: 0,
+    templates: 0,
+    sessions: 0,
+    setLogs: 0,
+    personalRecords: 0,
+    friends: 0,
+  };
+  const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
+  const pendingDemoPip: Array<[string, boolean]> = [];
+  const deletedUserIds = new Set<string>();
+  const restoreUpdatedAt = (updatedAtMs: number): { updatedAt?: Date } =>
+    isRestore ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
+  const referencedUserIds = isRestore
+    ? new Set<string>([
+        ...bundle.templates.map((t) => t.userId),
+        ...bundle.sessions.map((s) => s.userId),
+        ...bundle.setLogs.map((l) => l.userId).filter((id): id is string => Boolean(id)),
+        ...bundle.personalRecords.map((p) => p.userId),
+        ...bundle.friends.map((f) => f.userId),
+      ])
+    : null;
+
+  await prisma.$transaction(
+    async (tx) => {
+      // 1. Users (LWW)
+      // keepVersion: store the snapshot's own version instead of the insert time, so it never wins
+      // last-write-wins over a newer edit on the kiosk that sent it.
+      const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
+        await tx.user.create({
+          data: {
+            // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
+            // set a future version that later real edits and deletions lose to.
+            ...(keepVersion
+              ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) }
+              : restoreUpdatedAt(u.updatedAtMs)),
+            id: u.id,
+            name: u.name,
+            avatarColor: u.avatarColor,
+            preferredMusicProvider: u.preferredMusicProvider,
+            themeMode: u.themeMode,
+            accentColor: u.accentColor,
+            weightUnit: u.weightUnit,
+            weekStart: u.weekStart ?? null,
+            nostrPubKeyHex: u.nostrPubKeyHex ?? null,
+            nostrNpub: u.nostrNpub ?? null,
+            nostrRelays: u.nostrRelays ?? null,
+            shareWorkouts: u.shareWorkouts,
+            createdAt: toSafeDate(null, u.createdAt),
+            deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
+          },
+        });
+        if (u.deletedAtMs) {
+          deletedUserIds.add(u.id);
+        } else {
+          deletedUserIds.delete(u.id);
+        }
+        const demoPipVal = u.demoPipEnabled ?? true;
+        if (isRestore) {
+          pendingDemoPip.push([u.id, demoPipVal]);
+        } else {
+          // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
+          // the write fails, the push rolls back and the kiosk's retry creates the profile and its
+          // setting together (after a commit, a retry would find the profile and skip it).
+          setDemoPipEnabled(u.id, demoPipVal);
+        }
+        acceptedCounts.users += 1;
       };
-      const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
-
-      await prisma.$transaction(async (tx) => {
-        // 1. Users (LWW)
-        // keepVersion: store the snapshot's own version instead of the insert time, so it never wins
-        // last-write-wins over a newer edit on the kiosk that sent it.
-        const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
-          await tx.user.create({
+      for (const u of bundle.users) {
+        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs) && !referencedUserIds?.has(u.id)) continue;
+        const existing = await tx.user.findUnique({ where: { id: u.id } });
+        const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
+        if (!existing) {
+          await createUser(u);
+        } else if (u.updatedAtMs >= existing.updatedAt.getTime()) {
+          await tx.user.update({
+            where: { id: u.id },
             data: {
-              // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
-              // set a future version that later real edits and deletions lose to.
-              ...(keepVersion ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) } : {}),
-              id: u.id,
+              ...restoreUpdatedAt(u.updatedAtMs),
               name: u.name,
               avatarColor: u.avatarColor,
               preferredMusicProvider: u.preferredMusicProvider,
               themeMode: u.themeMode,
               accentColor: u.accentColor,
               weightUnit: u.weightUnit,
-              weekStart: u.weekStart ?? null,
-              nostrPubKeyHex: u.nostrPubKeyHex ?? null,
-              nostrNpub: u.nostrNpub ?? null,
-              nostrRelays: u.nostrRelays ?? null,
+              ...(u.weekStart != null ? { weekStart: u.weekStart } : {}),
+              ...(u.nostrPubKeyHex ? { nostrPubKeyHex: u.nostrPubKeyHex } : {}),
+              ...(u.nostrNpub ? { nostrNpub: u.nostrNpub } : {}),
+              ...(u.nostrRelays ? { nostrRelays: u.nostrRelays } : {}),
               shareWorkouts: u.shareWorkouts,
-              createdAt: toSafeDate(null, u.createdAt),
-              deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
+              deletedAt,
             },
           });
-          // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
-          // the write fails, the push rolls back and the kiosk's retry creates the profile and its
-          // setting together (after a commit, a retry would find the profile and skip it).
-          setDemoPipEnabled(u.id, u.demoPipEnabled);
+          if (deletedAt) {
+            deletedUserIds.add(u.id);
+          } else {
+            deletedUserIds.delete(u.id);
+          }
+          if (u.demoPipEnabled !== undefined) {
+            if (isRestore) {
+              pendingDemoPip.push([u.id, u.demoPipEnabled]);
+            } else {
+              setDemoPipEnabled(u.id, u.demoPipEnabled);
+            }
+          }
           acceptedCounts.users += 1;
-        };
-        for (const u of bundle.users) {
-          if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) continue;
-          const existing = await tx.user.findUnique({ where: { id: u.id } });
-          const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
-          if (!existing) {
-            await createUser(u);
-          } else if (u.updatedAtMs >= existing.updatedAt.getTime()) {
-            await tx.user.update({
-              where: { id: u.id },
-              data: {
-                name: u.name,
-                avatarColor: u.avatarColor,
-                preferredMusicProvider: u.preferredMusicProvider,
-                themeMode: u.themeMode,
-                accentColor: u.accentColor,
-                weightUnit: u.weightUnit,
-                ...(u.weekStart != null ? { weekStart: u.weekStart } : {}),
-                ...(u.nostrPubKeyHex ? { nostrPubKeyHex: u.nostrPubKeyHex } : {}),
-                ...(u.nostrNpub ? { nostrNpub: u.nostrNpub } : {}),
-                ...(u.nostrRelays ? { nostrRelays: u.nostrRelays } : {}),
-                shareWorkouts: u.shareWorkouts,
-                deletedAt,
-              },
-            });
-            setDemoPipEnabled(u.id, u.demoPipEnabled);
-            acceptedCounts.users += 1;
-          }
         }
-        // Lifter profiles: only a missing one is created (deleted ones included), at its own version,
-        // so a set can store its lifter; an unchanged snapshot never overwrites a profile the server
-        // has. Peers get it with the sets that name it (pull adds profiles its sets reference).
-        for (const u of bundle.lifterProfiles) {
-          if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u, true);
+      }
+      // Lifter profiles: only a missing one is created (deleted ones included), at its own version,
+      // so a set can store its lifter; an unchanged snapshot never overwrites a profile the server
+      // has. Peers get it with the sets that name it (pull adds profiles its sets reference).
+      for (const u of bundle.lifterProfiles) {
+        if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u, true);
+      }
+
+      // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)
+      for (const ex of bundle.exercises) {
+        const byId = await tx.exercise.findUnique({ where: { id: ex.id } });
+        const byName = !byId
+          ? await tx.exercise.findUnique({ where: { name: ex.name } })
+          : null;
+        // A built-in this server holds under another id (older installs keep their own ids, or the
+        // owner renamed it) is the same move: merge into it instead of adding a second row with that
+        // key. Live row first, then the newest.
+        const byKey = !byId && !byName && ex.catalogKey
+          ? await tx.exercise.findFirst({
+              where: { catalogKey: ex.catalogKey },
+              orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
+            })
+          : null;
+        const matched = byName ?? byKey;
+        const existing = byId ?? matched;
+        const deletedAt = ex.deletedAtMs ? new Date(ex.deletedAtMs) : null;
+
+        if (matched && matched.id !== ex.id) {
+          exerciseIdRemap[ex.id] = matched.id;
         }
 
-        // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)
-        for (const ex of bundle.exercises) {
-          const byId = await tx.exercise.findUnique({ where: { id: ex.id } });
-          const byName = !byId
-            ? await tx.exercise.findUnique({ where: { name: ex.name } })
-            : null;
-          // A built-in this server holds under another id (older installs keep their own ids, or the
-          // owner renamed it) is the same move: merge into it instead of adding a second row with that
-          // key. Live row first, then the newest.
-          const byKey = !byId && !byName && ex.catalogKey
-            ? await tx.exercise.findFirst({
-                where: { catalogKey: ex.catalogKey },
-                orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
-              })
-            : null;
-          const matched = byName ?? byKey;
-          const existing = byId ?? matched;
-          const deletedAt = ex.deletedAtMs ? new Date(ex.deletedAtMs) : null;
-
-          if (matched && matched.id !== ex.id) {
-            exerciseIdRemap[ex.id] = matched.id;
-          }
-
-          if (!existing) {
-            await tx.exercise.create({
-              data: {
-                id: ex.id,
-                name: ex.name,
-                accessory: ex.accessory,
-                recommendedHeight: ex.recommendedHeight,
-                recommendedRotation: ex.recommendedRotation,
-                recommendedAngle: ex.recommendedAngle,
-                ...normalizeSyncedAllowedPositions(ex),
-                ...syncedExerciseFields(ex),
-                notes: ex.notes ?? null,
-                mediaUrl: ex.mediaUrl ?? null,
-                ...syncedCatalogFields(ex),
-                deletedAt,
-              },
-            });
-            acceptedCounts.exercises += 1;
-          } else if (ex.updatedAtMs >= existing.updatedAt.getTime()) {
-            const nameConflict = existing.name !== ex.name
-              ? await tx.exercise.findFirst({ where: { name: ex.name, NOT: { id: existing.id } } })
-              : null;
-            await tx.exercise.update({
-              where: { id: existing.id },
-              data: {
-                ...(nameConflict ? {} : { name: ex.name }),
-                accessory: ex.accessory,
-                recommendedHeight: ex.recommendedHeight,
-                recommendedRotation: ex.recommendedRotation,
-                recommendedAngle: ex.recommendedAngle,
-                ...normalizeSyncedAllowedPositions(ex, existing),
-                ...syncedExerciseFields(ex, existing),
-                notes: ex.notes ?? null,
-                mediaUrl: ex.mediaUrl ?? null,
-                ...syncedCatalogFields(ex, existing, existing.id === ex.id),
-                deletedAt,
-              },
-            });
-            acceptedCounts.exercises += 1;
-          }
-        }
-
-        // 3. Templates (LWW + rewrite remapped exercise IDs).
-        // A live template that references an exercise this server has never seen is skipped and
-        // reported in rejectedTemplates, instead of failing the push (which would also drop its
-        // sessions and sets). Soft-deleted exercises still count as known: sync mirrors the
-        // device's state, and a routine whose exercise was deleted later is handled at run time.
-        // Indexed by position, not template id: a push may repeat an id, and each entry is checked
-        // against its own blocks.
-        const templateExerciseIds = bundle.templates.map((tpl) =>
-          tpl.deletedAtMs
-            ? []
-            : exerciseIdsInBlocks(parseJsonOrNull(rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap)))
-        );
-        const unknownExerciseIds = new Set(
-          await findUnknownExerciseIds(Array.from(new Set(templateExerciseIds.flat())), {
-            db: tx,
-            includeDeleted: true,
-          })
-        );
-        for (const [tplIdx, tpl] of bundle.templates.entries()) {
-          const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
-          const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
-          if (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
-              (existing && requiresProgramTargetsJson(existing.blocksJson)))) continue;
-          const scheduleStr = JSON.stringify(tpl.scheduleDays);
-          const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
-          const archivedAt =
-            tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
-          const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
-          const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
-          if (wouldWrite && missing.length > 0) {
-            rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: missing });
-            continue;
-          }
-          if (!existing) {
-            await tx.workoutTemplate.create({
-              data: {
-                id: tpl.id,
-                userId: tpl.userId,
-                name: tpl.name,
-                description: tpl.description ?? null,
-                blocksJson: cleanBlocks,
-                scheduleDays: scheduleStr,
-                createdAt: toSafeDate(null, tpl.createdAt),
-                deletedAt,
-                archivedAt: archivedAt ?? null,
-              },
-            });
-            acceptedCounts.templates += 1;
-          } else if (tpl.updatedAtMs >= existing.updatedAt.getTime()) {
-            await tx.workoutTemplate.update({
-              where: { id: tpl.id },
-              data: {
-                userId: tpl.userId,
-                name: tpl.name,
-                description: tpl.description ?? null,
-                blocksJson: cleanBlocks,
-                scheduleDays: scheduleStr,
-                deletedAt,
-                ...(archivedAt !== undefined ? { archivedAt } : {}),
-              },
-            });
-            acceptedCounts.templates += 1;
-          }
-        }
-
-        // 4. Sessions (idempotent upsert, preserve completedAt; the deletion mark is update-if-newer)
-        const volumeSessions = new Set<string>();
-        for (const s of bundle.sessions) {
-          const editAware = s.revisionMs != null;
-          const existing = await tx.workoutSession.findUnique({ where: { id: s.id } });
-          const validTemplate = s.templateId
-            ? await tx.workoutTemplate.findUnique({ where: { id: s.templateId }, select: { id: true } })
-            : null;
-          if (!existing) {
-            await tx.workoutSession.create({
-              data: {
-                id: s.id,
-                userId: s.userId,
-                templateId: validTemplate ? s.templateId : null,
-                startedAt: toSafeDate(null, s.startedAt),
-                completedAt: s.completedAt ? toSafeDate(null, s.completedAt) : null,
-                totalVolume: s.totalVolume,
-                deletedAtMs: editAware ? (s.deletedAtMs ?? null) : null,
-                revisionMs: editAware ? s.revisionMs : null,
-                heartRateSummaryJson: s.heartRateSummaryJson ?? null,
-              },
-            });
-            acceptedCounts.sessions += 1;
-          } else {
-            const newer = editAware && isNewerRevision(s.revisionMs, sessionRevisionMs(existing));
-            await tx.workoutSession.update({
-              where: { id: s.id },
-              data: {
-                // A legacy server could previously have stored this session without its native routine.
-                ...(existing.templateId === null && existing.userId === s.userId && validTemplate
-                  ? { templateId: validTemplate.id } : {}),
-                completedAt:
-                  existing.completedAt ??
-                  (s.completedAt ? toSafeDate(null, s.completedAt) : null),
-                // Recomputed from the live sets below when the workout has any.
-                totalVolume: Math.max(existing.totalVolume, s.totalVolume),
-                // An omitted mark is no change; only an explicit null is an Undo.
-                ...(newer
-                  ? { ...(s.deletedAtMs !== undefined ? { deletedAtMs: s.deletedAtMs } : {}), revisionMs: s.revisionMs }
-                  : {}),
-                heartRateSummaryJson: existing.heartRateSummaryJson ?? s.heartRateSummaryJson ?? null,
-              },
-            });
-            acceptedCounts.sessions += 1;
-          }
-          volumeSessions.add(s.id);
-        }
-
-        // 5. SetLogs: new ones are inserted (idempotent on UUID). An existing one takes an edit-aware
-        // peer's weight, reps, volume and deletion mark when its revision is newer; an older peer's
-        // push changes nothing but a missing lifter. Touched workouts get their volume recomputed.
-        // A set's lighter-reps columns aren't edited; an older peer's edit gets the stored lighter-reps
-        // volume added back (setVolume.ts), so a peer that doesn't know the columns can't drop it.
-        // A lifter is stored only if the server has that profile (soft-deleted ones count, so old
-        // attribution stays valid). An unknown one is stored as none: reads fall back to the session
-        // owner, and since a stored lifter is final, a later push naming a known profile can still fill it.
-        const knownLifters = new Map<string, boolean>();
-        const knownLifter = async (id: string | null | undefined): Promise<string | null> => {
-          if (!id) return null;
-          let known = knownLifters.get(id);
-          if (known === undefined) {
-            known = (await tx.user.findUnique({ where: { id }, select: { id: true } })) != null;
-            knownLifters.set(id, known);
-          }
-          return known ? id : null;
-        };
-        for (const log of bundle.setLogs) {
-          const editAware = log.revisionMs != null;
-          const exists = await tx.setLog.findUnique({
-            where: { id: log.id },
-            select: {
-              id: true,
-              userId: true,
-              sessionId: true,
-              revisionMs: true,
-              timestamp: true,
-              assistedReps: true,
-              assistedVolumeLb: true,
-            },
-          });
-          if (exists) {
-            if (
-              editAware &&
-              exists.sessionId === log.sessionId &&
-              isNewerRevision(log.revisionMs, setRevisionMs(exists))
-            ) {
-              await tx.setLog.update({
-                where: { id: log.id },
-                data: {
-                  weightLb: log.weightLb,
-                  repsCompleted: log.repsCompleted,
-                  // A push that carries a lighter-reps volume counted it already. One without it (an
-                  // older peer) counted full reps only: add the stored lighter reps back.
-                  volumeLb:
-                    exists.assistedVolumeLb == null || log.assistedVolumeLb != null
-                      ? log.volumeLb
-                      : setVolumeLb(log.weightLb, log.repsCompleted, exists.assistedReps, exists.assistedVolumeLb),
-                  ...(log.deletedAtMs !== undefined ? { deletedAtMs: log.deletedAtMs } : {}),
-                  revisionMs: log.revisionMs,
-                },
-              });
-              volumeSessions.add(log.sessionId);
-              acceptedCounts.setLogs += 1;
-            }
-            // Sets are append-only, except a lifter the server never stored (e.g. the set came
-            // through a server without the column): fill it in, never replace a stored one, and only
-            // from a push that describes the same set (same session).
-            const lifter = exists.userId == null && exists.sessionId === log.sessionId
-              ? await knownLifter(log.userId)
-              : null;
-            if (lifter) {
-              await tx.setLog.updateMany({
-                where: { id: log.id, userId: null, sessionId: log.sessionId },
-                data: { userId: lifter },
-              });
-            }
-            continue;
-          }
-          const mappedExId = exerciseIdRemap[log.exerciseId] ?? log.exerciseId;
-          const sessionExists = await tx.workoutSession.findUnique({
-            where: { id: log.sessionId },
-            select: { id: true },
-          });
-          if (!sessionExists) continue;
-          await tx.setLog.create({
+        if (!existing) {
+          await tx.exercise.create({
             data: {
-              id: log.id,
-              sessionId: log.sessionId,
-              exerciseId: mappedExId,
-              setNumber: log.setNumber,
-              mode: log.mode,
-              modifierPct: log.modifierPct,
-              weightLb: log.weightLb,
-              repsCompleted: log.repsCompleted,
-              volumeLb: log.volumeLb,
-              ...syncedAssistedColumns(log),
-              rpe: log.rpe ?? null,
-              ...setPlanColumns(log),
-              timestamp: toSafeDate(null, log.timestamp),
-              userId: await knownLifter(log.userId),
-              deletedAtMs: editAware ? (log.deletedAtMs ?? null) : null,
-              revisionMs: editAware ? log.revisionMs : null,
+              ...restoreUpdatedAt(ex.updatedAtMs),
+              id: ex.id,
+              name: ex.name,
+              accessory: ex.accessory,
+              recommendedHeight: ex.recommendedHeight,
+              recommendedRotation: ex.recommendedRotation,
+              recommendedAngle: ex.recommendedAngle,
+              ...normalizeSyncedAllowedPositions(ex),
+              ...syncedExerciseFields(ex),
+              notes: ex.notes ?? null,
+              mediaUrl: ex.mediaUrl ?? null,
+              ...syncedCatalogFields(ex),
+              deletedAt,
             },
           });
-          volumeSessions.add(log.sessionId);
-          acceptedCounts.setLogs += 1;
-        }
-        // A workout's volume is the sum of its live sets, so neither a stale pushed total (MAX
-        // above) nor a deleted set's volume survives. A workout with no set rows here keeps its total.
-        for (const sid of volumeSessions) {
-          await recomputeSessionVolume(tx, sid);
-        }
-        // Each (lifter, exercise) in those workouts has its stored record checked after step 6.
-        const recordPairs = new Map<string, readonly [string, string]>();
-        const addRecordPair = (userId: string, exerciseId: string) =>
-          recordPairs.set(JSON.stringify([userId, exerciseId]), [userId, exerciseId]);
-        const touched = Array.from(volumeSessions);
-        for (let i = 0; i < touched.length; i += 500) {
-          const rows = await tx.setLog.findMany({
-            where: { sessionId: { in: touched.slice(i, i + 500) } },
-            select: { userId: true, exerciseId: true, session: { select: { userId: true } } },
+          acceptedCounts.exercises += 1;
+        } else if (ex.updatedAtMs >= existing.updatedAt.getTime()) {
+          const nameConflict = existing.name !== ex.name
+            ? await tx.exercise.findFirst({ where: { name: ex.name, NOT: { id: existing.id } } })
+            : null;
+          await tx.exercise.update({
+            where: { id: existing.id },
+            data: {
+              ...restoreUpdatedAt(ex.updatedAtMs),
+              ...(nameConflict ? {} : { name: ex.name }),
+              accessory: ex.accessory,
+              recommendedHeight: ex.recommendedHeight,
+              recommendedRotation: ex.recommendedRotation,
+              recommendedAngle: ex.recommendedAngle,
+              ...normalizeSyncedAllowedPositions(ex, existing),
+              ...syncedExerciseFields(ex, existing),
+              notes: ex.notes ?? null,
+              mediaUrl: ex.mediaUrl ?? null,
+              ...syncedCatalogFields(ex, existing, existing.id === ex.id),
+              deletedAt,
+            },
           });
-          for (const r of rows) addRecordPair(r.userId ?? r.session.userId, r.exerciseId);
+          acceptedCounts.exercises += 1;
         }
+      }
 
-        // 6. PersonalRecords (max envelope). A PR with no estimated 1RM came from a set with
-        // no completed reps: skip that row (not the whole push, so its sessions and set logs
-        // still land) so an unpatched peer can't sync a 0-rep "record" back in.
-        for (const pr of bundle.personalRecords) {
-          if (!(pr.oneRepMaxEst > 0)) continue;
-          const mappedExId = exerciseIdRemap[pr.exerciseId] ?? pr.exerciseId;
-          const existing = await tx.personalRecord.findUnique({
-            where: {
-              userId_exerciseId: {
-                userId: pr.userId,
-                exerciseId: mappedExId,
-              },
-            },
-          });
-          if (!existing) {
-            await tx.personalRecord.create({
-              data: {
-                id: pr.id,
-                userId: pr.userId,
-                exerciseId: mappedExId,
-                oneRepMaxEst: pr.oneRepMaxEst,
-                maxWeightLb: pr.maxWeightLb,
-              },
-            });
-          } else {
-            await tx.personalRecord.update({
-              where: { id: existing.id },
-              data: {
-                oneRepMaxEst: Math.max(existing.oneRepMaxEst, pr.oneRepMaxEst),
-                maxWeightLb: Math.max(existing.maxWeightLb, pr.maxWeightLb),
-              },
-            });
+      // 3. Templates (LWW + rewrite remapped exercise IDs).
+      // A live template that references an exercise this server has never seen is skipped and
+      // reported in rejectedTemplates, instead of failing the push (which would also drop its
+      // sessions and sets). Soft-deleted exercises still count as known: sync mirrors the
+      // device's state, and a routine whose exercise was deleted later is handled at run time.
+      // Indexed by position, not template id: a push may repeat an id, and each entry is checked
+      // against its own blocks.
+      const resolveTemplateBlocks = (tpl: (typeof bundle.templates)[number]) =>
+        isRestore && tpl.nativeBlocksJson ? tpl.nativeBlocksJson : tpl.blocksJson;
+      const templateExerciseIds = bundle.templates.map((tpl) =>
+        tpl.deletedAtMs
+          ? []
+          : exerciseIdsInBlocks(
+              parseJsonOrNull(rewriteBlocksExerciseIds(resolveTemplateBlocks(tpl), exerciseIdRemap))
+            )
+      );
+      const unknownExerciseIds = new Set(
+        await findUnknownExerciseIds(Array.from(new Set(templateExerciseIds.flat())), {
+          db: tx,
+          includeDeleted: true,
+        })
+      );
+      for (const [tplIdx, tpl] of bundle.templates.entries()) {
+        const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
+        const cleanBlocks = rewriteBlocksExerciseIds(resolveTemplateBlocks(tpl), exerciseIdRemap);
+        if (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
+            (existing && requiresProgramTargetsJson(existing.blocksJson)))) continue;
+        const scheduleStr = JSON.stringify(tpl.scheduleDays);
+        const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
+        const archivedAt =
+          tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
+        const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
+        const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
+        if (isRestore && wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
+          rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
+          continue;
+        }
+        if (wouldWrite && missing.length > 0) {
+          rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: missing });
+          continue;
+        }
+        if (!existing) {
+          if (isRestore) {
+            const ownerExists = await tx.user.findUnique({ where: { id: tpl.userId }, select: { id: true } });
+            if (!ownerExists) continue;
           }
-          acceptedCounts.personalRecords += 1;
-          addRecordPair(pr.userId, mappedExId);
-        }
-        // A stored record whose counted sets are all deleted now (this push's deletions, or a record
-        // pushed by a device that still holds it) is removed, as the kiosk removes its own, so it
-        // stops showing and travelling. One with live sets is raised to them (put back if a workout
-        // came back), never lowered.
-        await reconcileStoredRecords(tx, recordPairs.values());
-
-        // 7. Friends (LWW on unique [userId, pubkeyHex])
-        for (const fr of bundle.friends) {
-          const existing = await tx.friend.findUnique({
-            where: {
-              userId_pubkeyHex: {
-                userId: fr.userId,
-                pubkeyHex: fr.pubkeyHex,
-              },
+          await tx.workoutTemplate.create({
+            data: {
+              ...restoreUpdatedAt(tpl.updatedAtMs),
+              id: tpl.id,
+              userId: tpl.userId,
+              name: tpl.name,
+              description: tpl.description ?? null,
+              blocksJson: cleanBlocks,
+              scheduleDays: scheduleStr,
+              createdAt: toSafeDate(null, tpl.createdAt),
+              deletedAt,
+              archivedAt: archivedAt ?? null,
             },
           });
-          const deletedAt = fr.deletedAtMs ? new Date(fr.deletedAtMs) : null;
-          if (!existing) {
-            await tx.friend.create({
-              data: {
-                id: fr.id,
-                userId: fr.userId,
-                npub: fr.npub,
-                pubkeyHex: fr.pubkeyHex,
-                displayName: fr.displayName,
-                avatarUrl: fr.avatarUrl ?? null,
-                relaysJson: fr.relaysJson ?? null,
-                lastSeenAt: fr.lastSeenAt ? toSafeDate(null, fr.lastSeenAt) : null,
-                createdAt: toSafeDate(null, fr.createdAt),
-                deletedAt,
-              },
-            });
-            acceptedCounts.friends += 1;
-          } else if (fr.updatedAtMs >= existing.updatedAt.getTime()) {
-            await tx.friend.update({
-              where: { id: existing.id },
-              data: {
-                npub: fr.npub,
-                displayName: fr.displayName,
-                avatarUrl: fr.avatarUrl ?? null,
-                relaysJson: fr.relaysJson ?? null,
-                lastSeenAt: fr.lastSeenAt ? toSafeDate(null, fr.lastSeenAt) : existing.lastSeenAt,
-                deletedAt,
-              },
-            });
-            acceptedCounts.friends += 1;
-          }
+          acceptedCounts.templates += 1;
+        } else if (tpl.updatedAtMs >= existing.updatedAt.getTime()) {
+          await tx.workoutTemplate.update({
+            where: { id: tpl.id },
+            data: {
+              ...restoreUpdatedAt(tpl.updatedAtMs),
+              userId: tpl.userId,
+              name: tpl.name,
+              description: tpl.description ?? null,
+              blocksJson: cleanBlocks,
+              scheduleDays: scheduleStr,
+              deletedAt,
+              ...(archivedAt !== undefined ? { archivedAt } : {}),
+            },
+          });
+          acceptedCounts.templates += 1;
         }
-      });
+      }
 
-      // A pushed deletion of the workout this server advertises as active ends it here too, without a
-      // completion event (a kiosk never deletes its own workout in progress, so this one is another
-      // client's, deleted from a kiosk's History).
-      const activeSessionId = sessionCoordinator.getState().activeSessionId;
-      if (activeSessionId && bundle.sessions.some((s) => s.id === activeSessionId && s.deletedAtMs != null)) {
-        const active = await prisma.workoutSession.findUnique({
-          where: { id: activeSessionId },
-          select: { deletedAtMs: true },
+      // 4. Sessions (idempotent upsert, preserve completedAt; the deletion mark is update-if-newer)
+      const volumeSessions = new Set<string>();
+      for (const s of bundle.sessions) {
+        const editAware = s.revisionMs != null;
+        const existing = await tx.workoutSession.findUnique({ where: { id: s.id } });
+        const validTemplate = s.templateId
+          ? await tx.workoutTemplate.findUnique({ where: { id: s.templateId }, select: { id: true } })
+          : null;
+        if (!existing) {
+          if (isRestore) {
+            const ownerExists = await tx.user.findUnique({ where: { id: s.userId }, select: { id: true } });
+            if (!ownerExists) continue;
+          }
+          await tx.workoutSession.create({
+            data: {
+              id: s.id,
+              userId: s.userId,
+              templateId: validTemplate ? s.templateId : null,
+              startedAt: toSafeDate(null, s.startedAt),
+              completedAt: s.completedAt ? toSafeDate(null, s.completedAt) : null,
+              totalVolume: s.totalVolume,
+              deletedAtMs: editAware ? (s.deletedAtMs ?? null) : null,
+              revisionMs: editAware ? s.revisionMs : null,
+              heartRateSummaryJson: s.heartRateSummaryJson ?? null,
+            },
+          });
+          acceptedCounts.sessions += 1;
+        } else {
+          const newer = editAware && isNewerRevision(s.revisionMs, sessionRevisionMs(existing));
+          await tx.workoutSession.update({
+            where: { id: s.id },
+            data: {
+              // A legacy server could previously have stored this session without its native routine.
+              ...(existing.templateId === null && existing.userId === s.userId && validTemplate
+                ? { templateId: validTemplate.id } : {}),
+              completedAt:
+                existing.completedAt ??
+                (s.completedAt ? toSafeDate(null, s.completedAt) : null),
+              // Recomputed from the live sets below when the workout has any.
+              totalVolume: Math.max(existing.totalVolume, s.totalVolume),
+              // An omitted mark is no change; only an explicit null is an Undo.
+              ...(newer
+                ? { ...(s.deletedAtMs !== undefined ? { deletedAtMs: s.deletedAtMs } : {}), revisionMs: s.revisionMs }
+                : {}),
+              heartRateSummaryJson: existing.heartRateSummaryJson ?? s.heartRateSummaryJson ?? null,
+            },
+          });
+          acceptedCounts.sessions += 1;
+        }
+        volumeSessions.add(s.id);
+      }
+
+      // 5. SetLogs: new ones are inserted (idempotent on UUID). An existing one takes an edit-aware
+      // peer's weight, reps, volume and deletion mark when its revision is newer; an older peer's
+      // push changes nothing but a missing lifter. Touched workouts get their volume recomputed.
+      // A set's lighter-reps columns aren't edited; an older peer's edit gets the stored lighter-reps
+      // volume added back (setVolume.ts), so a peer that doesn't know the columns can't drop it.
+      // A lifter is stored only if the server has that profile (soft-deleted ones count, so old
+      // attribution stays valid). An unknown one is stored as none: reads fall back to the session
+      // owner, and since a stored lifter is final, a later push naming a known profile can still fill it.
+      const knownLifters = new Map<string, boolean>();
+      const knownLifter = async (id: string | null | undefined): Promise<string | null> => {
+        if (!id) return null;
+        let known = knownLifters.get(id);
+        if (known === undefined) {
+          known = (await tx.user.findUnique({ where: { id }, select: { id: true } })) != null;
+          knownLifters.set(id, known);
+        }
+        return known ? id : null;
+      };
+      for (const log of bundle.setLogs) {
+        const editAware = log.revisionMs != null;
+        const exists = await tx.setLog.findUnique({
+          where: { id: log.id },
+          select: {
+            id: true,
+            userId: true,
+            sessionId: true,
+            revisionMs: true,
+            timestamp: true,
+            assistedReps: true,
+            assistedVolumeLb: true,
+          },
         });
-        if (active?.deletedAtMs != null) endDeletedActiveSession(activeSessionId, deps.disableResistance);
+        if (exists) {
+          if (
+            editAware &&
+            exists.sessionId === log.sessionId &&
+            isNewerRevision(log.revisionMs, setRevisionMs(exists))
+          ) {
+            await tx.setLog.update({
+              where: { id: log.id },
+              data: {
+                weightLb: log.weightLb,
+                repsCompleted: log.repsCompleted,
+                // A push that carries a lighter-reps volume counted it already. One without it (an
+                // older peer) counted full reps only: add the stored lighter reps back.
+                volumeLb:
+                  exists.assistedVolumeLb == null || log.assistedVolumeLb != null
+                    ? log.volumeLb
+                    : setVolumeLb(log.weightLb, log.repsCompleted, exists.assistedReps, exists.assistedVolumeLb),
+                ...(log.deletedAtMs !== undefined ? { deletedAtMs: log.deletedAtMs } : {}),
+                revisionMs: log.revisionMs,
+              },
+            });
+            volumeSessions.add(log.sessionId);
+            acceptedCounts.setLogs += 1;
+          }
+          // Sets are append-only, except a lifter the server never stored (e.g. the set came
+          // through a server without the column): fill it in, never replace a stored one, and only
+          // from a push that describes the same set (same session).
+          const lifter = exists.userId == null && exists.sessionId === log.sessionId
+            ? await knownLifter(log.userId)
+            : null;
+          if (lifter) {
+            await tx.setLog.updateMany({
+              where: { id: log.id, userId: null, sessionId: log.sessionId },
+              data: { userId: lifter },
+            });
+          }
+          continue;
+        }
+        const mappedExId = exerciseIdRemap[log.exerciseId] ?? log.exerciseId;
+        const sessionExists = await tx.workoutSession.findUnique({
+          where: { id: log.sessionId },
+          select: { id: true },
+        });
+        if (!sessionExists) continue;
+        if (isRestore) {
+          const exExists = await tx.exercise.findUnique({ where: { id: mappedExId }, select: { id: true } });
+          if (!exExists) continue;
+        }
+        await tx.setLog.create({
+          data: {
+            id: log.id,
+            sessionId: log.sessionId,
+            exerciseId: mappedExId,
+            setNumber: log.setNumber,
+            mode: log.mode,
+            modifierPct: log.modifierPct,
+            weightLb: log.weightLb,
+            repsCompleted: log.repsCompleted,
+            volumeLb: log.volumeLb,
+            ...syncedAssistedColumns(log),
+            rpe: log.rpe ?? null,
+            ...setPlanColumns(log),
+            timestamp: toSafeDate(null, log.timestamp),
+            userId: await knownLifter(log.userId),
+            deletedAtMs: editAware ? (log.deletedAtMs ?? null) : null,
+            revisionMs: editAware ? log.revisionMs : null,
+          },
+        });
+        volumeSessions.add(log.sessionId);
+        acceptedCounts.setLogs += 1;
+      }
+      // A workout's volume is the sum of its live sets, so neither a stale pushed total (MAX
+      // above) nor a deleted set's volume survives. A workout with no set rows here keeps its total.
+      for (const sid of volumeSessions) {
+        await recomputeSessionVolume(tx, sid);
+      }
+      // Each (lifter, exercise) in those workouts has its stored record checked after step 6.
+      const recordPairs = new Map<string, readonly [string, string]>();
+      const addRecordPair = (userId: string, exerciseId: string) =>
+        recordPairs.set(JSON.stringify([userId, exerciseId]), [userId, exerciseId]);
+      const touched = Array.from(volumeSessions);
+      for (let i = 0; i < touched.length; i += 500) {
+        const rows = await tx.setLog.findMany({
+          where: { sessionId: { in: touched.slice(i, i + 500) } },
+          select: { userId: true, exerciseId: true, session: { select: { userId: true } } },
+        });
+        for (const r of rows) addRecordPair(r.userId ?? r.session.userId, r.exerciseId);
       }
 
-      if (acceptedCounts.users > 0) deps.broadcastToClients({ type: 'users_updated' });
-      if (acceptedCounts.exercises > 0) deps.broadcastToClients({ type: 'exercises_updated' });
-      if (acceptedCounts.templates > 0) deps.broadcastToClients({ type: 'templates_updated' });
-      if (
-        acceptedCounts.users + acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions >
-        0
-      ) {
-        deps.notifyTonalSyncPoke?.(bundle.deviceId);
+      // 6. PersonalRecords (max envelope). A PR with no estimated 1RM came from a set with
+      // no completed reps: skip that row (not the whole push, so its sessions and set logs
+      // still land) so an unpatched peer can't sync a 0-rep "record" back in.
+      for (const pr of bundle.personalRecords) {
+        if (!(pr.oneRepMaxEst > 0)) continue;
+        const mappedExId = exerciseIdRemap[pr.exerciseId] ?? pr.exerciseId;
+        const existing = await tx.personalRecord.findUnique({
+          where: {
+            userId_exerciseId: {
+              userId: pr.userId,
+              exerciseId: mappedExId,
+            },
+          },
+        });
+        if (!existing) {
+          if (isRestore) {
+            const [ownerExists, exExists] = await Promise.all([
+              tx.user.findUnique({ where: { id: pr.userId }, select: { id: true } }),
+              tx.exercise.findUnique({ where: { id: mappedExId }, select: { id: true } }),
+            ]);
+            if (!ownerExists || !exExists) continue;
+          }
+          await tx.personalRecord.create({
+            data: {
+              id: pr.id,
+              userId: pr.userId,
+              exerciseId: mappedExId,
+              oneRepMaxEst: pr.oneRepMaxEst,
+              maxWeightLb: pr.maxWeightLb,
+            },
+          });
+        } else {
+          await tx.personalRecord.update({
+            where: { id: existing.id },
+            data: {
+              oneRepMaxEst: Math.max(existing.oneRepMaxEst, pr.oneRepMaxEst),
+              maxWeightLb: Math.max(existing.maxWeightLb, pr.maxWeightLb),
+            },
+          });
+        }
+        acceptedCounts.personalRecords += 1;
+        addRecordPair(pr.userId, mappedExId);
       }
+      // A stored record whose counted sets are all deleted now (this push's deletions, or a record
+      // pushed by a device that still holds it) is removed, as the kiosk removes its own, so it
+      // stops showing and travelling. One with live sets is raised to them (put back if a workout
+      // came back), never lowered.
+      await reconcileStoredRecords(tx, recordPairs.values());
 
-      res.json({
-        ok: true,
-        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-        serverTimeMs: Date.now(),
-        exerciseIdRemap,
-        acceptedCounts,
-        rejectedTemplates,
-        // Tells an edit-aware kiosk that this server stores edits and deletion marks (PR 14b).
-        historyEditSync: true,
-      });
-    } catch (err) {
-      next(err);
+      // 7. Friends (LWW on unique [userId, pubkeyHex])
+      for (const fr of bundle.friends) {
+        const existing = await tx.friend.findUnique({
+          where: {
+            userId_pubkeyHex: {
+              userId: fr.userId,
+              pubkeyHex: fr.pubkeyHex,
+            },
+          },
+        });
+        const deletedAt = fr.deletedAtMs ? new Date(fr.deletedAtMs) : null;
+        if (!existing) {
+          if (isRestore) {
+            const ownerExists = await tx.user.findUnique({ where: { id: fr.userId }, select: { id: true } });
+            if (!ownerExists) continue;
+          }
+          await tx.friend.create({
+            data: {
+              ...restoreUpdatedAt(fr.updatedAtMs),
+              id: fr.id,
+              userId: fr.userId,
+              npub: fr.npub,
+              pubkeyHex: fr.pubkeyHex,
+              displayName: fr.displayName,
+              avatarUrl: fr.avatarUrl ?? null,
+              relaysJson: fr.relaysJson ?? null,
+              lastSeenAt: fr.lastSeenAt ? toSafeDate(null, fr.lastSeenAt) : null,
+              createdAt: toSafeDate(null, fr.createdAt),
+              deletedAt,
+            },
+          });
+          acceptedCounts.friends += 1;
+        } else if (fr.updatedAtMs >= existing.updatedAt.getTime()) {
+          await tx.friend.update({
+            where: { id: existing.id },
+            data: {
+              ...restoreUpdatedAt(fr.updatedAtMs),
+              npub: fr.npub,
+              displayName: fr.displayName,
+              avatarUrl: fr.avatarUrl ?? null,
+              relaysJson: fr.relaysJson ?? null,
+              lastSeenAt: fr.lastSeenAt ? toSafeDate(null, fr.lastSeenAt) : existing.lastSeenAt,
+              deletedAt,
+            },
+          });
+          acceptedCounts.friends += 1;
+        }
+      }
+    },
+    { timeout: 120_000, maxWait: 30_000 }
+  );
+
+  // A pushed deletion of the workout this server advertises as active ends it here too, without a
+  // completion event (a kiosk never deletes its own workout in progress, so this one is another
+  // client's, deleted from a kiosk's History).
+  const activeSessionId = sessionCoordinator.getState().activeSessionId;
+  if (
+    activeSessionId &&
+    options.disableResistance &&
+    bundle.sessions.some((s) => s.id === activeSessionId && s.deletedAtMs != null)
+  ) {
+    const active = await prisma.workoutSession.findUnique({
+      where: { id: activeSessionId },
+      select: { deletedAtMs: true },
+    });
+    if (active?.deletedAtMs != null) endDeletedActiveSession(activeSessionId, options.disableResistance);
+  }
+
+  if (isRestore) {
+    for (const uid of deletedUserIds) {
+      sessionCoordinator.removeWorkInParticipant(uid);
     }
-  });
+    await sessionCoordinator.selectFallbackIfMissing(prisma);
+  }
 
-  async function buildPullPayload(sinceMs: number, includeParentTombstones: boolean, supportsProgramTargets: boolean, portableBackup = false) {
-    const sinceDate = sinceMs > 0 ? new Date(sinceMs) : null;
-    const serverTimeMs = Date.now();
-    // Always include parent tombstones on full pulls/restore bundles so foreign-key integrity
-    // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
-    const includeDeleted = includeParentTombstones || sinceMs === 0;
+  const notifyRestored = () => {
+    if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
+    if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
+    if (acceptedCounts.templates > 0) options.broadcastToClients?.({ type: 'templates_updated' });
+    if (
+      acceptedCounts.users +
+        acceptedCounts.exercises +
+        acceptedCounts.templates +
+        acceptedCounts.sessions +
+        acceptedCounts.setLogs +
+        acceptedCounts.personalRecords +
+        acceptedCounts.friends >
+      0
+    ) {
+      options.notifyTonalSyncPoke?.(bundle.deviceId);
+    }
+  };
 
-    const [users, exercises, templates, sessions, setLogs, prs, friends, pendingQueuedWorkout] =
-      await Promise.all([
+  if (isRestore) {
+    const anyRestored =
+      acceptedCounts.users +
+        acceptedCounts.exercises +
+        acceptedCounts.templates +
+        acceptedCounts.sessions +
+        acceptedCounts.setLogs +
+        acceptedCounts.personalRecords +
+        acceptedCounts.friends >
+      0;
+    try {
+      commitRestoreRuntimeSettings(pendingDemoPip, anyRestored ? Date.now() : null);
+    } finally {
+      notifyRestored();
+    }
+  } else {
+    notifyRestored();
+  }
+
+  return {
+    exerciseIdRemap,
+    acceptedCounts,
+    rejectedTemplates,
+  };
+}
+
+export async function buildPullPayload(
+  sinceMs: number,
+  includeParentTombstones: boolean,
+  supportsProgramTargets = true,
+  portableBackup = false,
+  includeReferencedSeedUsers = false
+) {
+  // If a restore ran at or after the client's sync cursor, restored rows may carry older source
+  // updatedAt timestamps: widen this pull to a full snapshot so the client receives them.
+  const crossedRestore = sinceMs > 0 && sinceMs <= getLastRestoreAtMs();
+  const effectiveSinceMs = crossedRestore ? 0 : sinceMs;
+  const sinceDate = effectiveSinceMs > 0 ? new Date(effectiveSinceMs) : null;
+  const serverTimeMs = Date.now();
+  // Always include parent tombstones on full pulls/restore bundles so foreign-key integrity
+  // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
+  const includeDeleted = includeParentTombstones || effectiveSinceMs === 0;
+
+  const [[users, exercises, templates, sessions, setLogs, prs, friends], pendingQueuedWorkout] =
+    await Promise.all([
+      prisma.$transaction([
         prisma.user.findMany({
           where: {
             ...(includeDeleted ? {} : { deletedAt: null }),
@@ -912,155 +1059,218 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
           },
         }),
-        getPendingQueuedWorkout(),
-      ]);
-    // A profile created from a set push or epoch-0 demo seed can have updatedAt older than this
-    // cursor: include every profile referenced by pulled sets, templates, or sessions so foreign
-    // keys on the tablet always resolve cleanly on incremental pulls.
-    const pulledUserIds = new Set(users.map((u) => u.id));
-    const missingLifterIds = [
-      ...new Set(
-        [
-          ...setLogs.map((l) => l.userId),
-          ...templates.map((t) => t.userId),
-          ...sessions.map((s) => s.userId),
-        ].filter((id): id is string => !!id && !pulledUserIds.has(id))
-      ),
-    ];
-    const lifterUsers = missingLifterIds.length > 0
-      ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
-      : [];
+      ]),
+      getPendingQueuedWorkout(),
+    ]);
+  // A profile created from a set push or epoch-0 demo seed can have updatedAt older than this
+  // cursor: include every profile referenced by pulled sets, templates, or sessions so foreign
+  // keys on the tablet always resolve cleanly on incremental pulls.
+  const pulledUserIds = new Set(users.map((u) => u.id));
+  const missingLifterIds = [
+    ...new Set(
+      [
+        ...setLogs.map((l) => l.userId),
+        ...templates.map((t) => t.userId),
+        ...sessions.map((s) => s.userId),
+      ].filter((id): id is string => !!id && !pulledUserIds.has(id))
+    ),
+  ];
+  const lifterUsers = missingLifterIds.length > 0
+    ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
+    : [];
+  const referencedSeedUserIds = includeReferencedSeedUsers
+    ? new Set<string>([
+        ...templates.map((t) => t.userId),
+        ...sessions.map((s) => s.userId),
+        ...setLogs.map((l) => l.userId).filter((id): id is string => Boolean(id)),
+        ...prs.map((p) => p.userId),
+        ...friends.map((f) => f.userId),
+      ])
+    : null;
 
-    return {
-      syncProtocolVersion: SYNC_PROTOCOL_VERSION,
-      serverTimeMs,
-      users: [...users, ...lifterUsers]
-        .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()))
-        .map((u) => ({
-        id: u.id,
-        name: u.name,
-        avatarColor: u.avatarColor,
-        preferredMusicProvider: u.preferredMusicProvider,
-        themeMode: u.themeMode,
-        accentColor: u.accentColor,
-        weightUnit: u.weightUnit,
-        weekStart: u.weekStart,
-        nostrPubKeyHex: u.nostrPubKeyHex,
-        nostrNpub: u.nostrNpub,
-        nostrRelays: u.nostrRelays,
-        shareWorkouts: u.shareWorkouts,
-        demoPipEnabled: getDemoPipEnabled(u.id),
-        createdAt: u.createdAt.toISOString(),
-        updatedAt: u.updatedAt.toISOString(),
-        updatedAtMs: u.updatedAt.getTime(),
-        deletedAtMs: u.deletedAt ? u.deletedAt.getTime() : null,
-      })),
-      exercises: exercises.map((e) => ({
-        id: e.id,
-        name: e.name,
-        muscleGroup: e.muscleGroup,
-        accessory: e.accessory,
-        recommendedHeight: e.recommendedHeight,
-        recommendedRotation: e.recommendedRotation,
-        recommendedAngle: e.recommendedAngle,
-        allowedHeights: parsePositionSet(e.allowedHeights),
-        allowedRotations: parsePositionSet(e.allowedRotations),
-        allowedAngles: parsePositionSet(e.allowedAngles),
-        unilateral: e.unilateral,
-        notes: e.notes,
-        mediaUrl: e.mediaUrl,
-        // Stored values: null = no value yet (the receiver keeps its own, or leaves a new row unset).
-        muscleGroups: parseMuscleGroups(e.muscleGroups).length > 0 ? parseMuscleGroups(e.muscleGroups) : null,
-        place: e.place,
-        sides: e.sides,
-        tracking: e.tracking,
-        catalogKey: e.catalogKey,
-        catalogRev: e.catalogRev,
-        catalogHash: e.catalogHash,
-        updatedAtMs: e.updatedAt.getTime(),
-        deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
-      })),
-      templates: templates.map((t) => {
-        const incompatible = !supportsProgramTargets && requiresProgramTargetsJson(t.blocksJson);
-        // A portable JSON backup can carry native targets without exposing them to older readers.
-        // A legacy sync pull still hides the template with a tombstone for history foreign keys.
-        return {
-          id: t.id,
-          userId: t.userId,
-          name: t.name,
-          description: t.description,
-          blocksJson: incompatible ? '[]' : t.blocksJson,
-          ...(portableBackup && incompatible ? { nativeBlocksJson: t.blocksJson } : {}),
-          scheduleDays: parseScheduleDays(t.scheduleDays),
-          createdAt: t.createdAt.toISOString(),
-          updatedAt: t.updatedAt.toISOString(),
-          updatedAtMs: t.updatedAt.getTime(),
-          deletedAtMs: incompatible && !portableBackup ? t.updatedAt.getTime() : t.deletedAt ? t.deletedAt.getTime() : null,
-          archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
-        };
-      }),
-      sessions: sessions.map((s) => ({
-        id: s.id,
-        userId: s.userId,
-        templateId: s.templateId,
-        startedAt: s.startedAt.toISOString(),
-        completedAt: s.completedAt ? s.completedAt.toISOString() : null,
-        totalVolume: s.totalVolume,
-        updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
-        deletedAtMs: s.deletedAtMs == null ? null : wireMs(s.deletedAtMs),
-        revisionMs: wireMs(sessionRevisionMs(s)),
-        heartRateSummaryJson: s.heartRateSummaryJson ?? null,
-      })),
-      setLogs: setLogs.map((l) => ({
-        id: l.id,
-        sessionId: l.sessionId,
-        exerciseId: l.exerciseId,
-        setNumber: l.setNumber,
-        mode: l.mode,
-        modifierPct: l.modifierPct,
-        weightLb: l.weightLb,
-        repsCompleted: l.repsCompleted,
-        volumeLb: l.volumeLb,
-        rpe: l.rpe,
-        assistedReps: l.assistedReps,
-        assistedVolumeLb: l.assistedVolumeLb,
-        targetReps: l.targetReps,
-        targetWeightLb: l.targetWeightLb,
-        blockIndex: l.blockIndex,
-        stepIndex: l.stepIndex,
-        timestamp: l.timestamp.toISOString(),
-        updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
-        userId: l.userId,
-        deletedAtMs: l.deletedAtMs == null ? null : wireMs(l.deletedAtMs),
-        revisionMs: wireMs(setRevisionMs(l)),
-      })),
-      personalRecords: prs.map((p) => ({
-        id: p.id,
-        userId: p.userId,
-        exerciseId: p.exerciseId,
-        oneRepMaxEst: p.oneRepMaxEst,
-        maxWeightLb: p.maxWeightLb,
-        updatedAt: p.updatedAt.toISOString(),
-        updatedAtMs: p.updatedAt.getTime(),
-      })),
-      friends: friends.map((f) => ({
-        id: f.id,
-        userId: f.userId,
-        npub: f.npub,
-        pubkeyHex: f.pubkeyHex,
-        displayName: f.displayName,
-        avatarUrl: f.avatarUrl,
-        relaysJson: f.relaysJson,
-        lastSeenAt: f.lastSeenAt ? f.lastSeenAt.toISOString() : null,
-        createdAt: f.createdAt.toISOString(),
-        updatedAt: f.updatedAt.toISOString(),
-        updatedAtMs: f.updatedAt.getTime(),
-        deletedAtMs: f.deletedAt ? f.deletedAt.getTime() : null,
-      })),
-      pendingQueuedWorkout: supportsProgramTargets || !requiresProgramTargets(pendingQueuedWorkout?.blocks)
-        ? pendingQueuedWorkout : null,
-    };
-  }
+  return {
+    syncProtocolVersion: SYNC_PROTOCOL_VERSION,
+    serverTimeMs,
+    users: [...users, ...lifterUsers]
+      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || !!referencedSeedUserIds?.has(u.id))
+      .map((u) => ({
+      id: u.id,
+      name: u.name,
+      avatarColor: u.avatarColor,
+      preferredMusicProvider: u.preferredMusicProvider,
+      themeMode: u.themeMode,
+      accentColor: u.accentColor,
+      weightUnit: u.weightUnit,
+      weekStart: u.weekStart,
+      nostrPubKeyHex: u.nostrPubKeyHex,
+      nostrNpub: u.nostrNpub,
+      nostrRelays: u.nostrRelays,
+      shareWorkouts: u.shareWorkouts,
+      demoPipEnabled: getDemoPipEnabled(u.id),
+      createdAt: u.createdAt.toISOString(),
+      updatedAt: u.updatedAt.toISOString(),
+      updatedAtMs: u.updatedAt.getTime(),
+      deletedAtMs: u.deletedAt ? u.deletedAt.getTime() : null,
+    })),
+    exercises: exercises.map((e) => ({
+      id: e.id,
+      name: e.name,
+      muscleGroup: e.muscleGroup,
+      accessory: e.accessory,
+      recommendedHeight: e.recommendedHeight,
+      recommendedRotation: e.recommendedRotation,
+      recommendedAngle: e.recommendedAngle,
+      allowedHeights: parsePositionSet(e.allowedHeights),
+      allowedRotations: parsePositionSet(e.allowedRotations),
+      allowedAngles: parsePositionSet(e.allowedAngles),
+      unilateral: e.unilateral,
+      notes: e.notes,
+      mediaUrl: e.mediaUrl,
+      // Stored values: null = no value yet (the receiver keeps its own, or leaves a new row unset).
+      muscleGroups: parseMuscleGroups(e.muscleGroups).length > 0 ? parseMuscleGroups(e.muscleGroups) : null,
+      place: e.place,
+      sides: e.sides,
+      tracking: e.tracking,
+      catalogKey: e.catalogKey,
+      catalogRev: e.catalogRev,
+      catalogHash: e.catalogHash,
+      updatedAtMs: e.updatedAt.getTime(),
+      deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
+    })),
+    templates: templates.map((t) => {
+      const incompatible = !supportsProgramTargets && requiresProgramTargetsJson(t.blocksJson);
+      // A portable JSON backup can carry native targets without exposing them to older readers.
+      // A legacy sync pull still hides the template with a tombstone for history foreign keys.
+      return {
+        id: t.id,
+        userId: t.userId,
+        name: t.name,
+        description: t.description,
+        blocksJson: incompatible ? '[]' : t.blocksJson,
+        ...(portableBackup && incompatible ? { nativeBlocksJson: t.blocksJson } : {}),
+        scheduleDays: parseScheduleDays(t.scheduleDays),
+        createdAt: t.createdAt.toISOString(),
+        updatedAt: t.updatedAt.toISOString(),
+        updatedAtMs: t.updatedAt.getTime(),
+        deletedAtMs: incompatible && !portableBackup ? t.updatedAt.getTime() : t.deletedAt ? t.deletedAt.getTime() : null,
+        archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
+      };
+    }),
+    sessions: sessions.map((s) => ({
+      id: s.id,
+      userId: s.userId,
+      templateId: s.templateId,
+      startedAt: s.startedAt.toISOString(),
+      completedAt: s.completedAt ? s.completedAt.toISOString() : null,
+      totalVolume: s.totalVolume,
+      updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
+      deletedAtMs: s.deletedAtMs == null ? null : wireMs(s.deletedAtMs),
+      revisionMs: wireMs(sessionRevisionMs(s)),
+      heartRateSummaryJson: s.heartRateSummaryJson ?? null,
+    })),
+    setLogs: setLogs.map((l) => ({
+      id: l.id,
+      sessionId: l.sessionId,
+      exerciseId: l.exerciseId,
+      setNumber: l.setNumber,
+      mode: l.mode,
+      modifierPct: l.modifierPct,
+      weightLb: l.weightLb,
+      repsCompleted: l.repsCompleted,
+      volumeLb: l.volumeLb,
+      rpe: l.rpe,
+      assistedReps: l.assistedReps,
+      assistedVolumeLb: l.assistedVolumeLb,
+      targetReps: l.targetReps,
+      targetWeightLb: l.targetWeightLb,
+      blockIndex: l.blockIndex,
+      stepIndex: l.stepIndex,
+      timestamp: l.timestamp.toISOString(),
+      updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
+      userId: l.userId,
+      deletedAtMs: l.deletedAtMs == null ? null : wireMs(l.deletedAtMs),
+      revisionMs: wireMs(setRevisionMs(l)),
+    })),
+    personalRecords: prs.map((p) => ({
+      id: p.id,
+      userId: p.userId,
+      exerciseId: p.exerciseId,
+      oneRepMaxEst: p.oneRepMaxEst,
+      maxWeightLb: p.maxWeightLb,
+      updatedAt: p.updatedAt.toISOString(),
+      updatedAtMs: p.updatedAt.getTime(),
+    })),
+    friends: friends.map((f) => ({
+      id: f.id,
+      userId: f.userId,
+      npub: f.npub,
+      pubkeyHex: f.pubkeyHex,
+      displayName: f.displayName,
+      avatarUrl: f.avatarUrl,
+      relaysJson: f.relaysJson,
+      lastSeenAt: f.lastSeenAt ? f.lastSeenAt.toISOString() : null,
+      createdAt: f.createdAt.toISOString(),
+      updatedAt: f.updatedAt.toISOString(),
+      updatedAtMs: f.updatedAt.getTime(),
+      deletedAtMs: f.deletedAt ? f.deletedAt.getTime() : null,
+    })),
+    pendingQueuedWorkout: supportsProgramTargets || !requiresProgramTargets(pendingQueuedWorkout?.blocks)
+      ? pendingQueuedWorkout : null,
+  };
+}
+
+export async function buildRestoreBundle(supportsProgramTargets = true, portableBackup = true) {
+  const bundle = await buildPullPayload(0, true, supportsProgramTargets, portableBackup, true);
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    ...bundle,
+  };
+}
+
+export function createSyncRouter(deps: SyncRouterDeps): Router {
+  const router = Router();
+
+  router.get('/status', async (_req, res, next) => {
+    try {
+      const pending = await getPendingQueuedWorkout();
+      res.json({
+        ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
+        serverTimeMs: Date.now(),
+        tonalSyncConnected: deps.isTonalSyncConnected?.() ?? false,
+        hasPendingQueuedWorkout: pending !== null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/push', async (req, res, next) => {
+    try {
+      const { exerciseIdRemap, acceptedCounts, rejectedTemplates } = await applySyncBundle(req.body, {
+        mode: 'sync',
+        supportsProgramTargets: req.get('X-Swonal-Program-Targets') === '1',
+        broadcastToClients: deps.broadcastToClients,
+        notifyTonalSyncPoke: deps.notifyTonalSyncPoke,
+        disableResistance: deps.disableResistance,
+      });
+
+      res.json({
+        ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
+        serverTimeMs: Date.now(),
+        exerciseIdRemap,
+        acceptedCounts,
+        rejectedTemplates,
+        // Tells an edit-aware kiosk that this server stores edits and deletion marks (PR 14b).
+        historyEditSync: true,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
 
   router.get('/pull', async (req, res, next) => {
     try {
@@ -1086,12 +1296,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
   const handleRestoreBundle = async (req: import('express').Request, res: { json: (v: unknown) => void }, next: (e: unknown) => void) => {
     try {
-      const bundle = await buildPullPayload(0, true, req.get('X-Swonal-Program-Targets') === '1', req.method === 'GET');
-      res.json({
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        ...bundle,
-      });
+      res.json(await buildRestoreBundle(req.get('X-Swonal-Program-Targets') === '1', req.method === 'GET'));
     } catch (err) {
       next(err);
     }

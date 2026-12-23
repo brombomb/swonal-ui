@@ -29,6 +29,8 @@ Search by name and combine level, length, days per week, goal, training type, ma
 
 Creating a program or enrolling in a new library program makes it active and pauses the previous run for that lifter. Resume switches back. Leave retains the run in history. To start a program you left, open that run and select Restart. Restart or repeat creates a fresh run of the original schedule with the same preferred weekdays. Previous logs, skips, substitutions and dates stay with the old run. You can still do other workouts at any time.
 
+**Delete** removes a program for good, after a confirmation. It works on any run: active, paused, left or finished. Logged workouts, sets and personal records stay in your history, and no routine is deleted. Routines prepared for a library program stay under **Archived**. If you delete the active run, no other run starts by itself. You can start the same library program again later. That makes a new run from Workout 1 with the kept routines, including any edits you made to them. If an earlier run of that program is still in your history, its library card shows that run. Open the run and choose Restart or Repeat for a fresh one.
+
 Open **Schedule & exercise changes** in the expanded program. Choose training weekdays or clear them for the recommended schedule. Applying a new weekly schedule resets individual date overrides. The calendar uses local dates. Missed days roll to the next eligible day. A one-off date can fall outside the preferred weekdays. The calendar keeps future sessions in order. Skip advances the next slot without recording a workout. A separately scheduled extra uses a private copy of the routine so it cannot satisfy a regular program slot.
 
 Replace an exercise in a single upcoming workout or from that workout onward. Choices require matching equipment, primary muscle group, side behavior, tracking and location. Swonal creates archived copies only for affected slots. The new movement uses its own personalized load. The source library and original routine are preserved.
@@ -84,6 +86,12 @@ Each side verifies the archive checksum before importing. Existing IDs keep thei
 `GET /api/program-library/shelf?userId=…` returns the profile's starred program IDs, 20 most recent distinct program IDs, saved filters and revision time. POST to the same endpoint with `action` set to `favorite` (id and enabled), `view` (id), `filter` (changed filters only), `reset` (all filters) or `merge` (legacy browser preferences). Clearing one filter uses an empty string. An enrolled run's favorite flag stays separate.
 
 Home Server sync and restore bundles carry optional `programShelves` records. Newer profile preferences win by `updatedAtMs` when offline edits conflict. Older peers can omit this field.
+
+## Deleting a program over the API
+
+`DELETE /api/programs/{programId}?userId=…` on the trainer deletes a program under the same checks as the `POST /api/programs` actions. An optional `revision` query parameter refuses the request if the program changed since it was read. The answer is `{"deleted":true}`, also when the program was already deleted, or 404 for a program the lifter never had.
+
+Sync and restore bundles carry deletions in an optional `programDeletions` array of `{id, userId, deletedAtMs}`. A deletion is final: a copy of that program from another device or an older backup is ignored, even with a newer `revision`, because devices raise revisions themselves when another run starts. A server confirms it stored deletions by returning `programDeletions` in `acceptedCounts`. Until then the trainer keeps them queued, and it queues a deletion again if a server sends the program back. The Home Server in this release does not store programs or deletions yet. One that does should send every deletion on each pull, because a trainer updated later has already moved its sync cursor past the older ones.
 
 ## Individual set targets
 
