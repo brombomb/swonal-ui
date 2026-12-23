@@ -170,6 +170,27 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private fun refreshChromeAndBody() {
         if (!isAdded) return
+        refreshChrome()
+        // A theme pack, theme or accent tap redraws the page: keep a half-typed new lifter.
+        renderBodyKeepingDrafts()
+    }
+
+    /**
+     * Redraws for a pack font / corners just released, which can come while the lifter is typing. Only
+     * Profiles, where a pack is picked, redraws its page, with what was typed put back. The other pages
+     * hold inputs and picks not saved yet (an API key, a server address, a bug report) that a redraw would
+     * empty: they take the style the next time they are drawn, and only the header and tabs change now.
+     */
+    private fun redrawForReleasedStyle() {
+        if (!isAdded) return
+        refreshChrome()
+        if (activeTab != 0) return
+        val hexDraft = accentHexInput?.text?.toString()
+        renderBodyKeepingDrafts()
+        hexDraft?.let { accentHexInput?.setText(it) }
+    }
+
+    private fun refreshChrome() {
         chromeStyle = ThemeStyleGate.shown
         val p = palette
         val d = resources.displayMetrics.density
@@ -194,8 +215,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         tabBar.setBackgroundColor(p.bgDialog)
         tabDivider.setBackgroundColor(p.borderSubtle)
         renderTabs()
-        // A theme pack, theme or accent tap redraws the page: keep a half-typed new lifter.
-        renderBodyKeepingDrafts()
     }
 
     /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
@@ -244,6 +263,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     /** The Add Household Lifter inputs on screen, so a redraw can keep what was typed. */
     private var addNameInput: android.widget.EditText? = null
     private var addColorInput: android.widget.EditText? = null
+    /** The custom accent color input on screen, for [redrawForReleasedStyle]. */
+    private var accentHexInput: android.widget.EditText? = null
 
     /** [renderBody], with the Add Household Lifter name and color typed so far put back in the new inputs. */
     private fun renderBodyKeepingDrafts() {
@@ -287,7 +308,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 // A telemetry frame can release a held pack font / corners while Settings is open
                 // (after a Theme Pack tap's own redraw, say): redraw the header and page with it.
                 launch {
-                    ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) refreshChromeAndBody() }
+                    ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) redrawForReleasedStyle() }
                 }
                 launch {
                     repo.uiStateFlow.collect { st ->
@@ -392,6 +413,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         weekStartRow = null
         addNameInput = null
         addColorInput = null
+        accentHexInput = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
@@ -828,6 +850,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 15f
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) }
         }
+        accentHexInput = hexInput
         hexRow.addView(hexInput)
         hexRow.addView(makePillButton("Apply Hex") {
             val raw = hexInput.text.toString().trim()

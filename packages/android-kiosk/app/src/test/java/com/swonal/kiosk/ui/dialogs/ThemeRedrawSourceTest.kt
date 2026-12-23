@@ -84,10 +84,35 @@ class ThemeRedrawSourceTest {
         // that left the page on the held font and corners.
         val settings = source("ui/dialogs/AppSettingsDialog.kt")
         assertTrue(
-            "ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) refreshChromeAndBody() }" in settings
+            "ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) redrawForReleasedStyle() }" in settings
         )
+        val chrome = function(settings, "refreshChrome")
+        assertTrue("chromeStyle = ThemeStyleGate.shown" in chrome, chrome)
+        assertFalse("renderBody" in chrome, chrome)
         val refresh = function(settings, "refreshChromeAndBody")
-        assertTrue("chromeStyle = ThemeStyleGate.shown" in refresh, refresh)
-        assertTrue("renderBodyKeepingDrafts()" in refresh, refresh)
+        assertTrue("refreshChrome()" in refresh && "renderBodyKeepingDrafts()" in refresh, refresh)
+    }
+
+    @Test
+    fun `a released pack style never empties what is typed in Settings`() {
+        // CodeRabbit on #367: the release redrew the page under a half-typed API key or server address.
+        val settings = source("ui/dialogs/AppSettingsDialog.kt")
+        val release = function(settings, "redrawForReleasedStyle")
+        val onlyProfiles = release.indexOf("if (activeTab != 0) return")
+        val read = release.indexOf("accentHexInput?.text?.toString()")
+        val render = release.indexOf("renderBodyKeepingDrafts()")
+        assertTrue(onlyProfiles >= 0 && onlyProfiles < read && read < render, release)
+        assertTrue(release.indexOf("accentHexInput?.setText(") > render, release)
+        assertFalse(Regex("""(?<!\w)renderBody\(\)|refreshChromeAndBody\(\)""").containsMatchIn(release), release)
+        assertTrue("accentHexInput = hexInput" in settings)
+        assertTrue("accentHexInput = null" in function(settings, "renderBody"))
+    }
+
+    @Test
+    fun `the heart rate pill takes the pack's corners with a live reading too`() {
+        // CodeRabbit on #367: the live branch kept the standard radius the idle one had dropped.
+        val pill = source("ui/MainActivity.kt").substringAfter("val tagKey = ").substringBefore("fun openSpotifyPairDialog")
+        assertTrue("cornerRadius = p.cornerRadiusPx(12f, d)" in pill, pill)
+        assertFalse("12f * d" in pill, pill)
     }
 }

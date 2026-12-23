@@ -4065,7 +4065,7 @@ class MainActivity : AppCompatActivity() {
             if (accentHex != null) {
                 val zoneColor = android.graphics.Color.parseColor(accentHex)
                 val bg = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 12f * d
+                    cornerRadius = p.cornerRadiusPx(12f, d)
                     setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(zoneColor, 36))
                     setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
                 }
