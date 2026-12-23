@@ -58,6 +58,7 @@ import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
+import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
@@ -1047,7 +1048,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartQueued.setOnClickListener { repo.startQueuedWorkout() }
         binding.btnAckSafety.setOnClickListener {
             val frame = repo.telemetryFlow.value
-            val inFault = frame.motorState == "FAULT" || frame.linkLost
+            // Not a refused handle press's FAULT the daemon is still confirming (TelemetryFrame.faultShown).
+            val inFault = frame.faultShown || frame.linkLost
             if (inFault) {
                 repo.clearMotorFault()
             } else {
@@ -1791,7 +1793,7 @@ class MainActivity : AppCompatActivity() {
                                     repo.closeRepPrompt(effect.promptId)
                                 } else {
                                     showDialogOnce("rep_count") {
-                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId)
+                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId, effect.offTonal)
                                     }
                                 }
                             }
@@ -1911,7 +1913,8 @@ class MainActivity : AppCompatActivity() {
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
     private fun renderSafetyAndFaultBanner(ui: KioskUiState, frame: TelemetryFrame) {
         val safety = ui.safetyEvent
-        val inFault = frame.motorState == "FAULT"
+        // A refused handle press's provisional FAULT isn't shown: its own safety_event follows (TelemetryFrame.faultShown).
+        val inFault = frame.faultShown
         val linkLost = frame.linkLost
         when {
             linkLost -> {
@@ -2057,7 +2060,7 @@ class MainActivity : AppCompatActivity() {
         renderRepAdjust(frame.weightEnabled)
         val faultBannerMode = when {
             frame.linkLost -> 2
-            frame.motorState == "FAULT" -> 1
+            frame.faultShown -> 1
             else -> 0
         }
         if (faultBannerMode != lastMotorFaultBannerMode) {
@@ -2078,6 +2081,9 @@ class MainActivity : AppCompatActivity() {
 
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         val centerInfo = when {
+            // Off the Tonal the dial itself says so ([LoadDialView.setOffTonalTarget]); a % of 1RM of the motor's
+            // lowest weight would mean nothing there, so the line under it is the dial's range.
+            OffTonal.isOffTonal(ui.activeExercise) -> ui.weightLimits.rangeLabel(unit)
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> ModeWording.dialBadge(frame.profileMode, frame.modifierPct)
             else -> ui.weightLimits.rangeLabel(unit)
@@ -2523,7 +2529,18 @@ class MainActivity : AppCompatActivity() {
         // 13. Music Dock
         renderMusicDock(ui)
 
-        // 14. Re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
+        // 14. Off the Tonal: the dial shows the move's target and an OFF THE TONAL badge while the weight is off
+        // (diffed in the view). Its attachment comes from the card's own resolver, so a lifter's pick (HANDLES on a
+        // Bodyweight move) changes both the same way. Then re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
+        binding.loadDialView.setOffTonalTarget(
+            OffTonal.dialTarget(
+                ui.activeExercise,
+                ui.currentStep,
+                ui.activeExercise?.let { app.repository.shownAttachmentFor(it, ui) },
+                ui.activeUnit,
+                ui.activeAutoAdjustSetting
+            )
+        )
         renderTelemetryHotPath(telemetry, ui)
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
@@ -2737,7 +2754,8 @@ class MainActivity : AppCompatActivity() {
         // No exercise (e.g. a routine step whose exercise is missing): the diagram drops the previous
         // movement's target and shows the live arms in neutral colours.
         // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
-        val ex = ui.activeExercise?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
+        // A move done off the Tonal has no arm target: treated as none (no badge colour, no chime).
+        val ex = ui.activeExercise?.takeUnless { OffTonal.isOffTonal(it) }?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
         val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
         val arms = frame.armPositions
 

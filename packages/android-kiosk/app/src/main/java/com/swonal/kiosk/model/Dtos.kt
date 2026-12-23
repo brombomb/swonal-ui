@@ -116,6 +116,13 @@ data class TelemetryFrame(
      * "STOCK_MODE"). Older daemons omit this field.
      */
     @SerialName("motor_state") val motorState: String? = null,
+    /**
+     * Set by the daemon while [motorState] reads FAULT only because a refused handle / bar press is confirming
+     * its disengage (the board latched the press on by itself): the press's own `safety_event` follows within
+     * ~3 s either way, its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a
+     * cutout). Older daemons never send it.
+     */
+    @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false,
     /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
      *  (older daemons never send them). Read only to tell which reps an assist made lighter ([AssistedRepTracker]); never to drive the motor. */
     @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
@@ -126,7 +133,15 @@ data class TelemetryFrame(
      * send it. Shown as a notice ([StartPointNotice]); never a reason to send the motor anything.
      */
     @SerialName("start_point_moved") val startPointMoved: Boolean = false
-)
+) {
+    /**
+     * Whether this frame's FAULT is one to show (the banner and Recover Motor): a FAULT, but not the provisional
+     * one of a refused press the daemon is still confirming ([heldPressConfirming]), which ends in that press's
+     * `safety_event`. Everything that decides whether the weight may be on still reads [motorState].
+     */
+    val faultShown: Boolean
+        get() = motorState == "FAULT" && !heldPressConfirming
+}
 
 /** When the "start point moved" notice shows. */
 object StartPointNotice {

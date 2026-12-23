@@ -3439,3 +3439,116 @@ async def test_a_read_only_switch_writes_no_minimum(monkeypatch):
         assert board.held.base_tenths_lb == 150
     finally:
         await _stop_loop(bridge)
+
+
+# --- an off-Tonal step (off_tonal_step) with the profile echo and FAULT recovery -------------------
+
+
+def _capture_presses(monkeypatch, bridge: MotorBridge) -> list:
+    """Point handle_ble_event at [bridge] and collect what it broadcasts."""
+    broadcasts: list = []
+
+    async def fake_broadcast(payload: str) -> None:
+        broadcasts.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", fake_broadcast)
+    return broadcasts
+
+
+async def _press(board: ProfileBoard) -> None:
+    """A handle button-2 press: the board latches on by itself, then the daemon gets the event."""
+    board.press_handle()
+    await asyncio.wait_for(
+        daemon_main.handle_ble_event({"type": "handle_event", "action": "toggle_weight", "source": "ble"}),
+        5.0,
+    )
+
+
+@pytest.mark.parametrize("echo", ["confirmed", "mismatch"])
+async def test_an_off_tonal_press_latches_the_lowest_weight_writes_no_profile_and_is_turned_off(
+    monkeypatch, echo
+):
+    """The kiosk sends only the lowest weight on an off-Tonal step (#339), so the board's own
+    engage on a handle press is at that weight. The daemon holds the press (OFF_TONAL_STEP) and
+    turns that latch off, confirmed, without writing a profile: the profile echo (#372) of the
+    lowest weight is left as it was. With a mismatched echo (the board may hold another profile,
+    say 150 lb) the hold still refuses and turns off the press: the echo is report only, and the
+    hold is the layer that doesn't depend on what the board holds."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "PROFILE_ECHO_LATE_SEC", 60.0)  # however slow the run
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the press's answer acts
+    broadcasts = _capture_presses(monkeypatch, bridge)
+    await bridge.initialize()
+    try:
+        await bridge.set_target_weight(40.0, "chains", 30)  # the Tonal step before
+        bridge.set_off_tonal_step(True)  # the kiosk sets the hold before the off-Tonal load
+        await bridge.set_target_weight(MIN_LB, "standard", 0, require_disengaged=True)
+        assert _is_minimum_standard(board.held)
+        _echo(bridge, _basic(MIN_LB) if echo == "confirmed" else _basic(STALE_LB))
+        assert bridge.profile_echo_status()["state"] == echo
+        sent_before = bridge.profile_echo_status()["sent_hex"]
+        assert sent_before == _basic(MIN_LB).hex()
+
+        mark = len(log)
+        await _press(board)
+        assert [b.get("reason") for b in broadcasts if b.get("type") == "safety_event"] == [
+            "OFF_TONAL_STEP"
+        ]
+        assert broadcasts[-1]["type"] == "handle_event"
+        # Only a disengage: no profile write, no enable.
+        assert [w for w in _writes(log[mark:], "board")] == ["disable_resistance"]
+        assert board.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        status = bridge.profile_echo_status()
+        assert status["state"] == echo and status["sent_hex"] == sent_before
+        assert (bridge.target_weight_lb, bridge.profile_mode, bridge.modifier_pct) == (
+            MIN_LB,
+            "standard",
+            0,
+        )
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_fault_recovery_keeps_the_off_tonal_hold(monkeypatch):
+    """Recover Motor (#327, clear_fault) on an off-Tonal step: the recovery's bring-up confirms
+    the weight off and writes the minimum profile, and it doesn't touch the kiosk's off-Tonal
+    hold (memory only, set by the kiosk): a press after it is still held and turned off, and
+    nothing engages. The kiosk doesn't send the hold again after a recovery (its socket stayed
+    up), so the hold must outlive it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    board = ProfileBoard("board", log)
+    bridge = MotorBridge(_config(), controller=board)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)
+    broadcasts = _capture_presses(monkeypatch, bridge)
+    await bridge.initialize()
+    try:
+        bridge.set_off_tonal_step(True)
+        await bridge.set_target_weight(MIN_LB, "standard", 0, require_disengaged=True)
+        bridge.state = "FAULT"  # e.g. an earlier disengage that wasn't confirmed
+        bridge.weight_enabled = True
+
+        mark = len(log)
+        result = await bridge.clear_fault()
+        assert result["recovered"] is True
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert _is_minimum_standard(board.held)
+        assert "enable_resistance" not in _writes(log[mark:], "board")
+        assert bridge.off_tonal_step_held is True
+        assert bridge.accessory_expectation_state()["off_tonal_step"] is True
+
+        mark = len(log)
+        await _press(board)
+        assert [b.get("reason") for b in broadcasts if b.get("type") == "safety_event"] == [
+            "OFF_TONAL_STEP"
+        ]
+        assert _writes(log[mark:], "board") == ["disable_resistance"]
+        assert board.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)

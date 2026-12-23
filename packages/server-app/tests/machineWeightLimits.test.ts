@@ -432,9 +432,13 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     // setWeight and setCoachWeight start from it when the caller names no % in the shown mode.
     expect(hook).toContain('? askedPctForShown(lastSentLoadRef.current, telemetry)');
     expect(hook.match(/const modifierPct = weightChangePct\(profile, pct\);/g)?.length).toBe(2);
-    // A mode change starts from the % shown; a logged set records what was lifted.
+    // A mode change starts from the % shown; a logged set records what was lifted (the % shown; off the Tonal, #339,
+    // standard at 0% and the step's own weight: loggedWeightLb).
     expect(hook).toContain('const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);');
-    expect(hook).toContain('modifierPct: telemetry.modifier_pct,\n          weightLb: telemetry.target_weight_lb,');
+    expect(hook).toContain(
+      'modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,\n          weightLb: loggedWeight,'
+    );
+    expect(hook).toContain('const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
     // The modifier buttons step the % shown and name it.
     const companion = read('../src/client/src/components/CompanionView.tsx');
     expect(companion).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);');
