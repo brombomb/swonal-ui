@@ -2,6 +2,20 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.47.0](https://github.com/brombomb/swonal-ui/compare/v2.46.0...v2.47.0) (2026-12-22)
+
+
+### New Features
+
+* **server-app:** add JSON and SQLite backup restore endpoints ([#392](https://github.com/brombomb/swonal-ui/issues/392)) ([f349525](https://github.com/brombomb/swonal-ui/commit/f3495255b1f6ebc0e2ad91c82a687e6f91c8bfc0))
+
+## [2.46.0](https://github.com/brombomb/swonal-ui/compare/v2.45.0...v2.46.0) (2026-12-21)
+
+
+### New Features
+
+* **kiosk:** count only full-weight reps toward the rep goal ([#312](https://github.com/brombomb/swonal-ui/issues/312)) ([4c28d9b](https://github.com/brombomb/swonal-ui/commit/4c28d9b05d5811917ea7f258387ef339dface71a))
+
 ## [2.45.0](https://github.com/brombomb/swonal-ui/compare/v2.44.0...v2.45.0) (2026-12-21)
 
 

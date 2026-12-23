@@ -23,7 +23,7 @@ import java.util.Locale
 
 /**
  * Native on-device exporter for SQLite DB backups, CSV/JSON workout exports,
- * and GeckoView external download responses (`Content-Disposition: attachment`).
+ * and external download streams.
  *
  * Strictly Android 6.0 (API 23) compatible — uses [SimpleDateFormat] with [Locale.US]
  * instead of `java.time.*`.
@@ -435,7 +435,7 @@ object LocalBackupExporter {
     }
 
     /**
-     * Streams a GeckoView [org.mozilla.geckoview.WebResponse.body] to disk on [Dispatchers.IO]
+     * Streams an external download [InputStream] to disk on [Dispatchers.IO]
      * with a bounded byte limit ([maxBytes]) and atomic `.tmp` rename. Always closes [body].
      */
     suspend fun saveExternalStream(
