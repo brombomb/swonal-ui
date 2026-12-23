@@ -825,7 +825,11 @@ const val LOAD_REFUSED_LINK_LOST = "LINK_LOST"
 sealed interface WsInboundMessage {
     data object Pong : WsInboundMessage
     data class DaemonStatus(val connected: Boolean) : WsInboundMessage
-    data class Telemetry(val frame: TelemetryFrame) : WsInboundMessage
+    /**
+     * [fromPairedKiosk]: the server relayed another kiosk's frame (`source: "kiosk"`), which it shows in place of
+     * its own daemon's while that kiosk streams. Older servers don't say.
+     */
+    data class Telemetry(val frame: TelemetryFrame, val fromPairedKiosk: Boolean = false) : WsInboundMessage
     data class SessionStateUpdate(val state: SharedSessionState) : WsInboundMessage
     data class WorkoutQueued(val workout: QueuedWorkoutPayload) : WsInboundMessage
     data class Safety(val event: SafetyEvent) : WsInboundMessage
@@ -875,7 +879,8 @@ object WsMessageParser {
                     connected = obj["connected"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
                 "telemetry" -> WsInboundMessage.Telemetry(
-                    frame = SwonalJson.decodeFromJsonElement<TelemetryFrame>(obj)
+                    frame = SwonalJson.decodeFromJsonElement<TelemetryFrame>(obj),
+                    fromPairedKiosk = (obj["source"] as? JsonPrimitive)?.contentOrNull == "kiosk"
                 )
                 "session_state" -> {
                     val stateEl = obj["state"] ?: return null

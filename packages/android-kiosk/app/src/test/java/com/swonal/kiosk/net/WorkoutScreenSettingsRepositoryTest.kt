@@ -426,6 +426,36 @@ class WorkoutScreenSettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun `a paired kiosk's frame doesn't let a pack's font or corners change`() = withServerOnlyRepo { r, server ->
+        // CodeRabbit on #367: the server shows a paired kiosk's frames in place of its daemon's, but this
+        // kiosk's commands go to the daemon, whose weight those frames say nothing about.
+        server.send("""{"type":"telemetry","source":"daemon","weight_enabled":false,"target_weight_lb":81}""")
+        awaitTrue("the daemon's own frame lets the style change") { r.themeStyleMayChange() }
+        server.send("""{"type":"telemetry","source":"kiosk","weight_enabled":false,"target_weight_lb":82}""")
+        awaitTrue("the paired kiosk's frame reconciled") { r.telemetryFlow.value.targetWeightLb == 82.0 && r.workoutScreenMayChange() }
+        assertFalse(r.themeStyleMayChange(), "a paired kiosk's frame let the style change")
+
+        // The daemon's next frame, once that kiosk stops streaming, lets it change again.
+        server.send("""{"type":"telemetry","source":"daemon","weight_enabled":false,"target_weight_lb":83}""")
+        awaitTrue("the daemon's next frame lets it change") { r.themeStyleMayChange() }
+    }
+
+    @Test
+    fun `a server frame still being taken in or without its board link holds a pack's font and corners`() = withServerOnlyRepo { r, server ->
+        // CodeRabbit on #367: the frame before one being taken in must not vouch for it.
+        val src = java.io.File("src/main/java/com/swonal/kiosk/net/SwonalRepository.kt").readText()
+        val gate = src.substringAfter("private fun serverFrameConfirmsOff(").substringBefore("\n    }\n")
+        assertTrue(gate.trimEnd().endsWith("!reconcilingServerFrame"), "read last: $gate")
+        assertFalse("_telemetryFlow" in gate || "isWeightCurrentlyEngaged" in gate, "one frame answers it all: $gate")
+
+        server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":83}""")
+        awaitTrue("a fresh frame lets the style change") { r.themeStyleMayChange() }
+        server.send("""{"type":"telemetry","weight_enabled":false,"link_lost":true,"target_weight_lb":84}""")
+        awaitTrue("the frame without its board link in") { r.telemetryFlow.value.targetWeightLb == 84.0 }
+        assertFalse(r.themeStyleMayChange(), "an off reading without the motor board link let the style change")
+    }
+
     /**
      * A repository on server telemetry only (no local link: its daemon port is closed), with the
      * server link up and its daemon reported connected, and no frame stamped since.
