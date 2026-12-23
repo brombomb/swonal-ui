@@ -1,3 +1,6 @@
+import { isTimedOnly } from '../utils/setPlan';
+import { closeLoadedLibrary } from '../utils/workoutStart';
+import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -88,6 +91,7 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
 import { nextKeypadDraft } from '../utils/keypadDraft';
@@ -213,7 +217,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     dismissWorkoutSummary,
     skipRestTimer,
     skipRest,
-    extendRestTimer,
+    extendRestTimer, pausedRest, toggleRestPause,
     toggleMusicPlay,
     nextTrack,
     previousTrack,
@@ -260,8 +264,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [kioskAddFriendMsg, setKioskAddFriendMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises'>('routines');
+  const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises' | 'programs'>('routines');
+  const beginSelection = useWorkoutSelection(activeUser?.id, libraryTab);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const libraryEngaged = useRef(telemetry.weight_enabled);
+  useLayoutEffect(() => {
+    libraryEngaged.current = telemetry.weight_enabled;
+    closeLoadedLibrary(libraryDialogRef.current, telemetry.weight_enabled);
+  }, [telemetry.weight_enabled, libraryOpen]);
+  useLayoutEffect(() => subscribeLiveTelemetry(frame => {
+    libraryEngaged.current = frame.weight_enabled;
+    closeLoadedLibrary(libraryDialogRef.current, frame.weight_enabled);
+  }), [subscribeLiveTelemetry]);
+  const openLibrary = (tab: typeof libraryTab) => {
+    if (libraryEngaged.current || telemetry.weight_enabled) return;
+    setLibraryTab(tab);
+    setLibraryOpen(true);
+    libraryDialogRef.current?.showModal();
+  };
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
   const [routineSort, setRoutineSort] = useRoutineSort();
   const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
@@ -1134,6 +1154,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             weightEnabled={telemetry.weight_enabled}
           />
 
+          {activeUser && swonal.programsAvailable && <button type="button" className="elevated-pill rounded-full px-3 min-h-12 font-bold text-sm"
+            disabled={telemetry.weight_enabled} onClick={() => openLibrary('programs')}>Calendar</button>}
           <WorkInControl
             users={users}
             activeUser={activeUser}
@@ -1603,21 +1625,23 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               ) : currentStep ? (
                 <span>
                   Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
-                  {currentStep.targetReps} reps{sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
+                  {isTimedOnly(currentStep) ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
+                  {currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}
                 </span>
               ) : (
                 <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
               )}
-            </div>
+            {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
+            {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
+                  {!!currentStep?.targetSeconds&&<ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />}
+                </div>
           </div>
 
           <div className="w-[316px] flex flex-col items-stretch justify-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setLibraryOpen(true);
-                libraryDialogRef.current?.showModal();
-              }}
+              disabled={telemetry.weight_enabled}
+              onClick={() => openLibrary('routines')}
               className="w-full elevated-pill px-4 py-2.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 whitespace-nowrap"
             >
               <Dumbbell size={17} style={{ color: 'var(--accent-ink)' }} />
@@ -1943,6 +1967,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     </div>
                   )}
                   <div className="flex items-center gap-2">
+                    <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
                     <button
                       type="button"
                       onClick={() => extendRestTimer(15)}
@@ -2259,17 +2284,19 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <div className="flex items-center justify-between gap-4">
             {/* Completed / Target Reps Callout */}
             <div className="flex items-center gap-6">
-              <div>
-                <p className="text-sm uppercase tracking-widest font-bold opacity-65">
-                  Completed Reps
-                </p>
-                <p className="font-mono tabular-nums text-6xl font-black mt-0.5">
-                  {setRepCount}
-                  {currentStep ? (
-                    <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
-                  ) : null}
-                </p>
-              </div>
+              {!isTimedOnly(currentStep) && (
+                <div>
+                  <p className="text-sm uppercase tracking-widest font-bold opacity-65">
+                    Completed Reps
+                  </p>
+                  <p className="font-mono tabular-nums text-6xl font-black mt-0.5">
+                    {setRepCount}
+                    {currentStep ? (
+                      <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
+                    ) : null}
+                  </p>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void completeSet()}
@@ -2306,7 +2333,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
                     {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetReps} reps
+                    {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}
                   </p>
                 </>
               ) : (
@@ -2553,6 +2580,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         aria-labelledby="library-dialog-title"
         className="rounded-3xl p-8 max-w-4xl w-full max-h-[82vh] overflow-y-auto"
       >
+        <button type="button" className="sticky top-0 z-10 min-h-12 w-full rounded-xl bg-red-700 text-white font-bold mb-3"
+          onClick={() => setWeightEnabled(false)}>WEIGHT OFF</button>
         {libraryOpen && (
           <>
         <div className="flex items-center justify-between mb-6">
@@ -2589,6 +2618,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               >
                 Free Lift Catalog ({exercises.length})
               </button>
+              {swonal.programsAvailable && <button type="button" className="elevated-pill px-4 min-h-12 rounded-xl text-sm font-bold"
+                disabled={telemetry.weight_enabled}
+                aria-pressed={libraryTab === 'programs'} onClick={() => {
+                  if (!libraryEngaged.current && !telemetry.weight_enabled) setLibraryTab('programs');
+                }}>
+                Programs
+              </button>}
             </div>
           </div>
           <button
@@ -2600,7 +2636,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </button>
         </div>
 
-        {libraryTab === 'routines' ? (
+        {libraryTab === 'programs' && swonal.programsAvailable ? (
+          activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} server={swonal.isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+            busy={swonal.busy !== null} onStart={tpl => {
+              void startWorkoutTemplate(tpl);
+              libraryDialogRef.current?.close();
+              setLibraryTab('routines');
+            }}/>
+        ) : libraryTab !== 'exercises' ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-end gap-2">
               <RoutineListControls

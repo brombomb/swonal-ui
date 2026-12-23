@@ -1,3 +1,4 @@
+import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -31,6 +32,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
+import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import {
@@ -194,6 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [programActionMsg, setProgramActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [expandedProgramId, setExpandedProgramId] = useState<string | null>(null);
   const [sharingProgramId, setSharingProgramId] = useState<string | null>(null);
+  const beginSelection = useWorkoutSelection(activeUser?.id);
   const [queueingProgramId, setQueueingProgramId] = useState<string | null>(null);
   const [deletingProgramId, setDeletingProgramId] = useState<string | null>(null);
   const [archivingProgramId, setArchivingProgramId] = useState<string | null>(null);
@@ -490,6 +493,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   };
 
   const handleQueueProgram = async (templateId: string, templateName: string, userId: string) => {
+    beginSelection();
+    if (!swonal.programsAvailable && requiresProgramTargets(templates.find(t => t.id === templateId)?.blocks)) {
+      setProgramActionMsg({ ok: false, text: PROGRAM_TARGETS_TRAINER_NOTICE });
+      return;
+    }
     setQueueingProgramId(templateId);
     setProgramActionMsg(null);
     try {
@@ -1248,13 +1256,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             {userMgmtMsg && <p className="text-xs font-bold text-emerald-400">{userMgmtMsg}</p>}
           </section>
 
-          {/* Saved Workout Programs (Per-Lifter) */}
+          {activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} server={isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+            busy={queueingProgramId !== null} action="Queue next"
+            onStart={tpl => void handleQueueProgram(tpl.id, tpl.name, activeUser.id)}/>}
           <section className="surface-card rounded-3xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <Dumbbell size={22} style={{ color: 'var(--accent-primary)' }} />
                 <div>
-                  <h2 className="text-xl font-black">Saved Workout Programs &amp; Routines</h2>
+                  <h2 className="text-xl font-black">Saved Routines</h2>
                   <p className="text-xs opacity-70">
                     View, queue to Tonal, share to Swocial, or manage custom routines per lifter.
                   </p>
@@ -1458,7 +1468,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                             <button
                               type="button"
                               onClick={() => void handleQueueProgram(tmpl.id, tmpl.name, tmpl.userId)}
-                              disabled={isQueueing}
+                              disabled={queueingProgramId !== null}
                               className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
                               style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
                               title="Queue workout directly on Tonal Kiosk screen"

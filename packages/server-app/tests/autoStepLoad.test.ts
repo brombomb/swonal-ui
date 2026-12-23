@@ -156,7 +156,7 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     );
     // A step change drops the loads sent before the one before it, a step change that sends none included.
     const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
-    const effectEnd = hook.indexOf('}, [stepKey, routineSteps]);', effect);
+    const effectEnd = hook.indexOf('}, [stepKey, installedSteps]);', effect);
     expect(effect).toBeGreaterThan(-1);
     const stepChange = hook.slice(effect, effectEnd);
     const pruned = stepChange.indexOf('(load) => load.seq > appLoadSeqAtStepChangeRef.current');
@@ -216,6 +216,6 @@ describe('an AUTO routine step asks a kiosk for the lifter\'s AUTO weight', () =
     expect(effect).toBeGreaterThan(-1);
     const opener = hook.lastIndexOf('Effect(() => {', effect);
     expect(hook.slice(opener - 'useLayout'.length, opener)).toBe('useLayout');
-    expect(hook.indexOf('}, [stepKey, routineSteps]);', effect)).toBeGreaterThan(effect);
+    expect(hook.indexOf('}, [stepKey, installedSteps]);', effect)).toBeGreaterThan(effect);
   });
 });

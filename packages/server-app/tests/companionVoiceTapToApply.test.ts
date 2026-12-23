@@ -753,11 +753,17 @@ describe('Companion Voice: tap to apply', () => {
       expect(source.match(/soundEngine\.playVoiceCommandExecuted\(\)/g)?.length).toBe(1);
     }
     expect(hook).not.toMatch(/setSafetyEvent\(null\);\n\s*(?:return )?sendWs\(/);
-    expect(hook).toContain("skipRest: () => sendWs({ type: 'skip_rest_timer' }),");
+    expect(hook).toContain("skipRest: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },");
     const step = hook.slice(hook.indexOf('const stepRoutine = useCallback('), hook.indexOf('const toggleSoundMuted'));
     expect(step.match(/return 'not_connected';/g)?.length).toBe(2);
     expect(step.match(/return 'moved';/g)?.length).toBe(2);
-    expect(step.match(/return 'unchanged';/g)?.length).toBe(3);
+    expect(step.match(/return 'unchanged';/g)?.length).toBe(4);
+    const guard = step.indexOf('if (installedSession.current || routineSteps.length > 0)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(step.slice(guard, step.indexOf('const nextIdx'))).toMatch(
+      /if \(!routineSteps.length \|\| !sessionMatchesStart[^}]*return 'unchanged';/
+    );
+    expect(step).not.toContain('installedSession.current = null');
     const select = hook.slice(hook.indexOf('const selectFreeExercise = useCallback('));
     const selectBody = select.slice(0, select.indexOf('[activeUser?.id, personalRecords'));
     expect(selectBody).toContain('return false;');
