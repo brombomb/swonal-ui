@@ -5447,14 +5447,16 @@ class MotorBridge:
         """
         if self._link_lost and not self.mock_mode:
             return  # the reconnect disengages first
-        held = self._button_engage_held_now()
-        if held is None:
-            return
+        # First, whatever the holds say now: the hold may have cleared while the earlier press still
+        # confirms, and this one's latch would fail that confirmation.
         if self._held_press_confirming and self._can_preempt_bring_up():
             await self._disengage_during_bring_up()
             return
-        if self._toggle_turns_off():
+        held = self._button_engage_held_now()
+        if held is None:
             return
+        # Whether the weight is on is read under the lock only: a WEIGHT OFF still being written reads
+        # on until its write returns, and the board can latch on for this press after it.
         async with self._cmd_lock:
             # As in toggle_resistance(): a switch that began meanwhile answers it, and the hold
             # that applies now is reported (the one it met if that has cleared since).
