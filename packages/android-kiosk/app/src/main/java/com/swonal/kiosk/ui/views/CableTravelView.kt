@@ -39,6 +39,18 @@ class CableTravelView @JvmOverloads constructor(
             invalidate()
         }
 
+    /** This side's arm is in position for the exercise: a small green tick follows the label. */
+    var armSet: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** Left and right edges of the bar itself, in this view (the view is wider than what it draws). */
+    val trackLeft: Float get() = outerRect.left
+    val trackRight: Float get() = outerRect.right
+
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var travelFraction: Float = 0f
     private var cachedVelStr: String = "0.0 in/s"
@@ -53,6 +65,7 @@ class CableTravelView @JvmOverloads constructor(
     private val trailRect = RectF()
     private val puckRect = RectF()
     private val clipPath = Path()
+    private val tickPath = Path()
 
     private var cachedCx = 0f
     private var cachedTopLabelY = 0f
@@ -68,6 +81,12 @@ class CableTravelView @JvmOverloads constructor(
         typeface = SwonalFonts.monoExtraBold(context)
         letterSpacing = 0.14f
         textSize = 11.5f * density
+    }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val trackBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -162,6 +181,14 @@ class CableTravelView @JvmOverloads constructor(
         clipPath.reset()
         clipPath.addRoundRect(innerRect, cachedInnerRadius, cachedInnerRadius, Path.Direction.CW)
 
+        // Just right of the longest label ("RIGHT"), so both sides' ticks sit alike
+        val tickX = cachedCx + labelPaint.measureText("RIGHT") * 0.5f + 8f * density
+        val tickY = cachedTopLabelY - 4f * density
+        tickPath.reset()
+        tickPath.moveTo(tickX, tickY)
+        tickPath.lineTo(tickX + 3f * density, tickY + 3f * density)
+        tickPath.lineTo(tickX + 9f * density, tickY - 4f * density)
+
         cachedY1 = trackBottom + 19f * density
         cachedY2 = cachedY1 + 14.5f * density
 
@@ -188,6 +215,10 @@ class CableTravelView @JvmOverloads constructor(
         // Top label
         labelPaint.color = ColorMath.withAlpha(palette.textPrimary, 0.75f)
         canvas.drawText(label, cx, cachedTopLabelY, labelPaint)
+        if (armSet) {
+            tickPaint.color = if (palette.isDark) 0xFF34D399.toInt() else 0xFF059669.toInt()
+            canvas.drawPath(tickPath, tickPaint)
+        }
 
         // Outer track capsule
         trackBgPaint.color = palette.bgElevated
