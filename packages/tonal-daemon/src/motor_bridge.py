@@ -12,6 +12,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import threading
 import time
@@ -78,10 +79,15 @@ THERMAL_MAX_LOCATIONS = 4
 
 # The board's echo of the resistance profile it was sent (swolectl's PROFILE_ECHO). Upstream
 # swolectl's protocol notes describe it as the 24-byte 0x0013 profile, echoed back, validated on
-# board rev004 with firmware 5.2.18.0 only; it has not been checked on a Tonal by this project, so
-# the comparison below only reports and warns (see _ProfileEchoTracker).
+# board rev004 with firmware 5.2.18.0 only. The comparison below only reports and warns (see
+# _ProfileEchoTracker).
 MSG_PROFILE_ECHO = 0x1023
 PROFILE_ECHO_LEN = 24
+# The one byte the board does not echo: the high byte of the flags word (0x0E-0x0F). Every profile
+# swolectl encodes has it 0. A Tonal V1 (board 501-0104, firmware 5.2.18.0) echoed it as 0x03, 0x08,
+# 0x3d, 0x40, 0xba or 0xff in 236 of 6874 logged echoes, also for a profile it echoed with 0 before
+# and after, and never changed another byte (Basic and Eccentric at 14 weights).
+PROFILE_ECHO_BOARD_BYTE = 0x0F
 # Earlier profile writes on the link that an echo may still be answering: its bytes can wait in
 # the receive path after the next write went out (see _RxOrder), so an echo of one of them, for a
 # while after the latest write started, says nothing about it. After PROFILE_ECHO_LATE_SEC the
@@ -1019,6 +1025,46 @@ class _RxCountingTransport:
         self._transport.close()
 
 
+def _lock_motor_port(port: str) -> None:
+    """Make the motor board's serial device root-only (0:0, 0600), as the boot script does.
+
+    The boot script and a Switch to Custom lock the device node once. When the board drops off USB
+    and comes back (a cable glitch, a board reset, a real screen-off that cuts the hub's power)
+    Android creates a new node with its own default owner and mode (radio:system 0660 on a Tonal
+    V1), so the Stock motor service could open it again. Called right before every open (see
+    _build_controller()), in the worker thread that opens the port. That also covers a node that
+    comes back under another name (/dev/ttyACM1).
+
+    Best effort, and never raises: the open that follows is what a reconnect needs to send its
+    disengage, so a lock that fails is logged and the port is opened anyway. Nothing is touched
+    when the node is already locked, isn't a character device, or this process isn't root (a
+    development machine).
+    """
+    try:
+        if os.geteuid() != 0:
+            return
+        st = os.stat(port)
+        if not stat.S_ISCHR(st.st_mode):
+            return
+        mode = stat.S_IMODE(st.st_mode)
+        if (st.st_uid, st.st_gid, mode) == (0, 0, 0o600):
+            return
+        os.chown(port, 0, 0)
+        os.chmod(port, 0o600)
+        logger.warning(
+            "Motor port %s was not root-only (owner %d:%d, mode %04o; USB re-enumeration?): "
+            "locked to 0:0 0600 before opening it",
+            port,
+            st.st_uid,
+            st.st_gid,
+            mode,
+        )
+    except FileNotFoundError:
+        pass  # the open reports it
+    except Exception as exc:
+        logger.error("Could not make motor port %s root-only (opening it anyway): %s", port, exc)
+
+
 def _rx_transport_factory(rx: _RxOrder, base: Callable[[str], Any]) -> Callable[[str], Any]:
     def factory(port: str) -> Any:
         return _RxCountingTransport(base(port), rx)
@@ -1036,14 +1082,23 @@ def _profile_fields(payload: Optional[bytes]) -> Optional[dict]:
     return {"base_lb": base / 10.0, "peak_lb": (base + eccentric + rom) / 10.0}
 
 
+def _comparable_profile(payload: bytes) -> bytes:
+    """A 24-byte profile without the byte the board fills in itself (PROFILE_ECHO_BOARD_BYTE), to
+    compare an echo with a write. Anything else as it is."""
+    if len(payload) != PROFILE_ECHO_LEN:
+        return payload
+    return payload[:PROFILE_ECHO_BOARD_BYTE] + b"\x00" + payload[PROFILE_ECHO_BOARD_BYTE + 1 :]
+
+
 class _ProfileEchoTracker:
     """Compares the board's profile echo (0x1023) with the profile the daemon sent last.
 
     The profile write (0x0013) has no acknowledgement: swolectl's configure_resistance records
     the profile as configured once its bytes are written. Upstream swolectl's protocol notes say
     the board answers each write with an echo of the 24-byte profile; this compares that echo,
-    byte for byte, with the latest write on the link, recorded as that write starts (so a write
-    that then fails stays the latest write attempted):
+    byte for byte except the one the board fills in itself (PROFILE_ECHO_BOARD_BYTE), with the
+    latest write on the link, recorded as that write starts (so a write that then fails stays the
+    latest write attempted). "Equal" below leaves that byte out; what is reported and logged has it:
 
     - ``confirmed``: the newest echo since the latest write equals it.
     - ``mismatch``: the newest echo since the latest write decodes (24 bytes) but doesn't equal
@@ -1058,8 +1113,8 @@ class _ProfileEchoTracker:
     echoed it at once, as its answer to the latest write, leaves the state ``unknown`` (not
     ``mismatch``) until another echo comes.
 
-    Report only: nothing is refused for any state, because the echo format has never been
-    checked on a Tonal by this project (DECISIONS.md section 13). What it can't tell: a write the
+    Report only: nothing is refused for any state, because the echo has only been checked on a
+    Tonal in two weight modes so far (DECISIONS.md section 13). What it can't tell: a write the
     board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
     for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
     latest one confirms the latest. A write whose bytes aren't known isn't kept as an earlier
@@ -1130,6 +1185,7 @@ class _ProfileEchoTracker:
         for the latest write and the write it was compared with (None when it wasn't compared),
         so the caller logs outside the lock."""
         echo = bytes(payload)
+        compared = _comparable_profile(echo)
         with self._lock:
             if owner is not self._owner:
                 return False, None  # a retired controller's: says nothing of this link
@@ -1138,7 +1194,7 @@ class _ProfileEchoTracker:
                 return False, None  # nothing written on this link to compare it with
             now = self._clock()
             if (
-                echo in self._earlier
+                any(compared == _comparable_profile(earlier) for earlier in self._earlier)
                 and self._sent_ts is not None
                 and now - self._sent_ts < PROFILE_ECHO_LATE_SEC
             ):
@@ -1147,7 +1203,7 @@ class _ProfileEchoTracker:
             self._echo_ts = now
             if len(echo) != PROFILE_ECHO_LEN:
                 self._state = PROFILE_ECHO_UNKNOWN
-            elif echo == sent:
+            elif compared == _comparable_profile(sent):
                 self._state = PROFILE_ECHO_CONFIRMED
             else:
                 self._state = PROFILE_ECHO_MISMATCH
@@ -2019,7 +2075,8 @@ class MotorBridge:
         # bring-up that disengaged, so an enable that was already waiting for the lock is refused
         # when it gets it instead of undoing the off. A refused button press's disengage
         # (_disengage_after_held_press_unlocked()) sets it the same way while it waits for the
-        # board to confirm off.
+        # board to confirm off. So does a disengage the daemon sends by itself under the lock (see
+        # disable_resistance(), by_daemon).
         # WEIGHT OFFs waiting for _cmd_lock, woken when the bypass opens (see
         # _cmd_lock_or_weight_off_bypass()). Set before _bring_up_active, whose setter wakes them.
         self._weight_off_bypass_waiters: list = []
@@ -2809,9 +2866,8 @@ class MotorBridge:
                 # the lock, and every one already sent has finished.
                 off_error = await self._end_bring_up_offs()
                 if possibly_on:
-                    # This bring-up turned the weight off. An enable (or a toggle, pressed while
-                    # the weight still read on) that has waited for the lock since must not
-                    # engage it now.
+                    # This bring-up turned the weight off. An enable (or a toggle meant as on)
+                    # that has waited for the lock since must not engage it now.
                     self._off_epoch += 1
             # The last await of the bring-up is above: from these link checks to the commit at the
             # end nothing awaits, so a link lost or a reader that died during the bring-up is seen
@@ -3063,8 +3119,13 @@ class MotorBridge:
         # (registered first, so it has placed a frame before any other callback sees it): the
         # disengage confirmation counts only samples provably sent after the write (_RxOrder).
         rx = _RxOrder()
+
+        def open_locked(path: str) -> Any:
+            _lock_motor_port(path)
+            return SerialTransport(path)
+
         ctrl = _stall_gated(Controller)(
-            port=port, safety=safety, transport_factory=_rx_transport_factory(rx, SerialTransport)
+            port=port, safety=safety, transport_factory=_rx_transport_factory(rx, open_locked)
         )
         rx.controller = ctrl
         ctrl.add_frame_callback(rx.on_frame)
@@ -4587,10 +4648,13 @@ class MotorBridge:
         returns before the bring-up's own disengage, which then stays the write its commit
         confirms; one that returns later (or is sent later) can leave the commit unconfirmed
         (FAULT, failing closed)."""
-        await self.disable_resistance(hold_on=None)
+        await self.disable_resistance(hold_on=None, by_daemon=True)
 
     async def disable_resistance(
-        self, report_off: bool = True, hold_on: Optional[bool] = False
+        self,
+        report_off: bool = True,
+        hold_on: Optional[bool] = False,
+        by_daemon: bool = False,
     ) -> None:
         """Zero and disengage motor resistance (serialized under command lock).
 
@@ -4599,13 +4663,19 @@ class MotorBridge:
         telemetry-loop fail-safe only: the same write, but no state change (see
         _disable_resistance_unlocked()). hold_on: a cutoff's stop that must not report the weight
         off either (see _run_loop_stop()); None: decided under the lock (an automatic disengage).
+
+        by_daemon: nobody asked for this one (a cutoff, the fail-safe, an automatic disengage). An
+        engage already waiting for the lock when it ends was asked for without knowing of it, so
+        it is refused instead of turning the weight on again right after the cutoff (_off_epoch,
+        see _refuse_enable_after_weight_off()); one asked for afterwards engages. A WEIGHT OFF
+        someone asked for doesn't do that: a newer engage queued behind it stands.
         """
         if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init), or a refused button press confirming
             # its disengage, holds _cmd_lock on a link that can still take writes. Its handshake
             # can wait seconds for a frame, then up to LINK_DISENGAGE_CONFIRM_SEC for the board to
             # report off: don't queue behind it.
-            await self._disengage_during_bring_up(report_off, hold_on)
+            await self._disengage_during_bring_up(report_off, hold_on, by_daemon)
             return
         # Otherwise wait for the lock. Unlike enable/toggle/set_target, this deliberately does NOT
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
@@ -4622,7 +4692,7 @@ class MotorBridge:
             if bypass:
                 # The bypass opened while this waited for the lock (a refused button press
                 # confirming its disengage, or a bring-up, took it): don't wait behind it.
-                await self._disengage_during_bring_up(report_off, hold_on)
+                await self._disengage_during_bring_up(report_off, hold_on, by_daemon)
                 return
             last_start = self._off_write_last_start
             if (
@@ -4650,8 +4720,15 @@ class MotorBridge:
                 prev = self._loop_fault_disengage_at
                 if prev is None or last_start > prev:
                     self._loop_fault_disengage_at = last_start
+                if by_daemon:
+                    self._off_epoch += 1  # as below: the write before it stands for this one
                 return
-            await self._disable_resistance_unlocked(report_off, hold_on)
+            try:
+                await self._disable_resistance_unlocked(report_off, hold_on)
+            finally:
+                if by_daemon:
+                    # After the write (also a failed one): what was asked for during it is refused.
+                    self._off_epoch += 1
 
     @property
     def _bring_up_active(self) -> bool:
@@ -4764,7 +4841,10 @@ class MotorBridge:
         )
 
     async def _disengage_during_bring_up(
-        self, report_off: bool = True, hold_on: Optional[bool] = False
+        self,
+        report_off: bool = True,
+        hold_on: Optional[bool] = False,
+        by_daemon: bool = False,
     ) -> None:
         """Send the disengage now, without _cmd_lock (see _can_preempt_bring_up()).
 
@@ -4773,7 +4853,8 @@ class MotorBridge:
         serializes the bytes of concurrent writes (its _write_lock), and a disengage waits for no
         reply, so it doesn't disturb the handshake. The lock holder waits for this write before
         releasing the lock, and a failure keeps it in FAULT. Bumping _off_epoch refuses enables
-        queued before this.
+        queued before this; with by_daemon (see disable_resistance()) also those asked for until
+        the write is over.
 
         It also ends a commanded engagement that the bring-up was going to disengage itself: the
         weight was asked off, so a latch that still reads on after this is the guard's again
@@ -4788,6 +4869,11 @@ class MotorBridge:
             off = asyncio.ensure_future(
                 self._disable_resistance_unlocked(report_off, hold_on, self._loop_stop_abandons)
             )
+            if by_daemon and not self._held_press_confirming:
+                # First in line when the write ends, so before the bring-up goes on to release the
+                # lock. Not during a refused press's confirmation: it takes a bump for one more
+                # WEIGHT OFF to confirm, and refuses every enable that waited for it anyway.
+                off.add_done_callback(self._note_off_by_daemon_done)
             self._bring_up_offs.append(off)
         elif not report_off:
             # The telemetry-loop fail-safe's write, sharing a held press's follow-up write:
@@ -4799,6 +4885,11 @@ class MotorBridge:
         # Shielded: if the caller gives up (e.g. a closed request), the write still completes
         # and the bring-up still waits for it and sees its result.
         await asyncio.shield(off)
+
+    def _note_off_by_daemon_done(self, off: asyncio.Future) -> None:
+        """A disengage nobody asked for, sent past a bring-up's lock, is over: refuse the enables
+        asked for during it (see disable_resistance(), by_daemon)."""
+        self._off_epoch += 1
 
     def _held_press_off_to_join(self) -> Optional[asyncio.Future]:
         """While a refused button press confirms its disengage (only then), at most one WEIGHT OFF
@@ -4879,12 +4970,15 @@ class MotorBridge:
 
     def _refuse_enable_after_weight_off(self, epoch: int) -> None:
         """Raise if the weight was turned off after this enable was asked for, by a WEIGHT OFF
-        that went past the lock during a bring-up or by the bring-up's own disengage: the enable
-        was waiting for that lock, and engaging now would undo the off."""
+        that went past the lock during a bring-up, by the bring-up's own disengage, or by a
+        cutoff or automatic disengage that had the lock first (disable_resistance(), by_daemon):
+        the enable was waiting for that lock, and engaging now would undo the off."""
         if self._off_epoch != epoch:
+            if self.state == "FAULT":  # asking again would not help
+                raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
             raise RuntimeError(
-                "Cannot enable resistance: the weight was turned off (WEIGHT OFF or the motor "
-                "bring-up's disengage) while this enable waited; ask again"
+                "Cannot enable resistance: the weight was turned off (WEIGHT OFF, a safety cutoff "
+                "or the motor bring-up's disengage) while this enable waited; ask again"
             )
 
     async def set_maintenance_lock(self, locked: bool) -> dict:
@@ -5197,15 +5291,20 @@ class MotorBridge:
         refused press also sends a disengage, under the lock, so a latch the board set on by
         itself for that press doesn't stay on. Turning the weight off is never refused. Without
         a declaration or hold (or without ``from_button``) it behaves as before.
+
+        The direction is decided when the press arrives: one made while the weight is on is a
+        WEIGHT OFF and never engages, even if a cutoff that held the command lock turned the
+        weight off while it waited (it then sends one more disengage, as WEIGHT OFF would).
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
-        if self._toggle_turns_off() and self._can_preempt_bring_up():
+        turns_off = self._toggle_turns_off()
+        if turns_off and self._can_preempt_bring_up():
             # A toggle that turns the weight off is a WEIGHT OFF: don't queue it behind the
             # bring-up, where it would find the weight already off and engage it instead.
             await self._disengage_during_bring_up()
             return self.weight_enabled
-        if not self._toggle_turns_off():
+        if not turns_off:
             # A mode switch's refusal first: its reason is the one that holds the engage.
             self._check_engage_block()
             if from_button:
@@ -5217,13 +5316,17 @@ class MotorBridge:
                     raise
             self._refuse_engage_while_lock_unread()  # an engage; turning off is never refused
         epoch = self._off_epoch
-        async with self._cmd_lock_or_weight_off_bypass(self._toggle_turns_off) as bypass:
+        # A press meant as WEIGHT OFF stays one: it may take the bypass even if a cutoff turned the
+        # weight off while it waited (one more disengage, as WEIGHT OFF would send).
+        async with self._cmd_lock_or_weight_off_bypass(
+            lambda: turns_off or self._toggle_turns_off()
+        ) as bypass:
             if bypass:
                 # It turns the weight off and the bypass opened while it waited for the lock (a
                 # refused button press confirming its disengage took it): a WEIGHT OFF, as above.
                 await self._disengage_during_bring_up()
                 return self.weight_enabled
-            if self._toggle_turns_off():
+            if turns_off or self._toggle_turns_off():
                 await self._disable_resistance_unlocked()
             else:
                 if from_button:
@@ -6955,9 +7058,11 @@ class MotorBridge:
             held = self._cutoff_stop_held()
             try:
                 if held:
-                    await self.disable_resistance(report_off=report_off, hold_on=True)
+                    await self.disable_resistance(
+                        report_off=report_off, hold_on=True, by_daemon=True
+                    )
                 else:
-                    await self.disable_resistance(report_off=report_off)
+                    await self.disable_resistance(report_off=report_off, by_daemon=True)
             except Exception as exc:
                 if escalates:
                     self._note_loop_stop_failure(link_gen, kind, str(exc))

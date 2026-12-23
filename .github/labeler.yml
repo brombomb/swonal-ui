@@ -13,6 +13,11 @@ android-kiosk:
       - any-glob-to-any-file:
           - packages/android-kiosk/**
 
+wear-companion:
+  - changed-files:
+      - any-glob-to-any-file:
+          - packages/wear-companion/**
+
 installer:
   - changed-files:
       - any-glob-to-any-file:
