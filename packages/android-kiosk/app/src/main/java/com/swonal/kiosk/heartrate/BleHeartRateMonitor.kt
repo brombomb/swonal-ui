@@ -414,36 +414,22 @@ class BleHeartRateMonitor(
                         }
                     }
                     else -> {
-                        val device = connection.device
-                        when {
-                            // Transient old-stack failure (e.g. Garmin Venu returns 14): back off and retry.
-                            cccdAttempt < CCCD_MAX_RETRIES -> {
-                                cccdAttempt++
-                                _status.value = _status.value.copy(
-                                    message = "Re-enabling heart rate on $activeDeviceName… (try ${cccdAttempt + 1})"
-                                )
-                                handler.postDelayed(
-                                    { onCurrent(connection) { subscribeToHeartRate(connection) } },
-                                    CCCD_RETRY_DELAY_MS
-                                )
-                            }
-                            // Last resort: some wearables gate the CCCD behind bonding yet report a non-auth status.
-                            device.bondState != BluetoothDevice.BOND_BONDED && pendingBondAddress == null -> {
-                                pendingBondAddress = device.address
-                                registerBondReceiver()
-                                _status.value = _status.value.copy(
-                                    connection = HeartRateConnection.BONDING,
-                                    message = "Accept the Bluetooth pairing prompt on $activeDeviceName…"
-                                )
-                                handler.removeCallbacks(connectTimeout)
-                                handler.postDelayed(connectTimeout, BOND_TIMEOUT_MS)
-                                if (!device.createBond()) {
-                                    pendingBondAddress = null
-                                    unregisterBondReceiver()
-                                    disconnect("$activeDeviceName refused heart rate notifications (status $status)")
-                                }
-                            }
-                            else -> disconnect("$activeDeviceName refused heart rate notifications (status $status)")
+                        // Only a few statuses are transient on the old bluedroid stack and worth retrying
+                        // (see CCCD_TRANSIENT_STATUSES). Permanent CCCD errors — write-not-permitted,
+                        // invalid-handle, request-not-supported, etc. — cannot be fixed by retrying or by
+                        // bonding (auth/encryption gating has its own bonding branch above), so they keep
+                        // the original immediate disconnect instead of forcing a pointless pairing prompt.
+                        if (status in CCCD_TRANSIENT_STATUSES && cccdAttempt < CCCD_MAX_RETRIES) {
+                            cccdAttempt++
+                            _status.value = _status.value.copy(
+                                message = "Re-enabling heart rate on $activeDeviceName… (try ${cccdAttempt + 1})"
+                            )
+                            handler.postDelayed(
+                                { onCurrent(connection) { subscribeToHeartRate(connection) } },
+                                CCCD_RETRY_DELAY_MS
+                            )
+                        } else {
+                            disconnect("$activeDeviceName refused heart rate notifications (status $status)")
                         }
                     }
                 }
@@ -504,6 +490,10 @@ class BleHeartRateMonitor(
         const val CCCD_MAX_RETRIES = 3
         const val CCCD_RETRY_DELAY_MS = 450L
         const val SERVICES_SETTLE_MS = 350L
+        // Non-auth CCCD-write statuses worth retrying on the Android 6 bluedroid stack:
+        // 14 = ATT "Unlikely Error" (seen from Garmin Venu "Broadcast Heart Rate"),
+        // 133 = Android's generic GATT_ERROR. Any other non-auth status is treated as permanent.
+        val CCCD_TRANSIENT_STATUSES = setOf(14, 133)
         const val DEFAULT_SENSOR_NAME = "Heart rate sensor"
 
         fun sigUuid(short: String): UUID = UUID.fromString("0000" + short + "-0000-1000-8000-00805f9b34fb")
