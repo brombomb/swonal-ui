@@ -1161,10 +1161,17 @@ class EmbeddedApiRouter(
         }
     }
 
-    // --- Home Assistant ---
+    // --- Home Assistant & Hevy (Read-Only) ---
 
     private suspend fun handleIntegrations(session: IHTTPSession, m: Method, segs: List<String>): Response {
-        if (segs.getOrNull(2) != "ha") return server.jsonError(Status.NOT_FOUND, "Not found")
+        return when (segs.getOrNull(2)) {
+            "ha" -> handleHaIntegrations(session, m, segs)
+            "hevy" -> handleHevyIntegrations(session, m, segs)
+            else -> server.jsonError(Status.NOT_FOUND, "Not found")
+        }
+    }
+
+    private suspend fun handleHaIntegrations(session: IHTTPSession, m: Method, segs: List<String>): Response {
         return when {
             m == Method.GET && segs.getOrNull(3) == "status" -> {
                 jsonOk(SwonalJson.encodeToString(repo.localHaClient.getStatus()))
@@ -1199,6 +1206,93 @@ class EmbeddedApiRouter(
                 }))
             }
             else -> server.jsonError(Status.NOT_FOUND, "Integration route not found")
+        }
+    }
+
+    private suspend fun handleHevyIntegrations(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        return when {
+            m == Method.GET && segs.size == 4 && segs[3] == "status" -> {
+                jsonOk(SwonalJson.encodeToString(repo.localHevyClient.getStatus()))
+            }
+            m == Method.POST && segs.size == 4 && segs[3] == "config" -> {
+                if (!programWritesAllowed()) return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                val b = parseJsonBody(session)
+                val clear = b["clearApiKey"]?.jsonPrimitive?.booleanOrNull == true
+                val apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull
+                val st = repo.localHevyClient.updateConfig(apiKey = apiKey, clearApiKey = clear)
+                jsonOk(SwonalJson.encodeToString(st))
+            }
+            m == Method.GET && segs.size == 4 && segs[3] == "mappings" -> {
+                val mappings = repo.localHevyClient.listMappings()
+                jsonOk(SwonalJson.encodeToString(mappings))
+            }
+            (m == Method.PUT || m == Method.POST) && segs.size == 5 && segs[3] == "mappings" -> {
+                if (!programWritesAllowed()) return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                val templateId = segs[4].trim()
+                if (templateId.isEmpty()) {
+                    return server.jsonError(Status.BAD_REQUEST, "hevyTemplateId is required")
+                }
+                val b = parseJsonBody(session)
+                val hasSwonalId = b.containsKey("swonalExerciseId")
+                val swonalExerciseId = if (hasSwonalId && b["swonalExerciseId"] !is JsonNull) {
+                    b["swonalExerciseId"]?.jsonPrimitive?.contentOrNull
+                } else null
+                val isOffTonal = b["isOffTonal"]?.let { el ->
+                    if (el is JsonNull) null else optionalJsonBoolean(b, "isOffTonal")
+                }
+                val weightMode = b["weightMode"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                val tonalAccessory = b["tonalAccessory"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                val updated = try {
+                    repo.localHevyClient.updateMapping(
+                        hevyTemplateId = templateId,
+                        swonalExerciseId = swonalExerciseId,
+                        updateSwonalExerciseId = hasSwonalId,
+                        isOffTonal = isOffTonal,
+                        weightMode = weightMode,
+                        tonalAccessory = tonalAccessory
+                    )
+                } catch (e: IllegalArgumentException) {
+                    return server.jsonError(Status.BAD_REQUEST, e.message ?: "Invalid Hevy mapping update")
+                }
+                repo.refreshAppState()
+                repo.notifyDirtySync()
+                server.broadcastWsEvent("exercises_updated")
+                server.broadcastWsEvent("templates_updated")
+                jsonOk(SwonalJson.encodeToString(updated))
+            }
+            m == Method.POST && segs.size == 4 && segs[3] == "sync" -> {
+                if (!programWritesAllowed()) return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                val b = parseJsonBody(session)
+                val targetUserId = b["userId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: engine.getSessionState().activeUserId
+                    ?: repo.uiStateFlow.value.activeUser?.id
+                    ?: return server.jsonError(Status.BAD_REQUEST, "No active lifter selected")
+                val maxWorkoutPages = b["maxWorkoutPages"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.intOrNull ?: 5
+                val summary = try {
+                    repo.localHevyClient.syncFromHevy(userId = targetUserId, maxWorkoutPages = maxWorkoutPages)
+                } catch (e: IllegalStateException) {
+                    return server.jsonError(Status.BAD_REQUEST, e.message ?: "Hevy is not configured")
+                } catch (e: IllegalArgumentException) {
+                    return server.jsonError(Status.BAD_REQUEST, e.message ?: "Invalid Hevy sync request")
+                } catch (e: java.io.IOException) {
+                    return server.jsonError(Status.lookup(502) ?: Status.SERVICE_UNAVAILABLE, e.message ?: "Failed to fetch from Hevy API")
+                }
+                repo.refreshAppState()
+                repo.notifyDirtySync()
+                server.broadcastWsEvent("exercises_updated")
+                server.broadcastWsEvent("templates_updated")
+                val status = repo.localHevyClient.getStatus()
+                val mappings = repo.localHevyClient.listMappings()
+                val payload = buildJsonObject {
+                    put("ok", true)
+                    put("summary", SwonalJson.encodeToJsonElement(com.swonal.kiosk.integrations.HevySyncSummary.serializer(), summary))
+                    put("status", SwonalJson.encodeToJsonElement(com.swonal.kiosk.integrations.HevyStatus.serializer(), status))
+                    put("mappings", SwonalJson.encodeToJsonElement(ListSerializer(com.swonal.kiosk.integrations.HevyExerciseMapping.serializer()), mappings))
+                }
+                jsonOk(SwonalJson.encodeToString(payload))
+            }
+            else -> server.jsonError(Status.NOT_FOUND, "Hevy integration route not found")
         }
     }
 

@@ -19,6 +19,7 @@ import com.swonal.kiosk.heartrate.HeartRateCheckpoint
 import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateRecorder
 import com.swonal.kiosk.heartrate.HeartRateZones
+import com.swonal.kiosk.integrations.LocalHevyClient
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.CelebrationGuard
@@ -636,6 +637,7 @@ class SwonalRepository(
 
     val localAiCoach: LocalAiCoachEngine = LocalAiCoachEngine(localDb, secretCipher, tlsConfig)
     val localHaClient: LocalHomeAssistantClient = LocalHomeAssistantClient(localDb, secretCipher, tlsConfig)
+    val localHevyClient: LocalHevyClient = LocalHevyClient(localDb, secretCipher, tlsConfig)
     val localNostr: LocalNostrSwocialEngine = LocalNostrSwocialEngine(localDb, tlsConfig)
     val agentCallConfigStore: com.swonal.kiosk.agent.AgentCallConfigStore =
         com.swonal.kiosk.agent.AgentCallConfigStore(localDb, secretCipher)
@@ -11502,6 +11504,90 @@ class SwonalRepository(
             val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
             selectFreeExercise(ui.exercises[nextIdx])
         }
+    }
+
+    /**
+     * Skips all remaining sets of the current exercise in the active routine and advances to the
+     * next distinct exercise (never while weight is engaged). If this is the final exercise in the
+     * routine, finishes the workout cleanly.
+     */
+    fun skipCurrentRoutineExercise() {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.routineSteps.isEmpty()) return
+        val curStep = ui.currentStep ?: return
+        val nextIdx = ((ui.currentStepIdx + 1)..ui.routineSteps.lastIndex)
+            .firstOrNull { ui.routineSteps[it].exerciseId != curStep.exerciseId }
+        if (nextIdx == null) {
+            finishWorkout()
+            return
+        }
+        stepRoutine(nextIdx - ui.currentStepIdx)
+    }
+
+    /**
+     * Swaps the current exercise (and any remaining steps in the active routine using that same
+     * exercise) to [newExerciseId] with optional [newTargetWeightLb], loading its attachment and
+     * weight safely only when weight is disengaged.
+     */
+    fun swapActiveRoutineExercise(newExerciseId: String, newTargetWeightLb: Double? = null) {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.routineSteps.isEmpty()) return
+        val curStep = ui.currentStep ?: return
+        val oldExerciseId = curStep.exerciseId
+        val nextSteps = ui.routineSteps.mapIndexed { idx, s ->
+            if (idx >= ui.currentStepIdx && s.exerciseId == oldExerciseId) {
+                s.copy(
+                    exerciseId = newExerciseId,
+                    targetWeightLb = newTargetWeightLb ?: s.targetWeightLb,
+                    autoWeight = if (newTargetWeightLb != null) false else s.autoWeight
+                )
+            } else s
+        }
+        val updatedStep = nextSteps[ui.currentStepIdx]
+        val newEx = ui.exercises.firstOrNull { it.id == newExerciseId }
+        changeExerciseWhenWeightOff(
+            stillCurrent = { now ->
+                now.routineSteps === ui.routineSteps &&
+                    now.currentStepIdx == ui.currentStepIdx &&
+                    now.activeExerciseId == ui.activeExerciseId
+            },
+            change = { it.copy(routineSteps = nextSteps, activeExerciseId = newExerciseId) },
+            send = {
+                val resolvedEx = newEx ?: _uiStateFlow.value.exercises.firstOrNull { it.id == newExerciseId }
+                sendAttachmentAndWeight(
+                    resolvedEx?.let { _uiStateFlow.value.accessoryFor(it, updatedStep) },
+                    loadFor = newExerciseId
+                ) {
+                    setWeightTracked(
+                        routineStepWeightLocked(_uiStateFlow.value.activeUser?.id, updatedStep),
+                        updatedStep.mode,
+                        updatedStep.modifierPct,
+                        allowWhileEngaged = false,
+                        owedIfLinkLost = false
+                    )
+                }
+            },
+            afterChange = {
+                resetReps()
+                ui.activeUser?.id?.let { uid ->
+                    scope.launch { refreshOverload(uid, newExerciseId) }
+                }
+            }
+        )
+    }
+
+    /** Runs read-only "Sync from Hevy" for the active lifter and broadcasts refreshed exercises/routines. */
+    suspend fun syncHevyForActiveLifter(explicitUserId: String? = null): com.swonal.kiosk.integrations.HevySyncSummary {
+        val uid = explicitUserId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localEngine.getSessionState().activeUserId?.takeIf { it.isNotBlank() }
+            ?: _uiStateFlow.value.activeUser?.id
+            ?: throw IllegalStateException("Select a lifter profile before syncing Hevy")
+        val summary = localHevyClient.syncFromHevy(userId = uid)
+        refreshAppState()
+        notifyDirtySync()
+        emitLocalBroadcast("exercises_updated")
+        emitLocalBroadcast("templates_updated")
+        return summary
     }
 
     /**

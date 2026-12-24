@@ -32,6 +32,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
+import { HevySettingsSection } from './HevySettingsSection';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
@@ -71,14 +72,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
   const accentTextColor = getContrastTextColor(activeUser?.accentColor ?? '#00F0FF');
 
-  type SettingsTab = 'profiles' | 'ai' | 'network' | 'exercises' | 'friends' | 'admin';
+  type SettingsTab = 'profiles' | 'ai' | 'network' | 'hevy' | 'exercises' | 'friends' | 'admin';
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
     const params = new URLSearchParams(window.location.search);
     const raw = params.get('tab');
     if (raw === 'users' || raw === 'profiles') return 'profiles';
     if (raw === 'security' || raw === 'admin') return 'admin';
-    if (raw && ['ai', 'network', 'exercises', 'friends'].includes(raw)) return raw as SettingsTab;
+    if (raw && ['ai', 'network', 'hevy', 'exercises', 'friends'].includes(raw)) return raw as SettingsTab;
     return 'profiles';
   });
 
@@ -970,6 +971,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               { id: 'profiles', label: 'Profiles', icon: Users },
               { id: 'ai', label: 'AI Coach', icon: Bot },
               { id: 'network', label: 'Network', icon: Globe },
+              { id: 'hevy', label: 'Hevy', icon: Download },
               { id: 'exercises', label: 'Exercises', icon: Dumbbell },
               { id: 'friends', label: 'Swocial', icon: Share2 },
               { id: 'admin', label: 'Admin', icon: Wrench },
@@ -2701,6 +2703,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
           </div>
         )}
       
+        {/* HEVY TAB */}
+        {activeTab === 'hevy' && (
+          <HevySettingsSection
+            users={users}
+            activeUser={activeUser}
+            exercises={exercises}
+            accentTextColor={accentTextColor}
+            refreshBootstrap={refreshBootstrap}
+          />
+        )}
+
       </main>
 
       {qrModal && (

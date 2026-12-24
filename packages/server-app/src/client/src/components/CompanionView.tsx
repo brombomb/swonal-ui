@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Dumbbell,
   FastForward,
   Heart,
@@ -2771,6 +2772,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         </option>
                       ))}
                   </select>
+                  <a
+                    href="/settings?tab=hevy"
+                    className="elevated-pill px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                  >
+                    <Download size={14} />
+                    <span>Hevy Sync</span>
+                  </a>
                   <button
                     type="button"
                     onClick={resetBuilder}

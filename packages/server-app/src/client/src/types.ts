@@ -525,3 +525,46 @@ export interface WorkoutSummaryData {
   prsHit: SessionPrHit[];
   muscleBreakdown: MuscleGroupVolumeItem[];
 }
+
+export type HevyWeightMode = 'per_arm' | 'total';
+
+export interface HevySyncSummary {
+  userId: string;
+  routinesSynced: number;
+  routinesCreated: number;
+  routinesUpdated: number;
+  workoutsScanned: number;
+  exerciseHistoryLookups: number;
+  mappingsTotal: number;
+  exercisesCreated: number;
+  weightsApplied: number;
+  syncedAt: string;
+}
+
+export interface HevyStatus {
+  configured: boolean;
+  readOnly: boolean;
+  apiBaseUrl: string;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  lastSyncSummary: HevySyncSummary | null;
+  mappingCount: number;
+  syncedRoutineCount: number;
+}
+
+export interface HevyExerciseMapping {
+  hevyTemplateId: string;
+  hevyTitle: string;
+  hevyEquipment: string | null;
+  swonalExerciseId: string | null;
+  swonalExerciseName: string | null;
+  swonalExercisePlace: string | null;
+  isOffTonal: boolean;
+  weightMode: HevyWeightMode;
+  lastWeightKg: number | null;
+  lastWeightLb: number | null;
+  lastReps: number | null;
+  lastWorkoutAt: string | null;
+  autoMapped: boolean;
+  updatedAtMs: number;
+}

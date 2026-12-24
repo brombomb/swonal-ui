@@ -199,3 +199,32 @@ model AppSetting {
   value     String
   updatedAt DateTime @updatedAt
 }
+
+model HevyExerciseMapping {
+  hevyTemplateId   String    @id
+  hevyTitle        String
+  hevyEquipment    String?
+  swonalExerciseId String?
+  isOffTonal       Boolean   @default(false)
+  weightMode       String    @default("per_arm") // "per_arm" | "total"
+  lastWeightKg     Float?
+  lastWeightLb     Float?
+  lastReps         Int?
+  lastWorkoutAt    String?
+  autoMapped       Boolean   @default(true)
+  updatedAtMs      Float     @default(0)
+
+  @@index([swonalExerciseId])
+}
+
+model HevyRoutineLink {
+  hevyRoutineId    String
+  userId           String
+  swonalTemplateId String
+  hevyTitle        String
+  hevyUpdatedAt    String?
+  lastSyncedAt     String
+
+  @@id([hevyRoutineId, userId])
+  @@index([userId])
+}

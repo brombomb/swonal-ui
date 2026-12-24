@@ -1175,6 +1175,43 @@ class EmbeddedSwonalServerTest {
                 val st = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 assertEquals("true", st["authenticated"]?.jsonPrimitive?.content)
             }
+
+            // 10. Read-only Hevy integration routes store API key locally and never expose it in status
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/integrations/hevy/config")
+                    .header("Cookie", localCookie)
+                    .post("""{"apiKey":"hevy-secret-key-xyz"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                val body = r.body?.string().orEmpty()
+                assertFalse(body.contains("hevy-secret-key-xyz"))
+                val obj = SwonalJson.parseToJsonElement(body).jsonObject
+                assertEquals("true", obj["configured"]?.jsonPrimitive?.content)
+                assertEquals("true", obj["readOnly"]?.jsonPrimitive?.content)
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/integrations/hevy/status")
+                    .header("Cookie", localCookie)
+                    .get()
+                    .build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                val body = r.body?.string().orEmpty()
+                assertFalse(body.contains("hevy-secret-key-xyz"))
+                val obj = SwonalJson.parseToJsonElement(body).jsonObject
+                assertEquals("true", obj["configured"]?.jsonPrimitive?.content)
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/integrations/hevy/config")
+                    .header("Cookie", localCookie)
+                    .post("""{"clearApiKey":true}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                val obj = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                assertEquals("false", obj["configured"]?.jsonPrimitive?.content)
+            }
         } finally {
             server.stopServer()
             mockDaemon.stop()
