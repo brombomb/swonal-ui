@@ -82,6 +82,7 @@ class BleHeartRateMonitor(
     private var bondReceiverRegistered = false
     private var autoConnectTargetAddress: String? = null
     private var autoConnectTargetName: String? = null
+    private var cccdAttempt = 0
 
     private val scanTimeout = Runnable {
         stopScan()
@@ -120,6 +121,7 @@ class BleHeartRateMonitor(
                     BluetoothDevice.BOND_BONDED -> {
                         pendingBondAddress = null
                         unregisterBondReceiver()
+                        cccdAttempt = 0
                         _status.value = _status.value.copy(
                             connection = HeartRateConnection.CONNECTING,
                             message = "Paired with $activeDeviceName — enabling heart rate…"
@@ -271,6 +273,7 @@ class BleHeartRateMonitor(
         activeDeviceName = device.name
         activeDeviceAddress = device.address
         activeOwnerUserId = ownerUserId?.takeIf { it.isNotBlank() }
+        cccdAttempt = 0
         _status.value = HeartRateStatus(
             connection = HeartRateConnection.CONNECTING,
             message = "Connecting to ${device.name}…",
@@ -369,7 +372,8 @@ class BleHeartRateMonitor(
                     disconnect("Couldn’t read heart rate service from $activeDeviceName")
                     return@onCurrent
                 }
-                subscribeToHeartRate(connection)
+                // Give the old bluedroid stack a moment before the first CCCD write.
+                handler.postDelayed({ onCurrent(connection) { subscribeToHeartRate(connection) } }, SERVICES_SETTLE_MS)
             }
         }
 
@@ -410,7 +414,37 @@ class BleHeartRateMonitor(
                         }
                     }
                     else -> {
-                        disconnect("$activeDeviceName refused heart rate notifications (status $status)")
+                        val device = connection.device
+                        when {
+                            // Transient old-stack failure (e.g. Garmin Venu returns 14): back off and retry.
+                            cccdAttempt < CCCD_MAX_RETRIES -> {
+                                cccdAttempt++
+                                _status.value = _status.value.copy(
+                                    message = "Re-enabling heart rate on $activeDeviceName… (try ${cccdAttempt + 1})"
+                                )
+                                handler.postDelayed(
+                                    { onCurrent(connection) { subscribeToHeartRate(connection) } },
+                                    CCCD_RETRY_DELAY_MS
+                                )
+                            }
+                            // Last resort: some wearables gate the CCCD behind bonding yet report a non-auth status.
+                            device.bondState != BluetoothDevice.BOND_BONDED && pendingBondAddress == null -> {
+                                pendingBondAddress = device.address
+                                registerBondReceiver()
+                                _status.value = _status.value.copy(
+                                    connection = HeartRateConnection.BONDING,
+                                    message = "Accept the Bluetooth pairing prompt on $activeDeviceName…"
+                                )
+                                handler.removeCallbacks(connectTimeout)
+                                handler.postDelayed(connectTimeout, BOND_TIMEOUT_MS)
+                                if (!device.createBond()) {
+                                    pendingBondAddress = null
+                                    unregisterBondReceiver()
+                                    disconnect("$activeDeviceName refused heart rate notifications (status $status)")
+                                }
+                            }
+                            else -> disconnect("$activeDeviceName refused heart rate notifications (status $status)")
+                        }
                     }
                 }
             }
@@ -463,6 +497,13 @@ class BleHeartRateMonitor(
         const val CONNECT_TIMEOUT_MS = 15_000L
         const val BOND_TIMEOUT_MS = 30_000L
         const val GATT_AUTH_FAIL = 137
+        // Android 6 (Tonal V1) bluedroid often rejects the first CCCD write on standard HR
+        // broadcasters (e.g. Garmin Venu "Broadcast Heart Rate" returns status 14) even though
+        // modern centrals like Zwift subscribe fine. Let the connection settle, then retry a few
+        // times before giving up or falling back to bonding.
+        const val CCCD_MAX_RETRIES = 3
+        const val CCCD_RETRY_DELAY_MS = 450L
+        const val SERVICES_SETTLE_MS = 350L
         const val DEFAULT_SENSOR_NAME = "Heart rate sensor"
 
         fun sigUuid(short: String): UUID = UUID.fromString("0000" + short + "-0000-1000-8000-00805f9b34fb")
