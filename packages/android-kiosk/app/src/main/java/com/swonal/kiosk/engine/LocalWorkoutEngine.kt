@@ -823,10 +823,17 @@ class LocalWorkoutEngine(
     }
 
     /** Updates the current step and exercise within the active routine. */
-    fun setActiveStep(exerciseId: String?, stepIndex: Int?): SharedSessionState = updateSessionState {
+    fun setActiveStep(
+        exerciseId: String?,
+        stepIndex: Int?,
+        templateId: String? = null,
+        templateName: String? = null
+    ): SharedSessionState = updateSessionState {
         workoutPositionEdits++
         copy(
             activeExerciseId = exerciseId ?: activeExerciseId,
+            activeTemplateId = templateId ?: activeTemplateId,
+            activeTemplateName = templateName ?: activeTemplateName,
             activeStepIndex = stepIndex
         )
     }

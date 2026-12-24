@@ -109,6 +109,7 @@ data class KioskUiState(
     val templates: List<WorkoutTemplate> = emptyList(),
     val sessionState: SharedSessionState = SharedSessionState(),
     val activeExerciseId: String? = null,
+    val activeTemplateId: String? = null,
     val activeTemplateName: String? = null,
     val routineSteps: List<RoutineStep> = emptyList(),
     val currentStepIdx: Int = 0,
@@ -10177,7 +10178,13 @@ class SwonalRepository(
                     .also { sent = it } == MotorSend.SENT
             },
             change = {
-                it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = restoredId)
+                it.copy(
+                    activeTemplateId = null,
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    activeExerciseId = restoredId
+                )
             },
             onApplied = {
                 restoredId?.let {
@@ -11321,6 +11328,7 @@ class SwonalRepository(
                     },
                     change = {
                         it.copy(
+                            activeTemplateId = templateId,
                             activeTemplateName = templateName,
                             routineSteps = steps,
                             currentStepIdx = initialIndex,
@@ -11479,6 +11487,7 @@ class SwonalRepository(
         changeExerciseWhenWeightOff(
             change = {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
@@ -11541,7 +11550,13 @@ class SwonalRepository(
                     }
                 },
                 onApplied = {
-                    localEngine.setActiveStep(exerciseId = step.exerciseId, stepIndex = nextIdx)
+                    val now = _uiStateFlow.value
+                    localEngine.setActiveStep(
+                        exerciseId = step.exerciseId,
+                        stepIndex = nextIdx,
+                        templateId = now.activeTemplateId,
+                        templateName = now.activeTemplateName
+                    )
                 },
                 afterChange = {
                     resetReps()
@@ -12795,7 +12810,13 @@ class SwonalRepository(
                                     if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
                                 }
                                 if (advanced) {
-                                    localEngine.setActiveStep(exerciseId = nextStep.exerciseId, stepIndex = nextIdx)
+                                    val now = _uiStateFlow.value
+                                    localEngine.setActiveStep(
+                                        exerciseId = nextStep.exerciseId,
+                                        stepIndex = nextIdx,
+                                        templateId = now.activeTemplateId,
+                                        templateName = now.activeTemplateName
+                                    )
                                     loggedAwaitingAdvance = null
                                     // The partner's rotation weight is the next step's (the same exercise, mode and %),
                                     // and still the newest asked for: it stays so, not dropped as one owed for the step
@@ -13245,14 +13266,31 @@ class SwonalRepository(
         preserveRunningRoutine: Boolean = false
     ) {
         val ui = _uiStateFlow.value
-        val keepRoutine = preserveRunningRoutine && ui.routineSteps.isNotEmpty()
         val curState = localEngine.getSessionState()
-        val tplId = if (keepRoutine) (curState.activeTemplateId ?: prepared.session.templateId) else prepared.session.templateId
-        val tpl = tplId?.let { id -> ui.templates.firstOrNull { it.id == id } }
-        val firstExId = tpl?.let { Units.flattenTemplateBlocks(it.blocks).firstOrNull()?.exerciseId }
-        val exerciseId = if (keepRoutine) (ui.activeExerciseId ?: curState.activeExerciseId ?: firstExId) else firstExId
-        val templateName = if (keepRoutine) (ui.activeTemplateName ?: curState.activeTemplateName ?: tpl?.name) else (tpl?.name ?: prepared.session.template?.name)
-        val stepIndex = if (keepRoutine) ui.currentStepIdx else if (tplId != null) 0 else null
+        val tplId: String?
+        val templateName: String?
+        val stepIndex: Int?
+        val exerciseId: String?
+        if (preserveRunningRoutine) {
+            if (ui.routineSteps.isNotEmpty()) {
+                tplId = ui.activeTemplateId ?: curState.activeTemplateId
+                templateName = ui.activeTemplateName ?: curState.activeTemplateName
+                stepIndex = ui.currentStepIdx
+                exerciseId = ui.activeExerciseId ?: curState.activeExerciseId
+            } else {
+                // Free Lift committed while prepareSession was suspended: do not republish the departed routine.
+                tplId = null
+                templateName = null
+                stepIndex = null
+                exerciseId = ui.activeExerciseId ?: curState.activeExerciseId
+            }
+        } else {
+            tplId = prepared.session.templateId
+            val tpl = tplId?.let { id -> ui.templates.firstOrNull { it.id == id } }
+            templateName = tpl?.name ?: prepared.session.template?.name
+            stepIndex = if (tplId != null) 0 else null
+            exerciseId = tpl?.let { Units.flattenTemplateBlocks(it.blocks).firstOrNull()?.exerciseId }
+        }
         // An engage can carry a weight without telemetryLock. Serialize that send with
         // activation, including a first Free Lift log that preserves ordinary owed loads.
         synchronized(weightSendLock) {
@@ -13656,6 +13694,7 @@ class SwonalRepository(
             }
             _uiStateFlow.update {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,

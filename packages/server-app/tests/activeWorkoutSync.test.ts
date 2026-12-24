@@ -412,15 +412,21 @@ describe('useSwonalState active workout sync wiring', () => {
     'utf8'
   );
 
-  it('keeps weight-off auto-logging disabled for hydrated native routines and enabled for locally started routines', () => {
-    expect(hookSource).toContain('!routineOwnedLocallyRef.current');
+  it('keeps weight-off auto-logging disabled for hydrated native kiosk routines while recovering it on Node server reload', () => {
+    expect(hookSource).toContain('if (!routineOwnedLocallyRef.current && stepLoadsSupportedRef.current) return;');
     expect(hookSource).toMatch(/if \(action\.type === 'install_routine'\) \{\s*routineOwnedLocallyRef\.current = false;/);
     expect(hookSource).toMatch(/const steps = flattenTemplateBlocks\(template\.blocks\);\s*routineOwnedLocallyRef\.current = true;/);
   });
 
-  it('retires pending step/lifter loads via workoutStartSeqRef before applying remote workout sync transitions', () => {
+  it('retires pending step/lifter loads via workoutStartSeqRef on remote transitions without superseding own start/finish echoes', () => {
     expect(hookSource).toMatch(
-      /if \(action\.type === 'noop'\) return;[\s\S]*?workoutStartSeqRef\.current \+= 1;[\s\S]*?if \(action\.type === 'install_routine'\)/
+      /const isOwnStartEcho =[\s\S]*?const isOwnFinishEcho =[\s\S]*?if \(!isOwnStartEcho && !isOwnFinishEcho\) \{[\s\S]*?workoutStartSeqRef\.current \+= 1;/
+    );
+  });
+
+  it('updates sessionState atomically with routine metadata in startWorkoutTemplate', () => {
+    expect(hookSource).toMatch(
+      /setSessionState\(\(prev\) => \(\{\s*\.\.\.prev,\s*activeSessionId: session\.id,\s*activeTemplateId: template\.id,\s*activeTemplateName: template\.name,\s*activeStepIndex: 0,/
     );
   });
 });
