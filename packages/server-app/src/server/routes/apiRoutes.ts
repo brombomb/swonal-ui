@@ -47,7 +47,7 @@ import {
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
-import { hevyReadService } from '../integrations/hevyClient';
+import { HevyApiError, hevyReadService, HevyValidationError } from '../integrations/hevyClient';
 import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
@@ -1414,6 +1414,10 @@ const PUBLIC_USER_SELECT = {
       const parsed = schema.parse(req.body ?? {});
       res.json(await hevyReadService.updateConfig(parsed));
     } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   });
@@ -1426,7 +1430,11 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const handleHevyMappingUpdate = async (req: express.Request, res: express.Response) => {
+  const handleHevyMappingUpdate = async (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
     try {
       const hevyTemplateId = String(req.params.hevyTemplateId ?? '').trim();
       if (!hevyTemplateId) {
@@ -1438,21 +1446,49 @@ const PUBLIC_USER_SELECT = {
         isOffTonal: z.boolean().optional(),
         weightMode: z.enum(['per_arm', 'total']).optional(),
         tonalAccessory: z.enum(['HANDLES', 'BAR', 'ROPE']).optional(),
+        resetToAuto: z.boolean().optional(),
       });
       const parsed = schema.parse(req.body ?? {});
-      const updated = await hevyReadService.updateMapping(hevyTemplateId, parsed);
+      const updated = parsed.resetToAuto
+        ? await hevyReadService.resetMappingToAuto(hevyTemplateId)
+        : await hevyReadService.updateMapping(hevyTemplateId, parsed);
       bridge.broadcastToClients({ type: 'exercises_updated' });
       bridge.broadcastToClients({ type: 'templates_updated' });
       bridge.notifyTonalSyncPoke?.();
       res.json(updated);
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
     }
   };
   router.put('/integrations/hevy/mappings/:hevyTemplateId', handleHevyMappingUpdate);
   router.post('/integrations/hevy/mappings/:hevyTemplateId', handleHevyMappingUpdate);
 
-  router.post('/integrations/hevy/sync', async (req, res) => {
+  router.post('/integrations/hevy/mappings/:hevyTemplateId/reset', async (req, res, next) => {
+    try {
+      const hevyTemplateId = String(req.params.hevyTemplateId ?? '').trim();
+      if (!hevyTemplateId) {
+        res.status(400).json({ error: 'hevyTemplateId is required' });
+        return;
+      }
+      const updated = await hevyReadService.resetMappingToAuto(hevyTemplateId);
+      bridge.broadcastToClients({ type: 'exercises_updated' });
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      bridge.notifyTonalSyncPoke?.();
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.post('/integrations/hevy/sync', async (req, res, next) => {
     try {
       const schema = z.object({
         userId: z.string().max(120).optional(),
@@ -1476,9 +1512,15 @@ const PUBLIC_USER_SELECT = {
       ]);
       res.json({ ok: true, summary, status, mappings });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const statusCode = /not configured|not found/i.test(msg) ? 400 : 502;
-      res.status(statusCode).json({ error: msg });
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      if (err instanceof HevyApiError) {
+        res.status(502).json({ error: err.message });
+        return;
+      }
+      next(err);
     }
   });
 

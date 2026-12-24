@@ -21,6 +21,7 @@ import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.OffTonal
+import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
@@ -46,8 +47,24 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
     private var searchQuery: String = ""
     private var busy: Boolean = false
 
+    // Step identity captured when the dialog opens so a background set-log advance never
+    // redirects Skip or Swap onto the next exercise in the routine.
+    private var openedStepsRef: List<RoutineStep>? = null
+    private var openedStepIdx: Int = -1
+    private var openedTemplateId: String? = null
+    private var openedBlockIndex: Int = -1
+    private var openedItemIndex: Int = -1
+
     private val argExerciseId: String
         get() = arguments?.getString(ARG_EXERCISE_ID).orEmpty()
+
+    private fun isOpenedStepStillActive(): Boolean {
+        val stepsRef = openedStepsRef ?: return false
+        val ui = repo.uiStateFlow.value
+        return ui.routineSteps === stepsRef &&
+            ui.currentStepIdx == openedStepIdx &&
+            ui.activeExerciseId == argExerciseId.ifBlank { ui.activeExerciseId }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -56,6 +73,13 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
     ): View {
         val root = createCardRoot(20)
         val ui = repo.uiStateFlow.value
+        if (openedStepsRef == null && ui.routineSteps.isNotEmpty()) {
+            openedStepsRef = ui.routineSteps
+            openedStepIdx = ui.currentStepIdx
+            openedTemplateId = ui.activeTemplateId
+            openedBlockIndex = ui.currentStep?.blockIndex ?: -1
+            openedItemIndex = ui.currentStep?.itemIndex ?: -1
+        }
         val activeEx = ui.exercises.firstOrNull { it.id == argExerciseId } ?: ui.activeExercise
 
         root.addView(createDialogHeader(activeEx?.name ?: "Exercise Options"))
@@ -96,9 +120,24 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     }
                 }
                 launch {
+                    repo.uiStateFlow.collect { uiNow ->
+                        if (openedStepsRef != null && (uiNow.routineSteps !== openedStepsRef || uiNow.currentStepIdx != openedStepIdx)) {
+                            dismissAllowingStateLoss()
+                        }
+                    }
+                }
+                launch {
                     val exId = argExerciseId.ifBlank { repo.uiStateFlow.value.activeExercise?.id.orEmpty() }
-                    if (exId.isNotBlank()) {
-                        val found = runCatching { repo.localHevyClient.findMappingBySwonalExerciseId(exId) }.getOrNull()
+                    val tplId = openedTemplateId
+                    if (!tplId.isNullOrBlank() && openedBlockIndex >= 0 && openedItemIndex >= 0) {
+                        val found = runCatching {
+                            repo.localHevyClient.findMappingForRoutineStep(
+                                swonalTemplateId = tplId,
+                                blockIndex = openedBlockIndex,
+                                itemIndex = openedItemIndex,
+                                fallbackExerciseId = exId
+                            )
+                        }.getOrNull()
                         if (isAdded && found != currentMapping) {
                             currentMapping = found
                             renderContent()
@@ -168,8 +207,11 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(0, dp(52), 1f).apply { marginEnd = dp(8) }
         }
         val skipBtn = makePillButton("Skip Exercise →", active = false) {
-            if (!busy && !repo.isWeightCurrentlyEngaged()) {
-                repo.skipCurrentRoutineExercise()
+            if (!busy && !repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                repo.skipCurrentRoutineExercise(
+                    expectedSteps = openedStepsRef,
+                    expectedStepIdx = openedStepIdx
+                )
                 dismissAllowingStateLoss()
             }
         }.apply {
@@ -478,8 +520,13 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     repo.notifyDirtySync()
                     repo.emitLocalBroadcast("exercises_updated")
                 }
-                if (targetExId != null && !repo.isWeightCurrentlyEngaged()) {
-                    repo.swapActiveRoutineExercise(targetExId, targetWeightLb)
+                if (targetExId != null && !repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                    repo.swapActiveRoutineExercise(
+                        newExerciseId = targetExId,
+                        newTargetWeightLb = targetWeightLb,
+                        expectedSteps = openedStepsRef,
+                        expectedStepIdx = openedStepIdx
+                    )
                 }
                 if (isAdded) {
                     val nice = accessory.lowercase(Locale.US).replaceFirstChar { it.uppercase(Locale.US) }
@@ -521,8 +568,13 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     repo.emitLocalBroadcast("exercises_updated")
                     repo.emitLocalBroadcast("templates_updated")
                     val targetExId = updated.swonalExerciseId
-                    if (targetExId != null && !repo.isWeightCurrentlyEngaged()) {
-                        repo.swapActiveRoutineExercise(targetExId, updated.lastWeightLb)
+                    if (targetExId != null && !repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                        repo.swapActiveRoutineExercise(
+                            newExerciseId = targetExId,
+                            newTargetWeightLb = updated.lastWeightLb,
+                            expectedSteps = openedStepsRef,
+                            expectedStepIdx = openedStepIdx
+                        )
                     }
                 } else if (activeEx != null) {
                     // Non-Hevy routine exercise: create/find an off-Tonal variant so built-in catalog stays intact.
@@ -542,8 +594,12 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     )
                     repo.refreshAppState()
                     repo.notifyDirtySync()
-                    if (!repo.isWeightCurrentlyEngaged()) {
-                        repo.swapActiveRoutineExercise(offEx.id)
+                    if (!repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                        repo.swapActiveRoutineExercise(
+                            newExerciseId = offEx.id,
+                            expectedSteps = openedStepsRef,
+                            expectedStepIdx = openedStepIdx
+                        )
                     }
                 }
                 if (isAdded) {
@@ -586,8 +642,13 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     repo.emitLocalBroadcast("exercises_updated")
                     repo.emitLocalBroadcast("templates_updated")
                 }
-                if (!repo.isWeightCurrentlyEngaged()) {
-                    repo.swapActiveRoutineExercise(alt.id, targetWeightLb)
+                if (!repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                    repo.swapActiveRoutineExercise(
+                        newExerciseId = alt.id,
+                        newTargetWeightLb = targetWeightLb,
+                        expectedSteps = openedStepsRef,
+                        expectedStepIdx = openedStepIdx
+                    )
                 }
                 if (isAdded) {
                     Toast.makeText(requireContext(), "Swapped to ${alt.name} (${alt.accessory})", Toast.LENGTH_SHORT).show()
@@ -623,8 +684,15 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                 repo.notifyDirtySync()
                 repo.emitLocalBroadcast("templates_updated")
                 val exId = updated.swonalExerciseId
-                if (exId != null && !repo.isWeightCurrentlyEngaged()) {
-                    repo.swapActiveRoutineExercise(exId, updated.lastWeightLb)
+                if (exId != null && !repo.isWeightCurrentlyEngaged() && isOpenedStepStillActive()) {
+                    repo.swapActiveRoutineExercise(
+                        newExerciseId = exId,
+                        newTargetWeightLb = updated.lastWeightLb,
+                        expectedSteps = openedStepsRef,
+                        expectedStepIdx = openedStepIdx
+                    )
+                    // Update openedStepsRef so subsequent weight-mode toggles in the same open dialog stay valid.
+                    openedStepsRef = repo.uiStateFlow.value.routineSteps
                 }
                 busy = false
                 if (isAdded) renderContent()

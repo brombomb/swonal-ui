@@ -57,9 +57,8 @@ function expandTokens(tokens: string[]): Set<string> {
   const out = new Set<string>();
   for (const t of tokens) {
     out.add(t);
-    const syns = SYNONYM_MAP[t];
-    if (syns) {
-      for (const s of syns) out.add(s);
+    if (Object.prototype.hasOwnProperty.call(SYNONYM_MAP, t)) {
+      for (const s of SYNONYM_MAP[t]) out.add(s);
     }
   }
   return out;
@@ -168,18 +167,42 @@ export function suggestTonalAlternatives(
 }
 
 /**
- * Recommends the best default `weight_mode` when linking a Hevy exercise onto a chosen Swonal
- * on-Tonal exercise:
- * - Single-side / unilateral moves or single-cable ROPE moves -> `per_arm`
- * - Smart Bar (`BAR` + `together`) or bilateral Tonal cable moves when Hevy weight looks combined -> `total`
+ * Preserves the Hevy source weight interpretation (`per_arm` vs `total`) when changing the
+ * target Swonal exercise, because `weightMode` describes how Hevy logged the source weight
+ * rather than the destination Tonal attachment.
  */
 export function suggestedWeightModeForSwonalExercise(
-  ex: Pick<Exercise, 'accessory' | 'sides' | 'unilateral' | 'place'>,
+  _ex: Pick<Exercise, 'accessory' | 'sides' | 'unilateral' | 'place'>,
   currentMode: HevyWeightMode
 ): HevyWeightMode {
-  if (ex.place === 'off-tonal') return currentMode;
-  const isOneSide = ex.sides === 'one-side' || ex.unilateral;
-  if (isOneSide || ex.accessory === 'ROPE') return 'per_arm';
-  if (ex.accessory === 'BAR') return 'total';
-  return 'total';
+  return currentMode;
+}
+
+export const HEVY_KG_TO_LB = 1 / 0.45359237;
+const MIN_TONAL_WEIGHT_LB = 5;
+const MIN_OFF_TONAL_WEIGHT_LB = 0.5;
+const MAX_STORED_WEIGHT_LB = 200;
+
+/**
+ * Mirrors Kotlin `HevyWeightConverter.hevyKgToSwonalLb` exactly:
+ * - `weightMode === 'total'` halves the converted LB value to Swonal's canonical per-arm storage.
+ * - Rounds to the 0.5 lb grid.
+ * - Clamps on-Tonal weights to `[5, 200]` lb and off-Tonal weights to `[0.5, 200]` lb.
+ */
+export function hevyKgToSwonalLb(
+  weightKg: number | null | undefined,
+  weightMode: HevyWeightMode,
+  isOffTonal: boolean
+): number | null {
+  if (weightKg == null || !Number.isFinite(weightKg) || weightKg <= 0) return null;
+  const rawLb = weightKg * HEVY_KG_TO_LB;
+  const adjusted = weightMode === 'total' ? rawLb / 2 : rawLb;
+  const halfRounded = Math.round(adjusted * 2) / 2;
+  const minLb = isOffTonal ? MIN_OFF_TONAL_WEIGHT_LB : MIN_TONAL_WEIGHT_LB;
+  return Math.min(MAX_STORED_WEIGHT_LB, Math.max(minLb, halfRounded));
+}
+
+export function rawHevyLb(weightKg: number | null | undefined): number | null {
+  if (weightKg == null || !Number.isFinite(weightKg) || weightKg <= 0) return null;
+  return Math.round(weightKg * HEVY_KG_TO_LB * 10) / 10;
 }

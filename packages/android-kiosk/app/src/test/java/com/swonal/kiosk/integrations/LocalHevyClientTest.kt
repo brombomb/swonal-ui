@@ -386,6 +386,54 @@ class LocalHevyClientTest {
             tonalAccessory = Accessories.ROPE
         )
         assertEquals(Accessories.ROPE, db.getExerciseById(ropeOverride.swonalExerciseId!!)?.accessory)
+        assertFalse(ropeOverride.autoMapped)
+
+        // Reset to Auto restores inferred defaults (dumbbell -> off-tonal, per_arm -> 110.0 lb) locally
+        // with ZERO additional HTTP requests to Hevy.
+        val requestsBeforeReset = recordedRequests.size
+        val resetRow = client.resetMappingToAuto("914F3A96")
+        assertEquals(requestsBeforeReset, recordedRequests.size, "resetMappingToAuto must not make HTTP calls")
+        assertTrue(resetRow.autoMapped)
+        assertTrue(resetRow.isOffTonal)
+        assertEquals(HevyWeightMode.PER_ARM, resetRow.weightMode)
+        assertEquals(110.0, resetRow.lastWeightLb)
+        assertEquals(110.0, db.listTemplates(user.id).first().blocks.flatMap { it.items }[2].targetWeightLb)
+
+        // Provenance lookup resolves exact mapping for Hevy-linked routine step and returns null for non-Hevy templates
+        val hevyTplId = db.listTemplates(user.id).first().id
+        val stepMapping = client.findMappingForRoutineStep(hevyTplId, blockIndex = 2, itemIndex = 0)
+        assertEquals("914F3A96", stepMapping?.hevyTemplateId)
+        val manualTpl = db.createTemplate(
+            userId = user.id,
+            name = "Manual Routine",
+            description = null,
+            blocks = listOf(
+                com.swonal.kiosk.model.WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(com.swonal.kiosk.model.WorkoutBlockItem(exerciseId = latPulldownEx.id, sets = 3, targetReps = 10))
+                )
+            )
+        )
+        assertNull(client.findMappingForRoutineStep(manualTpl.id, blockIndex = 0, itemIndex = 0))
+    }
+
+    @Test
+    fun `updateConfig rejects control characters so OkHttp never leaks secrets in errors`() = runBlocking {
+        val client = LocalHevyClient(
+            db = db,
+            cipher = cipher,
+            httpClientOverride = OkHttpClient()
+        )
+        var threw = false
+        try {
+            client.updateConfig(apiKey = "secret\ninjected")
+        } catch (e: IllegalArgumentException) {
+            threw = true
+            assertFalse(e.message.orEmpty().contains("secret"))
+        }
+        assertTrue(threw, "Expected IllegalArgumentException for API key with newline")
+        assertFalse(client.getStatus().configured)
     }
 
     @Test
@@ -409,7 +457,8 @@ class LocalHevyClientTest {
         val curlAlts = HevyExerciseInference.suggestTonalAlternatives("Cross Body Hammer Curl", catalog, limit = 4)
         assertEquals("e4", curlAlts.firstOrNull()?.id)
 
-        assertEquals(HevyWeightMode.TOTAL, HevyExerciseInference.suggestedWeightModeForSwonalExercise(catalog[1], HevyWeightMode.PER_ARM))
-        assertEquals(HevyWeightMode.PER_ARM, HevyExerciseInference.suggestedWeightModeForSwonalExercise(catalog[3], HevyWeightMode.TOTAL))
+        // Changing target Swonal exercise preserves Hevy's source weightMode unless user explicitly flips it
+        assertEquals(HevyWeightMode.PER_ARM, HevyExerciseInference.suggestedWeightModeForSwonalExercise(catalog[1], HevyWeightMode.PER_ARM))
+        assertEquals(HevyWeightMode.TOTAL, HevyExerciseInference.suggestedWeightModeForSwonalExercise(catalog[3], HevyWeightMode.TOTAL))
     }
 }

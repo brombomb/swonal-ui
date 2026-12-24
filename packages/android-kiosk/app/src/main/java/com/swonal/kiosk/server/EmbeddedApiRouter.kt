@@ -1219,7 +1219,11 @@ class EmbeddedApiRouter(
                 val b = parseJsonBody(session)
                 val clear = b["clearApiKey"]?.jsonPrimitive?.booleanOrNull == true
                 val apiKey = b["apiKey"]?.jsonPrimitive?.contentOrNull
-                val st = repo.localHevyClient.updateConfig(apiKey = apiKey, clearApiKey = clear)
+                val st = try {
+                    repo.localHevyClient.updateConfig(apiKey = apiKey, clearApiKey = clear)
+                } catch (e: IllegalArgumentException) {
+                    return server.jsonError(Status.BAD_REQUEST, e.message ?: "Invalid Hevy API key")
+                }
                 jsonOk(SwonalJson.encodeToString(st))
             }
             m == Method.GET && segs.size == 4 && segs[3] == "mappings" -> {
@@ -1233,26 +1237,48 @@ class EmbeddedApiRouter(
                     return server.jsonError(Status.BAD_REQUEST, "hevyTemplateId is required")
                 }
                 val b = parseJsonBody(session)
-                val hasSwonalId = b.containsKey("swonalExerciseId")
-                val swonalExerciseId = if (hasSwonalId && b["swonalExerciseId"] !is JsonNull) {
-                    b["swonalExerciseId"]?.jsonPrimitive?.contentOrNull
-                } else null
-                val isOffTonal = b["isOffTonal"]?.let { el ->
-                    if (el is JsonNull) null else optionalJsonBoolean(b, "isOffTonal")
-                }
-                val weightMode = b["weightMode"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
-                val tonalAccessory = b["tonalAccessory"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                val resetToAuto = b["resetToAuto"]?.takeIf { it !is JsonNull }?.let { optionalJsonBoolean(b, "resetToAuto") } == true
                 val updated = try {
-                    repo.localHevyClient.updateMapping(
-                        hevyTemplateId = templateId,
-                        swonalExerciseId = swonalExerciseId,
-                        updateSwonalExerciseId = hasSwonalId,
-                        isOffTonal = isOffTonal,
-                        weightMode = weightMode,
-                        tonalAccessory = tonalAccessory
-                    )
+                    if (resetToAuto) {
+                        repo.localHevyClient.resetMappingToAuto(templateId)
+                    } else {
+                        val hasSwonalId = b.containsKey("swonalExerciseId")
+                        val swonalExerciseId = if (hasSwonalId && b["swonalExerciseId"] !is JsonNull) {
+                            b["swonalExerciseId"]?.jsonPrimitive?.contentOrNull
+                        } else null
+                        val isOffTonal = b["isOffTonal"]?.let { el ->
+                            if (el is JsonNull) null else optionalJsonBoolean(b, "isOffTonal")
+                        }
+                        val weightMode = b["weightMode"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                        val tonalAccessory = b["tonalAccessory"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                        repo.localHevyClient.updateMapping(
+                            hevyTemplateId = templateId,
+                            swonalExerciseId = swonalExerciseId,
+                            updateSwonalExerciseId = hasSwonalId,
+                            isOffTonal = isOffTonal,
+                            weightMode = weightMode,
+                            tonalAccessory = tonalAccessory
+                        )
+                    }
                 } catch (e: IllegalArgumentException) {
                     return server.jsonError(Status.BAD_REQUEST, e.message ?: "Invalid Hevy mapping update")
+                }
+                repo.refreshAppState()
+                repo.notifyDirtySync()
+                server.broadcastWsEvent("exercises_updated")
+                server.broadcastWsEvent("templates_updated")
+                jsonOk(SwonalJson.encodeToString(updated))
+            }
+            m == Method.POST && segs.size == 6 && segs[3] == "mappings" && segs[5] == "reset" -> {
+                if (!programWritesAllowed()) return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                val templateId = segs[4].trim()
+                if (templateId.isEmpty()) {
+                    return server.jsonError(Status.BAD_REQUEST, "hevyTemplateId is required")
+                }
+                val updated = try {
+                    repo.localHevyClient.resetMappingToAuto(templateId)
+                } catch (e: IllegalArgumentException) {
+                    return server.jsonError(Status.BAD_REQUEST, e.message ?: "Hevy exercise mapping not found")
                 }
                 repo.refreshAppState()
                 repo.notifyDirtySync()

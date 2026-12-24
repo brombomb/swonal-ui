@@ -296,6 +296,7 @@ export async function ensureHevyTables(
         "hevyTitle" TEXT NOT NULL,
         "hevyUpdatedAt" TEXT,
         "lastSyncedAt" TEXT NOT NULL,
+        "itemHevyIdsJson" TEXT,
         PRIMARY KEY ("hevyRoutineId", "userId")
       )
     `);
@@ -303,6 +304,8 @@ export async function ensureHevyTables(
       `CREATE INDEX IF NOT EXISTS "HevyRoutineLink_userId_idx" ON "HevyRoutineLink"("userId")`
     );
     created.push('HevyRoutineLink');
+  } else {
+    await addMissingColumns(client, 'HevyRoutineLink', [['itemHevyIdsJson', 'TEXT']], log);
   }
 
   if (created.length > 0) log(`[schema] added Hevy tables: ${created.join(', ')}`);

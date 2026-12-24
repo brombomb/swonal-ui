@@ -6,6 +6,8 @@ import androidx.sqlite.execSQL
 import com.swonal.kiosk.integrations.HevyExerciseMapping
 import com.swonal.kiosk.integrations.HevyRoutineLink
 import com.swonal.kiosk.integrations.HevyWeightMode
+import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.util.IsoTime
 
 /**
  * Idempotent schema migration for read-only Hevy Pro v1 integration tables:
@@ -43,11 +45,27 @@ internal fun ensureHevyTablesUnlocked(c: SQLiteConnection) {
             hevy_title TEXT NOT NULL,
             hevy_updated_at TEXT,
             last_synced_at TEXT NOT NULL,
+            item_hevy_ids_json TEXT,
             PRIMARY KEY(hevy_routine_id, user_id)
         );
         """.trimIndent()
     )
     c.execSQL("CREATE INDEX IF NOT EXISTS idx_hevy_routine_links_user ON hevy_routine_links(user_id);")
+    c.execSQL("CREATE INDEX IF NOT EXISTS idx_hevy_routine_links_template ON hevy_routine_links(swonal_template_id);")
+    // Backfill item_hevy_ids_json on existing databases upgraded from earlier Phase 1 builds.
+    val hasItemHevyIdsCol = c.prepare("PRAGMA table_info(hevy_routine_links)").useStmt { s ->
+        var found = false
+        while (s.step()) {
+            if (s.getText(1) == "item_hevy_ids_json") {
+                found = true
+                break
+            }
+        }
+        found
+    }
+    if (!hasItemHevyIdsCol) {
+        c.execSQL("ALTER TABLE hevy_routine_links ADD COLUMN item_hevy_ids_json TEXT;")
+    }
 }
 
 private fun SwonalDatabase.readHevyMappingRow(s: SQLiteStatement): HevyExerciseMapping =
@@ -145,7 +163,7 @@ suspend fun SwonalDatabase.countHevyMappings(): Int = withDb { c ->
 suspend fun SwonalDatabase.getHevyRoutineLink(hevyRoutineId: String, userId: String): HevyRoutineLink? = withDb { c ->
     c.prepare(
         """
-        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at
+        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at, l.item_hevy_ids_json
         FROM hevy_routine_links l
         JOIN workout_templates t ON t.id = l.swonal_template_id AND t.deleted_at_ms IS NULL
         WHERE l.hevy_routine_id = ? AND l.user_id = ?
@@ -160,7 +178,33 @@ suspend fun SwonalDatabase.getHevyRoutineLink(hevyRoutineId: String, userId: Str
                 swonalTemplateId = s.getText(2),
                 hevyTitle = s.getText(3),
                 hevyUpdatedAt = getNullableText(s, 4),
-                lastSyncedAt = s.getText(5)
+                lastSyncedAt = s.getText(5),
+                itemHevyIdsJson = getNullableText(s, 6)
+            )
+        } else null
+    }
+}
+
+suspend fun SwonalDatabase.getHevyRoutineLinkByTemplateId(swonalTemplateId: String): HevyRoutineLink? = withDb { c ->
+    c.prepare(
+        """
+        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at, l.item_hevy_ids_json
+        FROM hevy_routine_links l
+        JOIN workout_templates t ON t.id = l.swonal_template_id AND t.deleted_at_ms IS NULL
+        WHERE l.swonal_template_id = ?
+        LIMIT 1
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, swonalTemplateId)
+        if (s.step()) {
+            HevyRoutineLink(
+                hevyRoutineId = s.getText(0),
+                userId = s.getText(1),
+                swonalTemplateId = s.getText(2),
+                hevyTitle = s.getText(3),
+                hevyUpdatedAt = getNullableText(s, 4),
+                lastSyncedAt = s.getText(5),
+                itemHevyIdsJson = getNullableText(s, 6)
             )
         } else null
     }
@@ -170,7 +214,7 @@ suspend fun SwonalDatabase.listHevyRoutineLinks(userId: String? = null): List<He
     val out = ArrayList<HevyRoutineLink>()
     val sql = if (userId != null) {
         """
-        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at
+        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at, l.item_hevy_ids_json
         FROM hevy_routine_links l
         JOIN workout_templates t ON t.id = l.swonal_template_id AND t.deleted_at_ms IS NULL
         WHERE l.user_id = ?
@@ -178,7 +222,7 @@ suspend fun SwonalDatabase.listHevyRoutineLinks(userId: String? = null): List<He
         """.trimIndent()
     } else {
         """
-        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at
+        SELECT l.hevy_routine_id, l.user_id, l.swonal_template_id, l.hevy_title, l.hevy_updated_at, l.last_synced_at, l.item_hevy_ids_json
         FROM hevy_routine_links l
         JOIN workout_templates t ON t.id = l.swonal_template_id AND t.deleted_at_ms IS NULL
         ORDER BY l.hevy_title COLLATE NOCASE ASC
@@ -194,7 +238,8 @@ suspend fun SwonalDatabase.listHevyRoutineLinks(userId: String? = null): List<He
                     swonalTemplateId = s.getText(2),
                     hevyTitle = s.getText(3),
                     hevyUpdatedAt = getNullableText(s, 4),
-                    lastSyncedAt = s.getText(5)
+                    lastSyncedAt = s.getText(5),
+                    itemHevyIdsJson = getNullableText(s, 6)
                 )
             )
         }
@@ -206,13 +251,14 @@ suspend fun SwonalDatabase.upsertHevyRoutineLink(link: HevyRoutineLink): Unit = 
     c.prepare(
         """
         INSERT INTO hevy_routine_links(
-            hevy_routine_id, user_id, swonal_template_id, hevy_title, hevy_updated_at, last_synced_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+            hevy_routine_id, user_id, swonal_template_id, hevy_title, hevy_updated_at, last_synced_at, item_hevy_ids_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(hevy_routine_id, user_id) DO UPDATE SET
             swonal_template_id = excluded.swonal_template_id,
             hevy_title = excluded.hevy_title,
             hevy_updated_at = excluded.hevy_updated_at,
-            last_synced_at = excluded.last_synced_at
+            last_synced_at = excluded.last_synced_at,
+            item_hevy_ids_json = excluded.item_hevy_ids_json
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, link.hevyRoutineId)
@@ -221,6 +267,81 @@ suspend fun SwonalDatabase.upsertHevyRoutineLink(link: HevyRoutineLink): Unit = 
         s.bindText(4, link.hevyTitle)
         bindNullableText(s, 5, link.hevyUpdatedAt)
         s.bindText(6, link.lastSyncedAt)
+        bindNullableText(s, 7, link.itemHevyIdsJson)
         s.step()
     }
+}
+
+/**
+ * Atomically checks `exercise_settings.updated_at_ms` inside a write transaction and upserts the
+ * Hevy-seeded weight only if no local preference exists or Hevy's workout timestamp is strictly newer.
+ */
+suspend fun SwonalDatabase.upsertExercisePrefIfNewer(
+    userId: String,
+    exerciseId: String,
+    scope: String,
+    weightLb: Double,
+    defaultAccessory: String,
+    lastReps: Int?,
+    lastTargetReps: Int?,
+    sourceEpochMs: Long
+): Boolean = withTx { c ->
+    var existingMs: Long? = null
+    var existingMode = "standard"
+    var existingModifier = 0
+    var existingAccessory: String? = null
+    c.prepare(
+        """
+        SELECT mode, modifier_pct, accessory, updated_at_ms
+        FROM exercise_settings
+        WHERE user_id = ? AND exercise_id = ? AND scope = ?
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, userId)
+        s.bindText(2, exerciseId)
+        s.bindText(3, scope)
+        if (s.step()) {
+            existingMode = s.getText(0)
+            existingModifier = s.getLong(1).toInt()
+            existingAccessory = getNullableText(s, 2)
+            existingMs = s.getLong(3)
+        }
+    }
+    if (existingMs != null && sourceEpochMs <= existingMs!!) {
+        return@withTx false
+    }
+    val nowMs = System.currentTimeMillis()
+    val nowIso = IsoTime.formatUtc(nowMs)
+    val accessory = existingAccessory?.takeIf { it.isNotBlank() } ?: defaultAccessory
+    c.prepare(
+        """
+        INSERT INTO exercise_settings(
+            user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+            last_reps, last_target_reps, updated_at, updated_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, exercise_id, scope) DO UPDATE SET
+            weight_lb = excluded.weight_lb,
+            mode = excluded.mode,
+            modifier_pct = excluded.modifier_pct,
+            accessory = excluded.accessory,
+            last_reps = excluded.last_reps,
+            last_target_reps = excluded.last_target_reps,
+            updated_at = excluded.updated_at,
+            updated_at_ms = excluded.updated_at_ms
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, userId)
+        s.bindText(2, exerciseId)
+        s.bindText(3, scope)
+        s.bindDouble(4, weightLb)
+        s.bindText(5, existingMode)
+        s.bindLong(6, existingModifier.toLong())
+        s.bindText(7, accessory)
+        if (lastReps != null) s.bindLong(8, lastReps.toLong()) else s.bindNull(8)
+        if (lastTargetReps != null) s.bindLong(9, lastTargetReps.toLong()) else s.bindNull(9)
+        s.bindText(10, nowIso)
+        s.bindLong(11, nowMs)
+        s.step()
+    }
+    true
 }

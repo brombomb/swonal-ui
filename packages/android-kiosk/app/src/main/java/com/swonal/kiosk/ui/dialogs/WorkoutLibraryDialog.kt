@@ -1873,7 +1873,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                         else -> selectedLifterFilter
                     }
                     Toast.makeText(requireContext(), "Syncing routines from Hevy...", Toast.LENGTH_SHORT).show()
-                    val summary = repo.syncHevyForActiveLifter(targetUid)
+                    val summary = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        repo.syncHevyForActiveLifter(targetUid)
+                    }
                     if (isAdded) {
                         Toast.makeText(
                             requireContext(),

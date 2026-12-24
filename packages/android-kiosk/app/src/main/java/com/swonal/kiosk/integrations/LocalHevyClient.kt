@@ -4,8 +4,10 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countHevyMappings
 import com.swonal.kiosk.db.getHevyExerciseMapping
 import com.swonal.kiosk.db.getHevyRoutineLink
+import com.swonal.kiosk.db.getHevyRoutineLinkByTemplateId
 import com.swonal.kiosk.db.listHevyExerciseMappings
 import com.swonal.kiosk.db.listHevyRoutineLinks
+import com.swonal.kiosk.db.upsertExercisePrefIfNewer
 import com.swonal.kiosk.db.upsertHevyExerciseMapping
 import com.swonal.kiosk.db.upsertHevyRoutineLink
 import com.swonal.kiosk.model.Accessories
@@ -17,6 +19,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.net.SwonalTlsConfig
+import com.swonal.kiosk.util.BugReportSanitizer
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.UrlSecurity
@@ -31,6 +34,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Strictly read-only Hevy Pro v1 API client & sync engine for Standalone Swonal Kiosk (API 23+).
@@ -47,6 +51,8 @@ class LocalHevyClient(
     httpClientOverride: OkHttpClient? = null
 ) {
     private val syncMutex = Mutex()
+    private val stateMutex = Mutex()
+    private val configVersion = AtomicLong(0L)
     private val normalizedBaseUrl: String = baseUrl.trim().removeSuffix("/")
 
     private val client: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder().apply {
@@ -72,18 +78,27 @@ class LocalHevyClient(
     }
 
     suspend fun updateConfig(apiKey: String? = null, clearApiKey: Boolean = false): HevyStatus {
-        val cur = loadConfig()
-        val nextKeyEnc = when {
+        val validatedKey = when {
             clearApiKey -> null
-            apiKey == null -> cur.apiKeyEnc
-            apiKey.isBlank() -> null
-            else -> cipher.encrypt(apiKey.trim())
+            apiKey == null -> null
+            apiKey.isBlank() -> ""
+            else -> HevyApiKeyValidator.validateOrThrow(apiKey)
         }
-        val updated = cur.copy(
-            apiKeyEnc = nextKeyEnc,
-            lastError = if (clearApiKey || !apiKey.isNullOrBlank()) null else cur.lastError
-        )
-        saveConfig(updated)
+        stateMutex.withLock {
+            val cur = loadConfig()
+            val nextKeyEnc = when {
+                clearApiKey -> null
+                apiKey == null -> cur.apiKeyEnc
+                validatedKey.isNullOrEmpty() -> null
+                else -> cipher.encrypt(validatedKey)
+            }
+            val updated = cur.copy(
+                apiKeyEnc = nextKeyEnc,
+                lastError = if (clearApiKey || !validatedKey.isNullOrEmpty()) null else cur.lastError
+            )
+            saveConfig(updated)
+            configVersion.incrementAndGet()
+        }
         return getStatus()
     }
 
@@ -111,6 +126,28 @@ class LocalHevyClient(
         db.listHevyExerciseMappings().firstOrNull { it.swonalExerciseId == swonalExerciseId }
 
     /**
+     * Resolves the exact Hevy mapping for a routine step using the template's `hevy_routine_links`
+     * provenance. Returns null for non-Hevy routines so built-in or user-authored routines never
+     * mutate unrelated Hevy mappings.
+     */
+    suspend fun findMappingForRoutineStep(
+        swonalTemplateId: String?,
+        blockIndex: Int,
+        itemIndex: Int,
+        fallbackExerciseId: String? = null
+    ): HevyExerciseMapping? {
+        val tplId = swonalTemplateId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val link = db.getHevyRoutineLinkByTemplateId(tplId) ?: return null
+        val itemIds = parseItemHevyIds(link.itemHevyIdsJson)
+        val hevyTemplateId = itemIds?.getOrNull(blockIndex)?.getOrNull(itemIndex)
+        if (!hevyTemplateId.isNullOrBlank()) {
+            return db.getHevyExerciseMapping(hevyTemplateId)
+        }
+        // Legacy link created before item_hevy_ids_json was populated: fall back within Hevy-linked routine only.
+        return fallbackExerciseId?.takeIf { it.isNotBlank() }?.let { findMappingBySwonalExerciseId(it) }
+    }
+
+    /**
      * Updates a user's Hevy -> Swonal mapping (`swonalExerciseId`, `isOffTonal`, `weightMode`),
      * marks it as manually customized (`autoMapped = false`), recomputes `lastWeightLb` from
      * `lastWeightKg`, optionally updates a custom exercise's `place` if appropriate, and refreshes
@@ -123,7 +160,7 @@ class LocalHevyClient(
         isOffTonal: Boolean? = null,
         weightMode: String? = null,
         tonalAccessory: String? = null
-    ): HevyExerciseMapping {
+    ): HevyExerciseMapping = stateMutex.withLock {
         val existing = db.getHevyExerciseMapping(hevyTemplateId)
             ?: throw IllegalArgumentException("Hevy exercise mapping not found: $hevyTemplateId")
         if (weightMode != null && !HevyWeightMode.isValid(weightMode)) {
@@ -256,7 +293,84 @@ class LocalHevyClient(
             previousExerciseId = existing.swonalExerciseId,
             updatedMapping = saved
         )
-        return saved
+        saved
+    }
+
+    /**
+     * Resets a manually overridden Hevy mapping back to locally auto-inferred defaults (`autoMapped = true`)
+     * without making any outbound network calls to Hevy, recalculates `lastWeightLb`, and updates synced
+     * routines immediately.
+     */
+    suspend fun resetMappingToAuto(hevyTemplateId: String): HevyExerciseMapping = stateMutex.withLock {
+        val existing = db.getHevyExerciseMapping(hevyTemplateId)
+            ?: throw IllegalArgumentException("Hevy exercise mapping not found: $hevyTemplateId")
+        val allExercises = db.listExercises().toMutableList()
+        val hasWeights = (existing.lastWeightKg ?: 0.0) > 0.0
+        val inferred = HevyExerciseInference.infer(
+            title = existing.hevyTitle,
+            equipment = existing.hevyEquipment,
+            hasWeights = hasWeights,
+            hasDurationOnly = false
+        )
+        val desiredPlace = if (inferred.isOffTonal) ExerciseFields.PLACE_OFF_TONAL else ExerciseFields.PLACE_TONAL
+        val matched = HevyExerciseInference.findBestSwonalMatch(
+            hevyTitle = existing.hevyTitle,
+            isOffTonal = inferred.isOffTonal,
+            preferredAccessory = inferred.accessory,
+            exercises = allExercises
+        ) ?: allExercises.firstOrNull {
+            it.catalogKey == null &&
+                it.notes?.contains("(${existing.hevyTemplateId})") == true &&
+                it.place.equals(desiredPlace, ignoreCase = true)
+        } ?: allExercises.firstOrNull {
+            it.catalogKey == null && it.notes?.contains("(${existing.hevyTemplateId})") == true
+        }?.let { custom ->
+            db.updateExercise(
+                exerciseId = custom.id,
+                accessory = inferred.accessory,
+                recommendedHeight = inferred.recommendedHeight,
+                recommendedRotation = inferred.recommendedRotation,
+                recommendedAngle = inferred.recommendedAngle,
+                place = desiredPlace
+            ) ?: custom
+        } ?: db.createExercise(
+            name = allocateUniqueExerciseName(
+                baseName = existing.hevyTitle.trim().ifEmpty { "Hevy Exercise ${existing.hevyTemplateId}" },
+                isOffTonal = inferred.isOffTonal,
+                existingExercises = allExercises
+            ),
+            muscleGroup = inferred.muscleGroup,
+            accessory = inferred.accessory,
+            recommendedHeight = inferred.recommendedHeight,
+            recommendedRotation = inferred.recommendedRotation,
+            recommendedAngle = inferred.recommendedAngle,
+            unilateral = inferred.sides != ExerciseFields.SIDES_TOGETHER,
+            notes = "Imported from Hevy (${existing.hevyTemplateId})",
+            muscleGroups = inferred.muscleGroups,
+            place = desiredPlace,
+            sides = inferred.sides,
+            tracking = inferred.tracking
+        )
+
+        val recomputedLb = HevyWeightConverter.hevyKgToSwonalLb(
+            weightKg = existing.lastWeightKg,
+            weightMode = inferred.weightMode,
+            isOffTonal = inferred.isOffTonal
+        )
+        val saved = db.upsertHevyExerciseMapping(
+            existing.copy(
+                swonalExerciseId = matched.id,
+                isOffTonal = inferred.isOffTonal,
+                weightMode = inferred.weightMode,
+                lastWeightLb = recomputedLb,
+                autoMapped = true
+            )
+        )
+        propagateMappingChangeToSyncedTemplates(
+            previousExerciseId = existing.swonalExerciseId,
+            updatedMapping = saved
+        )
+        saved
     }
 
     /**
@@ -272,9 +386,12 @@ class LocalHevyClient(
         userId: String,
         maxWorkoutPages: Int = DEFAULT_WORKOUT_PAGES
     ): HevySyncSummary = syncMutex.withLock {
-        val cfg = loadConfig()
-        val apiKey = decryptApiKey(cfg)?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Hevy API key is not configured")
+        val (apiKey, startConfigVersion) = stateMutex.withLock {
+            val cfg = loadConfig()
+            val key = decryptApiKey(cfg)?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Hevy API key is not configured")
+            HevyApiKeyValidator.validateOrThrow(key) to configVersion.get()
+        }
         requireNotNull(db.getUserById(userId)) { "Target lifter not found: $userId" }
 
         try {
@@ -328,173 +445,199 @@ class LocalHevyClient(
                 }
             }
 
-            // Resolve mappings and ensure every Hevy template in routines has a Swonal exercise.
-            val existingExercises = db.listExercises().toMutableList()
-            val existingMappings = db.listHevyExerciseMappings().associateBy { it.hevyTemplateId }
-            val resolvedMappings = HashMap<String, HevyExerciseMapping>()
-            var exercisesCreated = 0
-
-            for ((tid, routineEx) in routineExerciseMeta) {
-                val existingMap = existingMappings[tid]
-                val latest = latestByTemplate[tid]
-                val routineFallbackKg = pickWorkingSet(routineEx.sets)?.weightKg
-                val effectiveKg = latest?.weightKg ?: routineFallbackKg
-                val hasDurationOnly = routineEx.sets.isNotEmpty() &&
-                    routineEx.sets.all { (it.durationSeconds ?: 0) > 0 && it.reps == null && it.repRange == null }
-                val hasWeights = effectiveKg != null && effectiveKg > 0.0
-
-                val (swonalExercise, isOffTonal, weightMode, equipment, autoMapped) =
-                    if (existingMap != null && !existingMap.autoMapped && existingMap.swonalExerciseId != null) {
-                        val linked = existingExercises.firstOrNull { it.id == existingMap.swonalExerciseId }
-                        if (linked != null) {
-                            MappingResolution(
-                                exercise = linked,
-                                isOffTonal = existingMap.isOffTonal,
-                                weightMode = existingMap.weightMode,
-                                equipment = existingMap.hevyEquipment,
-                                autoMapped = false
-                            )
-                        } else {
-                            autoResolveExercise(
-                                apiKey = apiKey,
-                                templateId = tid,
-                                title = routineEx.title,
-                                hasWeights = hasWeights,
-                                hasDurationOnly = hasDurationOnly,
-                                existingExercises = existingExercises,
-                                preserveOffTonal = existingMap.isOffTonal,
-                                preserveWeightMode = existingMap.weightMode
-                            ).also { if (it.created) exercisesCreated++ }
-                        }
-                    } else if (existingMap != null && existingMap.swonalExerciseId != null) {
-                        val linked = existingExercises.firstOrNull { it.id == existingMap.swonalExerciseId }
-                        if (linked != null) {
-                            MappingResolution(
-                                exercise = linked,
-                                isOffTonal = existingMap.isOffTonal,
-                                weightMode = existingMap.weightMode,
-                                equipment = existingMap.hevyEquipment,
-                                autoMapped = existingMap.autoMapped
-                            )
-                        } else {
-                            autoResolveExercise(
-                                apiKey = apiKey,
-                                templateId = tid,
-                                title = routineEx.title,
-                                hasWeights = hasWeights,
-                                hasDurationOnly = hasDurationOnly,
-                                existingExercises = existingExercises,
-                                preserveOffTonal = existingMap.isOffTonal,
-                                preserveWeightMode = existingMap.weightMode
-                            ).also { if (it.created) exercisesCreated++ }
-                        }
-                    } else {
-                        autoResolveExercise(
-                            apiKey = apiKey,
-                            templateId = tid,
-                            title = routineEx.title,
-                            hasWeights = hasWeights,
-                            hasDurationOnly = hasDurationOnly,
-                            existingExercises = existingExercises
-                        ).also { if (it.created) exercisesCreated++ }
-                    }
-
-                val computedLb = HevyWeightConverter.hevyKgToSwonalLb(
-                    weightKg = effectiveKg,
-                    weightMode = weightMode,
-                    isOffTonal = isOffTonal
-                )
-                val savedMapping = db.upsertHevyExerciseMapping(
-                    HevyExerciseMapping(
-                        hevyTemplateId = tid,
-                        hevyTitle = routineEx.title.trim().ifEmpty { tid },
-                        hevyEquipment = equipment,
-                        swonalExerciseId = swonalExercise.id,
-                        swonalExerciseName = swonalExercise.name,
-                        swonalExercisePlace = swonalExercise.place,
-                        isOffTonal = isOffTonal,
-                        weightMode = weightMode,
-                        lastWeightKg = effectiveKg,
-                        lastWeightLb = computedLb,
-                        lastReps = latest?.reps ?: pickDefaultReps(routineEx.sets),
-                        lastWorkoutAt = latest?.workoutAt,
-                        autoMapped = autoMapped
-                    )
-                )
-                resolvedMappings[tid] = savedMapping
+            // Prefetch exercise template metadata for newly discovered templates outside stateMutex
+            // so concurrent mapping edits aren't blocked on HTTP calls.
+            val preExistingMappings = db.listHevyExerciseMappings().associateBy { it.hevyTemplateId }
+            val prefetchedTemplates = HashMap<String, HevyExerciseTemplateDto?>()
+            for (tid in routineExerciseMeta.keys) {
+                val existingMap = preExistingMappings[tid]
+                if (existingMap == null || existingMap.swonalExerciseId == null) {
+                    prefetchedTemplates[tid] = fetchExerciseTemplate(apiKey, tid)
+                }
             }
 
-            // Upsert Swonal WorkoutTemplates from Hevy routines and seed exercise_settings defaults.
-            val nowIso = IsoTime.nowIso()
-            var routinesCreated = 0
-            var routinesUpdated = 0
-            var weightsApplied = 0
+            // Commit mappings, routines, links, and status under stateMutex so concurrent manual
+            // edits or API-key changes made during the network fetches are never overwritten.
+            stateMutex.withLock {
+                val existingExercises = db.listExercises().toMutableList()
+                val existingMappings = db.listHevyExerciseMappings().associateBy { it.hevyTemplateId }
+                val resolvedMappings = HashMap<String, HevyExerciseMapping>()
+                var exercisesCreated = 0
 
-            for (routine in routines) {
-                val routineId = routine.id.trim()
-                if (routineId.isEmpty() || routine.exercises.isEmpty()) continue
+                for ((tid, routineEx) in routineExerciseMeta) {
+                    val existingMap = existingMappings[tid]
+                    val latest = latestByTemplate[tid]
+                    val routineFallbackKg = pickWorkingSet(routineEx.sets)?.weightKg
+                    val effectiveKg = latest?.weightKg ?: routineFallbackKg
+                    val hasDurationOnly = routineEx.sets.isNotEmpty() &&
+                        routineEx.sets.all { (it.durationSeconds ?: 0) > 0 && it.reps == null && it.repRange == null }
+                    val hasWeights = effectiveKg != null && effectiveKg > 0.0
 
-                val built = buildBlocksForRoutine(routine, resolvedMappings, existingExercises)
-                if (built.blocks.isEmpty()) continue
-                weightsApplied += built.weightsAppliedCount
+                    val (swonalExercise, isOffTonal, weightMode, equipment, autoMapped) =
+                        if (existingMap != null && !existingMap.autoMapped && existingMap.swonalExerciseId != null) {
+                            val linked = existingExercises.firstOrNull { it.id == existingMap.swonalExerciseId }
+                            if (linked != null) {
+                                MappingResolution(
+                                    exercise = linked,
+                                    isOffTonal = existingMap.isOffTonal,
+                                    weightMode = existingMap.weightMode,
+                                    equipment = existingMap.hevyEquipment,
+                                    autoMapped = false
+                                )
+                            } else {
+                                autoResolveExercise(
+                                    tplMeta = prefetchedTemplates[tid],
+                                    templateId = tid,
+                                    title = routineEx.title,
+                                    hasWeights = hasWeights,
+                                    hasDurationOnly = hasDurationOnly,
+                                    existingExercises = existingExercises,
+                                    preserveOffTonal = existingMap.isOffTonal,
+                                    preserveWeightMode = existingMap.weightMode
+                                ).also { if (it.created) exercisesCreated++ }
+                            }
+                        } else if (existingMap != null && existingMap.swonalExerciseId != null) {
+                            val linked = existingExercises.firstOrNull { it.id == existingMap.swonalExerciseId }
+                            if (linked != null) {
+                                MappingResolution(
+                                    exercise = linked,
+                                    isOffTonal = existingMap.isOffTonal,
+                                    weightMode = existingMap.weightMode,
+                                    equipment = existingMap.hevyEquipment,
+                                    autoMapped = existingMap.autoMapped
+                                )
+                            } else {
+                                autoResolveExercise(
+                                    tplMeta = prefetchedTemplates[tid],
+                                    templateId = tid,
+                                    title = routineEx.title,
+                                    hasWeights = hasWeights,
+                                    hasDurationOnly = hasDurationOnly,
+                                    existingExercises = existingExercises,
+                                    preserveOffTonal = existingMap.isOffTonal,
+                                    preserveWeightMode = existingMap.weightMode
+                                ).also { if (it.created) exercisesCreated++ }
+                            }
+                        } else {
+                            autoResolveExercise(
+                                tplMeta = prefetchedTemplates[tid],
+                                templateId = tid,
+                                title = routineEx.title,
+                                hasWeights = hasWeights,
+                                hasDurationOnly = hasDurationOnly,
+                                existingExercises = existingExercises
+                            ).also { if (it.created) exercisesCreated++ }
+                        }
 
-                val title = routine.title.trim().ifEmpty { "Hevy Routine" }
-                val description = "Synced from Hevy ($nowIso)"
-                val existingLink = db.getHevyRoutineLink(routineId, userId)
-                val savedTemplate = if (existingLink != null) {
-                    db.updateTemplate(
-                        templateId = existingLink.swonalTemplateId,
+                    val computedLb = HevyWeightConverter.hevyKgToSwonalLb(
+                        weightKg = effectiveKg,
+                        weightMode = weightMode,
+                        isOffTonal = isOffTonal
+                    )
+                    val savedMapping = db.upsertHevyExerciseMapping(
+                        HevyExerciseMapping(
+                            hevyTemplateId = tid,
+                            hevyTitle = routineEx.title.trim().ifEmpty { tid },
+                            hevyEquipment = equipment,
+                            swonalExerciseId = swonalExercise.id,
+                            swonalExerciseName = swonalExercise.name,
+                            swonalExercisePlace = swonalExercise.place,
+                            isOffTonal = isOffTonal,
+                            weightMode = weightMode,
+                            lastWeightKg = effectiveKg,
+                            lastWeightLb = computedLb,
+                            lastReps = latest?.reps ?: pickDefaultReps(routineEx.sets),
+                            lastWorkoutAt = latest?.workoutAt,
+                            autoMapped = autoMapped
+                        )
+                    )
+                    resolvedMappings[tid] = savedMapping
+                }
+
+                // Upsert Swonal WorkoutTemplates from Hevy routines and seed exercise_settings defaults.
+                val nowIso = IsoTime.nowIso()
+                var routinesCreated = 0
+                var routinesUpdated = 0
+                var weightsApplied = 0
+
+                for (routine in routines) {
+                    val routineId = routine.id.trim()
+                    if (routineId.isEmpty() || routine.exercises.isEmpty()) continue
+
+                    val built = buildBlocksForRoutine(routine, resolvedMappings, existingExercises)
+                    if (built.blocks.isEmpty()) continue
+                    weightsApplied += built.weightsAppliedCount
+
+                    val title = routine.title.trim().ifEmpty { "Hevy Routine" }
+                    val description = "Synced from Hevy ($nowIso)"
+                    val existingLink = db.getHevyRoutineLink(routineId, userId)
+                    val savedTemplate = if (existingLink != null) {
+                        db.updateTemplate(
+                            templateId = existingLink.swonalTemplateId,
+                            name = title,
+                            description = description,
+                            blocks = built.blocks,
+                            requireKnownExercises = true
+                        )?.also { routinesUpdated++ }
+                    } else {
+                        null
+                    } ?: db.createTemplate(
+                        userId = userId,
                         name = title,
                         description = description,
                         blocks = built.blocks,
                         requireKnownExercises = true
-                    )?.also { routinesUpdated++ }
-                } else {
-                    null
-                } ?: db.createTemplate(
-                    userId = userId,
-                    name = title,
-                    description = description,
-                    blocks = built.blocks,
-                    requireKnownExercises = true
-                ).also { routinesCreated++ }
+                    ).also { routinesCreated++ }
 
-                db.upsertHevyRoutineLink(
-                    HevyRoutineLink(
-                        hevyRoutineId = routineId,
-                        userId = userId,
-                        swonalTemplateId = savedTemplate.id,
-                        hevyTitle = title,
-                        hevyUpdatedAt = routine.updatedAt,
-                        lastSyncedAt = nowIso
+                    db.upsertHevyRoutineLink(
+                        HevyRoutineLink(
+                            hevyRoutineId = routineId,
+                            userId = userId,
+                            swonalTemplateId = savedTemplate.id,
+                            hevyTitle = title,
+                            hevyUpdatedAt = routine.updatedAt,
+                            lastSyncedAt = nowIso,
+                            itemHevyIdsJson = SwonalJson.encodeToString(built.itemHevyIds)
+                        )
                     )
-                )
 
-                // Seed remembered default weights in exercise_settings when Hevy history is newer
-                // than any local Swonal entry so both routines and Free Lift/Auto-Adjust start right.
-                for (seed in built.prefSeeds) {
-                    seedExercisePrefIfNewer(userId, seed)
+                    // Atomically seed remembered default weights in exercise_settings when Hevy history
+                    // is newer than any local Swonal entry.
+                    for (seed in built.prefSeeds) {
+                        seedExercisePrefIfNewer(userId, seed)
+                    }
+                }
+
+                val summary = HevySyncSummary(
+                    userId = userId,
+                    routinesSynced = routinesCreated + routinesUpdated,
+                    routinesCreated = routinesCreated,
+                    routinesUpdated = routinesUpdated,
+                    workoutsScanned = workouts.size,
+                    exerciseHistoryLookups = historyLookups,
+                    mappingsTotal = db.countHevyMappings(),
+                    exercisesCreated = exercisesCreated,
+                    weightsApplied = weightsApplied,
+                    syncedAt = nowIso
+                )
+                if (configVersion.get() == startConfigVersion) {
+                    val latestCfg = loadConfig()
+                    saveConfig(latestCfg.copy(lastSyncedAt = nowIso, lastError = null, lastSyncSummary = summary))
+                }
+                summary
+            }
+        } catch (t: Throwable) {
+            val safeMessage = sanitizeSyncError(t, apiKey)
+            runCatching {
+                stateMutex.withLock {
+                    if (configVersion.get() == startConfigVersion) {
+                        val latestCfg = loadConfig()
+                        saveConfig(latestCfg.copy(lastError = safeMessage))
+                    }
                 }
             }
-
-            val summary = HevySyncSummary(
-                userId = userId,
-                routinesSynced = routinesCreated + routinesUpdated,
-                routinesCreated = routinesCreated,
-                routinesUpdated = routinesUpdated,
-                workoutsScanned = workouts.size,
-                exerciseHistoryLookups = historyLookups,
-                mappingsTotal = db.countHevyMappings(),
-                exercisesCreated = exercisesCreated,
-                weightsApplied = weightsApplied,
-                syncedAt = nowIso
-            )
-            saveConfig(cfg.copy(lastSyncedAt = nowIso, lastError = null, lastSyncSummary = summary))
-            summary
-        } catch (t: Throwable) {
-            val safeMessage = (t.message ?: t.javaClass.simpleName).take(240)
-            runCatching { saveConfig(cfg.copy(lastError = safeMessage)) }
-            throw t
+            if (t is IOException) throw IOException(safeMessage)
+            throw IllegalStateException(safeMessage)
         }
     }
 
@@ -594,12 +737,13 @@ class LocalHevyClient(
 
     private data class BuiltRoutine(
         val blocks: List<WorkoutBlock>,
+        val itemHevyIds: List<List<String>>,
         val weightsAppliedCount: Int,
         val prefSeeds: List<PrefSeed>
     )
 
     private suspend fun autoResolveExercise(
-        apiKey: String,
+        tplMeta: HevyExerciseTemplateDto?,
         templateId: String,
         title: String,
         hasWeights: Boolean,
@@ -608,7 +752,6 @@ class LocalHevyClient(
         preserveOffTonal: Boolean? = null,
         preserveWeightMode: String? = null
     ): MappingResolution {
-        val tplMeta = fetchExerciseTemplate(apiKey, templateId)
         val inferred = HevyExerciseInference.infer(
             title = title,
             equipment = tplMeta?.equipment,
@@ -692,6 +835,7 @@ class LocalHevyClient(
         val exerciseById = exercises.associateBy { it.id }
         val sortedExercises = routine.exercises.sortedBy { it.index }
         val blocks = ArrayList<WorkoutBlock>()
+        val itemHevyIds = ArrayList<List<String>>()
         val prefSeeds = ArrayList<PrefSeed>()
         var weightsApplied = 0
 
@@ -713,6 +857,7 @@ class LocalHevyClient(
             }
 
             val items = ArrayList<WorkoutBlockItem>()
+            val blockHevyIds = ArrayList<String>()
             var blockRest = 0
             for (ex in group) {
                 val tid = ex.exerciseTemplateId.trim()
@@ -768,6 +913,7 @@ class LocalHevyClient(
                         note = noteText
                     )
                 )
+                blockHevyIds.add(tid)
 
                 val workoutMs = HevyIsoTime.parseEpochMs(mapping.lastWorkoutAt)
                 if (resolvedWeightLb != null && resolvedWeightLb > 0.0 && workoutMs > 0L) {
@@ -792,31 +938,25 @@ class LocalHevyClient(
                         items = items
                     )
                 )
+                itemHevyIds.add(blockHevyIds)
             }
         }
-        return BuiltRoutine(blocks, weightsApplied, prefSeeds)
+        return BuiltRoutine(blocks, itemHevyIds, weightsApplied, prefSeeds)
     }
 
     private suspend fun seedExercisePrefIfNewer(userId: String, seed: PrefSeed) {
         val scopes = listOf(ExercisePref.SCOPE_FREE_LIFT, ExercisePref.routineScope(seed.targetReps))
         for (scope in scopes) {
-            val existing = db.getExercisePref(userId, seed.exerciseId, scope)
-            val existingMs = existing?.updatedAt?.let { IsoTime.parseUtcMs(it) } ?: 0L
-            if (existing == null || seed.workoutEpochMs > existingMs) {
-                db.upsertExercisePref(
-                    ExercisePref(
-                        userId = userId,
-                        exerciseId = seed.exerciseId,
-                        weightLb = seed.weightLb,
-                        mode = existing?.mode ?: "standard",
-                        modifierPct = existing?.modifierPct ?: 0,
-                        accessory = existing?.accessory?.takeIf { it.isNotBlank() } ?: seed.accessory,
-                        lastReps = seed.lastReps,
-                        lastTargetReps = if (scope == ExercisePref.SCOPE_FREE_LIFT) null else seed.targetReps,
-                        scope = scope
-                    )
-                )
-            }
+            db.upsertExercisePrefIfNewer(
+                userId = userId,
+                exerciseId = seed.exerciseId,
+                scope = scope,
+                weightLb = seed.weightLb,
+                defaultAccessory = seed.accessory,
+                lastReps = seed.lastReps,
+                lastTargetReps = if (scope == ExercisePref.SCOPE_FREE_LIFT) null else seed.targetReps,
+                sourceEpochMs = seed.workoutEpochMs
+            )
         }
     }
 
@@ -829,11 +969,19 @@ class LocalHevyClient(
         val links = db.listHevyRoutineLinks()
         for (link in links) {
             val tpl = db.getTemplateById(link.swonalTemplateId) ?: continue
+            val itemHevyIds = parseItemHevyIds(link.itemHevyIdsJson)
             var changed = false
-            val updatedBlocks = tpl.blocks.map { block ->
+            val updatedBlocks = tpl.blocks.mapIndexed { blockIdx, block ->
+                val blockIds = itemHevyIds?.getOrNull(blockIdx)
                 block.copy(
-                    items = block.items.map { item ->
-                        if (item.exerciseId == matchExId) {
+                    items = block.items.mapIndexed { itemIdx, item ->
+                        val itemHevyId = blockIds?.getOrNull(itemIdx)
+                        val matches = if (itemHevyIds != null) {
+                            itemHevyId == updatedMapping.hevyTemplateId
+                        } else {
+                            item.exerciseId == matchExId
+                        }
+                        if (matches) {
                             val nextWeight = updatedMapping.lastWeightLb ?: item.targetWeightLb
                             if (item.exerciseId != targetExId || item.targetWeightLb != nextWeight) {
                                 changed = true
@@ -847,6 +995,17 @@ class LocalHevyClient(
                 db.updateTemplate(templateId = tpl.id, blocks = updatedBlocks, requireKnownExercises = true)
             }
         }
+    }
+
+    private fun parseItemHevyIds(json: String?): List<List<String>>? {
+        val raw = json?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { SwonalJson.decodeFromString<List<List<String>>>(raw) }.getOrNull()
+    }
+
+    private fun sanitizeSyncError(t: Throwable, apiKey: String): String {
+        val raw = (t.message ?: t.javaClass.simpleName)
+        val withoutKey = if (apiKey.isNotBlank()) raw.replace(apiKey, "[REDACTED]") else raw
+        return BugReportSanitizer.sanitize(withoutKey, maxChars = 240).replace('\r', ' ').replace('\n', ' ')
     }
 
     private fun pickWorkingSet(sets: List<HevySetDto>): HevySetDto? {

@@ -74,10 +74,13 @@ import {
   CoachSuggestedAction,
   DynamicMode,
   EXPERIMENTAL_DYNAMIC_MODES,
+  HevyExerciseMapping,
+  HevyStatus,
   modeSupportsModifier,
   WorkoutBlock,
   WorkoutTemplate,
 } from '../types';
+import { HevyExerciseMappingsPanel } from './HevyExerciseMappingsPanel';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
@@ -271,8 +274,80 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const [tab, setTab] = useState<CompanionTab>(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
+    if (requestedTab === 'builder') return 'builder';
+    if (requestedTab === 'friends') return 'friends';
     return isSyncHub || requestedTab === 'history' ? 'history' : 'remote';
   });
+  const [hevyStatus, setHevyStatus] = useState<HevyStatus | null>(null);
+  const [hevyMappings, setHevyMappings] = useState<HevyExerciseMapping[]>([]);
+  const [hevyLoading, setHevyLoading] = useState(false);
+  const [hevySyncing, setHevySyncing] = useState(false);
+  const hevyLoadGenRef = useRef(0);
+
+  const loadHevyCompanionData = useCallback(async () => {
+    const gen = ++hevyLoadGenRef.current;
+    setHevyLoading(true);
+    try {
+      const [stRes, mapRes] = await Promise.all([
+        fetch('/api/integrations/hevy/status'),
+        fetch('/api/integrations/hevy/mappings'),
+      ]);
+      if (gen !== hevyLoadGenRef.current) return;
+      if (stRes.ok) setHevyStatus((await stRes.json()) as HevyStatus);
+      if (mapRes.ok) setHevyMappings((await mapRes.json()) as HevyExerciseMapping[]);
+    } catch {
+      // keep previous state
+    } finally {
+      if (gen === hevyLoadGenRef.current) setHevyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'builder') {
+      void loadHevyCompanionData();
+    }
+  }, [tab, loadHevyCompanionData]);
+
+  const unmappedHevyCount = useMemo(
+    () => hevyMappings.filter((m) => !m.swonalExerciseId).length,
+    [hevyMappings]
+  );
+
+  const handleCompanionHevySync = async () => {
+    const uid =
+      routineUserFilter !== 'ACTIVE' && routineUserFilter !== 'ALL'
+        ? routineUserFilter
+        : activeUser?.id ?? users[0]?.id;
+    if (!uid) {
+      showToast('Select a lifter before syncing from Hevy.');
+      return;
+    }
+    hevyLoadGenRef.current++;
+    setHevySyncing(true);
+    try {
+      const resp = await fetch('/api/integrations/hevy/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: uid }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showToast(data?.error || 'Hevy sync failed.');
+      } else {
+        if (data.status) setHevyStatus(data.status as HevyStatus);
+        if (Array.isArray(data.mappings)) setHevyMappings(data.mappings as HevyExerciseMapping[]);
+        const s = data.summary;
+        showToast(
+          `Synced ${s?.routinesSynced ?? 0} Hevy routine(s) (${s?.weightsApplied ?? 0} default weights)`
+        );
+        await refreshBootstrap();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Hevy sync failed.');
+    } finally {
+      setHevySyncing(false);
+    }
+  };
   const [showSyncHubMenu, setShowSyncHubMenu] = useState(false);
   const syncHubMenuRef = useRef<HTMLDivElement>(null);
 
@@ -2772,13 +2847,28 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         </option>
                       ))}
                   </select>
-                  <a
-                    href="/settings?tab=hevy"
-                    className="elevated-pill px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 hover:opacity-90"
-                  >
-                    <Download size={14} />
-                    <span>Hevy Sync</span>
-                  </a>
+                  {hevyStatus?.configured || hevyMappings.length > 0 ? (
+                    <a
+                      href="#hevy-mappings"
+                      className="elevated-pill px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:opacity-90"
+                    >
+                      <Download size={14} />
+                      <span>Hevy Mappings</span>
+                      {unmappedHevyCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-amber-500/25 text-amber-300 border border-amber-500/45">
+                          {unmappedHevyCount}
+                        </span>
+                      )}
+                    </a>
+                  ) : (
+                    <a
+                      href="/settings?tab=hevy"
+                      className="elevated-pill px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 hover:opacity-90"
+                    >
+                      <Download size={14} />
+                      <span>Hevy Sync</span>
+                    </a>
+                  )}
                   <button
                     type="button"
                     onClick={resetBuilder}
@@ -3288,6 +3378,45 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </button>
               </div>
             </section>
+
+            {/* Phase 2: Hevy Exercise Mappings directly inside :53013/companion */}
+            {(hevyStatus?.configured || hevyMappings.length > 0) && (
+              <HevyExerciseMappingsPanel
+                compact
+                mappings={hevyMappings}
+                exercises={exercises}
+                loading={hevyLoading && hevyMappings.length === 0}
+                accentTextColor={accentTextColor}
+                onMappingsChange={setHevyMappings}
+                refreshBootstrap={refreshBootstrap}
+                headerAction={
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hevyStatus?.configured && (
+                      <button
+                        type="button"
+                        disabled={hevySyncing}
+                        onClick={() => void handleCompanionHevySync()}
+                        className="px-3 py-1.5 rounded-xl text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50"
+                        style={{
+                          backgroundColor: 'var(--accent-primary)',
+                          color: accentTextColor,
+                        }}
+                      >
+                        <RefreshCw size={13} className={hevySyncing ? 'animate-spin' : ''} />
+                        <span>{hevySyncing ? 'Syncing...' : 'Sync from Hevy'}</span>
+                      </button>
+                    )}
+                    <a
+                      href="/settings?tab=hevy"
+                      className="elevated-pill px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 hover:opacity-90"
+                    >
+                      <Settings size={13} />
+                      <span>Hevy Settings</span>
+                    </a>
+                  </div>
+                }
+              />
+            )}
           </div>
         )}
 

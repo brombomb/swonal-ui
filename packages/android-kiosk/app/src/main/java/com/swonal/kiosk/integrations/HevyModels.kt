@@ -303,8 +303,29 @@ data class HevyRoutineLink(
     val swonalTemplateId: String,
     val hevyTitle: String,
     val hevyUpdatedAt: String? = null,
-    val lastSyncedAt: String = ""
+    val lastSyncedAt: String = "",
+    val itemHevyIdsJson: String? = null
 )
+
+/** Validates a Hevy API key before storage so invalid HTTP header characters cannot leak via OkHttp errors. */
+object HevyApiKeyValidator {
+    fun validateOrThrow(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalArgumentException("Hevy API key cannot be empty")
+        }
+        if (trimmed.length > 300) {
+            throw IllegalArgumentException("Hevy API key is too long")
+        }
+        for (ch in trimmed) {
+            val code = ch.code
+            if (code < 0x21 || code > 0x7E) {
+                throw IllegalArgumentException("Hevy API key must contain only visible ASCII characters")
+            }
+        }
+        return trimmed
+    }
+}
 
 /**
  * Heuristic helpers for auto-inferring defaults (`is_off_tonal`, `weight_mode`, accessory, muscle group)
@@ -592,16 +613,15 @@ object HevyExerciseInference {
         return scored.take(limit).map { it.first }
     }
 
-    /** Recommends `per_arm` vs `total` when linking a Hevy exercise to an on-Tonal Swonal exercise. */
+    /**
+     * Preserves the Hevy source weight interpretation (`per_arm` vs `total`) when changing the
+     * target Swonal exercise, because `weightMode` describes how Hevy logged the source weight
+     * rather than the destination Tonal attachment.
+     */
     fun suggestedWeightModeForSwonalExercise(ex: Exercise, currentMode: String): String {
-        if (ex.place.equals(ExerciseFields.PLACE_OFF_TONAL, ignoreCase = true)) {
-            return HevyWeightMode.normalize(currentMode)
-        }
-        val isOneSide = ex.sides == ExerciseFields.SIDES_ONE_SIDE || ex.unilateral
-        if (isOneSide || ex.accessory.equals(Accessories.ROPE, ignoreCase = true)) {
-            return HevyWeightMode.PER_ARM
-        }
-        return HevyWeightMode.TOTAL
+        @Suppress("UNUSED_PARAMETER")
+        val unused = ex
+        return HevyWeightMode.normalize(currentMode)
     }
 
     private fun mapMuscleGroup(raw: String?): String? {

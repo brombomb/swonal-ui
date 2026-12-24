@@ -10,6 +10,8 @@ import {
   inferHevyExerciseDefaults,
 } from '../src/server/integrations/hevyClient';
 import {
+  hevyKgToSwonalLb as clientHevyKgToSwonalLb,
+  rawHevyLb as clientRawHevyLb,
   suggestedWeightModeForSwonalExercise,
   suggestTonalAlternatives,
 } from '../src/client/src/utils/hevySuggestions';
@@ -335,6 +337,118 @@ describe('Hevy Pro v1 Read-Only Integration', () => {
     expect(handlesBenchEx?.accessory).toBe('HANDLES');
     expect(handlesBenchEx?.recommendedHeight).toBe(1);
     expect(handlesBenchEx?.recommendedRotation).toBe(4);
+
+    // Phase 2: Manual override via Companion REST endpoints + Reset to Auto + re-sync preservation
+    const listRes = await fetch(`${appBase}/api/integrations/hevy/mappings`);
+    expect(listRes.status).toBe(200);
+    const listed = (await listRes.json()) as Array<{ hevyTemplateId: string; autoMapped: boolean }>;
+    expect(listed.some((m) => m.hevyTemplateId === '3601968B')).toBe(true);
+
+    // Override Bench Press (Dumbbell) via PUT /api/integrations/hevy/mappings/:id
+    const manualEx = await prisma.exercise.create({
+      data: {
+        name: 'Custom Cable Chest Press',
+        muscleGroup: 'Chest',
+        accessory: 'HANDLES',
+        place: 'tonal',
+        sides: 'together',
+        unilateral: false,
+        tracking: 'reps',
+      },
+    });
+    const putRes = await fetch(`${appBase}/api/integrations/hevy/mappings/3601968B`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        swonalExerciseId: manualEx.id,
+        weightMode: 'total',
+        isOffTonal: false,
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const overridden = (await putRes.json()) as {
+      swonalExerciseId: string;
+      weightMode: string;
+      isOffTonal: boolean;
+      autoMapped: boolean;
+      lastWeightLb: number;
+    };
+    expect(overridden.swonalExerciseId).toBe(manualEx.id);
+    expect(overridden.weightMode).toBe('total');
+    expect(overridden.isOffTonal).toBe(false);
+    expect(overridden.autoMapped).toBe(false);
+    expect(overridden.lastWeightLb).toBe(60);
+
+    // Re-running Sync from Hevy with a NEWER workout weight preserves manual swonalExerciseId/weightMode/isOffTonal
+    // while updating lastWeightLb from the new Hevy weight using the preserved 'total' mode (140 lb / 2 = 70 lb).
+    const newerWorkoutsPage = {
+      ...workoutsPage,
+      workouts: [
+        {
+          ...workoutsPage.workouts[0],
+          id: 'workout-newer-override-test',
+          start_time: '2026-12-25T15:00:00+00:00',
+          end_time: '2026-12-25T15:45:00+00:00',
+          exercises: [
+            {
+              index: 0,
+              title: 'Bench Press (Dumbbell)',
+              exercise_template_id: '3601968B',
+              sets: [{ index: 0, type: 'normal', weight_kg: 63.5029318, reps: 8 }], // 140.0 lb
+            },
+          ],
+        },
+        ...workoutsPage.workouts,
+      ],
+    };
+    const svcNewer = new HevyReadService({
+      prisma,
+      baseUrl: 'https://api.hevyapp.com',
+      fetchFn: async (url: string, init: RequestInit) => {
+        if (url.includes('/v1/workouts')) {
+          return new Response(JSON.stringify(newerWorkoutsPage), { status: 200 });
+        }
+        return mockFetch(url, init);
+      },
+    });
+    await svcNewer.syncFromHevy(user.id, { maxWorkoutPages: 1 });
+    const afterResync = (await svcNewer.listMappings()).find((m) => m.hevyTemplateId === '3601968B');
+    expect(afterResync?.swonalExerciseId).toBe(manualEx.id);
+    expect(afterResync?.weightMode).toBe('total');
+    expect(afterResync?.isOffTonal).toBe(false);
+    expect(afterResync?.autoMapped).toBe(false);
+    expect(afterResync?.lastWeightLb).toBe(70);
+
+    // Reset to Auto via POST /api/integrations/hevy/mappings/:id/reset restores inferred defaults locally
+    const resetRes = await fetch(`${appBase}/api/integrations/hevy/mappings/3601968B/reset`, {
+      method: 'POST',
+    });
+    expect(resetRes.status).toBe(200);
+    const resetBody = (await resetRes.json()) as {
+      autoMapped: boolean;
+      isOffTonal: boolean;
+      weightMode: string;
+      lastWeightLb: number;
+    };
+    expect(resetBody.autoMapped).toBe(true);
+    expect(resetBody.isOffTonal).toBe(true);
+    expect(resetBody.weightMode).toBe('per_arm');
+    expect(resetBody.lastWeightLb).toBe(140);
+
+    // Bad validation inputs return 400 (not 502)
+    const badSyncRes = await fetch(`${appBase}/api/integrations/hevy/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxWorkoutPages: 0 }),
+    });
+    expect(badSyncRes.status).toBe(400);
+
+    const badKeyRes = await fetch(`${appBase}/api/integrations/hevy/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey: 'secret\nnewline' }),
+    });
+    expect(badKeyRes.status).toBe(400);
   });
 
   it('suggests relevant on-Tonal alternatives for Hevy dumbbell and cable moves', () => {
@@ -369,18 +483,28 @@ describe('Hevy Pro v1 Read-Only Integration', () => {
     const hammerAlts = suggestTonalAlternatives('Cross Body Hammer Curl', exercises, 4);
     expect(hammerAlts.some((e) => e.name === 'Hammer Curl')).toBe(true);
 
-    // Weight mode suggestion: BAR/bilateral -> total, ROPE/one-side -> per_arm
+    // Inherited Object prototype keys like "constructor" must not crash synonym lookup
+    expect(() => suggestTonalAlternatives('Constructor Curl', exercises, 4)).not.toThrow();
+
+    // Changing destination exercise preserves Hevy's source weightMode unless user explicitly flips it
     expect(
       suggestedWeightModeForSwonalExercise(
         { accessory: 'BAR', sides: 'together', unilateral: false, place: 'tonal' },
         'per_arm'
       )
-    ).toBe('total');
+    ).toBe('per_arm');
     expect(
       suggestedWeightModeForSwonalExercise(
         { accessory: 'ROPE', sides: 'together', unilateral: false, place: 'tonal' },
         'total'
       )
-    ).toBe('per_arm');
+    ).toBe('total');
+
+    // Client preview conversion matches server HevyWeightConverter exactly
+    expect(clientHevyKgToSwonalLb(49.895220037920375, 'per_arm', false)).toBe(110);
+    expect(clientHevyKgToSwonalLb(49.895220037920375, 'total', false)).toBe(55);
+    expect(clientHevyKgToSwonalLb(1.13398, 'per_arm', true)).toBe(2.5);
+    expect(clientHevyKgToSwonalLb(1.13398, 'per_arm', false)).toBe(5);
+    expect(clientRawHevyLb(49.895220037920375)).toBe(110);
   });
 });

@@ -110,6 +110,7 @@ data class KioskUiState(
     val templates: List<WorkoutTemplate> = emptyList(),
     val sessionState: SharedSessionState = SharedSessionState(),
     val activeExerciseId: String? = null,
+    val activeTemplateId: String? = null,
     val activeTemplateName: String? = null,
     val routineSteps: List<RoutineStep> = emptyList(),
     val currentStepIdx: Int = 0,
@@ -10179,7 +10180,7 @@ class SwonalRepository(
                     .also { sent = it } == MotorSend.SENT
             },
             change = {
-                it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = restoredId)
+                it.copy(activeTemplateId = null, activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = restoredId)
             }
         )
         if (!applied) {
@@ -11313,6 +11314,7 @@ class SwonalRepository(
                     },
                     change = {
                         it.copy(
+                            activeTemplateId = templateId,
                             activeTemplateName = templateName,
                             routineSteps = steps,
                             currentStepIdx = initialIndex,
@@ -11439,6 +11441,7 @@ class SwonalRepository(
         changeExerciseWhenWeightOff(
             change = {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
@@ -11507,37 +11510,102 @@ class SwonalRepository(
     }
 
     /**
-     * Skips all remaining sets of the current exercise in the active routine and advances to the
-     * next distinct exercise (never while weight is engaged). If this is the final exercise in the
-     * routine, finishes the workout cleanly.
+     * Skips all remaining sets of the current exercise in the active routine (including later
+     * non-contiguous superset rounds of the same exercise) and advances to the next remaining
+     * exercise (never while weight is engaged). If no other exercises remain, finishes cleanly.
      */
-    fun skipCurrentRoutineExercise() {
+    fun skipCurrentRoutineExercise(
+        expectedSteps: List<RoutineStep>? = null,
+        expectedStepIdx: Int? = null
+    ) {
         val ui = _uiStateFlow.value
         if (ui.authRequired || ui.routineSteps.isEmpty()) return
+        if (expectedSteps != null && ui.routineSteps !== expectedSteps) return
+        if (expectedStepIdx != null && ui.currentStepIdx != expectedStepIdx) return
         val curStep = ui.currentStep ?: return
+        val skipExId = curStep.exerciseId
         val nextIdx = ((ui.currentStepIdx + 1)..ui.routineSteps.lastIndex)
-            .firstOrNull { ui.routineSteps[it].exerciseId != curStep.exerciseId }
+            .firstOrNull { ui.routineSteps[it].exerciseId != skipExId }
         if (nextIdx == null) {
             finishWorkout()
             return
         }
-        stepRoutine(nextIdx - ui.currentStepIdx)
+        val hasLaterSupersetRound = ((nextIdx + 1)..ui.routineSteps.lastIndex)
+            .any { ui.routineSteps[it].exerciseId == skipExId }
+        if (!hasLaterSupersetRound) {
+            stepRoutine(nextIdx - ui.currentStepIdx)
+            return
+        }
+        val remainingPrefix = ui.routineSteps.subList(0, ui.currentStepIdx)
+        val remainingSuffix = ui.routineSteps.subList(ui.currentStepIdx, ui.routineSteps.size)
+            .filter { it.exerciseId != skipExId }
+        val filteredSteps = remainingPrefix + remainingSuffix
+        val targetIdx = remainingPrefix.size
+        val nextStep = filteredSteps.getOrNull(targetIdx) ?: run {
+            finishWorkout()
+            return
+        }
+        val nextEx = ui.exercises.firstOrNull { it.id == nextStep.exerciseId }
+        changeExerciseWhenWeightOff(
+            stillCurrent = { now ->
+                now.routineSteps === ui.routineSteps &&
+                    now.currentStepIdx == ui.currentStepIdx &&
+                    now.activeExerciseId == ui.activeExerciseId
+            },
+            change = {
+                it.copy(
+                    routineSteps = filteredSteps,
+                    currentStepIdx = targetIdx,
+                    activeExerciseId = nextStep.exerciseId
+                )
+            },
+            send = {
+                val resolvedEx = nextEx ?: _uiStateFlow.value.exercises.firstOrNull { it.id == nextStep.exerciseId }
+                sendAttachmentAndWeight(
+                    resolvedEx?.let { _uiStateFlow.value.accessoryFor(it, nextStep) },
+                    loadFor = nextStep.exerciseId
+                ) {
+                    setWeightTracked(
+                        routineStepWeightLocked(_uiStateFlow.value.activeUser?.id, nextStep),
+                        nextStep.mode,
+                        nextStep.modifierPct,
+                        allowWhileEngaged = false,
+                        owedIfLinkLost = false
+                    )
+                }
+            },
+            afterChange = {
+                resetReps()
+                ui.activeUser?.id?.let { uid ->
+                    scope.launch { refreshOverload(uid, nextStep.exerciseId) }
+                }
+            }
+        )
     }
 
     /**
      * Swaps the current exercise (and any remaining steps in the active routine using that same
-     * exercise) to [newExerciseId] with optional [newTargetWeightLb], loading its attachment and
-     * weight safely only when weight is disengaged.
+     * exercise) to [newExerciseId] with optional [newTargetWeightLb], clearing any previous
+     * per-item attachment override and loading the replacement's attachment and weight safely
+     * only when weight is disengaged.
      */
-    fun swapActiveRoutineExercise(newExerciseId: String, newTargetWeightLb: Double? = null) {
+    fun swapActiveRoutineExercise(
+        newExerciseId: String,
+        newTargetWeightLb: Double? = null,
+        expectedSteps: List<RoutineStep>? = null,
+        expectedStepIdx: Int? = null
+    ) {
         val ui = _uiStateFlow.value
         if (ui.authRequired || ui.routineSteps.isEmpty()) return
+        if (expectedSteps != null && ui.routineSteps !== expectedSteps) return
+        if (expectedStepIdx != null && ui.currentStepIdx != expectedStepIdx) return
         val curStep = ui.currentStep ?: return
         val oldExerciseId = curStep.exerciseId
         val nextSteps = ui.routineSteps.mapIndexed { idx, s ->
             if (idx >= ui.currentStepIdx && s.exerciseId == oldExerciseId) {
                 s.copy(
                     exerciseId = newExerciseId,
+                    accessory = null,
                     targetWeightLb = newTargetWeightLb ?: s.targetWeightLb,
                     autoWeight = if (newTargetWeightLb != null) false else s.autoWeight
                 )
@@ -13662,6 +13730,7 @@ class SwonalRepository(
             sessionId?.let { localEngine.holdSession(it); localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,

@@ -15,6 +15,45 @@ const WORKOUTS_PAGE_SIZE = 10;
 const MAX_ROUTINE_PAGES = 20;
 const DEFAULT_WORKOUT_PAGES = 5;
 
+export class HevyValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HevyValidationError';
+  }
+}
+
+export class HevyApiError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HevyApiError';
+  }
+}
+
+function validateHevyApiKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new HevyValidationError('Hevy API key cannot be empty');
+  }
+  if (trimmed.length > 300) {
+    throw new HevyValidationError('Hevy API key is too long');
+  }
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x21 || code > 0x7e) {
+      throw new HevyValidationError('Hevy API key must contain only visible ASCII characters');
+    }
+  }
+  return trimmed;
+}
+
+function sanitizeHevyError(err: unknown, apiKey?: string): string {
+  let msg = err instanceof Error ? err.message : String(err);
+  if (apiKey) {
+    msg = msg.split(apiKey).join('[REDACTED]');
+  }
+  return msg.replace(/[\r\n]+/g, ' ').slice(0, 240);
+}
+
 export type HevyWeightMode = 'per_arm' | 'total';
 
 export interface HevySetPayload {
@@ -357,17 +396,39 @@ interface RoutineLinkRow {
   hevyTitle: string;
   hevyUpdatedAt: string | null;
   lastSyncedAt: string;
+  itemHevyIdsJson: string | null;
 }
 
 export class HevyReadService {
   private readonly prisma: PrismaClient;
   private readonly baseUrl: string;
   private readonly fetchFn: HevyFetchFn;
+  private configVersion = 0;
+  private syncLock: Promise<unknown> = Promise.resolve();
+  private stateLock: Promise<unknown> = Promise.resolve();
 
   constructor(opts?: { prisma?: PrismaClient; baseUrl?: string; fetchFn?: HevyFetchFn }) {
     this.prisma = opts?.prisma ?? defaultPrisma;
     this.baseUrl = (opts?.baseUrl ?? HEVY_API_BASE_URL).replace(/\/+$/, '');
     this.fetchFn = opts?.fetchFn ?? ((url, init) => fetch(url, init));
+  }
+
+  private withSyncLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.syncLock.then(fn, fn);
+    this.syncLock = next.catch(() => {});
+    return next;
+  }
+
+  private withStateLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.stateLock.then(fn, fn);
+    this.stateLock = next.catch(() => {});
+    return next;
+  }
+
+  private async getAllExerciseNamesLower(): Promise<Set<string>> {
+    // Include soft-deleted exercises because Exercise.name has a unique index across all rows.
+    const rows = await this.prisma.exercise.findMany({ select: { name: true } });
+    return new Set(rows.map((e) => e.name.trim().toLowerCase()));
   }
 
   private async ensureTables(): Promise<void> {
@@ -398,18 +459,27 @@ export class HevyReadService {
   }
 
   async updateConfig(patch: { apiKey?: string; clearApiKey?: boolean }): Promise<HevyStatusView> {
-    const cur = getRuntimeSettings().hevy ?? {};
-    const nextApiKey = patch.clearApiKey
-      ? undefined
-      : patch.apiKey !== undefined
-        ? patch.apiKey.trim() || undefined
-        : cur.apiKey;
-    updateRuntimeSettings({
-      hevy: {
-        ...cur,
-        apiKey: nextApiKey,
-        lastError: patch.clearApiKey || patch.apiKey?.trim() ? null : cur.lastError,
-      },
+    const validatedKey =
+      patch.clearApiKey || patch.apiKey === undefined
+        ? undefined
+        : patch.apiKey.trim() === ''
+          ? ''
+          : validateHevyApiKey(patch.apiKey);
+    await this.withStateLock(async () => {
+      const cur = getRuntimeSettings().hevy ?? {};
+      const nextApiKey = patch.clearApiKey
+        ? undefined
+        : patch.apiKey !== undefined
+          ? validatedKey || undefined
+          : cur.apiKey;
+      updateRuntimeSettings({
+        hevy: {
+          ...cur,
+          apiKey: nextApiKey,
+          lastError: patch.clearApiKey || Boolean(validatedKey) ? null : cur.lastError,
+        },
+      });
+      this.configVersion++;
     });
     return this.getStatus();
   }
@@ -523,182 +593,289 @@ export class HevyReadService {
       tonalAccessory?: string;
     }
   ): Promise<HevyExerciseMappingView> {
-    await this.ensureTables();
-    const existing = await this.getMapping(hevyTemplateId);
-    if (!existing) {
-      throw new Error(`Hevy exercise mapping not found: ${hevyTemplateId}`);
-    }
-    if (patch.weightMode !== undefined && !isValidWeightMode(patch.weightMode)) {
-      throw new Error("weightMode must be 'per_arm' or 'total'");
-    }
-    const cleanAccessory =
-      patch.tonalAccessory !== undefined ? normalizeSelectableAccessory(patch.tonalAccessory) : null;
-    if (patch.tonalAccessory !== undefined && !cleanAccessory) {
-      throw new Error('tonalAccessory must be HANDLES, BAR, or ROPE');
-    }
+    return this.withStateLock(async () => {
+      await this.ensureTables();
+      const existing = await this.getMapping(hevyTemplateId);
+      if (!existing) {
+        throw new HevyValidationError(`Hevy exercise mapping not found: ${hevyTemplateId}`);
+      }
+      if (patch.weightMode !== undefined && !isValidWeightMode(patch.weightMode)) {
+        throw new HevyValidationError("weightMode must be 'per_arm' or 'total'");
+      }
+      const cleanAccessory =
+        patch.tonalAccessory !== undefined ? normalizeSelectableAccessory(patch.tonalAccessory) : null;
+      if (patch.tonalAccessory !== undefined && !cleanAccessory) {
+        throw new HevyValidationError('tonalAccessory must be HANDLES, BAR, or ROPE');
+      }
 
-    const nextOffTonal = cleanAccessory ? false : (patch.isOffTonal ?? existing.isOffTonal);
-    let nextWeightMode: HevyWeightMode =
-      patch.weightMode !== undefined ? normalizeWeightMode(patch.weightMode) : existing.weightMode;
-    let nextSwonalId = existing.swonalExerciseId;
-    if (patch.swonalExerciseId !== undefined) {
-      const cleaned = patch.swonalExerciseId?.trim() || null;
-      if (cleaned) {
-        const found = await this.prisma.exercise.findFirst({
-          where: { id: cleaned, deletedAt: null },
-        });
-        if (!found) throw new Error(`Swonal exercise not found: ${cleaned}`);
+      const nextOffTonal = cleanAccessory ? false : (patch.isOffTonal ?? existing.isOffTonal);
+      const nextWeightMode: HevyWeightMode =
+        patch.weightMode !== undefined ? normalizeWeightMode(patch.weightMode) : existing.weightMode;
+      let nextSwonalId = existing.swonalExerciseId;
+      if (patch.swonalExerciseId !== undefined) {
+        const cleaned = patch.swonalExerciseId?.trim() || null;
+        if (cleaned) {
+          const found = await this.prisma.exercise.findFirst({
+            where: { id: cleaned, deletedAt: null },
+          });
+          if (!found) throw new HevyValidationError(`Swonal exercise not found: ${cleaned}`);
+        }
+        nextSwonalId = cleaned;
       }
-      nextSwonalId = cleaned;
-    }
 
-    if (cleanAccessory && patch.swonalExerciseId === undefined) {
-      const linked = nextSwonalId
-        ? await this.prisma.exercise.findFirst({ where: { id: nextSwonalId, deletedAt: null } })
-        : null;
-      const inferred = inferHevyExerciseDefaults({
-        title: existing.hevyTitle,
-        equipment: existing.hevyEquipment,
-        hasWeights: (existing.lastWeightKg ?? 0) > 0,
-        hasDurationOnly: false,
-      });
-      const arms = inferArmPositions(existing.hevyTitle);
-      let targetEx = linked;
-      if (linked && !linked.catalogKey) {
-        const isDefaultArms =
-          linked.recommendedHeight === 4 &&
-          linked.recommendedRotation === 2 &&
-          linked.recommendedAngle === 1;
-        targetEx = await this.prisma.exercise.update({
-          where: { id: linked.id },
-          data: {
-            place: 'tonal',
-            accessory: cleanAccessory,
-            ...(isDefaultArms ? arms : {}),
-          },
-        });
-      } else {
-        const allExercises = await this.prisma.exercise.findMany({ where: { deletedAt: null } });
-        const existingCustom = allExercises.find(
-          (e) => !e.catalogKey && (e.notes ?? '').includes(`(${existing.hevyTemplateId})`)
-        );
-        if (existingCustom) {
-          targetEx = await this.prisma.exercise.update({
-            where: { id: existingCustom.id },
-            data: { place: 'tonal', accessory: cleanAccessory },
-          });
-        } else {
-          const existingNames = new Set(allExercises.map((e) => e.name.trim().toLowerCase()));
-          const label = cleanAccessory[0] + cleanAccessory.slice(1).toLowerCase();
-          const base = `${existing.hevyTitle.trim() || existing.hevyTemplateId} (${label})`;
-          let name = base;
-          let n = 2;
-          while (existingNames.has(name.toLowerCase())) {
-            name = `${base} ${n++}`;
-          }
-          targetEx = await this.prisma.exercise.create({
-            data: {
-              name,
-              muscleGroup: inferred.muscleGroup,
-              muscleGroups: JSON.stringify(inferred.muscleGroups),
-              accessory: cleanAccessory,
-              ...arms,
-              unilateral: inferred.sides !== 'together',
-              sides: inferred.sides,
-              place: 'tonal',
-              tracking: inferred.tracking,
-              notes: `Imported from Hevy (${existing.hevyTemplateId})`,
-            },
-          });
-        }
-      }
-      if (targetEx) {
-        nextSwonalId = targetEx.id;
-        if (patch.weightMode === undefined && existing.isOffTonal) {
-          const isOneSide = targetEx.sides === 'one-side' || targetEx.unilateral;
-          nextWeightMode = isOneSide || cleanAccessory === 'ROPE' ? 'per_arm' : 'total';
-        }
-      }
-    } else if (patch.isOffTonal !== undefined) {
-      const linked = nextSwonalId
-        ? await this.prisma.exercise.findFirst({ where: { id: nextSwonalId, deletedAt: null } })
-        : null;
-      const desiredPlace = nextOffTonal ? 'off-tonal' : 'tonal';
-      if (linked && !linked.catalogKey) {
-        if (linked.place !== desiredPlace) {
-          await this.prisma.exercise.update({
-            where: { id: linked.id },
-            data: { place: desiredPlace },
-          });
-        }
-      } else if (
-        nextOffTonal &&
-        patch.swonalExerciseId === undefined &&
-        (!linked || (linked.place ?? 'tonal').toLowerCase() !== 'off-tonal')
-      ) {
-        const allExercises = await this.prisma.exercise.findMany({ where: { deletedAt: null } });
+      if (cleanAccessory && patch.swonalExerciseId === undefined) {
+        const linked = nextSwonalId
+          ? await this.prisma.exercise.findFirst({ where: { id: nextSwonalId, deletedAt: null } })
+          : null;
         const inferred = inferHevyExerciseDefaults({
           title: existing.hevyTitle,
           equipment: existing.hevyEquipment,
           hasWeights: (existing.lastWeightKg ?? 0) > 0,
           hasDurationOnly: false,
         });
-        const normHevy = normalizeExerciseName(existing.hevyTitle);
-        const existingOffTonal =
-          allExercises.find(
-            (e) =>
-              (e.place ?? 'tonal').toLowerCase() === 'off-tonal' &&
-              (e.name.trim().toLowerCase() === existing.hevyTitle.trim().toLowerCase() ||
-                normalizeExerciseName(e.name) === normHevy ||
-                (e.notes ?? '').includes(`(${existing.hevyTemplateId})`))
-          ) ?? null;
-        if (existingOffTonal) {
-          nextSwonalId = existingOffTonal.id;
+        const arms = inferArmPositions(existing.hevyTitle);
+        let targetEx = linked;
+        if (linked && !linked.catalogKey) {
+          const isDefaultArms =
+            linked.recommendedHeight === 4 &&
+            linked.recommendedRotation === 2 &&
+            linked.recommendedAngle === 1;
+          targetEx = await this.prisma.exercise.update({
+            where: { id: linked.id },
+            data: {
+              place: 'tonal',
+              accessory: cleanAccessory,
+              ...(isDefaultArms ? arms : {}),
+            },
+          });
         } else {
-          const existingNames = new Set(allExercises.map((e) => e.name.trim().toLowerCase()));
-          let name = existing.hevyTitle.trim() || `Hevy Exercise ${existing.hevyTemplateId}`;
-          if (existingNames.has(name.toLowerCase())) {
-            name = `${name} (Off-Tonal)`;
+          const allExercises = await this.prisma.exercise.findMany({ where: { deletedAt: null } });
+          const existingCustom = allExercises.find(
+            (e) => !e.catalogKey && (e.notes ?? '').includes(`(${existing.hevyTemplateId})`)
+          );
+          if (existingCustom) {
+            targetEx = await this.prisma.exercise.update({
+              where: { id: existingCustom.id },
+              data: { place: 'tonal', accessory: cleanAccessory },
+            });
+          } else {
+            const existingNames = await this.getAllExerciseNamesLower();
+            const label = cleanAccessory[0] + cleanAccessory.slice(1).toLowerCase();
+            const base = `${existing.hevyTitle.trim() || existing.hevyTemplateId} (${label})`;
+            let name = base;
             let n = 2;
             while (existingNames.has(name.toLowerCase())) {
-              name = `${existing.hevyTitle.trim()} (Off-Tonal) ${n++}`;
+              name = `${base} ${n++}`;
+            }
+            targetEx = await this.prisma.exercise.create({
+              data: {
+                name,
+                muscleGroup: inferred.muscleGroup,
+                muscleGroups: JSON.stringify(inferred.muscleGroups),
+                accessory: cleanAccessory,
+                ...arms,
+                unilateral: inferred.sides !== 'together',
+                sides: inferred.sides,
+                place: 'tonal',
+                tracking: inferred.tracking,
+                notes: `Imported from Hevy (${existing.hevyTemplateId})`,
+              },
+            });
+          }
+        }
+        if (targetEx) {
+          nextSwonalId = targetEx.id;
+        }
+      } else if (patch.isOffTonal !== undefined) {
+        const linked = nextSwonalId
+          ? await this.prisma.exercise.findFirst({ where: { id: nextSwonalId, deletedAt: null } })
+          : null;
+        const desiredPlace = nextOffTonal ? 'off-tonal' : 'tonal';
+        if (linked && !linked.catalogKey) {
+          if (linked.place !== desiredPlace) {
+            await this.prisma.exercise.update({
+              where: { id: linked.id },
+              data: { place: desiredPlace },
+            });
+          }
+        } else if (
+          nextOffTonal &&
+          patch.swonalExerciseId === undefined &&
+          (!linked || (linked.place ?? 'tonal').toLowerCase() !== 'off-tonal')
+        ) {
+          const allExercises = await this.prisma.exercise.findMany({ where: { deletedAt: null } });
+          const inferred = inferHevyExerciseDefaults({
+            title: existing.hevyTitle,
+            equipment: existing.hevyEquipment,
+            hasWeights: (existing.lastWeightKg ?? 0) > 0,
+            hasDurationOnly: false,
+          });
+          const normHevy = normalizeExerciseName(existing.hevyTitle);
+          const existingOffTonal =
+            allExercises.find(
+              (e) =>
+                (e.place ?? 'tonal').toLowerCase() === 'off-tonal' &&
+                (e.name.trim().toLowerCase() === existing.hevyTitle.trim().toLowerCase() ||
+                  normalizeExerciseName(e.name) === normHevy ||
+                  (e.notes ?? '').includes(`(${existing.hevyTemplateId})`))
+            ) ?? null;
+          if (existingOffTonal) {
+            nextSwonalId = existingOffTonal.id;
+          } else {
+            const existingNames = await this.getAllExerciseNamesLower();
+            let name = existing.hevyTitle.trim() || `Hevy Exercise ${existing.hevyTemplateId}`;
+            if (existingNames.has(name.toLowerCase())) {
+              name = `${name} (Off-Tonal)`;
+              let n = 2;
+              while (existingNames.has(name.toLowerCase())) {
+                name = `${existing.hevyTitle.trim()} (Off-Tonal) ${n++}`;
+              }
+            }
+            const created = await this.prisma.exercise.create({
+              data: {
+                name,
+                muscleGroup: inferred.muscleGroup,
+                muscleGroups: JSON.stringify(inferred.muscleGroups),
+                accessory: (existing.lastWeightKg ?? 0) > 0 ? 'HANDLES' : 'BODYWEIGHT',
+                unilateral: inferred.sides !== 'together',
+                sides: inferred.sides,
+                place: 'off-tonal',
+                tracking: inferred.tracking,
+                notes: `Imported from Hevy (${existing.hevyTemplateId})`,
+              },
+            });
+            nextSwonalId = created.id;
+          }
+        }
+      }
+
+      const recomputedLb = hevyKgToSwonalLb(existing.lastWeightKg, nextWeightMode, nextOffTonal);
+      const saved = await this.upsertMapping({
+        hevyTemplateId: existing.hevyTemplateId,
+        hevyTitle: existing.hevyTitle,
+        hevyEquipment: existing.hevyEquipment,
+        swonalExerciseId: nextSwonalId,
+        isOffTonal: nextOffTonal,
+        weightMode: nextWeightMode,
+        lastWeightKg: existing.lastWeightKg,
+        lastWeightLb: recomputedLb,
+        lastReps: existing.lastReps,
+        lastWorkoutAt: existing.lastWorkoutAt,
+        autoMapped: false,
+      });
+
+      await this.propagateMappingToSyncedTemplates(existing.swonalExerciseId, saved);
+      return saved;
+    });
+  }
+
+  /**
+   * Resets a manually overridden Hevy mapping back to locally auto-inferred defaults (`autoMapped = true`)
+   * without any outbound network call, recalculates `lastWeightLb`, and updates synced templates.
+   */
+  async resetMappingToAuto(hevyTemplateId: string): Promise<HevyExerciseMappingView> {
+    return this.withStateLock(async () => {
+      await this.ensureTables();
+      const existing = await this.getMapping(hevyTemplateId);
+      if (!existing) {
+        throw new HevyValidationError(`Hevy exercise mapping not found: ${hevyTemplateId}`);
+      }
+      const allExercises = await this.prisma.exercise.findMany({ where: { deletedAt: null } });
+      const hasWeights = (existing.lastWeightKg ?? 0) > 0;
+      const inferred = inferHevyExerciseDefaults({
+        title: existing.hevyTitle,
+        equipment: existing.hevyEquipment,
+        hasWeights,
+        hasDurationOnly: false,
+      });
+      const desiredPlace = inferred.isOffTonal ? 'off-tonal' : 'tonal';
+      const samePlace = allExercises.filter(
+        (e) => (e.place ?? 'tonal').toLowerCase() === desiredPlace
+      );
+      const title = existing.hevyTitle.trim() || existing.hevyTemplateId;
+      const normTitle = normalizeExerciseName(title);
+      const exactMatch = samePlace.find((e) => e.name.trim().toLowerCase() === title.toLowerCase());
+      const normMatches = normTitle
+        ? samePlace.filter((e) => normalizeExerciseName(e.name) === normTitle)
+        : [];
+      let matched =
+        exactMatch ??
+        normMatches.find((e) => e.accessory.toUpperCase() === inferred.accessory) ??
+        (!inferred.isOffTonal && inferred.accessory === 'BAR' && normTitle
+          ? samePlace.find((e) => normalizeExerciseName(e.name) === `barbell ${normTitle}`) ?? null
+          : null) ??
+        normMatches[0] ??
+        allExercises.find(
+          (e) =>
+            !e.catalogKey &&
+            (e.notes ?? '').includes(`(${existing.hevyTemplateId})`) &&
+            (e.place ?? 'tonal').toLowerCase() === desiredPlace
+        ) ??
+        null;
+
+      if (!matched) {
+        const existingCustom = allExercises.find(
+          (e) => !e.catalogKey && (e.notes ?? '').includes(`(${existing.hevyTemplateId})`)
+        );
+        const arms = inferArmPositions(title);
+        if (existingCustom) {
+          matched = await this.prisma.exercise.update({
+            where: { id: existingCustom.id },
+            data: {
+              place: desiredPlace,
+              accessory: inferred.accessory,
+              ...arms,
+            },
+          });
+        } else {
+          const existingNames = await this.getAllExerciseNamesLower();
+          let name = title;
+          if (existingNames.has(name.toLowerCase())) {
+            const suffix = inferred.isOffTonal ? ' (Off-Tonal)' : ' (Hevy)';
+            name = `${title}${suffix}`;
+            let n = 2;
+            while (existingNames.has(name.toLowerCase())) {
+              name = `${title}${suffix} ${n++}`;
             }
           }
-          const created = await this.prisma.exercise.create({
+          matched = await this.prisma.exercise.create({
             data: {
               name,
               muscleGroup: inferred.muscleGroup,
               muscleGroups: JSON.stringify(inferred.muscleGroups),
-              accessory: (existing.lastWeightKg ?? 0) > 0 ? 'HANDLES' : 'BODYWEIGHT',
+              accessory: inferred.accessory,
+              ...arms,
               unilateral: inferred.sides !== 'together',
               sides: inferred.sides,
-              place: 'off-tonal',
+              place: desiredPlace,
               tracking: inferred.tracking,
               notes: `Imported from Hevy (${existing.hevyTemplateId})`,
             },
           });
-          nextSwonalId = created.id;
         }
       }
-    }
 
-    const recomputedLb = hevyKgToSwonalLb(existing.lastWeightKg, nextWeightMode, nextOffTonal);
-    const saved = await this.upsertMapping({
-      hevyTemplateId: existing.hevyTemplateId,
-      hevyTitle: existing.hevyTitle,
-      hevyEquipment: existing.hevyEquipment,
-      swonalExerciseId: nextSwonalId,
-      isOffTonal: nextOffTonal,
-      weightMode: nextWeightMode,
-      lastWeightKg: existing.lastWeightKg,
-      lastWeightLb: recomputedLb,
-      lastReps: existing.lastReps,
-      lastWorkoutAt: existing.lastWorkoutAt,
-      autoMapped: false,
+      const recomputedLb = hevyKgToSwonalLb(
+        existing.lastWeightKg,
+        inferred.weightMode,
+        inferred.isOffTonal
+      );
+      const saved = await this.upsertMapping({
+        hevyTemplateId: existing.hevyTemplateId,
+        hevyTitle: existing.hevyTitle,
+        hevyEquipment: existing.hevyEquipment,
+        swonalExerciseId: matched.id,
+        isOffTonal: inferred.isOffTonal,
+        weightMode: inferred.weightMode,
+        lastWeightKg: existing.lastWeightKg,
+        lastWeightLb: recomputedLb,
+        lastReps: existing.lastReps,
+        lastWorkoutAt: existing.lastWorkoutAt,
+        autoMapped: true,
+      });
+      await this.propagateMappingToSyncedTemplates(existing.swonalExerciseId, saved);
+      return saved;
     });
-
-    await this.propagateMappingToSyncedTemplates(existing.swonalExerciseId, saved);
-    return saved;
   }
 
   /**
@@ -712,387 +889,431 @@ export class HevyReadService {
     userId: string,
     opts?: { maxWorkoutPages?: number }
   ): Promise<PersistedHevySyncSummary> {
-    await this.ensureTables();
-    const cur = getRuntimeSettings().hevy ?? {};
-    const apiKey = cur.apiKey?.trim();
-    if (!apiKey) {
-      throw new Error('Hevy API key is not configured');
-    }
-    const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null } });
-    if (!user) {
-      throw new Error(`Target lifter not found: ${userId}`);
-    }
-
-    const maxWorkoutPages = Math.min(20, Math.max(1, opts?.maxWorkoutPages ?? DEFAULT_WORKOUT_PAGES));
-    try {
-      const routines = await this.fetchAllRoutines(apiKey);
-      const workouts = await this.fetchRecentWorkouts(apiKey, maxWorkoutPages);
-
-      const latestByTemplate = new Map<
-        string,
-        { weightKg: number; reps: number | null; workoutAt: string | null; epochMs: number }
-      >();
-
-      const sortedWorkouts = [...workouts].sort(
-        (a, b) =>
-          parseIsoMs(b.start_time ?? b.end_time ?? b.updated_at ?? b.created_at) -
-          parseIsoMs(a.start_time ?? a.end_time ?? a.updated_at ?? a.created_at)
-      );
-      for (const w of sortedWorkouts) {
-        const ts = w.start_time ?? w.end_time ?? w.updated_at ?? w.created_at ?? null;
-        const ms = parseIsoMs(ts);
-        for (const ex of w.exercises ?? []) {
-          const tid = (ex.exercise_template_id ?? '').trim();
-          if (!tid) continue;
-          const best = pickWorkingSet(ex.sets);
-          if (!best || typeof best.weight_kg !== 'number') continue;
-          const prev = latestByTemplate.get(tid);
-          if (!prev || ms > prev.epochMs) {
-            latestByTemplate.set(tid, {
-              weightKg: best.weight_kg,
-              reps: typeof best.reps === 'number' ? Math.round(best.reps) : null,
-              workoutAt: ts,
-              epochMs: ms,
-            });
-          }
+    return this.withSyncLock(async () => {
+      await this.ensureTables();
+      const { apiKey, startConfigVersion } = await this.withStateLock(async () => {
+        const cur = getRuntimeSettings().hevy ?? {};
+        const key = cur.apiKey?.trim();
+        if (!key) {
+          throw new HevyValidationError('Hevy API key is not configured');
         }
+        return { apiKey: validateHevyApiKey(key), startConfigVersion: this.configVersion };
+      });
+      const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null } });
+      if (!user) {
+        throw new HevyValidationError(`Target lifter not found: ${userId}`);
       }
 
-      const routineExerciseMeta = new Map<string, HevyRoutineExercisePayload>();
-      for (const r of routines) {
-        for (const ex of r.exercises ?? []) {
-          const tid = (ex.exercise_template_id ?? '').trim();
-          if (tid && !routineExerciseMeta.has(tid)) {
-            routineExerciseMeta.set(tid, ex);
-          }
-        }
-      }
+      const maxWorkoutPages = Math.min(20, Math.max(1, opts?.maxWorkoutPages ?? DEFAULT_WORKOUT_PAGES));
+      try {
+        const routines = await this.fetchAllRoutines(apiKey);
+        const workouts = await this.fetchRecentWorkouts(apiKey, maxWorkoutPages);
 
-      let exerciseHistoryLookups = 0;
-      for (const tid of routineExerciseMeta.keys()) {
-        if (latestByTemplate.has(tid)) continue;
-        exerciseHistoryLookups++;
-        try {
-          const entries = await this.fetchExerciseHistory(apiKey, tid);
-          const weighted = entries.filter((e) => typeof e.weight_kg === 'number' && e.weight_kg > 0);
-          const nonWarmup = weighted.filter(
-            (e) => (e.set_type ?? e.type ?? 'normal').toLowerCase() !== 'warmup'
-          );
-          const pool = nonWarmup.length > 0 ? nonWarmup : weighted;
-          let best: { weightKg: number; reps: number | null; workoutAt: string | null; epochMs: number } | null = null;
-          for (const e of pool) {
-            const ts = e.workout_start_time ?? e.workout_end_time ?? null;
-            const ms = parseIsoMs(ts);
-            if (!best || ms >= best.epochMs) {
-              best = {
-                weightKg: e.weight_kg as number,
-                reps: typeof e.reps === 'number' ? Math.round(e.reps) : null,
+        const latestByTemplate = new Map<
+          string,
+          { weightKg: number; reps: number | null; workoutAt: string | null; epochMs: number }
+        >();
+
+        const sortedWorkouts = [...workouts].sort(
+          (a, b) =>
+            parseIsoMs(b.start_time ?? b.end_time ?? b.updated_at ?? b.created_at) -
+            parseIsoMs(a.start_time ?? a.end_time ?? a.updated_at ?? a.created_at)
+        );
+        for (const w of sortedWorkouts) {
+          const ts = w.start_time ?? w.end_time ?? w.updated_at ?? w.created_at ?? null;
+          const ms = parseIsoMs(ts);
+          for (const ex of w.exercises ?? []) {
+            const tid = (ex.exercise_template_id ?? '').trim();
+            if (!tid) continue;
+            const best = pickWorkingSet(ex.sets);
+            if (!best || typeof best.weight_kg !== 'number') continue;
+            const prev = latestByTemplate.get(tid);
+            if (!prev || ms > prev.epochMs) {
+              latestByTemplate.set(tid, {
+                weightKg: best.weight_kg,
+                reps: typeof best.reps === 'number' ? Math.round(best.reps) : null,
                 workoutAt: ts,
                 epochMs: ms,
-              };
+              });
             }
           }
-          if (best) latestByTemplate.set(tid, best);
-        } catch {
-          // Non-fatal: fall back to routine template weight
         }
-      }
 
-      const existingExercises = await this.prisma.exercise.findMany({
-        where: { deletedAt: null },
-        orderBy: { name: 'asc' },
-      });
-      const existingMappings = new Map(
-        (await this.listMappings()).map((m) => [m.hevyTemplateId, m])
-      );
-      const resolvedMappings = new Map<string, HevyExerciseMappingView>();
-      let exercisesCreated = 0;
+        const routineExerciseMeta = new Map<string, HevyRoutineExercisePayload>();
+        for (const r of routines) {
+          for (const ex of r.exercises ?? []) {
+            const tid = (ex.exercise_template_id ?? '').trim();
+            if (tid && !routineExerciseMeta.has(tid)) {
+              routineExerciseMeta.set(tid, ex);
+            }
+          }
+        }
 
-      for (const [tid, routineEx] of routineExerciseMeta.entries()) {
-        const existingMap = existingMappings.get(tid);
-        const latest = latestByTemplate.get(tid);
-        const fallbackKg = pickWorkingSet(routineEx.sets)?.weight_kg ?? null;
-        const effectiveKg = latest?.weightKg ?? fallbackKg;
-        const sets = routineEx.sets ?? [];
-        const hasDurationOnly =
-          sets.length > 0 &&
-          sets.every(
-            (s) => (s.duration_seconds ?? 0) > 0 && s.reps == null && s.rep_range == null
-          );
-        const hasWeights = effectiveKg != null && effectiveKg > 0;
-        const title = (routineEx.title ?? '').trim() || tid;
-
-        let linkedEx = existingMap?.swonalExerciseId
-          ? existingExercises.find((e) => e.id === existingMap.swonalExerciseId) ?? null
-          : null;
-        let isOffTonal = existingMap?.isOffTonal ?? false;
-        let weightMode: HevyWeightMode = existingMap?.weightMode ?? 'per_arm';
-        let equipment: string | null = existingMap?.hevyEquipment ?? null;
-        let autoMapped = existingMap?.autoMapped ?? true;
-
-        if (!linkedEx) {
-          const tplMeta = await this.fetchExerciseTemplate(apiKey, tid);
-          equipment = tplMeta?.equipment ?? equipment;
-          const inferred = inferHevyExerciseDefaults({
-            title,
-            equipment,
-            hevyType: tplMeta?.type,
-            primaryMuscleGroup: tplMeta?.primary_muscle_group,
-            secondaryMuscleGroups: tplMeta?.secondary_muscle_groups,
-            hasWeights,
-            hasDurationOnly,
-          });
-          isOffTonal = existingMap ? existingMap.isOffTonal : inferred.isOffTonal;
-          weightMode = existingMap ? existingMap.weightMode : inferred.weightMode;
-          autoMapped = existingMap ? existingMap.autoMapped : true;
-
-          const desiredPlace = isOffTonal ? 'off-tonal' : 'tonal';
-          const samePlace = existingExercises.filter(
-            (e) => (e.place ?? 'tonal').toLowerCase() === desiredPlace
-          );
-          const exactTitleMatch = samePlace.find(
-            (e) => e.name.trim().toLowerCase() === title.toLowerCase()
-          );
-          const normTitle = normalizeExerciseName(title);
-          const normMatches = normTitle
-            ? samePlace.filter((e) => normalizeExerciseName(e.name) === normTitle)
-            : [];
-          linkedEx =
-            exactTitleMatch ??
-            normMatches.find((e) => e.accessory.toUpperCase() === inferred.accessory) ??
-            (!isOffTonal && inferred.accessory === 'BAR' && normTitle
-              ? samePlace.find((e) => normalizeExerciseName(e.name) === `barbell ${normTitle}`) ?? null
-              : null) ??
-            normMatches[0] ??
-            null;
-
-          if (!linkedEx) {
-            const existingNames = new Set(existingExercises.map((e) => e.name.trim().toLowerCase()));
-            let name = title;
-            if (existingNames.has(name.toLowerCase())) {
-              const suffix = isOffTonal ? ' (Off-Tonal)' : ' (Hevy)';
-              name = `${title}${suffix}`;
-              let n = 2;
-              while (existingNames.has(name.toLowerCase())) {
-                name = `${title}${suffix} ${n++}`;
+        let exerciseHistoryLookups = 0;
+        for (const tid of routineExerciseMeta.keys()) {
+          if (latestByTemplate.has(tid)) continue;
+          exerciseHistoryLookups++;
+          try {
+            const entries = await this.fetchExerciseHistory(apiKey, tid);
+            const weighted = entries.filter((e) => typeof e.weight_kg === 'number' && e.weight_kg > 0);
+            const nonWarmup = weighted.filter(
+              (e) => (e.set_type ?? e.type ?? 'normal').toLowerCase() !== 'warmup'
+            );
+            const pool = nonWarmup.length > 0 ? nonWarmup : weighted;
+            let best: { weightKg: number; reps: number | null; workoutAt: string | null; epochMs: number } | null = null;
+            for (const e of pool) {
+              const ts = e.workout_start_time ?? e.workout_end_time ?? null;
+              const ms = parseIsoMs(ts);
+              if (!best || ms >= best.epochMs) {
+                best = {
+                  weightKg: e.weight_kg as number,
+                  reps: typeof e.reps === 'number' ? Math.round(e.reps) : null,
+                  workoutAt: ts,
+                  epochMs: ms,
+                };
               }
             }
-            const arms = inferArmPositions(title);
-            const created = await this.prisma.exercise.create({
-              data: {
-                name,
-                muscleGroup: inferred.muscleGroup,
-                muscleGroups: JSON.stringify(inferred.muscleGroups),
-                accessory: inferred.accessory,
-                ...arms,
-                unilateral: inferred.sides !== 'together',
-                sides: inferred.sides,
-                place: desiredPlace,
-                tracking: inferred.tracking,
-                notes: `Imported from Hevy (${tid})`,
-              },
-            });
-            existingExercises.push(created);
-            linkedEx = created;
-            exercisesCreated++;
+            if (best) latestByTemplate.set(tid, best);
+          } catch {
+            // Non-fatal: fall back to routine template weight
           }
         }
 
-        const computedLb = hevyKgToSwonalLb(effectiveKg, weightMode, isOffTonal);
-        const saved = await this.upsertMapping({
-          hevyTemplateId: tid,
-          hevyTitle: title,
-          hevyEquipment: equipment,
-          swonalExerciseId: linkedEx.id,
-          isOffTonal,
-          weightMode,
-          lastWeightKg: effectiveKg,
-          lastWeightLb: computedLb,
-          lastReps: latest?.reps ?? pickDefaultReps(sets),
-          lastWorkoutAt: latest?.workoutAt ?? null,
-          autoMapped,
-        });
-        resolvedMappings.set(tid, saved);
-      }
-
-      const exerciseById = new Map(existingExercises.map((e) => [e.id, e]));
-      const nowIso = new Date().toISOString();
-      let routinesCreated = 0;
-      let routinesUpdated = 0;
-      let weightsApplied = 0;
-
-      for (const routine of routines) {
-        const routineId = (routine.id ?? '').trim();
-        const routineExercises = [...(routine.exercises ?? [])].sort(
-          (a, b) => (a.index ?? 0) - (b.index ?? 0)
+        // Prefetch template metadata outside stateLock so concurrent edits aren't blocked on HTTP.
+        const preExistingMappings = new Map(
+          (await this.listMappings()).map((m) => [m.hevyTemplateId, m])
         );
-        if (!routineId || routineExercises.length === 0) continue;
-
-        const blocks: Array<{
-          blockType: 'STRAIGHT_SET' | 'SUPERSET';
-          restSeconds: number;
-          items: Array<Record<string, unknown>>;
-        }> = [];
-
-        let i = 0;
-        while (i < routineExercises.length) {
-          const first = routineExercises[i];
-          const group: HevyRoutineExercisePayload[] = [first];
-          const ssId = first.superset_id ?? null;
-          if (ssId != null) {
-            let j = i + 1;
-            while (j < routineExercises.length && routineExercises[j].superset_id === ssId) {
-              group.push(routineExercises[j]);
-              j++;
-            }
-            i = j;
-          } else {
-            i++;
+        const prefetchedTemplates = new Map<string, HevyExerciseTemplatePayload | null>();
+        for (const tid of routineExerciseMeta.keys()) {
+          const existingMap = preExistingMappings.get(tid);
+          if (!existingMap?.swonalExerciseId) {
+            prefetchedTemplates.set(tid, await this.fetchExerciseTemplate(apiKey, tid));
           }
+        }
 
-          const items: Array<Record<string, unknown>> = [];
-          let blockRest = 0;
-          for (const ex of group) {
-            const tid = (ex.exercise_template_id ?? '').trim();
-            const map = resolvedMappings.get(tid);
-            if (!map?.swonalExerciseId) continue;
-            const swonalEx = exerciseById.get(map.swonalExerciseId);
-            const allSets = ex.sets ?? [];
-            const nonWarmup = allSets.filter((s) => (s.type ?? 'normal').toLowerCase() !== 'warmup');
-            const workingSets = nonWarmup.length > 0 ? nonWarmup : allSets;
-            const setCount = Math.min(20, Math.max(1, workingSets.length || 1));
-            const durationOnly =
-              workingSets.length > 0 &&
-              workingSets.every(
+        return await this.withStateLock(async () => {
+          const existingExercises = await this.prisma.exercise.findMany({
+            where: { deletedAt: null },
+            orderBy: { name: 'asc' },
+          });
+          const allExerciseNames = await this.getAllExerciseNamesLower();
+          // Re-read latest mappings under stateLock so concurrent manual edits are preserved.
+          const existingMappings = new Map(
+            (await this.listMappings()).map((m) => [m.hevyTemplateId, m])
+          );
+          const resolvedMappings = new Map<string, HevyExerciseMappingView>();
+          let exercisesCreated = 0;
+
+          for (const [tid, routineEx] of routineExerciseMeta.entries()) {
+            const existingMap = existingMappings.get(tid);
+            const latest = latestByTemplate.get(tid);
+            const fallbackKg = pickWorkingSet(routineEx.sets)?.weight_kg ?? null;
+            const effectiveKg = latest?.weightKg ?? fallbackKg;
+            const sets = routineEx.sets ?? [];
+            const hasDurationOnly =
+              sets.length > 0 &&
+              sets.every(
                 (s) => (s.duration_seconds ?? 0) > 0 && s.reps == null && s.rep_range == null
               );
-            const targetSeconds = durationOnly
-              ? Math.min(
-                  3600,
-                  Math.max(1, workingSets.find((s) => (s.duration_seconds ?? 0) > 0)?.duration_seconds ?? 30)
-                )
-              : undefined;
-            const targetReps = durationOnly
-              ? 1
-              : Math.min(500, Math.max(1, pickDefaultReps(workingSets) ?? 10));
+            const hasWeights = effectiveKg != null && effectiveKg > 0;
+            const title = (routineEx.title ?? '').trim() || tid;
 
-            const fallbackLb = hevyKgToSwonalLb(
-              pickWorkingSet(workingSets)?.weight_kg,
-              map.weightMode,
-              map.isOffTonal
-            );
-            const resolvedWeightLb = map.lastWeightLb ?? fallbackLb;
-            const isBodyweight = swonalEx?.accessory.toUpperCase() === 'BODYWEIGHT';
-            let targetWeightLb: number;
-            if (resolvedWeightLb != null && resolvedWeightLb > 0) {
-              weightsApplied++;
-              targetWeightLb = resolvedWeightLb;
-            } else if ((map.isOffTonal && isBodyweight) || (durationOnly && map.isOffTonal)) {
-              targetWeightLb = 0;
-            } else {
-              targetWeightLb = MIN_WEIGHT_LB;
+            let linkedEx = existingMap?.swonalExerciseId
+              ? existingExercises.find((e) => e.id === existingMap.swonalExerciseId) ?? null
+              : null;
+            let isOffTonal = existingMap?.isOffTonal ?? false;
+            let weightMode: HevyWeightMode = existingMap?.weightMode ?? 'per_arm';
+            let equipment: string | null = existingMap?.hevyEquipment ?? null;
+            let autoMapped = existingMap?.autoMapped ?? true;
+
+            if (!linkedEx) {
+              const tplMeta = prefetchedTemplates.get(tid) ?? null;
+              equipment = tplMeta?.equipment ?? equipment;
+              const inferred = inferHevyExerciseDefaults({
+                title,
+                equipment,
+                hevyType: tplMeta?.type,
+                primaryMuscleGroup: tplMeta?.primary_muscle_group,
+                secondaryMuscleGroups: tplMeta?.secondary_muscle_groups,
+                hasWeights,
+                hasDurationOnly,
+              });
+              isOffTonal = existingMap ? existingMap.isOffTonal : inferred.isOffTonal;
+              weightMode = existingMap ? existingMap.weightMode : inferred.weightMode;
+              autoMapped = existingMap ? existingMap.autoMapped : true;
+
+              const desiredPlace = isOffTonal ? 'off-tonal' : 'tonal';
+              const samePlace = existingExercises.filter(
+                (e) => (e.place ?? 'tonal').toLowerCase() === desiredPlace
+              );
+              const exactTitleMatch = samePlace.find(
+                (e) => e.name.trim().toLowerCase() === title.toLowerCase()
+              );
+              const normTitle = normalizeExerciseName(title);
+              const normMatches = normTitle
+                ? samePlace.filter((e) => normalizeExerciseName(e.name) === normTitle)
+                : [];
+              linkedEx =
+                exactTitleMatch ??
+                normMatches.find((e) => e.accessory.toUpperCase() === inferred.accessory) ??
+                (!isOffTonal && inferred.accessory === 'BAR' && normTitle
+                  ? samePlace.find((e) => normalizeExerciseName(e.name) === `barbell ${normTitle}`) ?? null
+                  : null) ??
+                normMatches[0] ??
+                null;
+
+              if (!linkedEx) {
+                let name = title;
+                if (allExerciseNames.has(name.toLowerCase())) {
+                  const suffix = isOffTonal ? ' (Off-Tonal)' : ' (Hevy)';
+                  name = `${title}${suffix}`;
+                  let n = 2;
+                  while (allExerciseNames.has(name.toLowerCase())) {
+                    name = `${title}${suffix} ${n++}`;
+                  }
+                }
+                const arms = inferArmPositions(title);
+                const created = await this.prisma.exercise.create({
+                  data: {
+                    name,
+                    muscleGroup: inferred.muscleGroup,
+                    muscleGroups: JSON.stringify(inferred.muscleGroups),
+                    accessory: inferred.accessory,
+                    ...arms,
+                    unilateral: inferred.sides !== 'together',
+                    sides: inferred.sides,
+                    place: desiredPlace,
+                    tracking: inferred.tracking,
+                    notes: `Imported from Hevy (${tid})`,
+                  },
+                });
+                existingExercises.push(created);
+                allExerciseNames.add(created.name.trim().toLowerCase());
+                linkedEx = created;
+                exercisesCreated++;
+              }
             }
 
-            const rest = Math.min(600, Math.max(0, Math.round(ex.rest_seconds ?? 0)));
-            if (rest > blockRest) blockRest = rest;
-            const note = buildExerciseNote(ex);
-
-            items.push({
-              exerciseId: map.swonalExerciseId,
-              sets: setCount,
-              targetReps,
-              mode: 'standard',
-              modifierPct: 0,
-              targetWeightLb,
-              autoWeight: false,
-              ...(targetSeconds != null ? { targetSeconds } : {}),
-              ...(note ? { note } : {}),
+            const computedLb = hevyKgToSwonalLb(effectiveKg, weightMode, isOffTonal);
+            const saved = await this.upsertMapping({
+              hevyTemplateId: tid,
+              hevyTitle: title,
+              hevyEquipment: equipment,
+              swonalExerciseId: linkedEx.id,
+              isOffTonal,
+              weightMode,
+              lastWeightKg: effectiveKg,
+              lastWeightLb: computedLb,
+              lastReps: latest?.reps ?? pickDefaultReps(sets),
+              lastWorkoutAt: latest?.workoutAt ?? null,
+              autoMapped,
             });
+            resolvedMappings.set(tid, saved);
           }
 
-          if (items.length > 0) {
-            blocks.push({
-              blockType: items.length > 1 && ssId != null ? 'SUPERSET' : 'STRAIGHT_SET',
-              restSeconds: blockRest,
-              items,
+          const exerciseById = new Map(existingExercises.map((e) => [e.id, e]));
+          const nowIso = new Date().toISOString();
+          let routinesCreated = 0;
+          let routinesUpdated = 0;
+          let weightsApplied = 0;
+
+          for (const routine of routines) {
+            const routineId = (routine.id ?? '').trim();
+            const routineExercises = [...(routine.exercises ?? [])].sort(
+              (a, b) => (a.index ?? 0) - (b.index ?? 0)
+            );
+            if (!routineId || routineExercises.length === 0) continue;
+
+            const blocks: Array<{
+              blockType: 'STRAIGHT_SET' | 'SUPERSET';
+              restSeconds: number;
+              items: Array<Record<string, unknown>>;
+            }> = [];
+            const itemHevyIds: string[][] = [];
+
+            let i = 0;
+            while (i < routineExercises.length) {
+              const first = routineExercises[i];
+              const group: HevyRoutineExercisePayload[] = [first];
+              const ssId = first.superset_id ?? null;
+              if (ssId != null) {
+                let j = i + 1;
+                while (j < routineExercises.length && routineExercises[j].superset_id === ssId) {
+                  group.push(routineExercises[j]);
+                  j++;
+                }
+                i = j;
+              } else {
+                i++;
+              }
+
+              const items: Array<Record<string, unknown>> = [];
+              const blockHevyIds: string[] = [];
+              let blockRest = 0;
+              for (const ex of group) {
+                const tid = (ex.exercise_template_id ?? '').trim();
+                const map = resolvedMappings.get(tid);
+                if (!map?.swonalExerciseId) continue;
+                const swonalEx = exerciseById.get(map.swonalExerciseId);
+                const allSets = ex.sets ?? [];
+                const nonWarmup = allSets.filter((s) => (s.type ?? 'normal').toLowerCase() !== 'warmup');
+                const workingSets = nonWarmup.length > 0 ? nonWarmup : allSets;
+                const setCount = Math.min(20, Math.max(1, workingSets.length || 1));
+                const durationOnly =
+                  workingSets.length > 0 &&
+                  workingSets.every(
+                    (s) => (s.duration_seconds ?? 0) > 0 && s.reps == null && s.rep_range == null
+                  );
+                const targetSeconds = durationOnly
+                  ? Math.min(
+                      3600,
+                      Math.max(1, workingSets.find((s) => (s.duration_seconds ?? 0) > 0)?.duration_seconds ?? 30)
+                    )
+                  : undefined;
+                const targetReps = durationOnly
+                  ? 1
+                  : Math.min(500, Math.max(1, pickDefaultReps(workingSets) ?? 10));
+
+                const fallbackLb = hevyKgToSwonalLb(
+                  pickWorkingSet(workingSets)?.weight_kg,
+                  map.weightMode,
+                  map.isOffTonal
+                );
+                const resolvedWeightLb = map.lastWeightLb ?? fallbackLb;
+                const isBodyweight = swonalEx?.accessory.toUpperCase() === 'BODYWEIGHT';
+                let targetWeightLb: number;
+                if (resolvedWeightLb != null && resolvedWeightLb > 0) {
+                  weightsApplied++;
+                  targetWeightLb = resolvedWeightLb;
+                } else if ((map.isOffTonal && isBodyweight) || (durationOnly && map.isOffTonal)) {
+                  targetWeightLb = 0;
+                } else {
+                  targetWeightLb = MIN_WEIGHT_LB;
+                }
+
+                const rest = Math.min(600, Math.max(0, Math.round(ex.rest_seconds ?? 0)));
+                if (rest > blockRest) blockRest = rest;
+                const note = buildExerciseNote(ex);
+
+                items.push({
+                  exerciseId: map.swonalExerciseId,
+                  sets: setCount,
+                  targetReps,
+                  mode: 'standard',
+                  modifierPct: 0,
+                  targetWeightLb,
+                  autoWeight: false,
+                  ...(targetSeconds != null ? { targetSeconds } : {}),
+                  ...(note ? { note } : {}),
+                });
+                blockHevyIds.push(tid);
+              }
+
+              if (items.length > 0) {
+                blocks.push({
+                  blockType: items.length > 1 && ssId != null ? 'SUPERSET' : 'STRAIGHT_SET',
+                  restSeconds: blockRest,
+                  items,
+                });
+                itemHevyIds.push(blockHevyIds);
+              }
+            }
+
+            if (blocks.length === 0) continue;
+
+            const title = (routine.title ?? '').trim() || 'Hevy Routine';
+            const description = `Synced from Hevy (${nowIso})`;
+            const blocksJson = JSON.stringify(blocks);
+            const itemHevyIdsJson = JSON.stringify(itemHevyIds);
+
+            const outcome = await this.prisma.$transaction(async (tx) => {
+              const linkRows = await tx.$queryRawUnsafe<RoutineLinkRow[]>(
+                `
+                SELECT l."hevyRoutineId", l."userId", l."swonalTemplateId", l."hevyTitle", l."hevyUpdatedAt", l."lastSyncedAt", l."itemHevyIdsJson"
+                FROM "HevyRoutineLink" l
+                JOIN "WorkoutTemplate" t ON t."id" = l."swonalTemplateId" AND t."deletedAt" IS NULL
+                WHERE l."hevyRoutineId" = ? AND l."userId" = ?
+                `,
+                routineId,
+                userId
+              );
+
+              let templateId: string;
+              let wasUpdated = false;
+              if (linkRows[0]) {
+                await tx.workoutTemplate.update({
+                  where: { id: linkRows[0].swonalTemplateId },
+                  data: { name: title, description, blocksJson },
+                });
+                templateId = linkRows[0].swonalTemplateId;
+                wasUpdated = true;
+              } else {
+                const created = await tx.workoutTemplate.create({
+                  data: { userId, name: title, description, blocksJson },
+                });
+                templateId = created.id;
+              }
+
+              await tx.$executeRawUnsafe(
+                `
+                INSERT INTO "HevyRoutineLink" ("hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson")
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT("hevyRoutineId", "userId") DO UPDATE SET
+                  "swonalTemplateId" = excluded."swonalTemplateId",
+                  "hevyTitle" = excluded."hevyTitle",
+                  "hevyUpdatedAt" = excluded."hevyUpdatedAt",
+                  "lastSyncedAt" = excluded."lastSyncedAt",
+                  "itemHevyIdsJson" = excluded."itemHevyIdsJson"
+                `,
+                routineId,
+                userId,
+                templateId,
+                title,
+                routine.updated_at ?? null,
+                nowIso,
+                itemHevyIdsJson
+              );
+              return wasUpdated;
+            });
+            if (outcome) routinesUpdated++;
+            else routinesCreated++;
+          }
+
+          const mappingsTotal = (await this.listMappings()).length;
+          const summary: PersistedHevySyncSummary = {
+            userId,
+            routinesSynced: routinesCreated + routinesUpdated,
+            routinesCreated,
+            routinesUpdated,
+            workoutsScanned: workouts.length,
+            exerciseHistoryLookups,
+            mappingsTotal,
+            exercisesCreated,
+            weightsApplied,
+            syncedAt: nowIso,
+          };
+          if (this.configVersion === startConfigVersion) {
+            const latestCfg = getRuntimeSettings().hevy ?? {};
+            updateRuntimeSettings({
+              hevy: { ...latestCfg, lastSyncedAt: nowIso, lastError: null, lastSyncSummary: summary },
             });
           }
+          return summary;
+        });
+      } catch (err) {
+        const msg = sanitizeHevyError(err, apiKey);
+        await this.withStateLock(async () => {
+          if (this.configVersion === startConfigVersion) {
+            const latestCfg = getRuntimeSettings().hevy ?? {};
+            updateRuntimeSettings({ hevy: { ...latestCfg, lastError: msg } });
+          }
+        });
+        if (err instanceof HevyValidationError || err instanceof HevyApiError) {
+          throw err;
         }
-
-        if (blocks.length === 0) continue;
-
-        const title = (routine.title ?? '').trim() || 'Hevy Routine';
-        const description = `Synced from Hevy (${nowIso})`;
-        const blocksJson = JSON.stringify(blocks);
-
-        const linkRows = await this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
-          `
-          SELECT l."hevyRoutineId", l."userId", l."swonalTemplateId", l."hevyTitle", l."hevyUpdatedAt", l."lastSyncedAt"
-          FROM "HevyRoutineLink" l
-          JOIN "WorkoutTemplate" t ON t."id" = l."swonalTemplateId" AND t."deletedAt" IS NULL
-          WHERE l."hevyRoutineId" = ? AND l."userId" = ?
-          `,
-          routineId,
-          userId
-        );
-
-        let templateId: string;
-        if (linkRows[0]) {
-          await this.prisma.workoutTemplate.update({
-            where: { id: linkRows[0].swonalTemplateId },
-            data: { name: title, description, blocksJson },
-          });
-          templateId = linkRows[0].swonalTemplateId;
-          routinesUpdated++;
-        } else {
-          const created = await this.prisma.workoutTemplate.create({
-            data: { userId, name: title, description, blocksJson },
-          });
-          templateId = created.id;
-          routinesCreated++;
-        }
-
-        await this.prisma.$executeRawUnsafe(
-          `
-          INSERT INTO "HevyRoutineLink" ("hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt")
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT("hevyRoutineId", "userId") DO UPDATE SET
-            "swonalTemplateId" = excluded."swonalTemplateId",
-            "hevyTitle" = excluded."hevyTitle",
-            "hevyUpdatedAt" = excluded."hevyUpdatedAt",
-            "lastSyncedAt" = excluded."lastSyncedAt"
-          `,
-          routineId,
-          userId,
-          templateId,
-          title,
-          routine.updated_at ?? null,
-          nowIso
-        );
+        throw new HevyApiError(msg);
       }
-
-      const mappingsTotal = (await this.listMappings()).length;
-      const summary: PersistedHevySyncSummary = {
-        userId,
-        routinesSynced: routinesCreated + routinesUpdated,
-        routinesCreated,
-        routinesUpdated,
-        workoutsScanned: workouts.length,
-        exerciseHistoryLookups,
-        mappingsTotal,
-        exercisesCreated,
-        weightsApplied,
-        syncedAt: nowIso,
-      };
-      updateRuntimeSettings({
-        hevy: { ...cur, lastSyncedAt: nowIso, lastError: null, lastSyncSummary: summary },
-      });
-      return summary;
-    } catch (err) {
-      const msg = (err instanceof Error ? err.message : String(err)).slice(0, 240);
-      updateRuntimeSettings({ hevy: { ...cur, lastError: msg } });
-      throw err;
-    }
+    });
   }
 
   private async propagateMappingToSyncedTemplates(
@@ -1102,7 +1323,7 @@ export class HevyReadService {
     if (!updated.swonalExerciseId) return;
     const matchId = previousExerciseId ?? updated.swonalExerciseId;
     const links = await this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
-      `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt" FROM "HevyRoutineLink"`
+      `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson" FROM "HevyRoutineLink"`
     );
     for (const link of links) {
       const tpl = await this.prisma.workoutTemplate.findFirst({
@@ -1115,10 +1336,26 @@ export class HevyReadService {
       } catch {
         continue;
       }
+      let itemHevyIds: string[][] | null = null;
+      if (link.itemHevyIdsJson) {
+        try {
+          const parsed = JSON.parse(link.itemHevyIdsJson);
+          if (Array.isArray(parsed)) itemHevyIds = parsed as string[][];
+        } catch {
+          itemHevyIds = null;
+        }
+      }
       let changed = false;
-      for (const block of blocks) {
-        for (const item of block.items ?? []) {
-          if (item.exerciseId === matchId) {
+      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const block = blocks[bIdx];
+        const items = block.items ?? [];
+        const blockIds = itemHevyIds?.[bIdx];
+        for (let iIdx = 0; iIdx < items.length; iIdx++) {
+          const item = items[iIdx];
+          const matches = itemHevyIds
+            ? blockIds?.[iIdx] === updated.hevyTemplateId
+            : item.exerciseId === matchId;
+          if (matches) {
             const nextWeight = updated.lastWeightLb ?? item.targetWeightLb;
             if (item.exerciseId !== updated.swonalExerciseId || item.targetWeightLb !== nextWeight) {
               item.exerciseId = updated.swonalExerciseId;

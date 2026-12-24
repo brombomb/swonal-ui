@@ -1105,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            PressFeedback.attach(pill)
+            PressFeedback.attachSingle(pill)
             row.addView(pill)
             btnSwapExercise = pill
         }
