@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.52.2](https://github.com/brombomb/swonal-ui/compare/v2.52.1...v2.52.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** don't show an off-Tonal barbell move at twice its weight ([#437](https://github.com/brombomb/swonal-ui/issues/437)) ([41b5106](https://github.com/brombomb/swonal-ui/commit/41b51063e114651ff45ecfc03500926be4cab562))
+
 ## [2.52.1](https://github.com/brombomb/swonal-ui/compare/v2.52.0...v2.52.1) (2026-12-24)
 
 
