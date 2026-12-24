@@ -6,6 +6,7 @@ import {
   updateRuntimeSettings,
 } from '../services/runtimeSettings';
 import { ensureHevyTables } from '../services/schemaUpgrade';
+import { parsePositionSet, serializePositionSet } from '../utils/armPositions';
 import { MAX_WEIGHT_LB, MIN_WEIGHT_LB } from '../utils/units';
 
 export const HEVY_API_BASE_URL = 'https://api.hevyapp.com';
@@ -405,19 +406,10 @@ interface RoutineLinkRow {
   itemHevyIdsJson: string | null;
 }
 
-function reconcileAllowedSetJson(existingJson: string | null | undefined, recommended: number): string | undefined {
-  if (!existingJson) return undefined;
-  try {
-    const parsed = JSON.parse(existingJson);
-    if (!Array.isArray(parsed)) return '[]';
-    const nums = parsed.filter((v): v is number => typeof v === 'number' && Number.isInteger(v));
-    if (nums.length === 0) return undefined;
-    if (nums.includes(recommended)) return undefined;
-    const merged = Array.from(new Set([...nums, recommended])).sort((a, b) => a - b);
-    return JSON.stringify(merged);
-  } catch {
-    return '[]';
-  }
+function reconcileAllowedSetString(existingRaw: string | null | undefined, recommended: number): string | undefined {
+  const nums = parsePositionSet(existingRaw);
+  if (nums.length === 0 || nums.includes(recommended)) return undefined;
+  return serializePositionSet([...nums, recommended]);
 }
 
 function reconcileAllowedPositionsForArms(
@@ -425,9 +417,9 @@ function reconcileAllowedPositionsForArms(
   arms: { recommendedHeight: number; recommendedRotation: number; recommendedAngle: number }
 ): { allowedHeights?: string; allowedRotations?: string; allowedAngles?: string } {
   const out: { allowedHeights?: string; allowedRotations?: string; allowedAngles?: string } = {};
-  const h = reconcileAllowedSetJson(existing.allowedHeights, arms.recommendedHeight);
-  const r = reconcileAllowedSetJson(existing.allowedRotations, arms.recommendedRotation);
-  const a = reconcileAllowedSetJson(existing.allowedAngles, arms.recommendedAngle);
+  const h = reconcileAllowedSetString(existing.allowedHeights, arms.recommendedHeight);
+  const r = reconcileAllowedSetString(existing.allowedRotations, arms.recommendedRotation);
+  const a = reconcileAllowedSetString(existing.allowedAngles, arms.recommendedAngle);
   if (h !== undefined) out.allowedHeights = h;
   if (r !== undefined) out.allowedRotations = r;
   if (a !== undefined) out.allowedAngles = a;
@@ -809,7 +801,7 @@ export class HevyReadService {
         autoMapped: false,
       });
 
-      await this.propagateMappingToSyncedTemplates(existing.swonalExerciseId, saved);
+      await this.propagateMappingToSyncedTemplates(saved);
       return saved;
     });
   }
@@ -922,7 +914,7 @@ export class HevyReadService {
         lastWorkoutAt: existing.lastWorkoutAt,
         autoMapped: true,
       });
-      await this.propagateMappingToSyncedTemplates(existing.swonalExerciseId, saved);
+      await this.propagateMappingToSyncedTemplates(saved);
       return saved;
     });
   }
@@ -1369,19 +1361,11 @@ export class HevyReadService {
   }
 
   private async propagateMappingToSyncedTemplates(
-    previousExerciseId: string | null,
     updated: HevyExerciseMappingView
   ): Promise<void> {
     if (!updated.swonalExerciseId) return;
-    const matchId = previousExerciseId ?? updated.swonalExerciseId;
-    const [links, allMappings] = await Promise.all([
-      this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
-        `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson" FROM "HevyRoutineLink"`
-      ),
-      this.listMappings(),
-    ]);
-    const hasAmbiguousOtherMapping = allMappings.some(
-      (m) => m.hevyTemplateId !== updated.hevyTemplateId && m.swonalExerciseId === matchId
+    const links = await this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
+      `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson" FROM "HevyRoutineLink"`
     );
     for (const link of links) {
       const tpl = await this.prisma.workoutTemplate.findFirst({
@@ -1394,20 +1378,11 @@ export class HevyReadService {
       } catch {
         continue;
       }
-      const hasPerItemIds = blocks.some((b) =>
-        (b.items ?? []).some(
-          (item) => typeof item.hevyTemplateId === 'string' && item.hevyTemplateId.trim().length > 0
-        )
-      );
-      // Skip legacy routines without inline hevyTemplateId when multiple Hevy mappings share matchId.
-      if (!hasPerItemIds && hasAmbiguousOtherMapping) continue;
       let changed = false;
       for (const block of blocks) {
         for (const item of block.items ?? []) {
-          const matches = hasPerItemIds
-            ? item.hevyTemplateId === updated.hevyTemplateId
-            : item.exerciseId === matchId;
-          if (matches) {
+          // Match strictly by inline hevyTemplateId so unrelated or shared-exercise items are never overwritten.
+          if (item.hevyTemplateId === updated.hevyTemplateId) {
             const nextWeight = updated.lastWeightLb ?? item.targetWeightLb;
             if (item.exerciseId !== updated.swonalExerciseId || item.targetWeightLb !== nextWeight) {
               item.exerciseId = updated.swonalExerciseId;

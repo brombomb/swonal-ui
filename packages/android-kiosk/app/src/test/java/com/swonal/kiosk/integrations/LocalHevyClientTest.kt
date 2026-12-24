@@ -434,7 +434,7 @@ class LocalHevyClientTest {
             )
         )
         assertNull(manualTpl.blocks.first().items.first().hevyTemplateId)
-        assertNull(client.findLegacyMappingForHevyTemplate(manualTpl.id, latPulldownEx.id))
+        assertNull(Units.flattenTemplateBlocks(manualTpl.blocks).first().hevyTemplateId)
     }
 
     @Test

@@ -129,25 +129,6 @@ class LocalHevyClient(
         db.listHevyExerciseMappings().firstOrNull { it.swonalExerciseId == swonalExerciseId }
 
     /**
-     * Fallback lookup for legacy Hevy routines synced before per-item `hevyTemplateId` was stored
-     * directly on `WorkoutBlockItem` / `RoutineStep`. Returns null for non-Hevy routines, for
-     * modern Hevy routines carrying per-item `hevyTemplateId`, and when multiple Hevy mappings
-     * ambiguously share [swonalExerciseId].
-     */
-    suspend fun findLegacyMappingForHevyTemplate(
-        swonalTemplateId: String,
-        swonalExerciseId: String
-    ): HevyExerciseMapping? {
-        val tplId = swonalTemplateId.trim().takeIf { it.isNotEmpty() } ?: return null
-        val link = db.getHevyRoutineLinkByTemplateId(tplId) ?: return null
-        val tpl = db.getTemplateById(link.swonalTemplateId) ?: return null
-        val hasPerItemProvenance = tpl.blocks.any { b -> b.items.any { !it.hevyTemplateId.isNullOrBlank() } }
-        if (hasPerItemProvenance) return null
-        val matches = db.listHevyExerciseMappings().filter { it.swonalExerciseId == swonalExerciseId }
-        return matches.singleOrNull()
-    }
-
-    /**
      * Updates a user's Hevy -> Swonal mapping (`swonalExerciseId`, `isOffTonal`, `weightMode`),
      * marks it as manually customized (`autoMapped = false`), recomputes `lastWeightLb` from
      * `lastWeightKg`, optionally updates a custom exercise's `place` if appropriate, and refreshes
@@ -289,10 +270,7 @@ class LocalHevyClient(
         )
 
         // Propagate updated exercise ID / weight to already-synced Hevy routines immediately.
-        propagateMappingChangeToSyncedTemplates(
-            previousExerciseId = existing.swonalExerciseId,
-            updatedMapping = saved
-        )
+        propagateMappingChangeToSyncedTemplates(saved)
         saved
     }
 
@@ -374,10 +352,7 @@ class LocalHevyClient(
                 autoMapped = true
             )
         )
-        propagateMappingChangeToSyncedTemplates(
-            previousExerciseId = existing.swonalExerciseId,
-            updatedMapping = saved
-        )
+        propagateMappingChangeToSyncedTemplates(saved)
         saved
     }
 
@@ -957,31 +932,18 @@ class LocalHevyClient(
     }
 
     private suspend fun propagateMappingChangeToSyncedTemplates(
-        previousExerciseId: String?,
         updatedMapping: HevyExerciseMapping
     ) {
         val targetExId = updatedMapping.swonalExerciseId ?: return
-        val matchExId = previousExerciseId ?: targetExId
         val links = db.listHevyRoutineLinks()
-        val hasAmbiguousOtherMapping = db.listHevyExerciseMappings().any {
-            it.hevyTemplateId != updatedMapping.hevyTemplateId && it.swonalExerciseId == matchExId
-        }
         for (link in links) {
             val tpl = db.getTemplateById(link.swonalTemplateId) ?: continue
-            val hasPerItemIds = tpl.blocks.any { b -> b.items.any { !it.hevyTemplateId.isNullOrBlank() } }
-            // Never fall back to exerciseId matching on legacy routines when another Hevy mapping
-            // shares the same Swonal exercise — wait for the next sync to stamp inline provenance.
-            if (!hasPerItemIds && hasAmbiguousOtherMapping) continue
             var changed = false
             val updatedBlocks = tpl.blocks.map { block ->
                 block.copy(
                     items = block.items.map { item ->
-                        val matches = if (hasPerItemIds) {
-                            item.hevyTemplateId == updatedMapping.hevyTemplateId
-                        } else {
-                            item.exerciseId == matchExId
-                        }
-                        if (matches) {
+                        // Match strictly by inline hevyTemplateId so unrelated or shared-exercise items are never overwritten.
+                        if (item.hevyTemplateId == updatedMapping.hevyTemplateId) {
                             val nextWeight = updatedMapping.lastWeightLb ?: item.targetWeightLb
                             if (item.exerciseId != targetExId || item.targetWeightLb != nextWeight) {
                                 changed = true

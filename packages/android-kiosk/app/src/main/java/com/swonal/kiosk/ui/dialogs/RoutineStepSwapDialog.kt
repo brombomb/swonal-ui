@@ -53,7 +53,6 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
     private var openedStepsRef: List<RoutineStep>? = null
     private var openedStepIdx: Int = -1
     private var openedHevyTemplateId: String? = null
-    private var openedTemplateId: String? = null
 
     private val argExerciseId: String
         get() = arguments?.getString(ARG_EXERCISE_ID).orEmpty()
@@ -77,7 +76,6 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
             openedStepsRef = ui.routineSteps
             openedStepIdx = ui.currentStepIdx
             openedHevyTemplateId = ui.currentStep?.hevyTemplateId
-            openedTemplateId = ui.activeTemplateId
         }
         val activeEx = ui.exercises.firstOrNull { it.id == argExerciseId } ?: ui.activeExercise
 
@@ -129,17 +127,7 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     val hevyTid = openedHevyTemplateId?.trim()?.takeIf { it.isNotEmpty() }
                     val found = if (hevyTid != null) {
                         runCatching { repo.localHevyClient.getMapping(hevyTid) }.getOrNull()
-                    } else {
-                        // Legacy routine synced before per-item hevyTemplateId existed: only match if
-                        // the active template is a Hevy-linked routine without per-item IDs.
-                        val exId = argExerciseId.ifBlank { repo.uiStateFlow.value.activeExercise?.id.orEmpty() }
-                        val tplId = openedTemplateId
-                        if (!tplId.isNullOrBlank() && exId.isNotBlank()) {
-                            runCatching {
-                                repo.localHevyClient.findLegacyMappingForHevyTemplate(tplId, exId)
-                            }.getOrNull()
-                        } else null
-                    }
+                    } else null
                     if (isAdded && found != currentMapping) {
                         currentMapping = found
                         renderContent()
