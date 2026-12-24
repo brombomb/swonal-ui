@@ -323,7 +323,6 @@ class MotorUnreachableTest {
     fun `frames stopping mid-load turn Next, Log Set and WEIGHT OFF messages into motor-unreachable ones`() = withRepo {
         repo.motorUnansweredStartupGraceMs = 0L
         streamFrames(weightOn = false)
-        assertTrue(repo.hasLiveTelemetry)
         startRoutine()
         streamFrames(weightOn = true)
 
@@ -392,6 +391,17 @@ class MotorUnreachableTest {
     }
 
     @Test
+    fun `the frame shown is a placeholder until the first one is published, not just arrived`() = withRepo {
+        val shownWhileArriving = AtomicReference<TelemetryFrame?>(null)
+        repo.afterFrameArrivedForTest = { shownWhileArriving.compareAndSet(null, repo.telemetryFlow.value) }
+        assertTrue(repo.telemetryFlow.value.placeholder)
+        streamFrames(weightOn = false)
+        // Paused between arriving and being published, the first frame isn't shown yet: still no reading.
+        assertTrue(shownWhileArriving.get()!!.placeholder)
+        withTimeout(5_000) { while (repo.telemetryFlow.value.placeholder) delay(20) }
+    }
+
+    @Test
     fun `no banner or message when no motor software is expected`() = withRepo {
         // No frame this run, and the last boot left the motor to stock Tonal ("Take over motor on
         // boot" off), though the daemon is installed: nobody expects it to answer, so nothing is said.
@@ -400,7 +410,7 @@ class MotorUnreachableTest {
         delay(3_500) // past the 2.5 s window and a few 250 ms checks
         assertFalse(repo.isMotorSoftwareUnreachable())
         // Not unreachable, but the frame shown is only the placeholder: its arm positions are no reading.
-        assertFalse(repo.hasLiveTelemetry)
+        assertTrue(repo.telemetryFlow.value.placeholder)
         assertFalse(repo.motorUnreachableFlow.value)
         // The daemon's HTTP disengage answered, so WEIGHT OFF says nothing either.
         assertEquals(emptyList<String>(), messagesFrom(0) { repo.disableWeight(reportIfUnanswered = true) })

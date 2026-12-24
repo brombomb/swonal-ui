@@ -132,7 +132,12 @@ data class TelemetryFrame(
      * it, with the weight still on. Set by the daemon until the load is back or the weight is off; older daemons never
      * send it. Shown as a notice ([StartPointNotice]); never a reason to send the motor anything.
      */
-    @SerialName("start_point_moved") val startPointMoved: Boolean = false
+    @SerialName("start_point_moved") val startPointMoved: Boolean = false,
+    /**
+     * Only on the kiosk's own starting value, before any frame has arrived (and on copies of it): its arm positions
+     * and the rest are defaults, not readings. Never sent or received.
+     */
+    @Transient val placeholder: Boolean = false
 ) {
     /**
      * Whether this frame's FAULT is one to show (the banner and Recover Motor): a FAULT, but not the provisional

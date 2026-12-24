@@ -2854,7 +2854,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val repo = app.repository
-        val readingsLive = repo.hasLiveTelemetry && !frame.snapshot && !frame.linkLost && !repo.motorUnreachableFlow.value
+        val readingsLive = !frame.placeholder && !frame.snapshot && !frame.linkLost && !repo.motorUnreachableFlow.value
         if (ex != lastArmGuideExercise || frame.armPositions != lastArmGuideArms) {
             lastArmGuideExercise = ex
             lastArmGuideArms = frame.armPositions
