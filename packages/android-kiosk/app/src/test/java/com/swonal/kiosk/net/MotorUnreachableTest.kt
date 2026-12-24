@@ -397,6 +397,7 @@ class MotorUnreachableTest {
         assertTrue(repo.telemetryFlow.value.placeholder)
         streamFrames(weightOn = false)
         // Paused between arriving and being published, the first frame isn't shown yet: still no reading.
+        withTimeout(5_000) { while (shownWhileArriving.get() == null) delay(20) }
         assertTrue(shownWhileArriving.get()!!.placeholder)
         withTimeout(5_000) { while (repo.telemetryFlow.value.placeholder) delay(20) }
     }
