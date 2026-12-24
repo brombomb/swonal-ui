@@ -3273,6 +3273,10 @@ class SwonalRepository(
     @Volatile
     internal var afterLogSnapshotForTest: (() -> Unit)? = null
 
+    /** Unit tests only: runs once a rep prompt's release was awaited, before the prompt opens. */
+    @Volatile
+    internal var beforeRepPromptForTest: (() -> Unit)? = null
+
     /**
      * Unit tests only: runs as a reconciled server frame is about to retry a Companion's owed step, after its freshness
      * check and before it takes [telemetryLock] (only [frameAdmissionLock] held).
@@ -11937,10 +11941,8 @@ class SwonalRepository(
             var countedAtRead = CountedLift(null)
             var frameAtRead = telemetry
             var liftAtRead = liftAtLog
-            var repsSetByHand = false
             val current = synchronized(telemetryLock) {
                 syncSetRepKey(ui).also {
-                    repsSetByHand = setRepTracker.adjustment != 0
                     countedAtRead = countedLiftLocked()
                     frameAtRead = _telemetryFlow.value
                     liftAtRead = liftAtLogLocked(frameAtRead, ui, liftAtLog.accessory)
@@ -11980,11 +11982,8 @@ class SwonalRepository(
             val offTonalLogWeightLb = offTonalWeightLb ?: noMotorWeightLb
             val offTonalAsk = offTonal && offTonalLogWeightLb == null
             val decision = if (offTonalAsk) {
-                // Prefilled with the count the lifter set with the rep buttons, never one only the cables made.
-                SetRepsPolicy.Decision.Confirm(
-                    (repsOverride ?: current.reps.takeIf { repsSetByHand })?.takeIf { it in 1..SetRepsPolicy.MAX_REPS }
-                        ?: SetRepsPolicy.suggestedReps(step?.targetReps)
-                )
+                // The count the lifter set by hand, if any, replaces this as the prompt opens (it can still change).
+                SetRepsPolicy.Decision.Confirm(SetRepsPolicy.suggestedReps(step?.targetReps))
             } else {
                 SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)
             }
@@ -12006,6 +12005,7 @@ class SwonalRepository(
                     // WEIGHT OFF reachable: no prompt. A disable request the daemon accepted is not
                     // enough: live telemetry must show the weight off.
                     disableWeightForChange()
+                    beforeRepPromptForTest?.invoke()
                     // Checked and opened under telemetryLock, where frames land: one reading the
                     // weight on after this closes the prompt again (dismissRepPromptLocked).
                     val refusal = synchronized(telemetryLock) {
@@ -12044,7 +12044,11 @@ class SwonalRepository(
                                 )
                                 repConfirmTarget = target
                                 shownRepPrompt = target
-                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps, target.promptId, offTonalEntry))
+                                // Off the Tonal, prefilled with the count set with the rep buttons as it reads now (a tap
+                                // while the release was awaited counts), never one only the cables made.
+                                val setByHand = if (!offTonalAsk) null else repsOverride ?: setRepTracker.setReps.takeIf { setRepTracker.adjustment != 0 }
+                                val suggestedReps = setByHand?.takeIf { it in 1..SetRepsPolicy.MAX_REPS } ?: decision.suggestedReps
+                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(suggestedReps, target.promptId, offTonalEntry))
                                 null
                             }
                         }

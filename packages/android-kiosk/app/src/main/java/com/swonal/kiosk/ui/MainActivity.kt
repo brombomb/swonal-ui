@@ -1683,6 +1683,9 @@ class MainActivity : AppCompatActivity() {
                 // 1b'''. A weight-off auto-log in flight for the set shown: −1 / +1 disabled until it ends.
                 launch { repo.setRepReleaseLogPendingFlow.collect { renderRepAdjust() } }
 
+                // 1b-off. A move done off the Tonal keeps −1 / +1 usable; with no motor no frame redraws them.
+                launch { repo.uiStateFlow.map { repo.offTonalShown(it) }.distinctUntilChanged().collect { renderRepAdjust() } }
+
                 // 1c. "Last time" line under the exercise: looked up off the main thread when the
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
                 launch {
@@ -2041,7 +2044,8 @@ class MainActivity : AppCompatActivity() {
             weightOn = weightOn,
             setReps = repo.setRepCountFlow.value,
             held = repo.setRepHeldFlow.value,
-            releaseLogPending = repo.setRepReleaseLogPendingFlow.value
+            releaseLogPending = repo.setRepReleaseLogPendingFlow.value,
+            offTonal = repo.offTonalShown(ui)
         )
         if (buttons == lastRepAdjustButtons) return
         lastRepAdjustButtons = buttons

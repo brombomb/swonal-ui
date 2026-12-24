@@ -600,6 +600,34 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `a rep tap while the Done off the Tonal prompt is opening counts in it`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
+        repeat(8) { assertTrue(repo.adjustSetReps(1)) }
+        repo.beforeRepPromptForTest = {
+            repo.beforeRepPromptForTest = null
+            assertTrue(repo.adjustSetReps(1))
+        }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(9, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().suggestedReps)
+    }
+
+    @Test
+    fun `reps taken back to none while the Done off the Tonal prompt is opening start it from the goal`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
+        assertTrue(repo.adjustSetReps(1))
+        repo.beforeRepPromptForTest = {
+            repo.beforeRepPromptForTest = null
+            assertTrue(repo.adjustSetReps(-1))
+        }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(12, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().suggestedReps)
+    }
+
+    @Test
     fun `the Done off the Tonal prompt ignores reps only the cables counted`() = withRepo {
         startRoutine("Dumbbell Curl" to 40.0, "Bench Press" to 45.0, targetReps = 12)
         motor.repCount = 3

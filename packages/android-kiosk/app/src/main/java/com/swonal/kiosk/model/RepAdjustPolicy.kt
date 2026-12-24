@@ -6,7 +6,9 @@ package com.swonal.kiosk.model
  *
  * Usable while a set is live (the weight on) or held ([SetRepTracker.isHeld]: reps counted, a
  * correction, or a tap made for it, and not yet logged), never while the kiosk is locked. So a set
- * counted only by hand and taken back to 0 with the weight off still gets its +1 back. Between
+ * counted only by hand and taken back to 0 with the weight off still gets its +1 back. Also usable
+ * on a move done off the Tonal ([OffTonal]), where the weight never turns on: the count set here is
+ * what "Done off the Tonal" starts from, and with no motor the only way to give one. Between
  * sets, with nothing held, they stay in place but disabled, so the deck never shifts when a set
  * starts. −1 needs a rep to take back; +1 stops at [SetRepsPolicy.MAX_REPS]. Both are disabled
  * while the weight-off auto-log for the set shown is queued or running (`releaseLogPending`): it
@@ -23,8 +25,8 @@ object RepAdjustPolicy {
     private val PLUS = Buttons(minus = false, plus = true)
     private val BOTH = Buttons(minus = true, plus = true)
 
-    fun buttons(locked: Boolean, weightOn: Boolean, setReps: Int, held: Boolean, releaseLogPending: Boolean = false): Buttons {
-        val live = !locked && !releaseLogPending && (weightOn || held)
+    fun buttons(locked: Boolean, weightOn: Boolean, setReps: Int, held: Boolean, releaseLogPending: Boolean = false, offTonal: Boolean = false): Buttons {
+        val live = !locked && !releaseLogPending && (weightOn || held || offTonal)
         val minus = live && setReps > 0
         val plus = live && setReps < SetRepsPolicy.MAX_REPS
         return when {
