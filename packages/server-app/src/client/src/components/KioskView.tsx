@@ -206,6 +206,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setWeightEnabled,
     setWeightMode,
     tapModePill,
+    assistAdds,
     applyDaemonHealth,
     machineMaxLb,
     machineModel,
@@ -1899,7 +1900,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     <p className="col-span-2 text-sm font-bold opacity-75">MODE · pick one</p>
                   )}
                   {id === 'spotter' && (
-                    <p className="col-span-2 text-sm font-bold opacity-75 mt-1">ASSIST · optional, adds to mode</p>
+                    <p className="col-span-2 text-sm font-bold opacity-75 mt-1">
+                      ASSIST · optional, {assistAdds ? 'adds to mode' : 'replaces mode'}
+                    </p>
                   )}
                   <button
                     type="button"
@@ -2008,9 +2011,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </div>
         </section>
 
-        {/* 4. Live Symmetry & VBT while lifting, the rest timer between sets. The room is always kept. */}
+        {/* 4. Live Symmetry & VBT while lifting, the rest timer between sets, until the weight is on again (it still counts). The
+            room is always kept. */}
         <div className="h-[104px] shrink-0">
-          {restSecondsRemaining > 0 ? (
+          {restSecondsRemaining > 0 && !(telemetry.weight_enabled && telemetryDisplayMode !== 'off') ? (
             <div
               className="h-full px-8 rounded-3xl surface-card border-2 flex items-center justify-center gap-8"
               style={{

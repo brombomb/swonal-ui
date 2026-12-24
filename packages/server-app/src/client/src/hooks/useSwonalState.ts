@@ -76,7 +76,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
-import { canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
+import { assistAddsToMode, canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
 import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
 import {
@@ -3355,6 +3355,7 @@ export function useSwonalState() {
     setWeightEnabled,
     setWeightMode,
     tapModePill,
+    assistAdds: assistAddsToMode(telemetry.profile_mode, canCombineModes(daemonCompositeModes, telemetry.profile_mode)),
     setDaemonCompositeModes,
     machineMaxLb,
     machineModel,
