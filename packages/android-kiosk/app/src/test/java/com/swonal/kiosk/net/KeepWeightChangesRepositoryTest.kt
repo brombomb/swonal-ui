@@ -270,6 +270,23 @@ class KeepWeightChangesRepositoryTest {
     }
 
     @Test
+    fun `a weight cut to the range as it was sent is kept as sent, not as tapped`() {
+        keepChanges(true)
+        start(bench(sets = 2))
+        val limits = repo.uiStateFlow.value.weightLimits
+        // The range shrinks between the tap's step (60 lb) and its send
+        repo.beforeSetWeightForTest = {
+            repo.beforeSetWeightForTest = null
+            repo.setWeightLimitsForTest(limits.copy(maxLb = 55.0))
+        }
+        repo.stepWeight(10.0)
+        assertEquals(55.0, telemetry().targetWeightLb)
+        repo.setWeightLimitsForTest(limits)
+        move(1)
+        assertEquals(55.0, telemetry().targetWeightLb)
+    }
+
+    @Test
     fun `the setting is saved only for the active lifter, and never while locked`() {
         assertFalse(repo.isKeepWeightChanges(null))
         assertFalse(repo.setKeepWeightChanges(true, "u-sam"))
