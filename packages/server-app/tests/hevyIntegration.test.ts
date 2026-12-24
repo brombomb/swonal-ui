@@ -446,6 +446,21 @@ describe('Hevy Pro v1 Read-Only Integration', () => {
     }>;
     expect(parsedPullBlocks.flatMap((b) => b.items).every((i) => Boolean(i.hevyTemplateId))).toBe(true);
 
+    // Resetting an import-owned custom exercise preserves comma-separated allowed arm positions
+    // and includes the restored recommended position without corrupting the stored format.
+    const pinwheelBeforeReset = (await svc.listMappings()).find((m) => m.hevyTemplateId === '942BAD12');
+    expect(pinwheelBeforeReset?.swonalExerciseId).toBeTruthy();
+    await prisma.exercise.update({
+      where: { id: pinwheelBeforeReset!.swonalExerciseId! },
+      data: { recommendedHeight: 4, allowedHeights: '4' },
+    });
+    const resetPinwheel = await svc.resetMappingToAuto('942BAD12');
+    const pinwheelExAfter = await prisma.exercise.findUnique({
+      where: { id: resetPinwheel.swonalExerciseId! },
+    });
+    expect(pinwheelExAfter?.recommendedHeight).toBe(1);
+    expect(pinwheelExAfter?.allowedHeights).toBe('1,4');
+
     // Bad validation inputs return 400 (not 502)
     const badSyncRes = await fetch(`${appBase}/api/integrations/hevy/sync`, {
       method: 'POST',
