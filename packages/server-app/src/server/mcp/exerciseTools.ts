@@ -13,9 +13,12 @@ import { SIDES_GUIDE } from './exerciseSides';
 export const PLACE_DESCRIPTION =
   "Where the move is done: tonal (default, on the Tonal's cables) or off-tonal (away from the machine: " +
   'dumbbells, kettlebells, bodyweight, cardio). An off-tonal move is left out of the Strength Score. ' +
-  "The Tonal does not run off-tonal steps differently yet: the step's targetWeightLb is still set on the motor " +
-  '(the weight stays off unless the lifter turns it on), the reps are typed in when the set is completed, and ' +
-  'the set is logged at that weight. So program off-tonal items at the 5 lb minimum.';
+  "On an off-tonal step the Tonal's motor stays at its lowest weight and can't be turned on from the app; the step's " +
+  'targetWeightLb is the weight to pick up, and completing the set on the Tonal asks for the reps and the weight used ' +
+  "(with accessory BODYWEIGHT, the off-tonal default, only the reps: the set is logged at the step's weight). So program off-tonal items at the " +
+  'weight to pick up, as it is (not per arm, never halved), and only a move with no weight to pick up at the 5 lb ' +
+  'minimum. Changing place on an exercise that routines already use changes how their saved weights are read ' +
+  '(off-tonal: the weight picked up; tonal: per arm), so check those weights too.';
 
 /** What tracking means today. */
 export const TRACKING_DESCRIPTION =
