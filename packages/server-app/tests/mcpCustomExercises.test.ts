@@ -90,6 +90,7 @@ describe('custom exercises over MCP', () => {
       expect(place).toMatch(/motor stays at its lowest weight/);
       expect(place).toMatch(/program off-tonal items at the weight to pick up, as it is/);
       expect(place).toMatch(/only a move with no weight to pick up at the 5 lb minimum/);
+      expect(place).toMatch(/set accessory to HANDLES \(dumbbells, kettlebells\) or BAR \(a barbell\)/);
       expect(place).toMatch(/changes how their saved weights are read/);
       expect(place).not.toMatch(/still set on the motor/);
     }

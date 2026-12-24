@@ -14,11 +14,12 @@ export const PLACE_DESCRIPTION =
   "Where the move is done: tonal (default, on the Tonal's cables) or off-tonal (away from the machine: " +
   'dumbbells, kettlebells, bodyweight, cardio). An off-tonal move is left out of the Strength Score. ' +
   "On an off-tonal step the Tonal's motor stays at its lowest weight and can't be turned on from the app; the step's " +
-  'targetWeightLb is the weight to pick up, and completing the set on the Tonal asks for the reps and the weight used ' +
-  "(with accessory BODYWEIGHT, the off-tonal default, only the reps: the set is logged at the step's weight). So program off-tonal items at the " +
-  'weight to pick up, as it is (not per arm, never halved), and only a move with no weight to pick up at the 5 lb ' +
-  'minimum. Changing place on an exercise that routines already use changes how their saved weights are read ' +
-  '(off-tonal: the weight picked up; tonal: per arm), so check those weights too.';
+  'targetWeightLb is the weight to pick up, and completing the set on the Tonal asks for the reps and the weight used. ' +
+  'So program off-tonal items at the weight to pick up, as it is (not per arm, never halved), and only a move with no ' +
+  'weight to pick up at the 5 lb minimum. For a move with a weight, set accessory to HANDLES (dumbbells, kettlebells) ' +
+  'or BAR (a barbell): with BODYWEIGHT, the off-tonal default, the Tonal shows the rep target instead of the weight and ' +
+  'asks only for the reps. Changing place on an exercise that routines already use changes how their saved weights are ' +
+  'read (off-tonal: the weight picked up; tonal: per arm), so check those weights too.';
 
 /** What tracking means today. */
 export const TRACKING_DESCRIPTION =
@@ -27,7 +28,7 @@ export const TRACKING_DESCRIPTION =
 
 export const ACCESSORY_DESCRIPTION =
   'The Tonal attachment the move uses: HANDLES (default for tonal), BAR, ROPE, ANKLE_STRAPS, or BODYWEIGHT for a move ' +
-  'with no Tonal attachment (default for off-tonal). Records for a BODYWEIGHT move compare reps, not weight.';
+  'with no weight to hold (default for off-tonal; see place for off-tonal moves with a weight). Records for a BODYWEIGHT move compare reps, not weight.';
 
 const sidesList = SIDES.map((s) => `${s} = ${SIDES_GUIDE[s]}`).join('; ');
 
