@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.52.1](https://github.com/brombomb/swonal-ui/compare/v2.52.0...v2.52.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk:** retry HR notification-enable on Android 6 (Garmin Venu status 14) ([#440](https://github.com/brombomb/swonal-ui/issues/440)) ([044ce81](https://github.com/brombomb/swonal-ui/commit/044ce81c82a3fea26184110fe5ac341aa9893a8a))
+
 ## [2.52.0](https://github.com/brombomb/swonal-ui/compare/v2.51.0...v2.52.0) (2026-12-23)
 
 
