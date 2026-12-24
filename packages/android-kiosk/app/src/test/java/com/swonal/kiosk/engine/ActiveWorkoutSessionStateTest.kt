@@ -184,6 +184,45 @@ class ActiveWorkoutSessionStateTest {
     }
 
     @Test
+    fun `restoreActiveSession preserves routine identity after a step change during rollback`() = runBlocking {
+        engine.initialize(loadSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val initial = engine.getAppState(daemonConnected = true)
+        val user = initial.users.first()
+        val template = initial.templates.first()
+        val ex1 = initial.exercises[0]
+        val ex2 = initial.exercises[1]
+
+        val prepared = engine.prepareSession(user.id, template.id)
+        engine.activatePreparedSession(
+            prepared = prepared,
+            exerciseId = ex1.id,
+            templateId = template.id,
+            templateName = template.name,
+            stepIndex = 1
+        )
+
+        val taken = engine.takeActiveSessionIf(prepared.session.id)
+        assertNotNull(taken)
+
+        // Lifter taps Next on the Kiosk while the completion write is in flight.
+        engine.setActiveStep(
+            exerciseId = ex2.id,
+            stepIndex = 2,
+            templateId = template.id,
+            templateName = template.name
+        )
+
+        // Completion write fails and restores the session: newer step AND routine identity stay intact.
+        engine.restoreActiveSession(taken!!)
+        val restored = engine.getSessionState()
+        assertEquals(prepared.session.id, restored.activeSessionId)
+        assertEquals(ex2.id, restored.activeExerciseId)
+        assertEquals(template.id, restored.activeTemplateId)
+        assertEquals(template.name, restored.activeTemplateName)
+        assertEquals(2, restored.activeStepIndex)
+    }
+
+    @Test
     fun `SharedSessionState decodes legacy payloads without routine metadata`() {
         val legacyJson = """{"activeUserId":"u1","activeSessionId":"s1","activeExerciseId":"ex1"}"""
         val decoded = SwonalJson.decodeFromString(SharedSessionState.serializer(), legacyJson)
