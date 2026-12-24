@@ -6,6 +6,8 @@ export interface RemoteWorkoutSyncTracker {
   stepIndex: number | null | undefined;
   exerciseId: string | null;
   routineHydrated: boolean;
+  /** True when the user intentionally selected Free Lift locally while a remote routine was active. */
+  localFreeLiftOverride?: boolean;
 }
 
 export const INITIAL_REMOTE_WORKOUT_SYNC: RemoteWorkoutSyncTracker = {
@@ -14,6 +16,7 @@ export const INITIAL_REMOTE_WORKOUT_SYNC: RemoteWorkoutSyncTracker = {
   stepIndex: undefined,
   exerciseId: null,
   routineHydrated: false,
+  localFreeLiftOverride: false,
 };
 
 export type ActiveWorkoutSyncAction =
@@ -49,8 +52,9 @@ export type ActiveWorkoutSyncAction =
  * from `/api/state` or WebSocket `session_state` broadcasts (e.g. a workout started or stepped
  * directly on the Android Kiosk).
  *
- * Designed to avoid clobbering local Companion Next/Prev navigation when `sessionState` has not
- * changed, and to remain backwards-compatible with older servers that omit `activeTemplateId`.
+ * Designed to avoid clobbering local Companion Next/Prev or Free Lift selections when
+ * `sessionState` has not changed, and to remain backwards-compatible with older servers that
+ * omit `activeTemplateId`.
  */
 export function computeActiveWorkoutSync(params: {
   sessionState: SharedSessionState;
@@ -86,13 +90,27 @@ export function computeActiveWorkoutSync(params: {
   // Active routine advertised by the server/kiosk.
   if (sessionId !== null && typeof templateId === 'string' && templateId.length > 0) {
     const sameRoutine = sessionId === last.sessionId && templateId === last.templateId;
+    const remoteStepChanged = typeof stepIndex === 'number' && stepIndex !== last.stepIndex;
+
+    // If the user intentionally left the mirrored routine for Free Lift locally, keep their
+    // local selection until a genuine remote workout/step change arrives.
+    if (sameRoutine && last.localFreeLiftOverride && !remoteStepChanged) {
+      return {
+        type: 'noop',
+        next: {
+          ...last,
+          exerciseId: exerciseKnown ? exerciseId : last.exerciseId,
+        },
+      };
+    }
+
     if (
       sameRoutine &&
       last.routineHydrated &&
       currentRoutineSessionId === sessionId &&
       currentRoutineSteps.length > 0
     ) {
-      if (typeof stepIndex === 'number' && stepIndex !== last.stepIndex) {
+      if (remoteStepChanged && typeof stepIndex === 'number') {
         const clamped = Math.max(0, Math.min(currentRoutineSteps.length - 1, stepIndex));
         return {
           type: 'set_step',
@@ -104,6 +122,7 @@ export function computeActiveWorkoutSync(params: {
             stepIndex,
             exerciseId: exerciseKnown ? exerciseId : last.exerciseId,
             routineHydrated: true,
+            localFreeLiftOverride: false,
           },
         };
       }
@@ -115,6 +134,7 @@ export function computeActiveWorkoutSync(params: {
           stepIndex,
           exerciseId: exerciseKnown ? exerciseId : last.exerciseId,
           routineHydrated: true,
+          localFreeLiftOverride: false,
         },
       };
     }
@@ -134,6 +154,7 @@ export function computeActiveWorkoutSync(params: {
             stepIndex,
             exerciseId,
             routineHydrated: false,
+            localFreeLiftOverride: false,
           },
         };
       }
@@ -145,6 +166,7 @@ export function computeActiveWorkoutSync(params: {
           stepIndex,
           exerciseId: exerciseKnown ? exerciseId : last.exerciseId,
           routineHydrated: false,
+          localFreeLiftOverride: false,
         },
       };
     }
@@ -159,6 +181,7 @@ export function computeActiveWorkoutSync(params: {
           stepIndex,
           exerciseId: exerciseKnown ? exerciseId : last.exerciseId,
           routineHydrated: false,
+          localFreeLiftOverride: false,
         },
       };
     }
@@ -184,13 +207,15 @@ export function computeActiveWorkoutSync(params: {
         stepIndex,
         exerciseId: exerciseKnown ? exerciseId : steps[resolvedIdx].exerciseId,
         routineHydrated: true,
+        localFreeLiftOverride: false,
       },
     };
   }
 
   // Not an active routine (Free Lift, ended workout, or legacy server omitting activeTemplateId).
   const explicitFreeLift = templateId === null;
-  if (exerciseKnown && exerciseId !== last.exerciseId) {
+  const transitionedToFreeLift = explicitFreeLift && last.templateId !== null;
+  if (exerciseKnown && (exerciseId !== last.exerciseId || transitionedToFreeLift)) {
     const legacyRoutineActive =
       !explicitFreeLift &&
       sessionId !== null &&
@@ -207,6 +232,7 @@ export function computeActiveWorkoutSync(params: {
           stepIndex,
           exerciseId,
           routineHydrated: false,
+          localFreeLiftOverride: false,
         },
       };
     }
@@ -225,6 +251,7 @@ export function computeActiveWorkoutSync(params: {
         stepIndex,
         exerciseId: exerciseKnown ? exerciseId : null,
         routineHydrated: false,
+        localFreeLiftOverride: false,
       },
     };
   }
@@ -237,6 +264,7 @@ export function computeActiveWorkoutSync(params: {
       stepIndex,
       exerciseId: exerciseKnown ? exerciseId : exerciseId === null ? null : last.exerciseId,
       routineHydrated: false,
+      localFreeLiftOverride: false,
     },
   };
 }

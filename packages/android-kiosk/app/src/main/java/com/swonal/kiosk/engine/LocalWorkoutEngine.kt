@@ -100,6 +100,12 @@ class LocalWorkoutEngine(
      * touched the timer meanwhile. Guarded by [stateLock].
      */
     private var restTimerEdits = 0L
+    /**
+     * Counts every workout-position edit (routine start, step change, free-lift switch, explicit
+     * routine clear) so [restoreActiveSession] only restores prior routine metadata when nothing
+     * changed the workout position since [takeActiveSessionIf]. Guarded by [stateLock].
+     */
+    private var workoutPositionEdits = 0L
 
     /**
      * Orders the saves of the active lifter: see [persistCurrentActiveUser]. A workout start that
@@ -788,6 +794,7 @@ class LocalWorkoutEngine(
     ): SharedSessionState =
         activeWorkoutGuard.activating {
             updateSessionState {
+                workoutPositionEdits++
                 val base = prepared.user?.let { withActiveUser(it.id) } ?: this
                 base.copy(
                     activeSessionId = prepared.session.id,
@@ -806,6 +813,7 @@ class LocalWorkoutEngine(
         templateName: String?,
         stepIndex: Int?
     ): SharedSessionState = updateSessionState {
+        workoutPositionEdits++
         copy(
             activeExerciseId = exerciseId,
             activeTemplateId = templateId,
@@ -816,6 +824,7 @@ class LocalWorkoutEngine(
 
     /** Updates the current step and exercise within the active routine. */
     fun setActiveStep(exerciseId: String?, stepIndex: Int?): SharedSessionState = updateSessionState {
+        workoutPositionEdits++
         copy(
             activeExerciseId = exerciseId ?: activeExerciseId,
             activeStepIndex = stepIndex
@@ -824,6 +833,7 @@ class LocalWorkoutEngine(
 
     /** Clears routine metadata when leaving a routine without an active session id. */
     fun clearActiveRoutineMetadata(): SharedSessionState = updateSessionState {
+        workoutPositionEdits++
         copy(
             activeTemplateId = null,
             activeTemplateName = null,
@@ -1200,8 +1210,8 @@ class LocalWorkoutEngine(
         var taken: TakenSession? = null
         updateSessionState {
             if (activeSessionId != sessionId) return@updateSessionState this
-            taken = TakenSession(this, restTimerEdits)
-            // Cleared here, not through [setRestTimer]: taking the session is not a timer edit.
+            taken = TakenSession(this, restTimerEdits, workoutPositionEdits)
+            // Cleared here, not through [setRestTimer] or position setters: taking the session is not an edit.
             copy(
                 activeSessionId = null,
                 activeExerciseId = null,
@@ -1220,24 +1230,30 @@ class LocalWorkoutEngine(
      * show the workout as it was and its countdown keeps running. Only while no session is active,
      * checked in the same locked step, so a session started in the meantime is never overwritten. The
      * old rest timer comes back only if nothing set the timer since the take (a Skip Rest, a new
-     * countdown, or the old one running out) and it has not run out by now.
+     * countdown, or the old one running out) and it has not run out by now. Saved routine metadata
+     * comes back only if no newer workout-position edit (such as switching to Free Lift) occurred.
      */
     fun restoreActiveSession(taken: TakenSession): SharedSessionState = updateSessionState {
         if (activeSessionId != null) return@updateSessionState this
         val prior = taken.state
         val timer = prior.restTimerEndsAt?.takeIf { restTimerEdits == taken.timerEdits && it > System.currentTimeMillis() }
+        val samePosition = workoutPositionEdits == taken.workoutPositionEdits
         copy(
             activeSessionId = prior.activeSessionId,
-            activeExerciseId = activeExerciseId ?: prior.activeExerciseId,
-            activeTemplateId = activeTemplateId ?: prior.activeTemplateId,
-            activeTemplateName = activeTemplateName ?: prior.activeTemplateName,
-            activeStepIndex = activeStepIndex ?: prior.activeStepIndex,
+            activeExerciseId = if (samePosition) (activeExerciseId ?: prior.activeExerciseId) else activeExerciseId,
+            activeTemplateId = if (samePosition) (activeTemplateId ?: prior.activeTemplateId) else activeTemplateId,
+            activeTemplateName = if (samePosition) (activeTemplateName ?: prior.activeTemplateName) else activeTemplateName,
+            activeStepIndex = if (samePosition) (activeStepIndex ?: prior.activeStepIndex) else activeStepIndex,
             restTimerEndsAt = restTimerEndsAt ?: timer
         )
     }
 
-    /** What [takeActiveSessionIf] took: the session state, and the rest-timer edit count at that moment. */
-    class TakenSession internal constructor(val state: SharedSessionState, internal val timerEdits: Long)
+    /** What [takeActiveSessionIf] took: the session state, rest-timer edit count, and workout-position edit count. */
+    class TakenSession internal constructor(
+        val state: SharedSessionState,
+        internal val timerEdits: Long,
+        internal val workoutPositionEdits: Long
+    )
 
     /**
      * Marks [sessionId] completed. [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the

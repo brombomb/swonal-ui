@@ -12209,8 +12209,11 @@ class SwonalRepository(
             var sessionId = ui.sessionState.activeSessionId
             var createdSessionId: String? = null
             if (sessionId == null) {
+                val runningTemplateId = if (ui.routineSteps.isNotEmpty()) {
+                    localEngine.getSessionState().activeTemplateId
+                } else null
                 val prepared = try {
-                    localEngine.prepareSession(user.id)
+                    localEngine.prepareSession(user.id, runningTemplateId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -12224,7 +12227,7 @@ class SwonalRepository(
                     if (state.activeSessionId != null ||
                         (prepared.user != null && state.activeUserId.isNotBlank() && state.activeUserId != user.id)
                     ) return@synchronized false
-                    activateSessionLocked(prepared)
+                    activateSessionLocked(prepared, preserveRunningRoutine = true)
                     _uiStateFlow.update { it.copy(sessionState = it.sessionState.copy(activeSessionId = id)) }
                     true
                 }
@@ -13237,19 +13240,28 @@ class SwonalRepository(
     }
 
     /** Under telemetryLock, serialize session publication with attachment and weight delivery. */
-    private fun activateSessionLocked(prepared: LocalWorkoutEngine.PreparedSession) {
-        val tplId = prepared.session.templateId
-        val tpl = tplId?.let { id -> _uiStateFlow.value.templates.firstOrNull { it.id == id } }
+    private fun activateSessionLocked(
+        prepared: LocalWorkoutEngine.PreparedSession,
+        preserveRunningRoutine: Boolean = false
+    ) {
+        val ui = _uiStateFlow.value
+        val keepRoutine = preserveRunningRoutine && ui.routineSteps.isNotEmpty()
+        val curState = localEngine.getSessionState()
+        val tplId = if (keepRoutine) (curState.activeTemplateId ?: prepared.session.templateId) else prepared.session.templateId
+        val tpl = tplId?.let { id -> ui.templates.firstOrNull { it.id == id } }
         val firstExId = tpl?.let { Units.flattenTemplateBlocks(it.blocks).firstOrNull()?.exerciseId }
+        val exerciseId = if (keepRoutine) (ui.activeExerciseId ?: curState.activeExerciseId ?: firstExId) else firstExId
+        val templateName = if (keepRoutine) (ui.activeTemplateName ?: curState.activeTemplateName ?: tpl?.name) else (tpl?.name ?: prepared.session.template?.name)
+        val stepIndex = if (keepRoutine) ui.currentStepIdx else if (tplId != null) 0 else null
         // An engage can carry a weight without telemetryLock. Serialize that send with
         // activation, including a first Free Lift log that preserves ordinary owed loads.
         synchronized(weightSendLock) {
             localEngine.activatePreparedSession(
                 prepared,
-                exerciseId = firstExId,
+                exerciseId = exerciseId,
                 templateId = tplId,
-                templateName = tpl?.name ?: prepared.session.template?.name,
-                stepIndex = if (tplId != null) 0 else null
+                templateName = templateName,
+                stepIndex = stepIndex
             )
             owedWeight?.takeIf { staleSessionWeightLocked(it.seq) }?.let {
                 dropOwedWeightForAnotherLifterLocked(it)

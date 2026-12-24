@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   computeActiveWorkoutSync,
@@ -291,6 +293,135 @@ describe('computeActiveWorkoutSync', () => {
       currentRoutineSteps: steps,
     });
     expect(action.type).toBe('noop');
+  });
+
+  it('preserves an intentional local Free Lift selection until a genuine remote workout/step change occurs', () => {
+    const routineState = makeState({
+      activeSessionId: 'sess-1',
+      activeTemplateId: 'tpl-w2d2',
+      activeTemplateName: TEMPLATE.name,
+      activeStepIndex: 0,
+      activeExerciseId: 'ex-rdl',
+    });
+
+    const installed = computeActiveWorkoutSync({
+      sessionState: routineState,
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: INITIAL_REMOTE_WORKOUT_SYNC,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(installed.type).toBe('install_routine');
+
+    // User locally selects Free Lift: installedSteps clears and localFreeLiftOverride is set.
+    const afterLocalFreeLift = {
+      ...installed.next,
+      routineHydrated: false,
+      localFreeLiftOverride: true,
+    };
+
+    const unchanged = computeActiveWorkoutSync({
+      sessionState: routineState,
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: afterLocalFreeLift,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(unchanged.type).toBe('noop');
+    expect(unchanged.next.localFreeLiftOverride).toBe(true);
+
+    // A genuine remote step change reconciles back to the routine at the new step.
+    const remoteStepped = computeActiveWorkoutSync({
+      sessionState: { ...routineState, activeStepIndex: 2, activeExerciseId: 'ex-plank' },
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: unchanged.next,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(remoteStepped.type).toBe('install_routine');
+    if (remoteStepped.type !== 'install_routine') return;
+    expect(remoteStepped.stepIndex).toBe(2);
+    expect(remoteStepped.exerciseId).toBe('ex-plank');
+    expect(remoteStepped.next.localFreeLiftOverride).toBe(false);
+  });
+
+  it('applies the remote Free Lift exercise even when it matches last.exerciseId, while keeping repeated broadcasts no-op', () => {
+    const steps = flattenTemplateBlocks(TEMPLATE.blocks);
+    const installed = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-1',
+        activeTemplateId: 'tpl-w2d2',
+        activeTemplateName: TEMPLATE.name,
+        activeStepIndex: 0,
+        activeExerciseId: 'ex-rdl',
+      }),
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: INITIAL_REMOTE_WORKOUT_SYNC,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(installed.type).toBe('install_routine');
+
+    // Companion stepped locally to ex-plank, then Kiosk switches to Free Lift on ex-rdl (same as last.exerciseId).
+    const freeLiftState = makeState({
+      activeSessionId: 'sess-1',
+      activeTemplateId: null,
+      activeTemplateName: null,
+      activeStepIndex: null,
+      activeExerciseId: 'ex-rdl',
+    });
+    const switched = computeActiveWorkoutSync({
+      sessionState: freeLiftState,
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: installed.next,
+      currentRoutineSessionId: 'sess-1',
+      currentRoutineSteps: steps,
+    });
+    expect(switched.type).toBe('select_free_exercise');
+    if (switched.type !== 'select_free_exercise') return;
+    expect(switched.exerciseId).toBe('ex-rdl');
+    expect(switched.clearRoutine).toBe(true);
+
+    // Repeating the same Free Lift broadcast is a no-op so local Free Lift navigation is preserved.
+    const repeated = computeActiveWorkoutSync({
+      sessionState: freeLiftState,
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: flattenTemplateBlocks,
+      last: switched.next,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(repeated.type).toBe('noop');
+  });
+});
+
+describe('useSwonalState active workout sync wiring', () => {
+  const hookSource = fs.readFileSync(
+    path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'),
+    'utf8'
+  );
+
+  it('keeps weight-off auto-logging disabled for hydrated native routines and enabled for locally started routines', () => {
+    expect(hookSource).toContain('!routineOwnedLocallyRef.current');
+    expect(hookSource).toMatch(/if \(action\.type === 'install_routine'\) \{\s*routineOwnedLocallyRef\.current = false;/);
+    expect(hookSource).toMatch(/const steps = flattenTemplateBlocks\(template\.blocks\);\s*routineOwnedLocallyRef\.current = true;/);
+  });
+
+  it('retires pending step/lifter loads via workoutStartSeqRef before applying remote workout sync transitions', () => {
+    expect(hookSource).toMatch(
+      /if \(action\.type === 'noop'\) return;[\s\S]*?workoutStartSeqRef\.current \+= 1;[\s\S]*?if \(action\.type === 'install_routine'\)/
+    );
   });
 });
 
