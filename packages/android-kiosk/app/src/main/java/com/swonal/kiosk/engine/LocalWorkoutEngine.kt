@@ -779,13 +779,57 @@ class LocalWorkoutEngine(
      * [persistActiveUser] after it, outside the caller's lock. Doesn't suspend, so it can run under
      * a caller's lock. Never between a History edit's in-progress check and its write.
      */
-    fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
+    fun activatePreparedSession(
+        prepared: PreparedSession,
+        exerciseId: String? = null,
+        templateId: String? = null,
+        templateName: String? = null,
+        stepIndex: Int? = null
+    ): SharedSessionState =
         activeWorkoutGuard.activating {
             updateSessionState {
-                val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
-                withActiveUser(user.id).copy(activeSessionId = prepared.session.id)
+                val base = prepared.user?.let { withActiveUser(it.id) } ?: this
+                base.copy(
+                    activeSessionId = prepared.session.id,
+                    activeExerciseId = exerciseId ?: base.activeExerciseId,
+                    activeTemplateId = templateId,
+                    activeTemplateName = templateName,
+                    activeStepIndex = stepIndex
+                )
             }
         }
+
+    /** Updates the active exercise and routine position shown on the kiosk for connected clients. */
+    fun setActiveWorkoutState(
+        exerciseId: String?,
+        templateId: String?,
+        templateName: String?,
+        stepIndex: Int?
+    ): SharedSessionState = updateSessionState {
+        copy(
+            activeExerciseId = exerciseId,
+            activeTemplateId = templateId,
+            activeTemplateName = templateName,
+            activeStepIndex = stepIndex
+        )
+    }
+
+    /** Updates the current step and exercise within the active routine. */
+    fun setActiveStep(exerciseId: String?, stepIndex: Int?): SharedSessionState = updateSessionState {
+        copy(
+            activeExerciseId = exerciseId ?: activeExerciseId,
+            activeStepIndex = stepIndex
+        )
+    }
+
+    /** Clears routine metadata when leaving a routine without an active session id. */
+    fun clearActiveRoutineMetadata(): SharedSessionState = updateSessionState {
+        copy(
+            activeTemplateId = null,
+            activeTemplateName = null,
+            activeStepIndex = null
+        )
+    }
 
     /**
      * After [prepared] was activated: marks its session for sync and clears its prepared state
@@ -1135,7 +1179,16 @@ class LocalWorkoutEngine(
      * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
      */
     fun clearActiveSessionIf(sessionId: String): SharedSessionState = updateSessionState {
-        if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
+        if (activeSessionId == sessionId) {
+            copy(
+                activeSessionId = null,
+                activeExerciseId = null,
+                activeTemplateId = null,
+                activeTemplateName = null,
+                activeStepIndex = null,
+                restTimerEndsAt = null
+            )
+        } else this
     }
 
     /**
@@ -1149,7 +1202,14 @@ class LocalWorkoutEngine(
             if (activeSessionId != sessionId) return@updateSessionState this
             taken = TakenSession(this, restTimerEdits)
             // Cleared here, not through [setRestTimer]: taking the session is not a timer edit.
-            copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null)
+            copy(
+                activeSessionId = null,
+                activeExerciseId = null,
+                activeTemplateId = null,
+                activeTemplateName = null,
+                activeStepIndex = null,
+                restTimerEndsAt = null
+            )
         }
         return taken
     }
@@ -1169,6 +1229,9 @@ class LocalWorkoutEngine(
         copy(
             activeSessionId = prior.activeSessionId,
             activeExerciseId = activeExerciseId ?: prior.activeExerciseId,
+            activeTemplateId = activeTemplateId ?: prior.activeTemplateId,
+            activeTemplateName = activeTemplateName ?: prior.activeTemplateName,
+            activeStepIndex = activeStepIndex ?: prior.activeStepIndex,
             restTimerEndsAt = restTimerEndsAt ?: timer
         )
     }

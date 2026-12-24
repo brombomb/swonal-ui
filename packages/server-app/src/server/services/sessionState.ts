@@ -43,8 +43,17 @@ export interface SharedSessionState {
   activePartnerIndex: number;
   activeSessionId: string | null;
   activeExerciseId: string | null;
+  activeTemplateId?: string | null;
+  activeTemplateName?: string | null;
+  activeStepIndex?: number | null;
   queuedWorkout: QueuedWorkoutPayload | null;
   restTimerEndsAt: number | null;
+}
+
+export interface ActiveRoutineMetadata {
+  templateId?: string | null;
+  templateName?: string | null;
+  stepIndex?: number | null;
 }
 
 class SessionCoordinator extends EventEmitter {
@@ -59,6 +68,9 @@ class SessionCoordinator extends EventEmitter {
     activePartnerIndex: 0,
     activeSessionId: null,
     activeExerciseId: null,
+    activeTemplateId: null,
+    activeTemplateName: null,
+    activeStepIndex: null,
     queuedWorkout: null,
     restTimerEndsAt: null,
   };
@@ -198,10 +210,23 @@ class SessionCoordinator extends EventEmitter {
     return this.getState();
   }
 
-  setActiveSession(sessionId: string | null, exerciseId?: string | null): SharedSessionState {
+  setActiveSession(
+    sessionId: string | null,
+    exerciseId?: string | null,
+    routine?: ActiveRoutineMetadata
+  ): SharedSessionState {
     this.state.activeSessionId = sessionId;
     if (exerciseId !== undefined) {
       this.state.activeExerciseId = exerciseId;
+    }
+    if (sessionId === null) {
+      this.state.activeTemplateId = null;
+      this.state.activeTemplateName = null;
+      this.state.activeStepIndex = null;
+    } else if (routine !== undefined) {
+      this.state.activeTemplateId = routine.templateId ?? null;
+      this.state.activeTemplateName = routine.templateName ?? null;
+      this.state.activeStepIndex = routine.stepIndex ?? null;
     }
     this.emit('state_changed', this.getState());
     return this.getState();
@@ -219,6 +244,9 @@ class SessionCoordinator extends EventEmitter {
     }
     this.state.activeSessionId = null;
     this.state.activeExerciseId = null;
+    this.state.activeTemplateId = null;
+    this.state.activeTemplateName = null;
+    this.state.activeStepIndex = null;
     this.state.restTimerEndsAt = null;
     this.emit('state_changed', this.getState());
     return true;

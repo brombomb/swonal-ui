@@ -296,6 +296,9 @@ export interface SharedSessionState {
   activePartnerIndex: number;
   activeSessionId: string | null;
   activeExerciseId: string | null;
+  activeTemplateId?: string | null;
+  activeTemplateName?: string | null;
+  activeStepIndex?: number | null;
   queuedWorkout: QueuedWorkout | null;
   restTimerEndsAt: number | null;
 }

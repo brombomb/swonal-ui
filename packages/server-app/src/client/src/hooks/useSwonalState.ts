@@ -1,3 +1,8 @@
+import {
+  computeActiveWorkoutSync,
+  INITIAL_REMOTE_WORKOUT_SYNC,
+  type RemoteWorkoutSyncTracker,
+} from '../utils/activeWorkoutSync';
 import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
 import { useProgramInterval } from './useProgramInterval';
 import { requiresProgramTargets } from '../../../routineCompatibility';
@@ -914,6 +919,51 @@ export function useSwonalState() {
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const unverifiedSession = useRef<string | null>(null);
   const installedSession = useRef<string | null>(null);
+  const lastRemoteWorkoutSyncRef = useRef<RemoteWorkoutSyncTracker>(INITIAL_REMOTE_WORKOUT_SYNC);
+
+  // Hydrate or follow the active routine/exercise when started or stepped on another device
+  // (e.g. directly on the Android Kiosk) via /api/state or WebSocket session_state broadcasts.
+  useEffect(() => {
+    const action = computeActiveWorkoutSync({
+      sessionState,
+      templates,
+      exercises,
+      flatten: flattenTemplateBlocks,
+      last: lastRemoteWorkoutSyncRef.current,
+      currentRoutineSessionId: installedSession.current,
+      currentRoutineSteps: installedSteps,
+    });
+    lastRemoteWorkoutSyncRef.current = action.next;
+    if (action.type === 'install_routine') {
+      unverifiedSession.current = null;
+      installedSession.current = action.sessionId;
+      setRoutineSessionId(action.sessionId);
+      setActiveTemplateName(action.templateName);
+      setRoutineSteps(action.steps);
+      setCurrentStepIdx(action.stepIndex);
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'set_step') {
+      setCurrentStepIdx(action.stepIndex);
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'select_free_exercise') {
+      if (action.clearRoutine) {
+        unverifiedSession.current = null;
+        installedSession.current = null;
+        setRoutineSessionId(null);
+        setActiveTemplateName(null);
+        setRoutineSteps([]);
+        setCurrentStepIdx(0);
+      }
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'clear_routine') {
+      unverifiedSession.current = null;
+      installedSession.current = null;
+      setRoutineSessionId(null);
+      setActiveTemplateName(null);
+      setRoutineSteps([]);
+      setCurrentStepIdx(0);
+    }
+  }, [sessionState, templates, exercises, installedSteps]);
   const sharedSessionIdRef = useRef<string | null>(null);
   // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
   // session update, which can come before or after the finish's reply, then clears no declaration
