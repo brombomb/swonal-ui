@@ -145,6 +145,45 @@ class ActiveWorkoutSessionStateTest {
     }
 
     @Test
+    fun `restoreActiveSession does not resurrect routine metadata after a newer free-lift switch`() = runBlocking {
+        engine.initialize(loadSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val initial = engine.getAppState(daemonConnected = true)
+        val user = initial.users.first()
+        val template = initial.templates.first()
+        val ex1 = initial.exercises[0]
+        val ex2 = initial.exercises[1]
+
+        val prepared = engine.prepareSession(user.id, template.id)
+        engine.activatePreparedSession(
+            prepared = prepared,
+            exerciseId = ex1.id,
+            templateId = template.id,
+            templateName = template.name,
+            stepIndex = 2
+        )
+
+        val taken = engine.takeActiveSessionIf(prepared.session.id)
+        assertNotNull(taken)
+
+        // Lifter switches to Free Lift while the completion write is in flight.
+        engine.setActiveWorkoutState(
+            exerciseId = ex2.id,
+            templateId = null,
+            templateName = null,
+            stepIndex = null
+        )
+
+        // Completion write fails and restores the session: old routine metadata must NOT come back.
+        engine.restoreActiveSession(taken!!)
+        val restored = engine.getSessionState()
+        assertEquals(prepared.session.id, restored.activeSessionId)
+        assertEquals(ex2.id, restored.activeExerciseId)
+        assertNull(restored.activeTemplateId)
+        assertNull(restored.activeTemplateName)
+        assertNull(restored.activeStepIndex)
+    }
+
+    @Test
     fun `SharedSessionState decodes legacy payloads without routine metadata`() {
         val legacyJson = """{"activeUserId":"u1","activeSessionId":"s1","activeExerciseId":"ex1"}"""
         val decoded = SwonalJson.decodeFromString(SharedSessionState.serializer(), legacyJson)

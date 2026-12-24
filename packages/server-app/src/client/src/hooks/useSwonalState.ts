@@ -1005,6 +1005,10 @@ export function useSwonalState() {
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const unverifiedSession = useRef<string | null>(null);
   const installedSession = useRef<string | null>(null);
+  // True only for routines started by this Companion tab (startWorkoutTemplate). Hydrated native
+  // Kiosk routines remain false so Companion's weight-off auto-logger never races the Kiosk's
+  // cancelable Auto-Complete Set countdown.
+  const routineOwnedLocallyRef = useRef<boolean>(false);
   const lastRemoteWorkoutSyncRef = useRef<RemoteWorkoutSyncTracker>(INITIAL_REMOTE_WORKOUT_SYNC);
 
   // Hydrate or follow the active routine/exercise when started or stepped on another device
@@ -1020,7 +1024,12 @@ export function useSwonalState() {
       currentRoutineSteps: installedSteps,
     });
     lastRemoteWorkoutSyncRef.current = action.next;
+    if (action.type === 'noop') return;
+    // Retire any in-flight step/lifter loads from the previous step or exercise without issuing a
+    // new motor load solely to mirror the remote display.
+    workoutStartSeqRef.current += 1;
     if (action.type === 'install_routine') {
+      routineOwnedLocallyRef.current = false;
       unverifiedSession.current = null;
       installedSession.current = action.sessionId;
       setRoutineSessionId(action.sessionId);
@@ -1033,6 +1042,7 @@ export function useSwonalState() {
       setSelectedExerciseId(action.exerciseId);
     } else if (action.type === 'select_free_exercise') {
       if (action.clearRoutine) {
+        routineOwnedLocallyRef.current = false;
         unverifiedSession.current = null;
         installedSession.current = null;
         setRoutineSessionId(null);
@@ -1042,6 +1052,7 @@ export function useSwonalState() {
       }
       setSelectedExerciseId(action.exerciseId);
     } else if (action.type === 'clear_routine') {
+      routineOwnedLocallyRef.current = false;
       unverifiedSession.current = null;
       installedSession.current = null;
       setRoutineSessionId(null);
@@ -2473,6 +2484,12 @@ export function useSwonalState() {
         return false;
       }
       workoutStartSeqRef.current += 1;
+      routineOwnedLocallyRef.current = false;
+      lastRemoteWorkoutSyncRef.current = {
+        ...lastRemoteWorkoutSyncRef.current,
+        routineHydrated: false,
+        localFreeLiftOverride: true,
+      };
       unverifiedSession.current = null;
       installedSession.current = null;
       setRoutineSessionId(null);
@@ -2613,6 +2630,15 @@ export function useSwonalState() {
         );
       }
       const steps = flattenTemplateBlocks(template.blocks, oneSideLookup(exercises));
+      routineOwnedLocallyRef.current = true;
+      lastRemoteWorkoutSyncRef.current = {
+        sessionId: session?.id ?? null,
+        templateId: template.id,
+        stepIndex: 0,
+        exerciseId: steps[0]?.exerciseId ?? null,
+        routineHydrated: true,
+        localFreeLiftOverride: false,
+      };
       unverifiedSession.current = null;
       installedSession.current = session?.id ?? null;
       setRoutineSessionId(installedSession.current);
@@ -2742,6 +2768,7 @@ export function useSwonalState() {
       ) {
         showMotorNotice(LOAD_NOT_SENT);
       }
+      routineOwnedLocallyRef.current = false;
       unverifiedSession.current = null;
       installedSession.current = null;
       setRoutineSessionId(null);
@@ -3340,6 +3367,7 @@ export function useSwonalState() {
     autoLogCallbackRef.current = (setReps: number) => {
       // Off the Tonal, a weight-off frame never logs a set: reps on the cables say nothing about it (an engage
       // another client made), and the set's weight is the dumbbell's. The reps stay held; the lifter logs with Log.
+      if (!routineOwnedLocallyRef.current) return;
       if (!activeTemplateName || !currentStep || isTimedOnly(currentStep) || isOffTonal(activeExercise)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));
