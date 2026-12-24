@@ -405,6 +405,35 @@ interface RoutineLinkRow {
   itemHevyIdsJson: string | null;
 }
 
+function reconcileAllowedSetJson(existingJson: string | null | undefined, recommended: number): string | undefined {
+  if (!existingJson) return undefined;
+  try {
+    const parsed = JSON.parse(existingJson);
+    if (!Array.isArray(parsed)) return '[]';
+    const nums = parsed.filter((v): v is number => typeof v === 'number' && Number.isInteger(v));
+    if (nums.length === 0) return undefined;
+    if (nums.includes(recommended)) return undefined;
+    const merged = Array.from(new Set([...nums, recommended])).sort((a, b) => a - b);
+    return JSON.stringify(merged);
+  } catch {
+    return '[]';
+  }
+}
+
+function reconcileAllowedPositionsForArms(
+  existing: { allowedHeights?: string | null; allowedRotations?: string | null; allowedAngles?: string | null },
+  arms: { recommendedHeight: number; recommendedRotation: number; recommendedAngle: number }
+): { allowedHeights?: string; allowedRotations?: string; allowedAngles?: string } {
+  const out: { allowedHeights?: string; allowedRotations?: string; allowedAngles?: string } = {};
+  const h = reconcileAllowedSetJson(existing.allowedHeights, arms.recommendedHeight);
+  const r = reconcileAllowedSetJson(existing.allowedRotations, arms.recommendedRotation);
+  const a = reconcileAllowedSetJson(existing.allowedAngles, arms.recommendedAngle);
+  if (h !== undefined) out.allowedHeights = h;
+  if (r !== undefined) out.allowedRotations = r;
+  if (a !== undefined) out.allowedAngles = a;
+  return out;
+}
+
 export class HevyReadService {
   private readonly prisma: PrismaClient;
   private readonly baseUrl: string;
@@ -659,7 +688,7 @@ export class HevyReadService {
             data: {
               place: 'tonal',
               accessory: cleanAccessory,
-              ...(isDefaultArms ? arms : {}),
+              ...(isDefaultArms ? { ...arms, ...reconcileAllowedPositionsForArms(linked, arms) } : {}),
             },
           });
         } else {
@@ -835,13 +864,15 @@ export class HevyReadService {
         null;
 
       if (matched && !matched.catalogKey && (matched.notes ?? '').includes(`(${existing.hevyTemplateId})`)) {
-        // Restore inferred attachment, arm positions, and place on import-owned custom exercises.
+        // Restore inferred attachment, arm positions, and place on import-owned custom exercises,
+        // reconciling any user-defined allowed position sets so recommended* never falls outside them.
         matched = await this.prisma.exercise.update({
           where: { id: matched.id },
           data: {
             place: desiredPlace,
             accessory: inferred.accessory,
             ...arms,
+            ...reconcileAllowedPositionsForArms(matched, arms),
           },
         });
       } else if (!matched) {
@@ -1245,7 +1276,7 @@ export class HevyReadService {
             const title = (routine.title ?? '').trim() || 'Hevy Routine';
             const description = `Synced from Hevy (${nowIso})`;
             const blocksJson = JSON.stringify(blocks);
-            const itemHevyIdsJson = JSON.stringify(itemHevyIds);
+            const itemHevyIdsJson: string | null = null;
 
             const outcome = await this.prisma.$transaction(async (tx) => {
               const linkRows = await tx.$queryRawUnsafe<RoutineLinkRow[]>(
@@ -1343,8 +1374,14 @@ export class HevyReadService {
   ): Promise<void> {
     if (!updated.swonalExerciseId) return;
     const matchId = previousExerciseId ?? updated.swonalExerciseId;
-    const links = await this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
-      `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson" FROM "HevyRoutineLink"`
+    const [links, allMappings] = await Promise.all([
+      this.prisma.$queryRawUnsafe<RoutineLinkRow[]>(
+        `SELECT "hevyRoutineId", "userId", "swonalTemplateId", "hevyTitle", "hevyUpdatedAt", "lastSyncedAt", "itemHevyIdsJson" FROM "HevyRoutineLink"`
+      ),
+      this.listMappings(),
+    ]);
+    const hasAmbiguousOtherMapping = allMappings.some(
+      (m) => m.hevyTemplateId !== updated.hevyTemplateId && m.swonalExerciseId === matchId
     );
     for (const link of links) {
       const tpl = await this.prisma.workoutTemplate.findFirst({
@@ -1362,6 +1399,8 @@ export class HevyReadService {
           (item) => typeof item.hevyTemplateId === 'string' && item.hevyTemplateId.trim().length > 0
         )
       );
+      // Skip legacy routines without inline hevyTemplateId when multiple Hevy mappings share matchId.
+      if (!hasPerItemIds && hasAmbiguousOtherMapping) continue;
       let changed = false;
       for (const block of blocks) {
         for (const item of block.items ?? []) {

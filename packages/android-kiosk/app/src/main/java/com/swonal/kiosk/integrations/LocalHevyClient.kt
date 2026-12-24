@@ -130,8 +130,9 @@ class LocalHevyClient(
 
     /**
      * Fallback lookup for legacy Hevy routines synced before per-item `hevyTemplateId` was stored
-     * directly on `WorkoutBlockItem` / `RoutineStep`. Returns null for non-Hevy routines AND for
-     * modern Hevy routines that already carry per-item `hevyTemplateId` provenance.
+     * directly on `WorkoutBlockItem` / `RoutineStep`. Returns null for non-Hevy routines, for
+     * modern Hevy routines carrying per-item `hevyTemplateId`, and when multiple Hevy mappings
+     * ambiguously share [swonalExerciseId].
      */
     suspend fun findLegacyMappingForHevyTemplate(
         swonalTemplateId: String,
@@ -142,7 +143,8 @@ class LocalHevyClient(
         val tpl = db.getTemplateById(link.swonalTemplateId) ?: return null
         val hasPerItemProvenance = tpl.blocks.any { b -> b.items.any { !it.hevyTemplateId.isNullOrBlank() } }
         if (hasPerItemProvenance) return null
-        return findMappingBySwonalExerciseId(swonalExerciseId)
+        val matches = db.listHevyExerciseMappings().filter { it.swonalExerciseId == swonalExerciseId }
+        return matches.singleOrNull()
     }
 
     /**
@@ -961,9 +963,15 @@ class LocalHevyClient(
         val targetExId = updatedMapping.swonalExerciseId ?: return
         val matchExId = previousExerciseId ?: targetExId
         val links = db.listHevyRoutineLinks()
+        val hasAmbiguousOtherMapping = db.listHevyExerciseMappings().any {
+            it.hevyTemplateId != updatedMapping.hevyTemplateId && it.swonalExerciseId == matchExId
+        }
         for (link in links) {
             val tpl = db.getTemplateById(link.swonalTemplateId) ?: continue
             val hasPerItemIds = tpl.blocks.any { b -> b.items.any { !it.hevyTemplateId.isNullOrBlank() } }
+            // Never fall back to exerciseId matching on legacy routines when another Hevy mapping
+            // shares the same Swonal exercise — wait for the next sync to stamp inline provenance.
+            if (!hasPerItemIds && hasAmbiguousOtherMapping) continue
             var changed = false
             val updatedBlocks = tpl.blocks.map { block ->
                 block.copy(
