@@ -9,7 +9,8 @@ interface KioskCableBarProps {
   subscribeLiveTelemetry: (listener: (frame: TelemetryFrame) => void) => () => void;
 }
 
-const INNER_TRACK_TRAVEL_PX = 436; // 494px inner track - 58px puck
+const INNER_TRACK_PX = 414; // 420px bar, less its border and the 2px inset
+const INNER_TRACK_TRAVEL_PX = INNER_TRACK_PX - 58; // less the 58px puck
 
 // Position, velocity and ROM only: no weight. The board measures each cable's position and speed but reports one
 // applied weight for its motor, which each cable pulls in full; the dial shows it ("… per side").
@@ -29,7 +30,7 @@ export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
       }
       if (trailRef.current) {
         const trailFillPx = travelPct > 0 ? offsetPx + 29 : 0;
-        trailRef.current.style.transform = `scaleY(${(trailFillPx / 496).toFixed(4)})`;
+        trailRef.current.style.transform = `scaleY(${(trailFillPx / INNER_TRACK_PX).toFixed(4)})`;
         trailRef.current.style.opacity = travelPct > 0 ? '0.3' : '0';
       }
       if (velRef.current) {
@@ -59,7 +60,7 @@ export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
         <span className="text-sm font-mono font-black uppercase tracking-widest opacity-75">
           {label}
         </span>
-        <div className="relative w-16 h-[500px] elevated-pill rounded-full overflow-hidden">
+        <div className="relative w-16 h-[420px] elevated-pill rounded-full overflow-hidden">
           <div className="absolute inset-[2px] rounded-[29px] overflow-hidden">
             <div
               ref={trailRef}
@@ -67,7 +68,7 @@ export const KioskCableBar: React.FC<KioskCableBarProps> = React.memo(
               style={{
                 backgroundColor: 'var(--accent-primary)',
                 opacity: initialPct > 0 ? 0.3 : 0,
-                transform: `scaleY(${(initialTrailFillPx / 496).toFixed(4)})`,
+                transform: `scaleY(${(initialTrailFillPx / INNER_TRACK_PX).toFixed(4)})`,
                 willChange: 'transform',
               }}
             />
