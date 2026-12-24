@@ -267,6 +267,8 @@ export async function ensureHevyTables(
         "hevyTemplateId" TEXT NOT NULL PRIMARY KEY,
         "hevyTitle" TEXT NOT NULL,
         "hevyEquipment" TEXT,
+        "hevyType" TEXT,
+        "isDurationOnly" BOOLEAN NOT NULL DEFAULT false,
         "swonalExerciseId" TEXT,
         "isOffTonal" BOOLEAN NOT NULL DEFAULT false,
         "weightMode" TEXT NOT NULL DEFAULT 'per_arm',
@@ -282,6 +284,16 @@ export async function ensureHevyTables(
       `CREATE INDEX IF NOT EXISTS "HevyExerciseMapping_swonalExerciseId_idx" ON "HevyExerciseMapping"("swonalExerciseId")`
     );
     created.push('HevyExerciseMapping');
+  } else {
+    await addMissingColumns(
+      client,
+      'HevyExerciseMapping',
+      [
+        ['hevyType', 'TEXT'],
+        ['isDurationOnly', 'BOOLEAN NOT NULL DEFAULT false'],
+      ],
+      log
+    );
   }
 
   const linkTbl = await client.$queryRawUnsafe<Array<{ name: string }>>(

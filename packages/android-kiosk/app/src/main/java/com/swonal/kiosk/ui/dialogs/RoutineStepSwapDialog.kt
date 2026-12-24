@@ -48,12 +48,12 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
     private var busy: Boolean = false
 
     // Step identity captured when the dialog opens so a background set-log advance never
-    // redirects Skip or Swap onto the next exercise in the routine.
+    // redirects Skip or Swap onto the next exercise in the routine, and a mid-workout sync
+    // reordering the routine template never redirects a mapping save onto another Hevy exercise.
     private var openedStepsRef: List<RoutineStep>? = null
     private var openedStepIdx: Int = -1
+    private var openedHevyTemplateId: String? = null
     private var openedTemplateId: String? = null
-    private var openedBlockIndex: Int = -1
-    private var openedItemIndex: Int = -1
 
     private val argExerciseId: String
         get() = arguments?.getString(ARG_EXERCISE_ID).orEmpty()
@@ -76,9 +76,8 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
         if (openedStepsRef == null && ui.routineSteps.isNotEmpty()) {
             openedStepsRef = ui.routineSteps
             openedStepIdx = ui.currentStepIdx
+            openedHevyTemplateId = ui.currentStep?.hevyTemplateId
             openedTemplateId = ui.activeTemplateId
-            openedBlockIndex = ui.currentStep?.blockIndex ?: -1
-            openedItemIndex = ui.currentStep?.itemIndex ?: -1
         }
         val activeEx = ui.exercises.firstOrNull { it.id == argExerciseId } ?: ui.activeExercise
 
@@ -127,21 +126,23 @@ class RoutineStepSwapDialog : BaseSwonalDialog() {
                     }
                 }
                 launch {
-                    val exId = argExerciseId.ifBlank { repo.uiStateFlow.value.activeExercise?.id.orEmpty() }
-                    val tplId = openedTemplateId
-                    if (!tplId.isNullOrBlank() && openedBlockIndex >= 0 && openedItemIndex >= 0) {
-                        val found = runCatching {
-                            repo.localHevyClient.findMappingForRoutineStep(
-                                swonalTemplateId = tplId,
-                                blockIndex = openedBlockIndex,
-                                itemIndex = openedItemIndex,
-                                fallbackExerciseId = exId
-                            )
-                        }.getOrNull()
-                        if (isAdded && found != currentMapping) {
-                            currentMapping = found
-                            renderContent()
-                        }
+                    val hevyTid = openedHevyTemplateId?.trim()?.takeIf { it.isNotEmpty() }
+                    val found = if (hevyTid != null) {
+                        runCatching { repo.localHevyClient.getMapping(hevyTid) }.getOrNull()
+                    } else {
+                        // Legacy routine synced before per-item hevyTemplateId existed: only match if
+                        // the active template is a Hevy-linked routine without per-item IDs.
+                        val exId = argExerciseId.ifBlank { repo.uiStateFlow.value.activeExercise?.id.orEmpty() }
+                        val tplId = openedTemplateId
+                        if (!tplId.isNullOrBlank() && exId.isNotBlank()) {
+                            runCatching {
+                                repo.localHevyClient.findLegacyMappingForHevyTemplate(tplId, exId)
+                            }.getOrNull()
+                        } else null
+                    }
+                    if (isAdded && found != currentMapping) {
+                        currentMapping = found
+                        renderContent()
                     }
                 }
             }

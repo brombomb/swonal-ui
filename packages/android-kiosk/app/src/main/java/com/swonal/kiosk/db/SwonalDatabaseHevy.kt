@@ -7,7 +7,12 @@ import com.swonal.kiosk.integrations.HevyExerciseMapping
 import com.swonal.kiosk.integrations.HevyRoutineLink
 import com.swonal.kiosk.integrations.HevyWeightMode
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
+import kotlinx.serialization.encodeToString
+import java.util.UUID
 
 /**
  * Idempotent schema migration for read-only Hevy Pro v1 integration tables:
@@ -23,6 +28,8 @@ internal fun ensureHevyTablesUnlocked(c: SQLiteConnection) {
             hevy_template_id TEXT PRIMARY KEY,
             hevy_title TEXT NOT NULL,
             hevy_equipment TEXT,
+            hevy_type TEXT,
+            is_duration_only INTEGER NOT NULL DEFAULT 0,
             swonal_exercise_id TEXT REFERENCES exercises(id) ON DELETE SET NULL,
             is_off_tonal INTEGER NOT NULL DEFAULT 0,
             weight_mode TEXT NOT NULL DEFAULT 'per_arm',
@@ -36,6 +43,16 @@ internal fun ensureHevyTablesUnlocked(c: SQLiteConnection) {
         """.trimIndent()
     )
     c.execSQL("CREATE INDEX IF NOT EXISTS idx_hevy_mappings_swonal ON hevy_exercise_mappings(swonal_exercise_id);")
+    val mappingCols = HashSet<String>()
+    c.prepare("PRAGMA table_info(hevy_exercise_mappings)").useStmt { s ->
+        while (s.step()) mappingCols.add(s.getText(1))
+    }
+    if ("hevy_type" !in mappingCols) {
+        c.execSQL("ALTER TABLE hevy_exercise_mappings ADD COLUMN hevy_type TEXT;")
+    }
+    if ("is_duration_only" !in mappingCols) {
+        c.execSQL("ALTER TABLE hevy_exercise_mappings ADD COLUMN is_duration_only INTEGER NOT NULL DEFAULT 0;")
+    }
     c.execSQL(
         """
         CREATE TABLE IF NOT EXISTS hevy_routine_links (
@@ -73,22 +90,24 @@ private fun SwonalDatabase.readHevyMappingRow(s: SQLiteStatement): HevyExerciseM
         hevyTemplateId = s.getText(0),
         hevyTitle = s.getText(1),
         hevyEquipment = getNullableText(s, 2),
-        swonalExerciseId = getNullableText(s, 3),
-        swonalExerciseName = getNullableText(s, 4),
-        swonalExercisePlace = getNullableText(s, 5),
-        isOffTonal = s.getInt(6) != 0,
-        weightMode = HevyWeightMode.normalize(s.getText(7)),
-        lastWeightKg = getNullableDouble(s, 8),
-        lastWeightLb = getNullableDouble(s, 9),
-        lastReps = getNullableInt(s, 10),
-        lastWorkoutAt = getNullableText(s, 11),
-        autoMapped = s.getInt(12) != 0,
-        updatedAtMs = s.getLong(13)
+        hevyType = getNullableText(s, 3),
+        isDurationOnly = s.getInt(4) != 0,
+        swonalExerciseId = getNullableText(s, 5),
+        swonalExerciseName = getNullableText(s, 6),
+        swonalExercisePlace = getNullableText(s, 7),
+        isOffTonal = s.getInt(8) != 0,
+        weightMode = HevyWeightMode.normalize(s.getText(9)),
+        lastWeightKg = getNullableDouble(s, 10),
+        lastWeightLb = getNullableDouble(s, 11),
+        lastReps = getNullableInt(s, 12),
+        lastWorkoutAt = getNullableText(s, 13),
+        autoMapped = s.getInt(14) != 0,
+        updatedAtMs = s.getLong(15)
     )
 
 private const val HEVY_MAPPING_SELECT = """
-    SELECT m.hevy_template_id, m.hevy_title, m.hevy_equipment, m.swonal_exercise_id,
-           e.name, e.place, m.is_off_tonal, m.weight_mode,
+    SELECT m.hevy_template_id, m.hevy_title, m.hevy_equipment, m.hevy_type, m.is_duration_only,
+           m.swonal_exercise_id, e.name, e.place, m.is_off_tonal, m.weight_mode,
            m.last_weight_kg, m.last_weight_lb, m.last_reps, m.last_workout_at,
            m.auto_mapped, m.updated_at_ms
     FROM hevy_exercise_mappings m
@@ -116,13 +135,15 @@ suspend fun SwonalDatabase.upsertHevyExerciseMapping(mapping: HevyExerciseMappin
     c.prepare(
         """
         INSERT INTO hevy_exercise_mappings(
-            hevy_template_id, hevy_title, hevy_equipment, swonal_exercise_id,
-            is_off_tonal, weight_mode, last_weight_kg, last_weight_lb,
+            hevy_template_id, hevy_title, hevy_equipment, hevy_type, is_duration_only,
+            swonal_exercise_id, is_off_tonal, weight_mode, last_weight_kg, last_weight_lb,
             last_reps, last_workout_at, auto_mapped, updated_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(hevy_template_id) DO UPDATE SET
             hevy_title = excluded.hevy_title,
             hevy_equipment = COALESCE(excluded.hevy_equipment, hevy_exercise_mappings.hevy_equipment),
+            hevy_type = COALESCE(excluded.hevy_type, hevy_exercise_mappings.hevy_type),
+            is_duration_only = excluded.is_duration_only,
             swonal_exercise_id = excluded.swonal_exercise_id,
             is_off_tonal = excluded.is_off_tonal,
             weight_mode = excluded.weight_mode,
@@ -137,15 +158,17 @@ suspend fun SwonalDatabase.upsertHevyExerciseMapping(mapping: HevyExerciseMappin
         s.bindText(1, mapping.hevyTemplateId)
         s.bindText(2, mapping.hevyTitle)
         bindNullableText(s, 3, mapping.hevyEquipment)
-        bindNullableText(s, 4, mapping.swonalExerciseId)
-        s.bindInt(5, if (mapping.isOffTonal) 1 else 0)
-        s.bindText(6, normMode)
-        if (mapping.lastWeightKg != null) s.bindDouble(7, mapping.lastWeightKg) else s.bindNull(7)
-        if (mapping.lastWeightLb != null) s.bindDouble(8, mapping.lastWeightLb) else s.bindNull(8)
-        if (mapping.lastReps != null) s.bindInt(9, mapping.lastReps) else s.bindNull(9)
-        bindNullableText(s, 10, mapping.lastWorkoutAt)
-        s.bindInt(11, if (mapping.autoMapped) 1 else 0)
-        s.bindLong(12, nowMs)
+        bindNullableText(s, 4, mapping.hevyType)
+        s.bindInt(5, if (mapping.isDurationOnly) 1 else 0)
+        bindNullableText(s, 6, mapping.swonalExerciseId)
+        s.bindInt(7, if (mapping.isOffTonal) 1 else 0)
+        s.bindText(8, normMode)
+        if (mapping.lastWeightKg != null) s.bindDouble(9, mapping.lastWeightKg) else s.bindNull(9)
+        if (mapping.lastWeightLb != null) s.bindDouble(10, mapping.lastWeightLb) else s.bindNull(10)
+        if (mapping.lastReps != null) s.bindInt(11, mapping.lastReps) else s.bindNull(11)
+        bindNullableText(s, 12, mapping.lastWorkoutAt)
+        s.bindInt(13, if (mapping.autoMapped) 1 else 0)
+        s.bindLong(14, nowMs)
         s.step()
     }
     c.prepare("$HEVY_MAPPING_SELECT WHERE m.hevy_template_id = ?").useStmt { s ->
@@ -270,6 +293,111 @@ suspend fun SwonalDatabase.upsertHevyRoutineLink(link: HevyRoutineLink): Unit = 
         bindNullableText(s, 7, link.itemHevyIdsJson)
         s.step()
     }
+}
+
+/**
+ * Atomically creates or updates a Hevy-synced `workout_templates` row AND its `hevy_routine_links`
+ * record in a single SQLite write transaction so a cancelled or interrupted sync can never leave
+ * an unlinked duplicate routine behind. Returns `(savedTemplate, wasUpdated)`.
+ */
+suspend fun SwonalDatabase.upsertHevyRoutineTemplateAndLink(
+    hevyRoutineId: String,
+    userId: String,
+    title: String,
+    description: String,
+    blocks: List<WorkoutBlock>,
+    hevyUpdatedAt: String?,
+    syncedAtIso: String,
+    itemHevyIdsJson: String?
+): Pair<WorkoutTemplate, Boolean> = withTx { c ->
+    requireKnownExercisesUnlocked(c, blocks)
+    val existingTemplateId = c.prepare(
+        """
+        SELECT l.swonal_template_id
+        FROM hevy_routine_links l
+        JOIN workout_templates t ON t.id = l.swonal_template_id AND t.deleted_at_ms IS NULL
+        WHERE l.hevy_routine_id = ? AND l.user_id = ?
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, hevyRoutineId)
+        s.bindText(2, userId)
+        if (s.step()) s.getText(0) else null
+    }
+
+    val blocksJson = SwonalJson.encodeToString(blocks)
+    val nowMs = System.currentTimeMillis()
+    val nowIso = IsoTime.formatUtc(nowMs)
+    val existingTpl = existingTemplateId?.let { liveTemplateUnlocked(c, it) }
+
+    val savedTemplate: WorkoutTemplate
+    val wasUpdated: Boolean
+    if (existingTpl != null) {
+        val nextDaysJson = SwonalJson.encodeToString(existingTpl.scheduleDays)
+        c.prepare(
+            """
+            UPDATE workout_templates SET
+                name = ?, description = ?, blocks_json = ?, schedule_days_json = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1, native_blocks_json = ?
+            WHERE id = ?
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, title)
+            bindNullableText(s, 2, description)
+            bindTemplateBlocks(s, 3, 7, blocksJson)
+            s.bindText(4, nextDaysJson)
+            s.bindText(5, nowIso)
+            s.bindLong(6, nowMs)
+            s.bindText(8, existingTpl.id)
+            s.step()
+        }
+        savedTemplate = existingTpl.copy(
+            name = title,
+            description = description,
+            blocksJson = blocksJson,
+            blocks = blocks,
+            updatedAt = nowIso
+        )
+        wasUpdated = true
+    } else {
+        val id = UUID.randomUUID().toString()
+        val daysJson = SwonalJson.encodeToString(emptyList<Int>())
+        insertTemplateUnlocked(c, id, userId, title, description, blocksJson, daysJson, nowMs, nowIso)
+        savedTemplate = WorkoutTemplate(
+            id = id,
+            userId = userId,
+            name = title,
+            description = description,
+            blocksJson = blocksJson,
+            blocks = blocks,
+            scheduleDays = emptyList(),
+            createdAt = nowIso,
+            updatedAt = nowIso
+        )
+        wasUpdated = false
+    }
+
+    c.prepare(
+        """
+        INSERT INTO hevy_routine_links(
+            hevy_routine_id, user_id, swonal_template_id, hevy_title, hevy_updated_at, last_synced_at, item_hevy_ids_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(hevy_routine_id, user_id) DO UPDATE SET
+            swonal_template_id = excluded.swonal_template_id,
+            hevy_title = excluded.hevy_title,
+            hevy_updated_at = excluded.hevy_updated_at,
+            last_synced_at = excluded.last_synced_at,
+            item_hevy_ids_json = excluded.item_hevy_ids_json
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, hevyRoutineId)
+        s.bindText(2, userId)
+        s.bindText(3, savedTemplate.id)
+        s.bindText(4, title)
+        bindNullableText(s, 5, hevyUpdatedAt)
+        s.bindText(6, syncedAtIso)
+        bindNullableText(s, 7, itemHevyIdsJson)
+        s.step()
+    }
+    savedTemplate to wasUpdated
 }
 
 /**

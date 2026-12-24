@@ -399,10 +399,28 @@ class LocalHevyClientTest {
         assertEquals(110.0, resetRow.lastWeightLb)
         assertEquals(110.0, db.listTemplates(user.id).first().blocks.flatMap { it.items }[2].targetWeightLb)
 
-        // Provenance lookup resolves exact mapping for Hevy-linked routine step and returns null for non-Hevy templates
-        val hevyTplId = db.listTemplates(user.id).first().id
-        val stepMapping = client.findMappingForRoutineStep(hevyTplId, blockIndex = 2, itemIndex = 0)
-        assertEquals("914F3A96", stepMapping?.hevyTemplateId)
+        // Per-item Hevy provenance stays glued to each WorkoutBlockItem and flattened RoutineStep
+        val syncedTpl = db.listTemplates(user.id).first()
+        val syncedItems = syncedTpl.blocks.flatMap { it.items }
+        assertEquals("914F3A96", syncedItems[2].hevyTemplateId)
+        val flattenedSteps = Units.flattenTemplateBlocks(syncedTpl.blocks)
+        assertTrue(flattenedSteps.any { it.hevyTemplateId == "914F3A96" })
+
+        // Deleting an earlier block in the routine builder must NOT cause positional drift when a mapping updates
+        val editedBlocks = syncedTpl.blocks.drop(1) // remove Stretching block (index 0)
+        db.updateTemplate(templateId = syncedTpl.id, blocks = editedBlocks)
+        client.updateMapping("527DA061", isOffTonal = false) // change removed block's mapping
+        val afterRemovedEdit = db.getTemplateById(syncedTpl.id)!!.blocks.flatMap { it.items }
+        assertEquals("6A6C31A5", afterRemovedEdit[0].hevyTemplateId)
+        assertEquals(latPulldownEx.id, afterRemovedEdit[0].exerciseId) // Lat Pulldown untouched!
+
+        // Reset to Auto restores duration-only move (Stretching) back to Off-Tonal using persisted isDurationOnly
+        val resetStretch = client.resetMappingToAuto("527DA061")
+        assertTrue(resetStretch.autoMapped)
+        assertTrue(resetStretch.isOffTonal)
+        assertTrue(resetStretch.isDurationOnly)
+
+        // Manual non-Hevy routines never carry Hevy provenance
         val manualTpl = db.createTemplate(
             userId = user.id,
             name = "Manual Routine",
@@ -415,7 +433,8 @@ class LocalHevyClientTest {
                 )
             )
         )
-        assertNull(client.findMappingForRoutineStep(manualTpl.id, blockIndex = 0, itemIndex = 0))
+        assertNull(manualTpl.blocks.first().items.first().hevyTemplateId)
+        assertNull(client.findLegacyMappingForHevyTemplate(manualTpl.id, latPulldownEx.id))
     }
 
     @Test

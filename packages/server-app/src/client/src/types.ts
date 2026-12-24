@@ -113,6 +113,8 @@ export interface WorkoutBlockItem {
   accessory?: AccessoryType | null;
   /** Kiosk "AUTO" starting weight; the kiosk picks the lifter's first-time weight. */
   autoWeight?: boolean;
+  /** Source Hevy exercise_template_id for Hevy-synced routine items. */
+  hevyTemplateId?: string | null;
 }
 
 export interface WorkoutBlock {

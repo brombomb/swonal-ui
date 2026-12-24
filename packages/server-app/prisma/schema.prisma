@@ -204,6 +204,8 @@ model HevyExerciseMapping {
   hevyTemplateId   String    @id
   hevyTitle        String
   hevyEquipment    String?
+  hevyType         String?
+  isDurationOnly   Boolean   @default(false)
   swonalExerciseId String?
   isOffTonal       Boolean   @default(false)
   weightMode       String    @default("per_arm") // "per_arm" | "total"

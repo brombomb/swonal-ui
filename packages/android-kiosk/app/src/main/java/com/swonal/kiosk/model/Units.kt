@@ -344,7 +344,8 @@ object Units {
                     accessory = item.accessory, autoWeight = item.autoWeight,
                     sourceSet = target?.sourceSet ?: item.sourceSet,
                     programLoadPct = target?.programLoadPct ?: item.programLoadPct,
-                    note = target?.note ?: item.note
+                    note = target?.note ?: item.note,
+                    hevyTemplateId = item.hevyTemplateId
                 )
             }
             if (block.blockType == "SUPERSET" || block.blockType == "CIRCUIT") {

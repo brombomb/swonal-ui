@@ -72,6 +72,8 @@ export const WorkoutItemSchema = z.object({
     .describe(ITEM_ACCESSORY_DESCRIPTION),
   // Kiosk "AUTO" starting weight (Auto-Adjust Weights); kept so web edits don't turn AUTO steps into fixed weights.
   autoWeight: z.boolean().optional().catch(undefined),
+  // Source Hevy exercise_template_id for Hevy-synced routine items; preserved across web/builder edits.
+  hevyTemplateId: z.string().max(120).nullish().catch(undefined),
 });
 
 export const WorkoutBlockSchema = z.object({

@@ -318,7 +318,9 @@ data class WorkoutBlockItem(
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
     val setTargets: List<SetTarget>? = null,
-    val note: String? = null
+    val note: String? = null,
+    /** Source Hevy exercise_template_id for Hevy-synced routine items; null on non-Hevy items. */
+    val hevyTemplateId: String? = null
 )
 
 @Serializable
@@ -364,7 +366,9 @@ data class RoutineStep(
     val sourceSet: String? = null,
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
-    val note: String? = null
+    val note: String? = null,
+    /** Source Hevy exercise_template_id captured with this step snapshot; null on non-Hevy steps. */
+    val hevyTemplateId: String? = null
 ) {
     // Reduced and timed steps still load personalized weights, but don't train the saved
     // rep-goal weight or use up this exercise's First Set Only allowance.

@@ -1295,7 +1295,9 @@ class EmbeddedApiRouter(
                     ?: repo.uiStateFlow.value.activeUser?.id
                     ?: return server.jsonError(Status.BAD_REQUEST, "No active lifter selected")
                 val maxWorkoutPages = b["maxWorkoutPages"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.intOrNull ?: 5
+                var syncAttempted = false
                 val summary = try {
+                    syncAttempted = true
                     repo.localHevyClient.syncFromHevy(userId = targetUserId, maxWorkoutPages = maxWorkoutPages)
                 } catch (e: IllegalStateException) {
                     return server.jsonError(Status.BAD_REQUEST, e.message ?: "Hevy is not configured")
@@ -1303,11 +1305,15 @@ class EmbeddedApiRouter(
                     return server.jsonError(Status.BAD_REQUEST, e.message ?: "Invalid Hevy sync request")
                 } catch (e: java.io.IOException) {
                     return server.jsonError(Status.lookup(502) ?: Status.SERVICE_UNAVAILABLE, e.message ?: "Failed to fetch from Hevy API")
+                } finally {
+                    if (syncAttempted) {
+                        // Publish any committed partial progress (exercises/mappings/templates) even on error.
+                        runCatching { repo.refreshAppState() }
+                        runCatching { repo.notifyDirtySync() }
+                        runCatching { server.broadcastWsEvent("exercises_updated") }
+                        runCatching { server.broadcastWsEvent("templates_updated") }
+                    }
                 }
-                repo.refreshAppState()
-                repo.notifyDirtySync()
-                server.broadcastWsEvent("exercises_updated")
-                server.broadcastWsEvent("templates_updated")
                 val status = repo.localHevyClient.getStatus()
                 val mappings = repo.localHevyClient.listMappings()
                 val payload = buildJsonObject {

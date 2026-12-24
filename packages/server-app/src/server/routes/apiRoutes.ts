@@ -1489,6 +1489,7 @@ const PUBLIC_USER_SELECT = {
   });
 
   router.post('/integrations/hevy/sync', async (req, res, next) => {
+    let syncAttempted = false;
     try {
       const schema = z.object({
         userId: z.string().max(120).optional(),
@@ -1500,12 +1501,10 @@ const PUBLIC_USER_SELECT = {
         res.status(400).json({ error: 'No active lifter selected' });
         return;
       }
+      syncAttempted = true;
       const summary = await hevyReadService.syncFromHevy(targetUserId, {
         maxWorkoutPages: parsed.maxWorkoutPages,
       });
-      bridge.broadcastToClients({ type: 'exercises_updated' });
-      bridge.broadcastToClients({ type: 'templates_updated' });
-      bridge.notifyTonalSyncPoke?.();
       const [status, mappings] = await Promise.all([
         hevyReadService.getStatus(),
         hevyReadService.listMappings(),
@@ -1521,6 +1520,12 @@ const PUBLIC_USER_SELECT = {
         return;
       }
       next(err);
+    } finally {
+      if (syncAttempted) {
+        bridge.broadcastToClients({ type: 'exercises_updated' });
+        bridge.broadcastToClients({ type: 'templates_updated' });
+        bridge.notifyTonalSyncPoke?.();
+      }
     }
   });
 

@@ -23,9 +23,11 @@ export class HevyValidationError extends Error {
 }
 
 export class HevyApiError extends Error {
-  constructor(message: string) {
+  readonly statusCode?: number;
+  constructor(message: string, statusCode?: number) {
     super(message);
     this.name = 'HevyApiError';
+    this.statusCode = statusCode;
   }
 }
 
@@ -131,6 +133,8 @@ export interface HevyExerciseMappingView {
   hevyTemplateId: string;
   hevyTitle: string;
   hevyEquipment: string | null;
+  hevyType: string | null;
+  isDurationOnly: boolean;
   swonalExerciseId: string | null;
   swonalExerciseName: string | null;
   swonalExercisePlace: string | null;
@@ -376,6 +380,8 @@ interface MappingRow {
   hevyTemplateId: string;
   hevyTitle: string;
   hevyEquipment: string | null;
+  hevyType: string | null;
+  isDurationOnly: number | boolean;
   swonalExerciseId: string | null;
   swonalExerciseName: string | null;
   swonalExercisePlace: string | null;
@@ -487,8 +493,8 @@ export class HevyReadService {
   async listMappings(): Promise<HevyExerciseMappingView[]> {
     await this.ensureTables();
     const rows = await this.prisma.$queryRawUnsafe<MappingRow[]>(`
-      SELECT m."hevyTemplateId", m."hevyTitle", m."hevyEquipment", m."swonalExerciseId",
-             e."name" AS "swonalExerciseName", e."place" AS "swonalExercisePlace",
+      SELECT m."hevyTemplateId", m."hevyTitle", m."hevyEquipment", m."hevyType", m."isDurationOnly",
+             m."swonalExerciseId", e."name" AS "swonalExerciseName", e."place" AS "swonalExercisePlace",
              m."isOffTonal", m."weightMode", m."lastWeightKg", m."lastWeightLb",
              m."lastReps", m."lastWorkoutAt", m."autoMapped", m."updatedAtMs"
       FROM "HevyExerciseMapping" m
@@ -502,8 +508,8 @@ export class HevyReadService {
     await this.ensureTables();
     const rows = await this.prisma.$queryRawUnsafe<MappingRow[]>(
       `
-      SELECT m."hevyTemplateId", m."hevyTitle", m."hevyEquipment", m."swonalExerciseId",
-             e."name" AS "swonalExerciseName", e."place" AS "swonalExercisePlace",
+      SELECT m."hevyTemplateId", m."hevyTitle", m."hevyEquipment", m."hevyType", m."isDurationOnly",
+             m."swonalExerciseId", e."name" AS "swonalExerciseName", e."place" AS "swonalExercisePlace",
              m."isOffTonal", m."weightMode", m."lastWeightKg", m."lastWeightLb",
              m."lastReps", m."lastWorkoutAt", m."autoMapped", m."updatedAtMs"
       FROM "HevyExerciseMapping" m
@@ -520,6 +526,8 @@ export class HevyReadService {
       hevyTemplateId: r.hevyTemplateId,
       hevyTitle: r.hevyTitle,
       hevyEquipment: r.hevyEquipment ?? null,
+      hevyType: r.hevyType ?? null,
+      isDurationOnly: Boolean(r.isDurationOnly),
       swonalExerciseId: r.swonalExerciseId ?? null,
       swonalExerciseName: r.swonalExerciseName ?? null,
       swonalExercisePlace: r.swonalExercisePlace ?? null,
@@ -538,6 +546,8 @@ export class HevyReadService {
     hevyTemplateId: string;
     hevyTitle: string;
     hevyEquipment: string | null;
+    hevyType?: string | null;
+    isDurationOnly?: boolean;
     swonalExerciseId: string | null;
     isOffTonal: boolean;
     weightMode: HevyWeightMode;
@@ -551,13 +561,15 @@ export class HevyReadService {
     await this.prisma.$executeRawUnsafe(
       `
       INSERT INTO "HevyExerciseMapping" (
-        "hevyTemplateId", "hevyTitle", "hevyEquipment", "swonalExerciseId",
-        "isOffTonal", "weightMode", "lastWeightKg", "lastWeightLb",
+        "hevyTemplateId", "hevyTitle", "hevyEquipment", "hevyType", "isDurationOnly",
+        "swonalExerciseId", "isOffTonal", "weightMode", "lastWeightKg", "lastWeightLb",
         "lastReps", "lastWorkoutAt", "autoMapped", "updatedAtMs"
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT("hevyTemplateId") DO UPDATE SET
         "hevyTitle" = excluded."hevyTitle",
         "hevyEquipment" = COALESCE(excluded."hevyEquipment", "HevyExerciseMapping"."hevyEquipment"),
+        "hevyType" = COALESCE(excluded."hevyType", "HevyExerciseMapping"."hevyType"),
+        "isDurationOnly" = excluded."isDurationOnly",
         "swonalExerciseId" = excluded."swonalExerciseId",
         "isOffTonal" = excluded."isOffTonal",
         "weightMode" = excluded."weightMode",
@@ -571,6 +583,8 @@ export class HevyReadService {
       m.hevyTemplateId,
       m.hevyTitle,
       m.hevyEquipment,
+      m.hevyType ?? null,
+      m.isDurationOnly ? 1 : 0,
       m.swonalExerciseId,
       m.isOffTonal ? 1 : 0,
       m.weightMode,
@@ -754,6 +768,8 @@ export class HevyReadService {
         hevyTemplateId: existing.hevyTemplateId,
         hevyTitle: existing.hevyTitle,
         hevyEquipment: existing.hevyEquipment,
+        hevyType: existing.hevyType,
+        isDurationOnly: existing.isDurationOnly,
         swonalExerciseId: nextSwonalId,
         isOffTonal: nextOffTonal,
         weightMode: nextWeightMode,
@@ -785,8 +801,9 @@ export class HevyReadService {
       const inferred = inferHevyExerciseDefaults({
         title: existing.hevyTitle,
         equipment: existing.hevyEquipment,
+        hevyType: existing.hevyType,
         hasWeights,
-        hasDurationOnly: false,
+        hasDurationOnly: existing.isDurationOnly,
       });
       const desiredPlace = inferred.isOffTonal ? 'off-tonal' : 'tonal';
       const samePlace = allExercises.filter(
@@ -798,6 +815,7 @@ export class HevyReadService {
       const normMatches = normTitle
         ? samePlace.filter((e) => normalizeExerciseName(e.name) === normTitle)
         : [];
+      const arms = inferArmPositions(title);
       let matched =
         exactMatch ??
         normMatches.find((e) => e.accessory.toUpperCase() === inferred.accessory) ??
@@ -811,48 +829,46 @@ export class HevyReadService {
             (e.notes ?? '').includes(`(${existing.hevyTemplateId})`) &&
             (e.place ?? 'tonal').toLowerCase() === desiredPlace
         ) ??
+        allExercises.find(
+          (e) => !e.catalogKey && (e.notes ?? '').includes(`(${existing.hevyTemplateId})`)
+        ) ??
         null;
 
-      if (!matched) {
-        const existingCustom = allExercises.find(
-          (e) => !e.catalogKey && (e.notes ?? '').includes(`(${existing.hevyTemplateId})`)
-        );
-        const arms = inferArmPositions(title);
-        if (existingCustom) {
-          matched = await this.prisma.exercise.update({
-            where: { id: existingCustom.id },
-            data: {
-              place: desiredPlace,
-              accessory: inferred.accessory,
-              ...arms,
-            },
-          });
-        } else {
-          const existingNames = await this.getAllExerciseNamesLower();
-          let name = title;
-          if (existingNames.has(name.toLowerCase())) {
-            const suffix = inferred.isOffTonal ? ' (Off-Tonal)' : ' (Hevy)';
-            name = `${title}${suffix}`;
-            let n = 2;
-            while (existingNames.has(name.toLowerCase())) {
-              name = `${title}${suffix} ${n++}`;
-            }
+      if (matched && !matched.catalogKey && (matched.notes ?? '').includes(`(${existing.hevyTemplateId})`)) {
+        // Restore inferred attachment, arm positions, and place on import-owned custom exercises.
+        matched = await this.prisma.exercise.update({
+          where: { id: matched.id },
+          data: {
+            place: desiredPlace,
+            accessory: inferred.accessory,
+            ...arms,
+          },
+        });
+      } else if (!matched) {
+        const existingNames = await this.getAllExerciseNamesLower();
+        let name = title;
+        if (existingNames.has(name.toLowerCase())) {
+          const suffix = inferred.isOffTonal ? ' (Off-Tonal)' : ' (Hevy)';
+          name = `${title}${suffix}`;
+          let n = 2;
+          while (existingNames.has(name.toLowerCase())) {
+            name = `${title}${suffix} ${n++}`;
           }
-          matched = await this.prisma.exercise.create({
-            data: {
-              name,
-              muscleGroup: inferred.muscleGroup,
-              muscleGroups: JSON.stringify(inferred.muscleGroups),
-              accessory: inferred.accessory,
-              ...arms,
-              unilateral: inferred.sides !== 'together',
-              sides: inferred.sides,
-              place: desiredPlace,
-              tracking: inferred.tracking,
-              notes: `Imported from Hevy (${existing.hevyTemplateId})`,
-            },
-          });
         }
+        matched = await this.prisma.exercise.create({
+          data: {
+            name,
+            muscleGroup: inferred.muscleGroup,
+            muscleGroups: JSON.stringify(inferred.muscleGroups),
+            accessory: inferred.accessory,
+            ...arms,
+            unilateral: inferred.sides !== 'together',
+            sides: inferred.sides,
+            place: desiredPlace,
+            tracking: inferred.tracking,
+            notes: `Imported from Hevy (${existing.hevyTemplateId})`,
+          },
+        });
       }
 
       const recomputedLb = hevyKgToSwonalLb(
@@ -864,6 +880,8 @@ export class HevyReadService {
         hevyTemplateId: existing.hevyTemplateId,
         hevyTitle: existing.hevyTitle,
         hevyEquipment: existing.hevyEquipment,
+        hevyType: existing.hevyType,
+        isDurationOnly: existing.isDurationOnly,
         swonalExerciseId: matched.id,
         isOffTonal: inferred.isOffTonal,
         weightMode: inferred.weightMode,
@@ -1099,6 +1117,8 @@ export class HevyReadService {
               hevyTemplateId: tid,
               hevyTitle: title,
               hevyEquipment: equipment,
+              hevyType: prefetchedTemplates.get(tid)?.type ?? existingMap?.hevyType ?? null,
+              isDurationOnly: hasDurationOnly,
               swonalExerciseId: linkedEx.id,
               isOffTonal,
               weightMode,
@@ -1203,6 +1223,7 @@ export class HevyReadService {
                   modifierPct: 0,
                   targetWeightLb,
                   autoWeight: false,
+                  hevyTemplateId: tid,
                   ...(targetSeconds != null ? { targetSeconds } : {}),
                   ...(note ? { note } : {}),
                 });
@@ -1336,24 +1357,16 @@ export class HevyReadService {
       } catch {
         continue;
       }
-      let itemHevyIds: string[][] | null = null;
-      if (link.itemHevyIdsJson) {
-        try {
-          const parsed = JSON.parse(link.itemHevyIdsJson);
-          if (Array.isArray(parsed)) itemHevyIds = parsed as string[][];
-        } catch {
-          itemHevyIds = null;
-        }
-      }
+      const hasPerItemIds = blocks.some((b) =>
+        (b.items ?? []).some(
+          (item) => typeof item.hevyTemplateId === 'string' && item.hevyTemplateId.trim().length > 0
+        )
+      );
       let changed = false;
-      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-        const block = blocks[bIdx];
-        const items = block.items ?? [];
-        const blockIds = itemHevyIds?.[bIdx];
-        for (let iIdx = 0; iIdx < items.length; iIdx++) {
-          const item = items[iIdx];
-          const matches = itemHevyIds
-            ? blockIds?.[iIdx] === updated.hevyTemplateId
+      for (const block of blocks) {
+        for (const item of block.items ?? []) {
+          const matches = hasPerItemIds
+            ? item.hevyTemplateId === updated.hevyTemplateId
             : item.exerciseId === matchId;
           if (matches) {
             const nextWeight = updated.lastWeightLb ?? item.targetWeightLb;
@@ -1387,12 +1400,12 @@ export class HevyReadService {
     });
     if (!resp.ok) {
       if (resp.status === 401 || resp.status === 403) {
-        throw new Error(`Hevy rejected the API key (HTTP ${resp.status})`);
+        throw new HevyApiError(`Hevy rejected the API key (HTTP ${resp.status})`, resp.status);
       }
       if (resp.status === 429) {
-        throw new Error('Hevy API rate limit reached (HTTP 429)');
+        throw new HevyApiError('Hevy API rate limit reached (HTTP 429)', 429);
       }
-      throw new Error(`Hevy API request failed (HTTP ${resp.status})`);
+      throw new HevyApiError(`Hevy API request failed (HTTP ${resp.status})`, resp.status);
     }
     return (await resp.json()) as T;
   }
@@ -1451,8 +1464,11 @@ export class HevyReadService {
         `/v1/exercise_templates/${encodeURIComponent(exerciseTemplateId)}`,
         apiKey
       );
-    } catch {
-      return null;
+    } catch (err) {
+      if (err instanceof HevyApiError && err.statusCode === 404) {
+        return null;
+      }
+      throw err;
     }
   }
 }

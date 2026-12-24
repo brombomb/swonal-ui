@@ -283,6 +283,8 @@ data class HevyExerciseMapping(
     val hevyTemplateId: String,
     val hevyTitle: String,
     val hevyEquipment: String? = null,
+    val hevyType: String? = null,
+    val isDurationOnly: Boolean = false,
     val swonalExerciseId: String? = null,
     val swonalExerciseName: String? = null,
     val swonalExercisePlace: String? = null,

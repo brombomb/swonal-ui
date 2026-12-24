@@ -435,6 +435,17 @@ describe('Hevy Pro v1 Read-Only Integration', () => {
     expect(resetBody.weightMode).toBe('per_arm');
     expect(resetBody.lastWeightLb).toBe(140);
 
+    // Per-item hevyTemplateId provenance survives block removal/reordering without clobbering other exercises
+    const pullTplAfter = await prisma.workoutTemplate.findFirst({
+      where: { userId: user.id, name: 'Sample Pull', deletedAt: null },
+    });
+    const parsedPullBlocks = JSON.parse(pullTplAfter!.blocksJson) as Array<{
+      blockType: string;
+      restSeconds: number;
+      items: Array<{ exerciseId: string; hevyTemplateId?: string; targetWeightLb: number }>;
+    }>;
+    expect(parsedPullBlocks.flatMap((b) => b.items).every((i) => Boolean(i.hevyTemplateId))).toBe(true);
+
     // Bad validation inputs return 400 (not 502)
     const badSyncRes = await fetch(`${appBase}/api/integrations/hevy/sync`, {
       method: 'POST',
