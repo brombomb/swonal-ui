@@ -17,6 +17,7 @@ import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -25,8 +26,8 @@ import kotlin.math.sin
  * height notch. The lit dots are where the exercise wants the arm, the pointer is where the arm is; both turn
  * green once they meet. A hollow pointer is an unlocked arm.
  *
- * It runs from the top of the dial to the weight buttons, draws straight on the background, takes no touches and
- * never reaches the load dial.
+ * It runs from just below the row above the dial to the weight buttons, draws straight on the background,
+ * takes no touches and never reaches the load dial.
  * [com.swonal.kiosk.model.ArmGuideVisibility] decides when it is up.
  */
 class ArmGuideView @JvmOverloads constructor(
@@ -102,9 +103,9 @@ class ArmGuideView @JvmOverloads constructor(
         if (!arm.used || width <= 0 || height <= 0) return
         val room = if (availableWidth > 0) min(availableWidth, width) else width
         // Everything below is in design units (1 = 1dp at full size), scaled to the space there is.
-        val scale = min(density, min(room / DESIGN_W, height / DESIGN_H))
+        val scale = fitScale(room.toFloat(), height.toFloat(), density)
         canvas.save()
-        canvas.translate(if (isLeft) 0f else width - DESIGN_W * scale, (height - DESIGN_H * scale) * 0.5f)
+        canvas.translate(if (isLeft) 0f else width - DESIGN_W * scale, topOffset(height.toFloat(), scale, density))
         canvas.scale(scale, scale)
         drawRotation(canvas, s, arm)
         drawAngle(canvas, s, arm)
@@ -203,6 +204,9 @@ class ArmGuideView @JvmOverloads constructor(
         const val DESIGN_W = 78f
         const val DESIGN_H = 427f
 
+        /** Clear space kept above the guide, in dp: a short dial (program strip showing) leaves none of its own. */
+        internal const val TOP_GAP = 16f
+
         private const val ANGLES = 5
         private const val LABEL_X = 37f
         private const val ROT_CX = 59f
@@ -221,6 +225,14 @@ class ArmGuideView @JvmOverloads constructor(
         private const val FADE_IN_MS = 250L
         private const val SET_HOLD_MS = 1000L
         private const val FADE_OUT_MS = 500L
+
+        /** Pixels per design unit in [room] x [height] px: full size, or less to fit below [TOP_GAP]. */
+        internal fun fitScale(room: Float, height: Float, density: Float): Float =
+            min(density, min(room / DESIGN_W, (height - TOP_GAP * density) / DESIGN_H)).coerceAtLeast(0f)
+
+        /** Px above the guide: centered in the height, never closer to the top than [TOP_GAP]. */
+        internal fun topOffset(height: Float, scale: Float, density: Float): Float =
+            max(TOP_GAP * density, (height - DESIGN_H * scale) * 0.5f)
 
         /** Canvas angle (clockwise from +x) of [rotation]; readings past 6 stay on the arc. */
         internal fun rotationAngle(rotation: Int): Float =
