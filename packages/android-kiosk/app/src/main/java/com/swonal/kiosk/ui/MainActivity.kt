@@ -205,6 +205,7 @@ class MainActivity : AppCompatActivity() {
     private var lastArmGuideExercise: Exercise? = null
     private var lastArmGuideArms: ArmPositions? = null
     private val armGuideVisibility = ArmGuideVisibility()
+    private lateinit var armWaveBackground: com.swonal.kiosk.ui.views.ArmWaveBackgroundView
     /** Weight on by any telemetry at the last [renderArmGuides]; [onWeightObserved] renders again when it changes. */
     private var armGuideWeightOn = false
     private var lastAccessory: String = ""
@@ -309,6 +310,19 @@ class MainActivity : AppCompatActivity() {
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
             .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
+
+        // Edge-hugging arm-positioning wave layer: sits right above backdropView and behind mainColumn.
+        // Kept permanently VISIBLE (draws nothing when idle) so arm movement never triggers requestLayout().
+        armWaveBackground = com.swonal.kiosk.ui.views.ArmWaveBackgroundView(this)
+        val backdropIdx = binding.rootContainer.indexOfChild(binding.backdropView)
+        binding.rootContainer.addView(
+            armWaveBackground,
+            if (backdropIdx >= 0) backdropIdx + 1 else 0,
+            android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
 
         handleLaunchIntent(intent)
 
@@ -2922,17 +2936,26 @@ class MainActivity : AppCompatActivity() {
         }
         val guide = lastArmGuide
         armGuideWeightOn = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+        val liveReady = readingsLive && !armGuideWeightOn
         val phase = armGuideVisibility.update(
             exerciseKey = ex?.id,
             allMatched = guide?.allMatched == true,
-            live = readingsLive && !armGuideWeightOn
+            live = liveReady
         )
-        if (guide != null) {
-            binding.leftArmGuide.update(guide)
-            binding.rightArmGuide.update(guide)
+        val useWaveStyle = app.prefs.armGuideStyle == com.swonal.kiosk.net.ArmGuideStyle.WAVE
+        if (useWaveStyle) {
+            binding.leftArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
+            binding.rightArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
+            armWaveBackground.update(guide, showLive = liveReady)
+        } else {
+            armWaveBackground.hideImmediately()
+            if (guide != null) {
+                binding.leftArmGuide.update(guide)
+                binding.rightArmGuide.update(guide)
+            }
+            binding.leftArmGuide.show(phase)
+            binding.rightArmGuide.show(phase)
         }
-        binding.leftArmGuide.show(phase)
-        binding.rightArmGuide.show(phase)
         binding.leftCableBar.armSet = readingsLive && guide?.left?.matched == true
         binding.rightCableBar.armSet = readingsLive && guide?.right?.matched == true
     }
@@ -3204,6 +3227,7 @@ class MainActivity : AppCompatActivity() {
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
         binding.authLockScrim.setBackgroundColor(p.bgCanvas)
         binding.backdropView.applyPalette(p)
+        armWaveBackground.applyPalette(p)
         binding.loadDialView.applyPalette(p)
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)

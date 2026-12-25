@@ -49,6 +49,21 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
     }
 }
 
+enum class ArmGuideStyle(val wireValue: String, val label: String) {
+    WAVE("wave", "Edge Wave"),
+    DOTS("dots", "Dot Guide");
+
+    fun next(): ArmGuideStyle = when (this) {
+        WAVE -> DOTS
+        DOTS -> WAVE
+    }
+
+    companion object {
+        fun fromWire(value: String?): ArmGuideStyle =
+            if (value == DOTS.wireValue) DOTS else WAVE
+    }
+}
+
 /**
  * Preferences store using Android Keystore AES-256-GCM (natively supported from API 23) to encrypt
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
@@ -121,6 +136,12 @@ class SwonalPreferences(context: Context) {
         set(value) {
             if (value != syncMode) syncGeneration++
             prefs.edit().putString(KEY_SYNC_MODE, value.wireValue).apply()
+        }
+
+    var armGuideStyle: ArmGuideStyle
+        get() = ArmGuideStyle.fromWire(prefs.getString(KEY_ARM_GUIDE_STYLE, ArmGuideStyle.WAVE.wireValue))
+        set(value) {
+            prefs.edit().putString(KEY_ARM_GUIDE_STYLE, value.wireValue).apply()
         }
 
     var embeddedPort: Int
@@ -667,6 +688,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
         private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"
+        private const val KEY_ARM_GUIDE_STYLE = "arm_guide_style"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")
