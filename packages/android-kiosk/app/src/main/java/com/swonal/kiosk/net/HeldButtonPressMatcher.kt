@@ -4,6 +4,7 @@ package com.swonal.kiosk.net
  * Pairs a Smart Handle / Bar press the daemon held with the `handle_event` that follows it. While the daemon holds
  * button engages ([SwonalRepository.ACCESSORY_PENDING]: an attachment declared for the step shown hasn't landed;
  * [SwonalRepository.STEP_LOAD_PENDING]: a Companion's step load waits for the set shown to be logged;
+ * [SwonalRepository.OFF_TONAL_STEP]: the exercise shown is done off the Tonal;
  * [SwonalRepository.MODE_SWITCH_IN_PROGRESS]: a switch to Custom or Stock is handing the motor over), it refuses a
  * press that would turn the weight on, broadcasts that `safety_event`, then the press's `handle_event`
  * (`toggle_weight`) as for any press. Nothing was toggled, so that press is no engage request: it must not close
@@ -54,6 +55,7 @@ internal class HeldButtonPressMatcher {
         fun heldPressMessage(reason: String): String? = when (reason) {
             SwonalRepository.ACCESSORY_PENDING -> ACCESSORY_PENDING_MESSAGE
             SwonalRepository.STEP_LOAD_PENDING -> STEP_LOAD_PENDING_MESSAGE
+            SwonalRepository.OFF_TONAL_STEP -> com.swonal.kiosk.model.OffTonal.BUTTON_HELD_MESSAGE
             SwonalRepository.MODE_SWITCH_IN_PROGRESS -> MODE_SWITCH_IN_PROGRESS_MESSAGE
             else -> null
         }

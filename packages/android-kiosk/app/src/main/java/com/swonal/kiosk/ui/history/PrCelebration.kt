@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.AwardColors
@@ -72,12 +73,12 @@ object PrCelebration {
         val lifterName: String?,
         val weightTenths: Int?,
         val reps: Int,
-        /** "lb" / "kg" after the weight; "reps" / "rep" after a reps PR's number. */
+        /** "lb" / "kg" after the weight ("lb total" on a bar move); "reps" / "rep" after a reps PR's number. */
         val unitLabel: String,
         val counts: Counts,
         val countFromTenths: Int,
         val countStepTenths: Int,
-        /** "+10 lb" / "+2 reps", or null (no old best, or no gain at display precision). */
+        /** "+10 lb" ("+10 lb total") / "+2 reps", or null (no old best, or no gain at display precision). */
         val gain: String?,
         /** "Best was 145 lb × 6", or null without an old best or when it would read the same as the lift. */
         val best: String?
@@ -587,11 +588,19 @@ object PrCelebration {
         val previousBestWeightLb: Double? = null,
         val previousBestReps: Int? = null,
         val lifterName: String? = null,
-        val accentHex: String? = null
+        val accentHex: String? = null,
+        /** A Smart Bar move: [weightLb] and [previousBestWeightLb] are per arm and show as bar totals ([BarWeight]). */
+        val barTotal: Boolean = false
     )
 
     /** Null: an ordinary set, nothing to show. A PR wins over "first" if both were ever reported. */
-    fun eventFor(set: LoggedSet): Event? {
+    fun eventFor(logged: LoggedSet): Event? {
+        // Everything below shows weights as given: on a bar move, the totals on the bar, labelled "total".
+        val bar = logged.barTotal
+        val set = if (!bar) logged else logged.copy(
+            weightLb = BarWeight.shownLb(logged.weightLb, true),
+            previousBestWeightLb = logged.previousBestWeightLb?.let { BarWeight.shownLb(it, true) }
+        )
         val lifter = set.lifterName?.trim()?.takeIf { it.isNotEmpty() }
         val exercise = set.exerciseName.trim().ifEmpty { "Exercise" }
         return when {
@@ -599,12 +608,12 @@ object PrCelebration {
                 headline = if (lifter != null) "New PR for $lifter!" else "New PR!",
                 detail = listOfNotNull(
                     exercise,
-                    if (set.bodyweight) repsText(set.reps) else liftText(set.weightLb, set.reps, set.unit),
+                    if (set.bodyweight) repsText(set.reps) else liftText(set.weightLb, set.reps, set.unit, bar),
                     if (set.bodyweight) repGainText(set.previousBestReps, set.reps)
-                    else gainText(set.previousBestWeightLb, set.previousBestReps, set.weightLb, set.reps, set.unit)
+                    else gainText(set.previousBestWeightLb, set.previousBestReps, set.weightLb, set.reps, set.unit, bar)
                 ).joinToString(SEPARATOR),
                 accentHex = set.accentHex,
-                card = cardFor(set, exercise, lifter)
+                card = cardFor(set, exercise, lifter, bar)
             )
             set.firstTime -> FirstTime(
                 note = (if (lifter != null) "First time for $lifter! " else "First time! ") + exercise,
@@ -617,9 +626,9 @@ object PrCelebration {
     /**
      * The PR card's parts for [set]. The big number counts up from the old best when the gain shows:
      * the weight when it is heavier at display precision, the reps at the same weight (or for a
-     * bodyweight PR); nothing without an old best.
+     * bodyweight PR); nothing without an old best. [set]'s weights are already as shown; [bar] labels them "total".
      */
-    private fun cardFor(set: LoggedSet, exercise: String, lifter: String?): PrCard {
+    private fun cardFor(set: LoggedSet, exercise: String, lifter: String?, bar: Boolean): PrCard {
         val previousWeight = set.previousBestWeightLb
         val previousReps = set.previousBestReps
         val repsHero = set.bodyweight || isUnloaded(set.weightLb)
@@ -647,18 +656,18 @@ object PrCelebration {
             lifterName = lifter,
             weightTenths = if (repsHero) null else now,
             reps = set.reps,
-            unitLabel = if (repsHero) (if (set.reps == 1) "rep" else "reps") else unitLabel(set.unit),
+            unitLabel = if (repsHero) (if (set.reps == 1) "rep" else "reps") else unitLabel(set.unit, bar),
             counts = counts,
             countFromTenths = from,
             countStepTenths = countStep(from, to),
             gain = if (set.bodyweight) repGainText(previousReps, set.reps)
-            else gainText(previousWeight, previousReps, set.weightLb, set.reps, set.unit),
+            else gainText(previousWeight, previousReps, set.weightLb, set.reps, set.unit, bar),
             best = when {
                 set.bodyweight -> previousReps?.let { BEST_WAS + repsText(it) }
                 previousWeight == null || previousReps == null -> null
                 // Heavier only below display precision: an old best that reads the same or better would confuse.
                 !repsHero && displayTenths(previousWeight, set.unit) == now && !moreReps -> null
-                else -> BEST_WAS + liftText(previousWeight, previousReps, set.unit)
+                else -> BEST_WAS + liftText(previousWeight, previousReps, set.unit, bar)
             }
         )
     }
@@ -667,24 +676,25 @@ object PrCelebration {
     private fun displayTenths(weightLb: Double, unit: String): Int =
         Math.round(Units.formatDisplayWeight(weightLb, unit) * TENTHS).toInt()
 
-    /** "110 lb × 8"; a bodyweight set (no load) is "15 reps". */
-    fun liftText(weightLb: Double, reps: Int, unit: String): String =
+    /** "110 lb × 8" ("220 lb total × 8" for a bar total, [bar]); a bodyweight set (no load) is "15 reps". */
+    fun liftText(weightLb: Double, reps: Int, unit: String, bar: Boolean = false): String =
         if (isUnloaded(weightLb)) repsText(reps)
-        else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit)} × $reps"
+        else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit, bar)} × $reps"
 
     /**
      * How much the set beat the old best: "+10 lb" when heavier, "+2 reps" at the same weight, null when
      * there was no old best or the gain doesn't show at display precision (e.g. 1 lb in kg).
-     * Weight gains are the difference of the two displayed weights, so the numbers on screen add up.
+     * Weight gains are the difference of the two displayed weights, so the numbers on screen add up. On a bar
+     * total ([bar]) the gain is in the total too: "+10 lb total".
      */
-    fun gainText(previousWeightLb: Double?, previousReps: Int?, weightLb: Double, reps: Int, unit: String): String? {
+    fun gainText(previousWeightLb: Double?, previousReps: Int?, weightLb: Double, reps: Int, unit: String, bar: Boolean = false): String? {
         if (previousWeightLb == null || previousReps == null) return null
         val shownNow = Units.formatDisplayWeight(weightLb, unit)
         val shownBefore = Units.formatDisplayWeight(previousWeightLb, unit)
         val weightGain = shownNow - shownBefore
         return when {
             weightGain > WEIGHT_EPSILON ->
-                "+${formatGain(weightGain)} ${unitLabel(unit)}"
+                "+${formatGain(weightGain)} ${unitLabel(unit, bar)}"
             abs(weightLb - previousWeightLb) <= WEIGHT_EPSILON && reps > previousReps ->
                 "+${repsText(reps - previousReps)}"
             else -> null
@@ -707,7 +717,8 @@ object PrCelebration {
 
     private fun repsText(reps: Int): String = if (reps == 1) "1 rep" else "$reps reps"
 
-    private fun unitLabel(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"
+    /** "lb" / "kg"; "lb total" / "kg total" on a bar move ([BarWeight.unitWord]). */
+    private fun unitLabel(unit: String, bar: Boolean = false): String = BarWeight.unitWord(unit, bar)
 
     private fun isUnloaded(weightLb: Double): Boolean = weightLb <= WEIGHT_EPSILON
 

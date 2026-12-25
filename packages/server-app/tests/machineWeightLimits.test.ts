@@ -4,11 +4,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   askedPctForShown,
   cappedModifierPct,
+  formatDisplayWeight,
+  KG_TO_LB,
   liveModifierPctStep,
   machineMaxFromHealth,
   machineMaxLb,
+  machineModelFromHealth,
   motorTopLb,
   nextWeightClampNotice,
+  quickWeightFits,
+  quickWeights,
   routineStepWeightLb,
   safeBaseWeightLb,
   sentWeightLoad,
@@ -18,6 +23,7 @@ import {
   stepDisplayWeight,
   weightClampNotice,
 } from '../src/client/src/utils/units';
+import { perArmFromShown, shownLimits } from '../src/client/src/utils/barWeight';
 import { routineStepLoad, setWeightMessage, stepLoadMessage } from '../src/client/src/utils/motorCommands';
 import { flaggedStepLoadMessages } from '../src/client/src/utils/owedStepLoad';
 import { executeCoachSuggestedAction, voiceActionFitsDial, voiceDialRangeReply, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
@@ -37,6 +43,113 @@ const OLD_DAEMON_HEALTH = { status: 'ok', mock_mode: false, maximum_resistance_l
 
 afterEach(() => {
   setMachineMaxFromHealth({});
+});
+
+describe('weight keypad quick weights (web client)', () => {
+  it("are a Tonal 2's only when the daemon says tonal2, else a Tonal 1's", () => {
+    expect(quickWeights('LB', machineModelFromHealth(TONAL2_HEALTH))).toEqual([10, 25, 50, 75, 100, 125]);
+    expect(quickWeights('KG', machineModelFromHealth(TONAL2_HEALTH))).toEqual([5, 10, 20, 30, 45, 55]);
+    // A Tonal 1, an older daemon with no model, an unknown or unreadable model, and no reply.
+    for (const health of [TONAL1_HEALTH, OLD_DAEMON_HEALTH, { machine_model: 'tonal9' }, { machine_model: 2 }, null]) {
+      expect(quickWeights('LB', machineModelFromHealth(health))).toEqual([10, 25, 35, 50, 75, 100]);
+      expect(quickWeights('KG', machineModelFromHealth(health))).toEqual([5, 10, 15, 25, 35, 45]);
+    }
+    // Offline, the per-cable top is a Tonal 1's again, so the quick weights are too.
+    expect(machineModelFromHealth({ ...TONAL2_HEALTH, status: 'offline' })).toBeNull();
+  });
+
+  it("all fit within their machine's limit", () => {
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      const model = machineModelFromHealth(health);
+      const top = machineMaxFromHealth(health);
+      expect(quickWeights('LB', model).every((lb) => lb <= top)).toBe(true);
+      expect(quickWeights('KG', model).every((kg) => kg * KG_TO_LB <= top)).toBe(true);
+    }
+  });
+
+  it("are bar totals on a Smart Bar move: the same loads per arm, all within the bar's range", () => {
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      const model = machineModelFromHealth(health);
+      const limits = { minLb: 5, maxLb: machineMaxFromHealth(health) };
+      const top = shownLimits(limits, true).maxLb;
+      for (const unit of ['LB', 'KG'] as const) {
+        const totals = quickWeights(unit, model, true);
+        expect(totals).toEqual(quickWeights(unit, model).map((w) => w * 2));
+        expect(totals.every((w) => quickWeightFits(w, unit, top))).toBe(true);
+      }
+      expect(quickWeights('LB', model, true).map((w) => perArmFromShown(w, 'LB', true, limits))).toEqual([
+        ...quickWeights('LB', model),
+      ]);
+    }
+    // An owner's 60 lb cap is 120 lb on the bar.
+    const capped = shownLimits({ minLb: 5, maxLb: 60 }, true).maxLb;
+    expect(quickWeights('LB', 'tonal1', true).filter((w) => quickWeightFits(w, 'LB', capped))).toEqual([20, 50, 70, 100]);
+  });
+
+  it("can't be picked above an owner's lower cap", () => {
+    const fits = (health: object, unit: 'LB' | 'KG') =>
+      quickWeights(unit, machineModelFromHealth(health)).filter((w) =>
+        quickWeightFits(w, unit, machineMaxFromHealth(health))
+      );
+    const capped = { ...TONAL2_HEALTH, maximum_resistance_lb: 60 };
+    expect(fits(capped, 'LB')).toEqual([10, 25, 50]);
+    expect(fits(capped, 'KG')).toEqual([5, 10, 20]);
+    // A cap equal to a quick weight keeps it.
+    expect(fits({ ...TONAL2_HEALTH, maximum_resistance_lb: 75 }, 'LB')).toEqual([10, 25, 50, 75]);
+    // 99 lb reads 45 KG on the dial, but 45 kg is 99.2 lb.
+    const cap99 = { ...TONAL1_HEALTH, maximum_resistance_lb: 99 };
+    expect(formatDisplayWeight(99, 'KG')).toBe(45);
+    expect(fits(cap99, 'KG')).toEqual([5, 10, 15, 25, 35]);
+    expect(fits({ ...cap99, maximum_resistance_lb: 99.3 }, 'KG')).toEqual([5, 10, 15, 25, 35, 45]);
+    // A doubled top (a Smart Bar's total: 198 lb reads 90 KG, but 90 kg is 198.4 lb).
+    expect(quickWeightFits(90, 'KG', 198)).toBe(false);
+    expect(quickWeightFits(89.5, 'KG', 198)).toBe(true);
+    // At the machine's own top, all six.
+    for (const health of [TONAL1_HEALTH, TONAL2_HEALTH]) {
+      expect(fits(health, 'LB')).toHaveLength(6);
+      expect(fits(health, 'KG')).toHaveLength(6);
+    }
+    const view = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8');
+    expect(view).toMatch(
+      /!quickWeightFits\(\s*preset,\s*activeUnit,\s*shownLimits\(\{ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb \}, weightKeypadBar\)\.maxLb\s*\)/
+    );
+  });
+
+  it('SAFETY: no quick or typed weight is ever sent over the cap, whatever the rounding', () => {
+    const over: string[] = [];
+    for (let tenths = 50; tenths <= 1250; tenths++) {
+      const maxLb = tenths / 10;
+      for (const unit of ['LB', 'KG'] as const) {
+        const toLb = (shown: number) => (unit === 'KG' ? shown * KG_TO_LB : shown);
+        for (const model of ['tonal1', 'tonal2']) {
+          for (const w of quickWeights(unit, model)) {
+            if (quickWeightFits(w, unit, maxLb) && toLb(w) > maxLb + 1e-9) over.push(`${w} ${unit} offered under ${maxLb}`);
+          }
+        }
+        // Every half step, well past the top: what goes to the motor, a mode's extra load included.
+        for (let halves = 1; halves <= 300; halves++) {
+          for (const mode of ['standard', 'eccentric', 'chains']) {
+            const sent = setWeightCommand(toLb(halves / 2), mode, 25, maxLb);
+            if (sent.weight_lb * (1 + sent.modifier_pct / 100) > maxLb) over.push(`${halves / 2} ${unit} ${mode} under ${maxLb}`);
+          }
+        }
+      }
+    }
+    expect(over).toEqual([]);
+  });
+
+  it('are the same numbers as the kiosk keypad', () => {
+    const kotlin = fs.readFileSync(
+      path.resolve(__dirname, '../../android-kiosk/app/src/main/java/com/swonal/kiosk/ui/dialogs/KeypadPresets.kt'),
+      'utf8'
+    );
+    for (const model of ['tonal1', 'tonal2']) {
+      for (const unit of ['LB', 'KG'] as const) {
+        const list = kotlin.match(new RegExp(`${model.toUpperCase()}_${unit} = listOf\\(([^)]*)\\)`))?.[1];
+        expect(list?.split(',').map(Number)).toEqual([...quickWeights(unit, model)]);
+      }
+    }
+  });
 });
 
 describe('machine max per cable (web client)', () => {
@@ -341,17 +454,22 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     // setWeight and setCoachWeight start from it when the caller names no % in the shown mode.
     expect(hook).toContain('? askedPctForShown(lastSentLoadRef.current, telemetry)');
     expect(hook.match(/const modifierPct = weightChangePct\(profile, pct\);/g)?.length).toBe(2);
-    // A mode change starts from the % shown; a logged set records what was lifted.
+    // A mode change starts from the % shown; a logged set records what was lifted (the % shown; off the Tonal, #339,
+    // standard at 0% and the step's own weight: loggedWeightLb).
     expect(hook).toContain('const pick = pickFor(telemetry.profile_mode, telemetry.modifier_pct, canCombine);');
-    expect(hook).toContain('modifierPct: telemetry.modifier_pct,\n          weightLb: telemetry.target_weight_lb,');
+    expect(hook).toContain(
+      'modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,\n          weightLb: loggedWeight,'
+    );
+    expect(hook).toContain('const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
     // The modifier buttons step the % shown and name it.
     const companion = read('../src/client/src/components/CompanionView.tsx');
     expect(companion).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);');
     expect(companion).toContain('setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);');
     // The dial taps name no %, so they start from the asked one.
-    expect(companion).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    // On a bar move the step moves the bar total (#380's stepPerArm); still no %.
+    expect(companion).toContain('setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))');
     const kiosk = read('../src/client/src/components/KioskView.tsx');
-    expect(kiosk).toContain('setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))');
+    expect(kiosk).toContain('setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))');
     expect(kiosk).toContain('onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}');
   });
 });
@@ -371,8 +489,10 @@ describe('a routine step stores what was entered (5-200 lb), not the machine top
 
   it("is what the routine builder's weight entry commits, with the 5-200 lb input range", () => {
     const companion = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8');
-    expect(companion).toContain('const lb = routineStepWeightLb(val, draft.unit);');
-    expect(companion).toContain("max={fieldUnit === 'KG' ? 91 : 200}");
+    // A bar move's total is halved within the stored range held to the bar's top (#380); any other entry as is.
+    expect(companion).toContain(': routineStepWeightLb(val, draft.unit);');
+    // The bar's input range follows the machine's bar total (CodeRabbit #380); other moves keep 5-200 lb.
+    expect(companion).toContain("max={itemBar ? storedBarInputRange(fieldUnit).max : fieldUnit === 'KG' ? 91 : 200}");
     expect(companion).not.toMatch(/Math\.min\(machineMaxLb,/);
   });
 });

@@ -23,6 +23,7 @@ class StepLoadStatus(
         const val REASON_ENGAGED = "ENGAGED"
         const val REASON_LINK_LOST = "LINK_LOST"
         const val REASON_NO_MOTOR = "NO_MOTOR"
+        const val REASON_SESSION_CHANGED = "SESSION_CHANGED"
         const val REASON_USER_CHANGED = "USER_CHANGED"
         const val REASON_INVALID = "INVALID"
 
@@ -54,6 +55,7 @@ class StepLoadStatus(
             REASON_ENGAGED -> "Next weight loads when you turn the weight off"
             REASON_LINK_LOST -> "Next weight loads once the motor board reconnects and the weight is off"
             REASON_NO_MOTOR -> "Motor not connected: the step load was not sent"
+            REASON_SESSION_CHANGED -> "The workout changed, so the step load was dropped"
             REASON_USER_CHANGED -> "The lifter changed, so the step load was dropped"
             REASON_LOCKED -> "Kiosk is locked: the step load was not sent"
             REASON_SET_UNLOGGED -> "Next weight loads once this set is logged"

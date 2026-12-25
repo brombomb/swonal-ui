@@ -218,10 +218,12 @@ export function suggestedReps(targetReps: number | null | undefined): number {
 export function decideRepsToLog(
   repsOverride: number | null | undefined,
   countedReps: number,
-  targetReps: number | null | undefined
+  targetReps: number | null | undefined,
+  timedOnly = false
 ): RepsDecision {
   if (repsOverride != null) return { kind: 'log', reps: repsOverride };
   if (countedReps > 0) return { kind: 'log', reps: countedReps };
+  if (timedOnly) return { kind: 'log', reps: 0 };
   return { kind: 'confirm', suggestedReps: suggestedReps(targetReps) };
 }
 

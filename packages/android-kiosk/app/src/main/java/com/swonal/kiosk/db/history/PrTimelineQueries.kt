@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import java.util.TimeZone
@@ -128,12 +129,13 @@ object PrTimelineRules {
      * reps went up, "15 reps (+3)" for a set with no added weight, and no "(…)" for a first. A
      * bodyweight move done with added weight shows its weight and reps ("20 lb × 16 (+1 rep)", or
      * "20 lb × 5" for a first), so neither is hidden. Weight gains are the difference of the shown
-     * weights, so a kg row never reads "60 kg (+0)".
+     * weights, so a kg row never reads "60 kg (+0)". A Smart Bar move ([bar]) shows bar totals,
+     * "370 lb total (+20)" ([BarWeight]).
      */
-    fun recordText(e: PrTimelineEntry, unit: String): String {
-        val label = if (Units.isKg(unit)) "kg" else "lb"
+    fun recordText(e: PrTimelineEntry, unit: String, bar: Boolean = false): String {
+        val label = BarWeight.unitWord(unit, bar)
         val gain = gain(e)
-        val weight = { lb: Double -> Units.formatDisplayWeight(lb, unit, exact = true) }
+        val weight = { lb: Double -> Units.formatDisplayWeight(BarWeight.shownLb(lb, bar), unit, exact = true) }
         fun fmt(v: Double) = String.format(Locale.US, "%.1f", v).removeSuffix(".0")
         val shownWeight = "${fmt(weight(e.weightLb))} $label"
         val repsOnly = e.weightLb <= WEIGHT_EPSILON

@@ -36,4 +36,17 @@ class ProgramDialogOwnerSourceTest {
         assertTrue(!back.contains("if (ready())"))
         assertTrue(catalog.contains("ready() && loading.parent == host"))
     }
+
+    @Test
+    fun `deleting a program asks first and runs behind the shared write guard`() {
+        val controls = source.substringAfter("private fun LinearLayout.runControls(").substringBefore("private fun renderPrograms()")
+        val change = controls.substringAfter("fun change(").substringBefore("val options")
+        assertTrue(change.substringBefore("pending=true").contains("repo.isWeightCurrentlyEngaged()) return"))
+        assertTrue(change.contains("r.canEditProgramForActiveLifter(plan.userId)"))
+        assertTrue(change.contains("deleteProgram(fields, allowed)"))
+        val confirm = controls.substringAfter("val confirmDelete=")
+        assertTrue(confirm.contains("R.string.program_delete_confirm) to {change(\"delete\")}"))
+        assertTrue(controls.split("change(\"delete\")").size == 2, "only the confirm button deletes")
+        assertTrue(confirm.indexOf("addView(confirmDelete)") < confirm.indexOf("if(!active) return"), "any run can be deleted")
+    }
 }

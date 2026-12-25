@@ -12,5 +12,10 @@
     <string name="program_week_counter">Week %1$d of %2$d</string>
     <string name="program_active_progress">%1$s   ·   %2$s   ·   %3$d/%4$d complete</string>
     <string name="choose_program">Choose a Program</string>
+    <string name="program_delete">Delete</string>
+    <string name="program_delete_title">Delete “%1$s”?</string>
+    <string name="program_delete_detail">This removes the program, its schedule and its progress, and can’t be undone. Logged workouts stay in History. Its routines are kept; library workouts are under Archived.</string>
+    <string name="program_delete_keep">Keep program</string>
+    <string name="program_delete_confirm">Delete program</string>
     <string name="create_program">Create Your Own</string>
 </resources>

@@ -1,4 +1,5 @@
 import type { Exercise, RoutineStep } from '../types';
+import { isTimedOnly } from './setPlan';
 import { sidesRepsSuffix, type Sides } from './sidesLabel';
 
 /**
@@ -75,11 +76,15 @@ export function perSideToStore(bothSides: boolean, ex: SidesFields | null | unde
  * step per set (`perSide: false`). Same as the kiosk's SidesLabel.setLine.
  */
 export function routineSetLine(
-  step: Pick<RoutineStep, 'setNumber' | 'totalSetsInItem' | 'targetReps' | 'side'>,
+  step: Pick<RoutineStep, 'setNumber' | 'totalSetsInItem' | 'targetReps' | 'side' | 'targetSeconds'>,
   sides: Sides | null = null,
 ): string {
-  if (step.side) return `Set ${step.setNumber} of ${step.totalSetsInItem} • Side ${step.side} of 2 • Target ${step.targetReps} reps`;
-  return `Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${step.targetReps} reps${sidesRepsSuffix(step.targetReps, sides)}`;
+  // A side's target is per side already, so it gets no sides wording. A set by time alone shows no reps.
+  const reps = isTimedOnly(step)
+    ? null
+    : `${step.targetReps} reps${step.side ? '' : sidesRepsSuffix(step.targetReps, sides)}`;
+  const target = [reps, step.targetSeconds ? `${step.targetSeconds} sec` : null].filter(Boolean).join(' ');
+  return `Set ${step.setNumber} of ${step.totalSetsInItem}${step.side ? ` • Side ${step.side} of 2` : ''} • Target ${target}`;
 }
 
 /** " • Side 2" for an Up next line, '' for a step without a side. */

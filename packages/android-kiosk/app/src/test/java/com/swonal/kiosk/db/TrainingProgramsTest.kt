@@ -308,6 +308,8 @@ class TrainingProgramsTest {
         val plan = TrainingProgram("u", "Plan", listOf(listOf("a"), listOf("b")),
             createdAtMs = monday * DAY_MS, run = ProgramRun("p", monday * DAY_MS, weekdays = listOf(1, 3, 5)))
         assertEquals(listOf(4L, 11L), plan.calendarDays(monday, zone))
+        val delayed = plan.copy(weeks = plan.weeks + listOf(listOf("c")))
+        assertEquals(listOf(18L, 25L, 32L), delayed.calendarDays(monday + 14, zone))
     }
 
     @Test

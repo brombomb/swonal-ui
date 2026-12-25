@@ -29,6 +29,7 @@ import com.swonal.kiosk.agent.AgentCallUiState
 import com.swonal.kiosk.agent.HermesConduitTransport
 import com.swonal.kiosk.agent.ResolvedAgentCallConfig
 import com.swonal.kiosk.audio.OfflineVoiceRecognizer
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
@@ -535,7 +536,13 @@ class AgentCallDialog : BaseSwonalDialog() {
             listOfNotNull(
                 ui.activeUser?.let { "Lifter ${it.name} ($unit)" },
                 ui.activeExercise?.let { "Exercise ${it.name}" },
-                "Target ${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit",
+                // A Smart Bar move: the total on the bar the lifter sees, and the per-arm weight sent.
+                if (ui.activeBarMove) {
+                    "Target ${BarWeight.compact(t.targetWeightLb, unit, true)} $unit total on the bar " +
+                        "(${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit per arm)"
+                } else {
+                    "Target ${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit"
+                },
                 "Mode ${t.profileMode}",
                 if (t.weightEnabled) "Weight ENGAGED" else "Weight OFF",
                 if (t.repCount > 0) "Reps ${t.repCount}" else null,

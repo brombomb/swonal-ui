@@ -34,13 +34,15 @@ class AutoCompleteSetTimerTest {
         var handReps = 0
         /** The caller's set ([SetRepTracker.generation]). */
         var setGeneration = 0L
+        var startPointMoved = false
 
         fun frame(leftVel: Double = 0.0, rightVel: Double = 0.0): Boolean {
             val f = TelemetryFrame(
                 weightEnabled = weightOn,
                 repCount = reps,
                 leftCable = CableData(position = left, velocity = leftVel),
-                rightCable = CableData(position = right, velocity = rightVel)
+                rightCable = CableData(position = right, velocity = rightVel),
+                startPointMoved = startPointMoved
             )
             val result = timer.onFrame(
                 now, f, setKey, context, durationSec,
@@ -347,6 +349,40 @@ class AutoCompleteSetTimerTest {
         sim.hold(20_000)
         assertNull(sim.timer.countdown)
         assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `a hold at the top is not rest once the board moves its zero there`() {
+        val sim = Sim(durationSec = 5)
+        repeat(3) { sim.rep() }
+        sim.left = top
+        sim.right = top
+        sim.hold(29_000)
+        // The board calls the held position 0 now, below the set's old bottom. The daemon says so 0.3 s later.
+        sim.left = 0.0
+        sim.right = 0.0
+        sim.hold(300)
+        sim.startPointMoved = true
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        // Nor after a tug on the slack cable, or once it is let in and the pull is back: no rep yet.
+        sim.left = 60.0
+        sim.right = 60.0
+        sim.hold(500)
+        sim.left = 0.0
+        sim.right = 0.0
+        sim.hold(20_000)
+        sim.left = -40.0
+        sim.right = -40.0
+        sim.startPointMoved = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        // Turning the weight off still completes the set.
+        sim.weightOn = false
+        sim.hold(6_000)
+        assertEquals(1, sim.fired)
     }
 
     @Test

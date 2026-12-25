@@ -3,6 +3,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import org.gradle.api.tasks.testing.TestDescriptor
 import org.gradle.api.tasks.testing.TestResult
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 plugins {
     alias(libs.plugins.android.application)
@@ -146,6 +147,12 @@ android {
             it.useJUnitPlatform()
             if (System.getenv("CI") == "true") {
                 it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+            }
+            // A failed test prints its full assertion message and stack trace, so a CI log says why
+            // it failed (the default shows only the exception class and line).
+            it.testLogging {
+                events("failed")
+                exceptionFormat = TestExceptionFormat.FULL
             }
             // The tests that run the daemon listener probe under a real /bin/sh only run on Linux:
             // print their outcome, so a CI log shows they ran rather than skipped.

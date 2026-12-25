@@ -42,7 +42,7 @@ interface Fixture {
   exercises: Array<{ id: string; sides: string | null; unilateral: boolean }>;
   cases: Array<{
     name: string;
-    /** Has fields only the kiosk plays: the web refuses it, so only its order, set numbers and sides are checked there. */
+    /** Has a program's own fields (requiresProgramTargets): the web starts it only where they can be played. */
     trainerOnly?: boolean;
     blocks: unknown[];
     steps: Array<{
@@ -82,9 +82,6 @@ const compared = (s: {
 });
 
 const expectedSteps = (c: Fixture['cases'][number]) => c.steps.map((s, i) => compared({ stepIndex: i, ...s }));
-const withoutTargets = (steps: Array<ReturnType<typeof compared>>) =>
-  steps.map(({ targetReps: _reps, restSeconds: _rest, ...s }) => s);
-
 const webExercises = fixture.exercises.map(
   (e) => ({ id: e.id, unilateral: e.unilateral, ...(e.sides ? { sides: e.sides } : {}) }) as unknown as Exercise
 );
@@ -99,8 +96,7 @@ describe('per-side step expansion (shared fixture)', () => {
     it(`web flattenTemplateBlocks: ${c.name}`, () => {
       const steps = flattenTemplateBlocks(c.blocks as WorkoutBlock[], oneSideLookup(webExercises));
       expect(requiresProgramTargets(c.blocks)).toBe(c.trainerOnly === true);
-      if (c.trainerOnly) expect(withoutTargets(steps.map(compared))).toEqual(withoutTargets(expectedSteps(c)));
-      else expect(steps.map(compared)).toEqual(expectedSteps(c));
+      expect(steps.map(compared)).toEqual(expectedSteps(c));
     });
     it(`server flattenPlanSteps: ${c.name}`, () => {
       const steps = flattenPlanSteps(c.blocks, serverOneSideLookup(fixture.exercises));
@@ -158,6 +154,9 @@ describe('per-side web helpers', () => {
     expect(routineSetLine({ ...step, side: 1 }, 'one-side')).toBe('Set 1 of 2 • Side 1 of 2 • Target 10 reps');
     expect(routineSetLine({ ...step, side: null }, 'one-side')).toBe('Set 1 of 2 • Target 10 reps · one side');
     expect(routineSetLine({ ...step, targetReps: 12 }, 'alternating')).toBe('Set 1 of 2 • Target 12 reps (6 per side)');
+    // Timed sets: seconds alone, or with the reps
+    expect(routineSetLine({ ...step, targetReps: 1, targetSeconds: 30, side: 1 })).toBe('Set 1 of 2 • Side 1 of 2 • Target 30 sec');
+    expect(routineSetLine({ ...step, targetReps: 8, targetSeconds: 30 }, 'alternating')).toBe('Set 1 of 2 • Target 8 reps (4 per side) 30 sec');
     expect(upNextSideSuffix({ side: 2 })).toBe(' • Side 2');
     expect(upNextSideSuffix({ side: null })).toBe('');
     expect(upNextSideSuffix(null)).toBe('');

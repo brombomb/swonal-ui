@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.strength.StrengthReport
 import com.swonal.kiosk.theme.SwonalFonts
 
@@ -24,9 +26,12 @@ internal object StrengthMovesSection {
     private const val BODY_TEXT_SP = 15f
     private const val DETAIL_TEXT_SP = 13f
 
-    /** Adds the section's views to the end of [parent], the tab's body, for [report] shown in [unit]. */
-    fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport, unit: String) {
-        val section = StrengthMovesModel.section(report.moves, unit)
+    /**
+     * Adds the section's views to the end of [parent], the tab's body, for [report] shown in [unit]; Smart Bar moves
+     * among [exercises] (the library the tab was read with) as bar totals ([BarWeight]).
+     */
+    fun addTo(parent: LinearLayout, host: HistoryHost, report: StrengthReport, unit: String, exercises: List<Exercise>) {
+        val section = StrengthMovesModel.section(report.moves, unit) { BarWeight.isBarMove(it, exercises) }
         if (section.regions.isNotEmpty() || section.notScored.isNotEmpty()) {
             parent.addView(heading(host, StrengthMovesModel.TITLE))
         }

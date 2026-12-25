@@ -265,6 +265,13 @@ class ModePillsRepositoryTest {
     }
 
     @Test
+    fun `the machine model follows each health read, gone when a daemon reports none`() = withRepo {
+        readHealth("""{"machine_model":"tonal2","model_max_per_cable_lb":125}""") { it.machineModel == "tonal2" }
+        readHealth("""{"machine_model":"tonal1","model_max_per_cable_lb":100}""") { it.machineModel == "tonal1" }
+        readHealth(OLD_HEALTH) { it.machineModel == null }
+    }
+
+    @Test
     fun `an assist on or off keeps the weight mode's shown modifier, 0 included`() = withRepo {
         readHealth(COMPOSITE_HEALTH) { it.compositeModesSupported }
         // A Chains step saved at 0%: Spotter on, then off, never takes Chains' 25% default.

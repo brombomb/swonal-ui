@@ -1,6 +1,6 @@
 # Agent Guide (`agent.md`)
 
-Context, hardware constraints, design decisions, and operational playbooks for continuing work on **swonal-ui**.
+Deep architecture, target-device quirks, browser compatibility rules, and operational playbooks for **swonal-ui**. For canonical engineering rules, hardware safety invariants, and recurring PR pitfalls, see [`AGENTS.md`](./AGENTS.md).
 
 ---
 

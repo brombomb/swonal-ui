@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.strength.NotScoredReason
 import com.swonal.kiosk.strength.StrengthEngine
@@ -40,11 +41,12 @@ internal object StrengthMovesModel {
     /**
      * Groups [moves] (a [com.swonal.kiosk.strength.StrengthReport]'s, already in display order) by region,
      * keeping that order inside each region, and lists the not-scored moves in their own order. Strength
-     * shows in [unit] through [Units.formatCompactWeight], as the rest of History shows weights.
+     * shows in [unit] through [Units.formatCompactWeight], as the rest of History shows weights; a Smart Bar move
+     * ([isBarMove] by exercise id) as the bar total ([BarWeight]).
      */
-    fun section(moves: List<StrengthMoveScore>, unit: String): Section {
+    fun section(moves: List<StrengthMoveScore>, unit: String, isBarMove: (String) -> Boolean = { false }): Section {
         val regions = StrengthRegion.entries.mapNotNull { region ->
-            moves.filter { it.group?.region == region }.mapNotNull { moveLine(it, unit) }
+            moves.filter { it.group?.region == region }.mapNotNull { moveLine(it, unit, isBarMove(it.exerciseId)) }
                 .takeIf { it.isNotEmpty() }
                 ?.let { RegionMoves(region.label, it) }
         }
@@ -62,12 +64,12 @@ internal object StrengthMovesModel {
      * The line for a scored move; null for a not-scored one. A scored move always has points and strength
      * (the engine's contract); one without them is left out rather than shown with made-up numbers.
      */
-    private fun moveLine(m: StrengthMoveScore, unit: String): MoveLine? {
+    private fun moveLine(m: StrengthMoveScore, unit: String, bar: Boolean): MoveLine? {
         if (m.notScored != null) return null
         val points = m.points ?: return null
         val strengthLb = m.strengthLb ?: return null
         val name = nameOf(m)
-        val strength = "${Units.formatCompactWeight(strengthLb, unit)} ${WorkoutDetailFormat.unitLabel(unit)}"
+        val strength = "${BarWeight.compact(strengthLb, unit, bar)} ${BarWeight.unitWord(unit, bar)}"
         val workouts = workoutsText(m.workouts)
         return MoveLine(
             name = name,

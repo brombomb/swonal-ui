@@ -15,6 +15,7 @@ import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.db.history.exerciseChartPoints
 import com.swonal.kiosk.db.history.exerciseHistoryHeader
 import com.swonal.kiosk.db.history.exerciseHistoryWorkouts
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.launch
@@ -33,11 +34,14 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
     private var loadedCount = 0
     private var scrollY = 0
     private var chartState: ExerciseChartSection.State? = null
+    /** A Smart Bar move: its weights show as bar totals ([BarWeight]); read as the page is made. */
+    private var bar = false
 
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val ui = host.repo.uiStateFlow.value
         val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
+        bar = BarWeight.isBarMove(exerciseId, ui.exercises)
 
         val headerBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         // The progress chart (ExerciseChartSection), shown once its points load.
@@ -167,7 +171,8 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                     header.bodyweight,
                     unit,
                     initial = chartState,
-                    onState = { chartState = it }
+                    onState = { chartState = it },
+                    bar = bar
                 )
             )
         }
@@ -259,7 +264,7 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
     }
 
     private fun weight(lb: Double, unit: String): String =
-        Units.formatCompactWeight(lb, unit) + if (Units.isKg(unit)) " kg" else " lb"
+        BarWeight.compact(lb, unit, bar) + " " + BarWeight.unitWord(unit, bar)
 
     /** "105 lb × 8", or "25 reps" for bodyweight. */
     private fun formatBest(b: PrRule.Best, bodyweight: Boolean, unit: String): String =

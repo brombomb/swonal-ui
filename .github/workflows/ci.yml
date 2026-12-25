@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   changes:
@@ -30,6 +30,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Cache actionlint
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/actionlint-bin
+          key: actionlint-1.7.7-linux-amd64
 
       - name: Validate Workflow YAML & Run actionlint
         run: |
@@ -48,9 +54,13 @@ jobs:
           PY
 
           ACTIONLINT_VER="1.7.7"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
-            | tar -xz -C "${RUNNER_TEMP}" actionlint
-          "${RUNNER_TEMP}/actionlint" -color
+          ACTIONLINT_DIR="${RUNNER_TEMP}/actionlint-bin"
+          if [ ! -x "${ACTIONLINT_DIR}/actionlint" ]; then
+            mkdir -p "${ACTIONLINT_DIR}"
+            curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+              | tar -xz -C "${ACTIONLINT_DIR}" actionlint
+          fi
+          "${ACTIONLINT_DIR}/actionlint" -color
 
       - name: Determine Affected Packages
         id: filter
@@ -122,14 +132,24 @@ jobs:
         with:
           fail-on-severity: high
 
+      - name: Cache gitleaks
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/gitleaks-bin
+          key: gitleaks-8.24.2-linux-x64
+
       - name: Scan PR Commits for Leaked Secrets (Gitleaks)
         run: |
           GITLEAKS_VER="8.24.2"
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" \
-            | tar -xz -C "${RUNNER_TEMP}" gitleaks
+          GITLEAKS_DIR="${RUNNER_TEMP}/gitleaks-bin"
+          if [ ! -x "${GITLEAKS_DIR}/gitleaks" ]; then
+            mkdir -p "${GITLEAKS_DIR}"
+            curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" \
+              | tar -xz -C "${GITLEAKS_DIR}" gitleaks
+          fi
           BASE_REF="origin/${{ github.base_ref }}"
           MERGE_BASE="$(git merge-base "$BASE_REF" HEAD || echo "$BASE_REF")"
-          "${RUNNER_TEMP}/gitleaks" git --no-banner --redact --log-opts="${MERGE_BASE}..HEAD"
+          "${GITLEAKS_DIR}/gitleaks" git --no-banner --redact --log-opts="${MERGE_BASE}..HEAD"
 
   server-app:
     name: Server App (Typecheck, Build & Tests)
@@ -286,14 +306,11 @@ jobs:
       - name: Run Pytest Suite
         run: pytest -n auto
 
-  android-kiosk-test:
-    name: Android Kiosk (Unit Tests)
+  kiosk-web-assets:
+    name: Embedded Web SPA Assets (Build Once for Kiosk)
     needs: changes
     if: needs.changes.outputs.android_kiosk == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/android-kiosk
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -310,6 +327,31 @@ jobs:
         run: |
           npm ci
           npm run build:client
+
+      - name: Upload Embedded Web SPA Assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: kiosk-web-spa-assets
+          path: packages/server-app/dist/client
+          retention-days: 1
+
+  android-kiosk-test:
+    name: Android Kiosk (Unit Tests)
+    needs: [changes, kiosk-web-assets]
+    if: needs.changes.outputs.android_kiosk == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/android-kiosk
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Download Embedded Web SPA Assets
+        uses: actions/download-artifact@v7
+        with:
+          name: kiosk-web-spa-assets
+          path: packages/server-app/dist/client
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -333,7 +375,7 @@ jobs:
 
   android-kiosk-build:
     name: Android Kiosk (API 23 Lint & Release R8 Build)
-    needs: changes
+    needs: [changes, kiosk-web-assets]
     if: needs.changes.outputs.android_kiosk == 'true'
     runs-on: ubuntu-latest
     defaults:
@@ -343,18 +385,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v7
+      - name: Download Embedded Web SPA Assets
+        uses: actions/download-artifact@v7
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: packages/server-app/package-lock.json
-
-      - name: Build Embedded Web SPA Assets
-        working-directory: packages/server-app
-        run: |
-          npm ci
-          npm run build:client
+          name: kiosk-web-spa-assets
+          path: packages/server-app/dist/client
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -406,7 +441,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       - name: Run Unit Tests & Build Wear/Mobile Debug + Release R8 APKs
-        run: ./gradlew :shared:test :wear:testDebugUnitTest :mobile:testDebugUnitTest :wear:assembleDebug :mobile:assembleDebug :wear:assembleRelease :mobile:assembleRelease --no-daemon --console=plain
+        run: ./gradlew :shared:test :wear:testDebugUnitTest :mobile:testDebugUnitTest :wear:assembleDebug :mobile:assembleDebug :wear:assembleRelease :mobile:assembleRelease --build-cache --no-daemon --console=plain
 
   scripts:
     name: Scripts (Bash Syntax & ShellCheck)
@@ -424,7 +459,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, security, server-app, server-docker, tonal-daemon, android-kiosk-test, android-kiosk-build, wear-companion, scripts]
+    needs: [changes, security, server-app, server-docker, tonal-daemon, kiosk-web-assets, android-kiosk-test, android-kiosk-build, wear-companion, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -449,6 +484,7 @@ jobs:
           check_result "server-app" "${{ needs.server-app.result }}"
           check_result "server-docker" "${{ needs.server-docker.result }}"
           check_result "tonal-daemon" "${{ needs.tonal-daemon.result }}"
+          check_result "kiosk-web-assets" "${{ needs.kiosk-web-assets.result }}"
           check_result "android-kiosk-test" "${{ needs.android-kiosk-test.result }}"
           check_result "android-kiosk-build" "${{ needs.android-kiosk-build.result }}"
           check_result "wear-companion" "${{ needs.wear-companion.result }}"

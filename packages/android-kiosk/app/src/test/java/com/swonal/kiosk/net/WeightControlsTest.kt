@@ -229,6 +229,34 @@ class WeightControlsTest {
             assertEquals(50.0, repo.latestTelemetryFrame().targetWeightLb)
         }
 
+    /** With [accessory] on, under a 99 lb cap: 45 kg (99.2 lb, which the dial's kg rounding shows as the cap). */
+    private fun a45KgKeypadWeightGoesOutAtA99LbCap(accessory: String) = withCoachRepo {
+        val cap99 = WeightLimits(5.0, 99.0)
+        repo.setWeightLimitsForTest(cap99)
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(targetWeightLb = 50.0, profileMode = "standard", modifierPct = 0, accessory = accessory)
+        )
+        settle()
+        clear()
+        assertEquals(accessory, repo.latestTelemetryFrame().accessory)
+        // As the keypad sends it, then unclamped, as a caller that skipped the keypad's own clamp would.
+        repo.enterWeight(Units.parseDisplayWeightToLb(45.0, "KG", cap99))
+        awaitWeightSends(1)
+        repo.enterWeight(50.0)
+        awaitWeightSends(2)
+        repo.enterWeight(45.0 * Units.KG_TO_LB)
+        awaitWeightSends(3)
+        assertEquals(listOf(99.0, 50.0, 99.0), sentWeights())
+    }
+
+    @Test
+    fun `SAFETY a kg weight that rounds over the cap goes out at the cap with the handles`() =
+        a45KgKeypadWeightGoesOutAtA99LbCap("HANDLES")
+
+    @Test
+    fun `SAFETY a kg weight that rounds over the cap goes out at the cap on the bar`() =
+        a45KgKeypadWeightGoesOutAtA99LbCap("BAR")
+
     @Test
     fun `the weight buttons send nothing while a switched-to lifter's weight loads, and say so`() = withCoachRepo {
         repo.localEngine.saveExercisePref(ExercisePref("u-blake", "ex-bench", 90.0))

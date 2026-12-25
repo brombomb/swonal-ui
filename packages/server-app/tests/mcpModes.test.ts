@@ -83,7 +83,10 @@ describe('MCP resistance mode guidance', () => {
       }
       expect(item.modifierPct.description).toContain('chains+burnout: as chains');
       expect(item.modifierPct.description).toMatch(/percentage of targetWeightLb/);
-      expect(item.targetWeightLb.description).toMatch(/not per arm/);
+      // Per arm, as the motor takes it; Smart Bar moves only display it doubled.
+      expect(item.targetWeightLb.description).toMatch(/per arm: the weight each cable \(arm\) pulls/);
+      expect(item.targetWeightLb.description).toMatch(/always send the per-arm number/);
+      expect(item.targetWeightLb.description).not.toMatch(/not per arm/);
       expect(item.accessory.description).toMatch(/ANKLE_STRAPS/);
       // An item override wins even for ankle-strap and bodyweight moves (both engines' resolvers).
       expect(item.accessory.description).toMatch(/ankle-strap and bodyweight moves included/);

@@ -1,4 +1,4 @@
-import type { AccessoryType, DynamicMode, RoutineStep, StepLoadStatus } from '../types';
+import type { AccessoryType, DynamicMode, Exercise, RoutineStep, StepLoadStatus } from '../types';
 import { effectiveModifierPct, setWeightCommand } from './units';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
@@ -18,7 +18,7 @@ export interface WeightLoad {
    * `oneStepRoutine` (this client's own, not sent): the step is its routine's only one, so that refusal can't be
    * answered by going to the step again ([AUTO_UNKNOWN_ONE_STEP]).
    */
-  auto?: { exerciseId: string; targetReps: number; oneStepRoutine?: true };
+  auto?: { exerciseId: string; targetReps: number; programLoadPct?: number; oneStepRoutine?: true };
   /**
    * What this weight is for, as server-app commits it: the lifter, and the workout (null: none, Free Lift). server-app
    * refuses it on receipt (NOT_CURRENT) if either isn't the current one there; one it already forwarded isn't undone.
@@ -27,9 +27,53 @@ export interface WeightLoad {
   forSessionId?: string | null;
 }
 
+/** The motor's lowest weight (the daemon's default minimum), the only load a move done off the Tonal ever asks for. */
+export const OFF_TONAL_WEIGHT_LB = 5;
+
+/** Whether [exercise] is done off the Tonal (place `off-tonal`: dumbbells, bodyweight). Unknown counts as on it. */
+export function isOffTonal(exercise: Pick<Exercise, 'place'> | null | undefined): boolean {
+  return exercise?.place === 'off-tonal';
+}
+
+/**
+ * The load to ask for on [exercise]: [load] as given, but on a move done off the Tonal always the motor's lowest weight
+ * in standard at 0% (never the step's own weight, which is the dumbbell's, nor an AUTO weight), also where [load] is
+ * null, so the weight on the dial before it never stays on.
+ */
+export function loadForExercise(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  load: WeightLoad | null
+): WeightLoad | null {
+  if (!isOffTonal(exercise)) return load;
+  return { weightLb: OFF_TONAL_WEIGHT_LB, mode: 'standard', modifierPct: 0 };
+}
+
+/** Weight On on a move done off the Tonal: refused, nothing sent (WEIGHT OFF is never refused). */
+export const OFF_TONAL_WEIGHT_ON_REFUSED =
+  'This move is done off the Tonal, so Weight On is off. Log your reps and the weight you used.';
+
+/** The lifter's own weight, mode or coach load on a move done off the Tonal: the motor gets its lowest weight only. */
+export const OFF_TONAL_MOTOR_LOWEST = 'This move is done off the Tonal, so the motor stays at its lowest weight.';
+
+/**
+ * The weight a set of [exercise] is logged at from this client: on a move done off the Tonal the step's own weight (the
+ * one to pick up; the motor only ever had its lowest), else [motorTargetLb] as before. Off the Tonal with no step weight
+ * (a Free Lift, or a step with none) it is the lowest weight, [OFF_TONAL_WEIGHT_LB], never the motor's target: right after
+ * an off-Tonal move is picked while another load is on, the lowest weight is still owed and the target can read that load.
+ */
+export function loggedWeightLb(
+  exercise: Pick<Exercise, 'place'> | null | undefined,
+  step: Pick<RoutineStep, 'targetWeightLb'> | null | undefined,
+  motorTargetLb: number
+): number {
+  if (!isOffTonal(exercise)) return motorTargetLb;
+  if (step && step.targetWeightLb >= OFF_TONAL_WEIGHT_LB) return step.targetWeightLb;
+  return OFF_TONAL_WEIGHT_LB;
+}
+
 /** The load a routine [step] asks for: its weight, mode and modifier, and for an AUTO step what picks the lifter's. */
 export function routineStepLoad(
-  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'exerciseId' | 'targetReps'>,
+  step: Pick<RoutineStep, 'targetWeightLb' | 'mode' | 'modifierPct' | 'autoWeight' | 'programLoadPct' | 'exerciseId' | 'targetReps'>,
   routineStepCount?: number
 ): WeightLoad {
   const oneStep = routineStepCount === 1 ? { oneStepRoutine: true as const } : {};
@@ -38,7 +82,7 @@ export function routineStepLoad(
     mode: step.mode,
     modifierPct: step.modifierPct,
     ...(step.autoWeight === true
-      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...oneStep } }
+      ? { auto: { exerciseId: step.exerciseId, targetReps: step.targetReps, ...(step.programLoadPct != null ? { programLoadPct: step.programLoadPct } : {}), ...oneStep } }
       : {}),
   };
 }
@@ -94,15 +138,18 @@ export function stepLoadMessage(
   id: string,
   userId: string | null | undefined,
   accessory: AccessoryType | null | undefined,
-  load: WeightLoad | null | undefined
+  load: WeightLoad | null | undefined,
+  sessionId?: string | null
 ): Record<string, unknown> {
   return {
     type: 'step_load',
+    // Explicit null restores Free Lift only if no replacement session has started.
+    ...(sessionId === null ? { requireNoSession: true } : sessionId ? { sessionId } : {}),
     id,
     ...(userId ? { userId } : {}),
     ...(accessory ? { accessory } : {}),
     ...(load ? stepLoadWeightFields(load) : {}),
-    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps } : {}),
+    ...(load?.auto ? { auto: true, exerciseId: load.auto.exerciseId, targetReps: load.auto.targetReps, ...(load.auto.programLoadPct != null ? { programLoadPct: load.auto.programLoadPct } : {}) } : {}),
   };
 }
 

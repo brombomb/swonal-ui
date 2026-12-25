@@ -68,6 +68,9 @@ data class AutoCompleteCountdown(
  * - with the weight on: a used cable leaving its rest zone or being pulled out more than
  *   [MOVE_RESET_CM] past where the countdown started (letting it retract is fine).
  *
+ * When the motor board moves the load's start point (`startPointMoved`), the cable positions jump to a
+ * new zero: the cable ranges are forgotten and the weight-on countdown waits for new reps.
+ *
  * [cancel] (the ✕ button) stops the current countdown and keeps it off until the rep counter
  * changes (a new rep, or the reset after a set is logged) or the caller's set ends
  * (`setGeneration`, which also ends a set counted only by hand). Settings changes do not re-arm it.
@@ -214,6 +217,7 @@ class AutoCompleteSetTimer {
      */
     private var handCountedOff: Boolean = false
     private var prevWeightEnabled: Boolean = false
+    private var prevStartPointMoved: Boolean = false
     private var settleSinceMs: Long? = null
     /** When the previous frame arrived ([Long.MIN_VALUE] before the first one). */
     private var lastFrameAtMs: Long = Long.MIN_VALUE
@@ -375,6 +379,16 @@ class AutoCompleteSetTimer {
             stopCountdown()
             generation++
         }
+
+        // 3b. The motor board moved its zero to where the cables were held: the ranges seen before are on
+        // the old scale, where a hold at the top now reads as the bottom. Fail closed until new reps.
+        if (frame.startPointMoved && !prevStartPointMoved) {
+            left.reset()
+            right.reset()
+            stopCountdown()
+            generation++
+        }
+        prevStartPointMoved = frame.startPointMoved
 
         val l = frame.leftCable
         val r = frame.rightCable

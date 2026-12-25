@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
@@ -90,6 +91,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
     /** The theme (mode, accent, pack) the screen was drawn with. */
     private var renderedTheme: Triple<String, String, String>? = null
+
+    /** The Smart Bar moves ([BarWeight.barMoveIds]) the page shown was drawn with. */
+    private var renderedBarMoves: Set<String>? = null
 
     private val pageScopes = PageScopes()
 
@@ -176,6 +180,16 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                         .map { Triple(it.activeThemeMode, it.activeAccentHex, it.activeThemePackId) }
                         .distinctUntilChanged()
                         .collect { theme -> if (theme != renderedTheme) redrawForTheme(theme) }
+                }
+                // A move another client makes a Smart Bar move, or no longer one, reads its stored weights differently
+                // (bar totals or per arm): the page shown is drawn again with it, at the same scroll position.
+                launch {
+                    repo.uiStateFlow
+                        .map { it.exercises }
+                        .distinctUntilChanged { a, b -> a === b }
+                        .map { BarWeight.barMoveIds(it) }
+                        .distinctUntilChanged()
+                        .collect { ids -> if (renderedBarMoves != null && ids != renderedBarMoves) refreshPage() }
                 }
             }
         }
@@ -320,7 +334,10 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val page = backStack.topPage(::pageFor) ?: tabs[selectedTab]
         if (backStack.isEmpty) renderTabBar() else renderBackBar(page.title)
         content.removeAllViews()
-        repo.uiStateFlow.value.let { renderedGate = HistoryEditGate(it.authRequired, it.sessionState.activeSessionId) }
+        repo.uiStateFlow.value.let {
+            renderedGate = HistoryEditGate(it.authRequired, it.sessionState.activeSessionId)
+            renderedBarMoves = BarWeight.barMoveIds(it.exercises)
+        }
         // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
         val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
         content.addView(page.createView(hostFor(pageScope), selectedLifterId))

@@ -12,6 +12,7 @@ import com.swonal.kiosk.db.history.LifetimeStats
 import com.swonal.kiosk.db.history.YearInReview
 import com.swonal.kiosk.db.history.historyLifetime
 import com.swonal.kiosk.db.history.historyYearInReview
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.PressFeedback
@@ -220,11 +221,14 @@ private class LifetimePanel(
             )
         )
         val imp = r.mostImproved
+        // A Smart Bar move improves in bar totals ([BarWeight]).
+        val impBar = imp != null && BarWeight.isBarMove(imp.exerciseId, host.repo.uiStateFlow.value.exercises)
         yearBody.addView(
             infoRow(
                 "Most improved",
                 imp?.let {
-                    "${it.name ?: "Unknown exercise"} · ${weight(it.fromLb)} → ${weight(it.toLb)} (+${Units.formatCompactWeight(it.gainLb, unit)})"
+                    "${it.name ?: "Unknown exercise"} · ${weight(it.fromLb, impBar)} → ${weight(it.toLb, impBar)} " +
+                        "(+${BarWeight.compact(it.gainLb, unit, impBar)})"
                 } ?: "—",
                 onClick = imp?.let { m -> { host.navigator.openExercise(m.exerciseId) } }
             )
@@ -323,7 +327,7 @@ private class LifetimePanel(
     private fun formatDate(ms: Long, pattern: String): String =
         SimpleDateFormat(pattern, Locale.getDefault()).apply { timeZone = tz }.format(Date(ms))
 
-    private fun weight(lb: Double): String = "${Units.formatCompactWeight(lb, unit)} ${if (Units.isKg(unit)) "kg" else "lb"}"
+    private fun weight(lb: Double, bar: Boolean = false): String = "${BarWeight.compact(lb, unit, bar)} ${BarWeight.unitWord(unit, bar)}"
 
     private fun formatVolume(lb: Double): String {
         val shown = Units.formatDisplayWeight(lb, unit)

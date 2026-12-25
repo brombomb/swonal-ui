@@ -20,6 +20,7 @@ import com.swonal.kiosk.db.history.ExerciseChartPoint
 import com.swonal.kiosk.db.history.ExerciseChartRules
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -33,6 +34,18 @@ import kotlin.math.pow
 
 /** Pure scale math for [ExerciseChartView], kept apart from the View so it can be unit-tested. */
 object ExerciseChartMath {
+    /**
+     * [points] of a Smart Bar move with their weights as bar totals ([BarWeight]): best set, estimated 1RM and
+     * its set. Volume and reps unchanged.
+     */
+    fun barTotals(points: List<ExerciseChartPoint>): List<ExerciseChartPoint> = points.map { pt ->
+        pt.copy(
+            best = pt.best.copy(weightLb = BarWeight.shownLb(pt.best.weightLb, true)),
+            estimated1RmLb = BarWeight.shownLb(pt.estimated1RmLb, true),
+            estimated1RmSet = pt.estimated1RmSet.copy(weightLb = BarWeight.shownLb(pt.estimated1RmSet.weightLb, true))
+        )
+    }
+
     /** A value axis from [lo] to [hi] with a gridline every [step]. */
     data class Scale(val lo: Double, val hi: Double, val step: Double) {
         val ticks: List<Double>
@@ -125,16 +138,18 @@ object ExerciseChartMath {
      * Volume is a whole number with thousands separators and the set count, with no mode since it adds
      * up sets of any mode: "Nov 28, 2026 · 3,450 lb · 4 sets".
      */
-    fun caption(pt: ExerciseChartPoint, metric: ExerciseChartRules.Metric, unit: String, date: String): String {
+    fun caption(pt: ExerciseChartPoint, metric: ExerciseChartRules.Metric, unit: String, date: String, bar: Boolean = false): String {
+        // Weights of a Smart Bar move are bar totals ([barTotals]); its volume stays per arm.
         val unitLabel = if (Units.isKg(unit)) "kg" else "lb"
+        val weightLabel = BarWeight.unitWord(unit, bar)
         fun w(lb: Double) = Units.formatCompactWeight(lb, unit, exact = true)
         val parts = ArrayList<String>()
         parts += date
         parts += when (metric) {
             ExerciseChartRules.Metric.REPS -> "${pt.maxReps} reps"
-            ExerciseChartRules.Metric.BEST_WEIGHT -> "${w(pt.best.weightLb)} $unitLabel × ${pt.best.reps}"
+            ExerciseChartRules.Metric.BEST_WEIGHT -> "${w(pt.best.weightLb)} $weightLabel × ${pt.best.reps}"
             ExerciseChartRules.Metric.ESTIMATED_1RM ->
-                "Est. 1RM ${w(pt.estimated1RmLb)} $unitLabel (${w(pt.estimated1RmSet.weightLb)} × ${pt.estimated1RmSet.reps})"
+                "Est. 1RM ${w(pt.estimated1RmLb)} $weightLabel (${w(pt.estimated1RmSet.weightLb)} × ${pt.estimated1RmSet.reps})"
             ExerciseChartRules.Metric.VOLUME -> {
                 val sets = if (pt.setCount == 1) "set" else "sets"
                 "${WorkoutDetailFormat.formatVolume(pt.volumeLb, unit)} $unitLabel · ${pt.setCount} $sets"
@@ -584,12 +599,14 @@ internal object ExerciseChartSection {
      */
     fun build(
         host: HistoryHost,
-        points: List<ExerciseChartPoint>,
+        storedPoints: List<ExerciseChartPoint>,
         bodyweight: Boolean,
         unit: String,
         initial: State? = null,
-        onState: (State) -> Unit = {}
+        onState: (State) -> Unit = {},
+        bar: Boolean = false
     ): View {
+        val points = if (bar) ExerciseChartMath.barTotals(storedPoints) else storedPoints
         val ctx = host.context
         val p = host.palette
         val tz = TimeZone.getDefault()
@@ -619,7 +636,7 @@ internal object ExerciseChartSection {
         fun display(lb: Double): Double = if (kg) Units.lbToKgExact(lb) else lb
 
         fun showCaption(pt: ExerciseChartPoint) {
-            caption.text = ExerciseChartMath.caption(pt, metric, unit, ExerciseUi.date(pt.startMs))
+            caption.text = ExerciseChartMath.caption(pt, metric, unit, ExerciseUi.date(pt.startMs), bar)
             // TalkBack reads the selected workout, not just "chart".
             chart.contentDescription = "Exercise progress chart. Selected: ${caption.text}"
         }

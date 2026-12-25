@@ -217,8 +217,13 @@ private class MemoryPrefs : SharedPreferences {
  * @param legacyWeightRange the 5-200 lb motor range these tests were written for ([useLegacyWeightRangeForTest]);
  *   false: the real per-model rule (a Tonal 1's 100 lb until the fake daemon's /health says otherwise).
  */
-internal fun withCoachRepo(unit: String = "LB", legacyWeightRange: Boolean = true, body: suspend CoachRepoHarness.() -> Unit) {
-    val seedJson = CoachRepoHarness.seedJson(unit)
+internal fun withCoachRepo(
+    unit: String = "LB",
+    seed: String = CoachRepoHarness.seedJson(unit),
+    legacyWeightRange: Boolean = true,
+    body: suspend CoachRepoHarness.() -> Unit
+) {
+    val seedJson = seed
     val tempDir = Files.createTempDirectory("swonal-coach-test-").toFile()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val prefsStore = MemoryPrefs()

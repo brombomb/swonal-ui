@@ -1,5 +1,5 @@
 import { prisma } from '../db';
-import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
+import { formatWeight, KG_TO_LB, MAX_WEIGHT_LB, MIN_WEIGHT_LB, motorTopLb, toCanonicalLb, WeightUnit } from '../utils/units';
 import { getRuntimeSettings, updateRuntimeSettings } from './runtimeSettings';
 import { LIVE_SESSION, liveRecords } from './historyEdits';
 
@@ -21,6 +21,12 @@ export interface CoachAskRequest {
   repCount?: number;
   meanVelocity?: number;
   velocityDropPct?: number;
+  /**
+   * The active move is a Smart Bar move (accessory BAR, both sides together): the lifter sees and speaks bar totals,
+   * twice the per-arm weight. Spoken weights are then totals; currentWeightLb and the returned deltaLb/targetLb stay
+   * per arm. Absent/false: per arm, as before.
+   */
+  barTotal?: boolean;
 }
 
 export type CoachVoiceMode = 'STANDARD' | 'ECCENTRIC' | 'CHAINS' | 'SPOTTER' | 'BURNOUT';
@@ -51,6 +57,8 @@ export interface CoachAskResponse {
   reply: string;
   fallbackReason?: string | null;
   suggestedAction?: CoachSuggestedAction | null;
+  /** Echoes a barTotal request: spoken weights were read as bar totals (the action stays per arm). */
+  barTotal?: boolean;
 }
 
 export interface CoachTestResult {
@@ -112,6 +120,24 @@ function parseSpokenNumber(token: string): number | null {
   }
   const asNum = Number(cleaned);
   return !Number.isNaN(asNum) && asNum > 0 ? asNum : null;
+}
+
+/**
+ * A spoken weight ([value] in [unit]) on a bar move, where it is the bar total: as lb, rounded down to a whole lb
+ * and halved, so the per-arm weight on the 0.5 lb grid never adds up to more than was said.
+ */
+/**
+ * The most a Smart Bar move takes per arm: the machine's per-cable top (motorTopLb, from the daemon's /health: 100 lb
+ * on a Tonal 1, so 200 lb total; 125 on a Tonal 2, 250 total). Same rule as the web client's `barPerArmLimits` and the
+ * kiosk's `BarWeight`.
+ */
+export function barMaxPerArmLb(): number {
+  return Math.min(MAX_WEIGHT_LB, motorTopLb());
+}
+
+function spokenTotalToPerArmLb(value: number, unit: WeightUnit): number {
+  const totalLb = unit === 'KG' ? value * KG_TO_LB : value;
+  return Math.floor(totalLb + 1e-9) / 2;
 }
 
 const NUMBER_TOKEN_PATTERN =
@@ -237,11 +263,24 @@ class AiCoachService {
     };
   }
 
+  /**
+   * The command in [prompt], weights in canonical lb per arm. With [barTotal] (a bar move) a spoken weight is the bar
+   * total: a step is capped at 20 lb total before halving (rounded down, at least 0.5 lb per arm), a weight is
+   * halved and rounded down, and labels name totals ("Add +10 lb total").
+   */
   detectVoiceCommand(
     prompt: string,
-    defaultUnit: WeightUnit = 'LB'
+    defaultUnit: WeightUnit = 'LB',
+    barTotal = false
   ): CoachAskResponse['suggestedAction'] {
     const q = prompt.trim().toLowerCase().replace(/[.!?]+$/g, '');
+    const barStepLb = (rawNum: number, spokenUnit: WeightUnit) => {
+      const cappedTotal = Math.min(20, spokenUnit === 'KG' ? rawNum * KG_TO_LB : rawNum);
+      return Math.max(0.5, spokenTotalToPerArmLb(cappedTotal, 'LB'));
+    };
+    // A bar step as its total in the lifter's unit, to the tenth in kg ("Add +4.5 kg total").
+    const barTotalLabel = (perArmLb: number, exact: boolean) =>
+      `${formatWeight(perArmLb * 2, defaultUnit, exact)} ${defaultUnit.toLowerCase()} total`;
 
     const resolveUnit = (suffix?: string): WeightUnit => {
       const s = suffix?.toLowerCase();
@@ -260,6 +299,10 @@ class AiCoachService {
       const rawNum = parseSpokenNumber(addMatch[1]);
       if (rawNum !== null) {
         const spokenUnit = resolveUnit(addMatch[2]);
+        if (barTotal) {
+          const deltaLb = barStepLb(rawNum, spokenUnit);
+          return { type: 'set_weight_delta', deltaLb, label: `Add +${barTotalLabel(deltaLb, true)}` };
+        }
         const deltaLb = Math.max(0.5, Math.min(20, toCanonicalLb(rawNum, spokenUnit, false)));
         return {
           type: 'set_weight_delta',
@@ -278,6 +321,10 @@ class AiCoachService {
       const rawNum = parseSpokenNumber(dropMatch[1]);
       if (rawNum !== null) {
         const spokenUnit = resolveUnit(dropMatch[2]);
+        if (barTotal) {
+          const deltaLb = -barStepLb(rawNum, spokenUnit);
+          return { type: 'set_weight_delta', deltaLb, label: `Drop -${barTotalLabel(-deltaLb, true)}` };
+        }
         const deltaLb = -Math.max(0.5, Math.min(20, toCanonicalLb(rawNum, spokenUnit, false)));
         return {
           type: 'set_weight_delta',
@@ -297,6 +344,12 @@ class AiCoachService {
       const rawNum = parseSpokenNumber(targetMatch[1]);
       if (rawNum !== null) {
         const spokenUnit = resolveUnit(targetMatch[2]);
+        if (barTotal) {
+          // Held to the bar's top: twice the machine's per-cable top (200 lb total on a Tonal 1).
+          const barTop = barMaxPerArmLb();
+          const targetLb = Math.max(MIN_WEIGHT_LB, Math.min(barTop, spokenTotalToPerArmLb(rawNum, spokenUnit)));
+          return { type: 'set_weight_target', targetLb, label: `Set Weight to ${barTotalLabel(targetLb, false)}` };
+        }
         const targetLb = Math.max(5, Math.min(200, toCanonicalLb(rawNum, spokenUnit, true)));
         return {
           type: 'set_weight_target',
@@ -591,13 +644,21 @@ class AiCoachService {
       include: { template: { select: { name: true } } },
     });
 
-    const suggestedAction = this.detectVoiceCommand(req.prompt, unit);
+    const bar = req.barTotal === true;
+    const suggestedAction = this.detectVoiceCommand(req.prompt, unit, bar);
+    // A per-arm weight as the lifter sees it: the bar total on a bar move.
+    const shown = (perArmLb: number, exact = false) =>
+      `${formatWeight(bar ? perArmLb * 2 : perArmLb, unit, exact)} ${unit}${bar ? ' total' : ''}`;
+    // Only when asked, so a response is exactly as before without barTotal.
+    const echo = bar ? { barTotal: true } : {};
 
     const contextSummary = [
       `Lifter: ${user?.name ?? 'Athlete'} (${unit}).`,
       req.exerciseName ? `Active exercise: ${req.exerciseName}.` : '',
       req.currentWeightLb !== undefined
-        ? `Current target weight: ${formatWeight(req.currentWeightLb, unit)} ${unit}.`
+        ? bar
+          ? `Current target weight: ${shown(req.currentWeightLb)} on the bar (${formatWeight(req.currentWeightLb, unit)} ${unit} per arm).`
+          : `Current target weight: ${formatWeight(req.currentWeightLb, unit)} ${unit}.`
         : '',
       req.repCount !== undefined ? `Current set reps: ${req.repCount}.` : '',
       req.velocityDropPct !== undefined && req.velocityDropPct > 0
@@ -631,6 +692,7 @@ class AiCoachService {
             reply: external.reply,
             fallbackReason: null,
             suggestedAction,
+            ...echo,
           };
         }
         fallbackReason = external.error ?? `${this.provider} did not return a response`;
@@ -644,11 +706,12 @@ class AiCoachService {
       const currentW = req.currentWeightLb ?? 45;
       let reply = `Got it, ${user?.name ?? 'athlete'} — ready to ${suggestedAction.label.toLowerCase()}.`;
       if (suggestedAction.type === 'set_weight_delta' && suggestedAction.deltaLb !== undefined) {
-        const nextW = Math.max(5, Math.min(200, currentW + suggestedAction.deltaLb));
+        // On a bar move never past the bar's top (twice the machine's per-cable top: 200 lb total on a Tonal 1).
+        const nextW = Math.max(5, Math.min(bar ? barMaxPerArmLb() : 200, currentW + suggestedAction.deltaLb));
         const verb = suggestedAction.deltaLb > 0 ? 'Adding' : 'Dropping';
-        reply = `${verb} ${formatWeight(Math.abs(suggestedAction.deltaLb), unit)} ${unit}. Target is now ${formatWeight(nextW, unit)} ${unit}.`;
+        reply = `${verb} ${shown(Math.abs(suggestedAction.deltaLb))}. Target is now ${shown(nextW)}.`;
       } else if (suggestedAction.type === 'set_weight_target' && suggestedAction.targetLb !== undefined) {
-        reply = `Setting target weight to ${formatWeight(suggestedAction.targetLb, unit)} ${unit}.`;
+        reply = `Setting target weight to ${shown(suggestedAction.targetLb)}.`;
       } else if (suggestedAction.type === 'set_mode' && suggestedAction.mode) {
         reply = `Switched to ${suggestedAction.mode.toLowerCase()} mode. Lock in your form!`;
       } else if (suggestedAction.type === 'set_weight_enabled') {
@@ -672,6 +735,7 @@ class AiCoachService {
         reply,
         fallbackReason,
         suggestedAction,
+        ...echo,
       };
     }
 
@@ -687,6 +751,7 @@ class AiCoachService {
         reply: msg,
         fallbackReason,
         suggestedAction: null,
+        ...echo,
       };
     }
 
@@ -697,6 +762,7 @@ class AiCoachService {
         reply: `Velocity dropped ${req.velocityDropPct.toFixed(0)}% on ${req.exerciseName ?? 'this set'}—rack the weight or switch to Spotter mode to protect form.`,
         fallbackReason,
         suggestedAction: null,
+        ...echo,
       };
     }
 
@@ -704,9 +770,10 @@ class AiCoachService {
     return {
       provider: 'local',
       model: DEFAULT_COACH_MODELS.local,
-      reply: `${user?.name ?? 'Athlete'}, you're set at ${formatWeight(req.currentWeightLb ?? 45, unit)} ${unit}${req.exerciseName ? ` on ${req.exerciseName}` : ''}. Last session volume was ${formatWeight(lastVol, unit)} ${unit}—keep eccentric tempo smooth and brace your core.`,
+      reply: `${user?.name ?? 'Athlete'}, you're set at ${shown(req.currentWeightLb ?? 45)}${req.exerciseName ? ` on ${req.exerciseName}` : ''}. Last session volume was ${formatWeight(lastVol, unit)} ${unit}—keep eccentric tempo smooth and brace your core.`,
       fallbackReason,
       suggestedAction: null,
+      ...echo,
     };
   }
 }

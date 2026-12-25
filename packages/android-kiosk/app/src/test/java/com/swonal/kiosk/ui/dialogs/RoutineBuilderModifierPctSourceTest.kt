@@ -7,8 +7,9 @@ import java.io.File
 
 /**
  * Unit tests can't show the routine builder, so these guard its source: the % button, the
- * weight-mode button and the save go through the Units helpers that RoutineModifierPctTest covers;
- * the assist button changes only the mode string (RoutineStepModesTest covers its rules).
+ * weight-mode button and the save ([RoutineStepDraft.toBlockItem]) go through the Units helpers
+ * that RoutineModifierPctTest covers; the assist button changes only the mode string
+ * (RoutineStepModesTest covers its rules).
  */
 class RoutineBuilderModifierPctSourceTest {
 
@@ -49,7 +50,10 @@ class RoutineBuilderModifierPctSourceTest {
 
     @Test
     fun `save keeps the percent with routineItemModifierPct`() {
-        assertTrue(source.contains("modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),"))
+        // The save builds each step with RoutineStepDraft.toBlockItem.
+        val draft = File("src/main/java/com/swonal/kiosk/ui/dialogs/RoutineStepDraft.kt").readText().replace("\r\n", "\n")
+        assertTrue(source.contains(".map { it.toBlockItem() }"))
+        assertTrue(draft.contains("modifierPct = Units.routineItemModifierPct(mode, modifierPct),"))
     }
 
     private companion object {

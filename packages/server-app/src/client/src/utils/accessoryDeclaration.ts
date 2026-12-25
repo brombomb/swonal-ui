@@ -13,6 +13,8 @@ import { accessoryLabel } from './accessoryLabels';
 export const ACCESSORY_PENDING = 'ACCESSORY_PENDING';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a kiosk's step load waits. */
 export const STEP_LOAD_PENDING = 'STEP_LOAD_PENDING';
+/** The safety_event reason for a Smart Handle / Bar engage the daemon held while a kiosk shows a move done off the Tonal. */
+export const OFF_TONAL_STEP = 'OFF_TONAL_STEP';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a mode switch (Custom / Stock) runs. */
 export const MODE_SWITCH_IN_PROGRESS = 'MODE_SWITCH_IN_PROGRESS';
 
@@ -460,6 +462,10 @@ export function accessoryPendingNotice(expected: unknown, ownStep: boolean): str
     : "The button didn't turn the weight on: the step's attachment isn't set yet. Set it first.";
 }
 
+/** Said for an OFF_TONAL_STEP hold: the kiosk shows a move done off the Tonal, so a handle button engages nothing. */
+export const OFF_TONAL_STEP_NOTICE =
+  "The button didn't turn the weight on: this move is done off the Tonal, so the motor stays off.";
+
 /** Said for a STEP_LOAD_PENDING hold that carries no message of its own. */
 export const STEP_LOAD_PENDING_FALLBACK =
   "The button didn't turn the weight on: the next step's weight loads once this set is logged.";
@@ -472,7 +478,9 @@ export const MODE_SWITCH_IN_PROGRESS_NOTICE = 'Mode switch in progress. Weight O
  * cutout (the engage was held, not cut; the daemon's weight off for the press is best effort), or null for any
  * other reason (a real cutout).
  * ACCESSORY_PENDING: [accessoryPendingNotice], [ownDeclaration] being the attachment this client declares.
- * STEP_LOAD_PENDING: the daemon's own message. MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE].
+ * STEP_LOAD_PENDING: the daemon's own message. OFF_TONAL_STEP: [OFF_TONAL_STEP_NOTICE].
+ * MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE]. The daemon reports one reason a press, in the order
+ * MODE_SWITCH_IN_PROGRESS, OFF_TONAL_STEP, STEP_LOAD_PENDING, ACCESSORY_PENDING (DECISIONS section 8).
  */
 export function heldButtonEngageNotice(
   msg: { reason?: unknown; expected_accessory?: unknown; message?: unknown },
@@ -485,6 +493,7 @@ export function heldButtonEngageNotice(
   if (msg.reason === STEP_LOAD_PENDING) {
     return typeof msg.message === 'string' && msg.message.trim() ? msg.message : STEP_LOAD_PENDING_FALLBACK;
   }
+  if (msg.reason === OFF_TONAL_STEP) return OFF_TONAL_STEP_NOTICE;
   if (msg.reason === MODE_SWITCH_IN_PROGRESS) {
     return MODE_SWITCH_IN_PROGRESS_NOTICE;
   }

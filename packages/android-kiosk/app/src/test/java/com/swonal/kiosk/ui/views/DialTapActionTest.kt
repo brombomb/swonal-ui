@@ -28,4 +28,14 @@ class DialTapActionTest {
         // Weight on: the number is WEIGHT OFF's target too, never the keypad.
         assertEquals(DialTap.TOGGLE, dialTapAction(startedForWeightOff = false, statusUnknown = false, weightEnabled = true, editTap = true))
     }
+
+    @Test
+    fun `off the Tonal the number is the move's target, not the keypad, and WEIGHT OFF still wins`() {
+        // The tap is the toggle, which the repository refuses there with its message.
+        assertEquals(DialTap.TOGGLE, dialTapAction(startedForWeightOff = false, statusUnknown = false, weightEnabled = false, editTap = true, offTonal = true))
+        assertEquals(DialTap.TOGGLE, dialTapAction(startedForWeightOff = false, statusUnknown = false, weightEnabled = false, editTap = false, offTonal = true))
+        assertEquals(DialTap.TOGGLE, dialTapAction(startedForWeightOff = false, statusUnknown = false, weightEnabled = true, editTap = true, offTonal = true))
+        assertEquals(DialTap.WEIGHT_OFF, dialTapAction(startedForWeightOff = false, statusUnknown = true, weightEnabled = false, editTap = true, offTonal = true))
+        assertEquals(DialTap.WEIGHT_OFF, dialTapAction(startedForWeightOff = true, statusUnknown = false, weightEnabled = false, editTap = true, offTonal = true))
+    }
 }

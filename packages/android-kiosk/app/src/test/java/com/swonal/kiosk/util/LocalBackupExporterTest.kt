@@ -8,6 +8,8 @@ import com.swonal.kiosk.db.ProgramChange
 import com.swonal.kiosk.db.ShelfEdit
 import com.swonal.kiosk.db.createProgram
 import com.swonal.kiosk.db.changeProgram
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.deleteProgram
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.shelf
 import com.swonal.kiosk.db.state
@@ -211,7 +213,12 @@ class LocalBackupExporterTest {
             val lifter = sourceEngine.createUser("Restored Lifter", "#FF007A", "LB")
             val template = sourceDb.createTemplate(lifter.id, "Workout", null, emptyList())
             val program = sourceDb.createProgram(TrainingProgram(lifter.id, "Plan", listOf(listOf(template.id))))
-            val paused = sourceDb.changeProgram(ProgramChange(lifter.id, program.id, "pause"))
+            sourceDb.changeProgram(ProgramChange(lifter.id, program.id, "pause"))
+            val deleted = sourceDb.createProgram(TrainingProgram(lifter.id, "Deleted", listOf(listOf(template.id))))
+            sourceDb.deleteProgram(ProgramChange(lifter.id, deleted.id, "delete"))
+            // Read after the delete: it can rewrite a run that was paused in the millisecond the other one started.
+            val paused = sourceDb.listPrograms(lifter.id).single()
+            assertEquals("paused", paused.state.status)
             val shelf = sourceDb.shelf(lifter.id, ShelfEdit("favorite", "catalog-program", true))
 
             val dbBackup = LocalBackupExporter.saveBackupDbToDir(
@@ -230,6 +237,8 @@ class LocalBackupExporterTest {
             assertEquals("Restored Lifter", targetDb.getUserById(lifter.id)?.name)
             assertEquals(paused.state, targetDb.listPrograms(lifter.id).single().state)
             assertEquals(shelf, targetDb.shelf(lifter.id))
+            assertEquals(deleted.id, targetDb.exportRestoreBundle().programDeletions.single().id)
+            assertEquals(deleted.id, targetDb.collectSyncPushRequest().programDeletions.single().id, "the server is told")
 
             val json = File(tmpDir, "backup.json")
             json.writeText(SwonalJson.encodeToString(sourceDb.exportRestoreBundle()))
@@ -238,6 +247,8 @@ class LocalBackupExporterTest {
                 LocalBackupExporter.restoreFromBackupFile(stagingDir, json, jsonTarget, LocalWorkoutEngine(jsonTarget)).getOrThrow()
                 assertEquals(paused.state, jsonTarget.listPrograms(lifter.id).single().state)
                 assertEquals(shelf, jsonTarget.shelf(lifter.id))
+                assertEquals(deleted.id, jsonTarget.exportRestoreBundle().programDeletions.single().id)
+                assertEquals(deleted.id, jsonTarget.collectSyncPushRequest().programDeletions.single().id)
             } finally {
                 jsonTarget.close()
             }

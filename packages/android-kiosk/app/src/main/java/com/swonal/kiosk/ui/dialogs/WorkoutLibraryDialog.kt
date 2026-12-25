@@ -44,11 +44,13 @@ import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.db.interruptedSession
 import com.swonal.kiosk.db.ProgramChange
 import com.swonal.kiosk.db.changeProgram
+import com.swonal.kiosk.db.deleteProgram
 import com.swonal.kiosk.db.state
 import com.swonal.kiosk.db.compatibleWith
 import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.RoutineCopy
@@ -436,9 +438,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             viewLifecycleOwner.lifecycleScope.launch {
                 try {
                     withContext(NonCancellable) {
-                        r.localEngine.db.changeProgram(fields.copy(action=action)) {
-                            r.canEditProgramForActiveLifter(plan.userId)
-                        }
+                        val allowed = { r.canEditProgramForActiveLifter(plan.userId) }
+                        if (action == "delete") r.localEngine.db.deleteProgram(fields, allowed)
+                        else r.localEngine.db.changeProgram(fields.copy(action=action), allowed)
                         r.notifyDirtySync()
                         r.refreshAppState()
                         r.emitLocalBroadcast("templates_updated")
@@ -458,7 +460,16 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         options.add((if(done) "Repeat" else "Restart") to {change("repeat")})
         options.add((if(run.favorite) "★ Favorite" else "☆ Favorite") to {change("favorite")})
         if(active) options.add((if(run.remind) "Reminder on" else "Remind me") to {change("remind")})
+        // Asked in place, not in a second dialog: this one closes itself when the weight comes on.
+        val confirmDelete=LinearLayout(requireContext()).apply { orientation=LinearLayout.VERTICAL;visibility=View.GONE }
+        confirmDelete.addView(makeCardHeading(getString(R.string.program_delete_title,plan.name),getString(R.string.program_delete_detail)))
+        confirmDelete.actions(getString(R.string.program_delete_keep) to {confirmDelete.visibility=View.GONE},
+            getString(R.string.program_delete_confirm) to {change("delete")})
+        options.add(getString(R.string.program_delete) to {
+            confirmDelete.visibility=if(confirmDelete.visibility==View.GONE) View.VISIBLE else View.GONE
+        })
         actions(*options.toTypedArray())
+        addView(confirmDelete)
         if(!active) return
         val today=localDay(System.currentTimeMillis())
         val fmt=java.text.SimpleDateFormat("EEE, MMM d",java.util.Locale.getDefault()).apply { timeZone=java.util.TimeZone.getTimeZone("UTC") }
@@ -2357,7 +2368,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             val metaText = buildString {
                 append("${ex.accessory} • ${ArmPositionSets.targetCoords(ex)}")
                 if (oneRmLb != null && oneRmLb > 0) {
-                    append(" • 1RM ${Units.formatCompactWeight(oneRmLb, unit)} $unit")
+                    // A Smart Bar move's 1RM as the bar total ([BarWeight]), like its dial.
+                    val bar = BarWeight.isBarMove(ex)
+                    append(" • 1RM ${BarWeight.compact(oneRmLb, unit, bar)} ${BarWeight.unitLabel(unit, bar)}")
                 }
             }
             addView(TextView(requireContext()).apply {

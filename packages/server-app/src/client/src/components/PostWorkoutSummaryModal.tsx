@@ -2,12 +2,15 @@ import React, { useEffect, useRef } from 'react';
 import { Award, CheckCircle2, Clock, Download, Flame, Layers, Trophy, X } from 'lucide-react';
 import { WorkoutSummaryData } from '../types';
 import { formatDisplayWeight, getContrastTextColor, WeightUnit } from '../utils/units';
+import { shownWeight, totalSuffix } from '../utils/barWeight';
 
 interface PostWorkoutSummaryModalProps {
   summary: WorkoutSummaryData | null;
   unit: WeightUnit;
   accentColor: string;
   onClose: () => void;
+  /** Whether an exercise is a Smart Bar move (its PR shows the bar total). Absent: none are. */
+  isBarExercise?: (exerciseId: string) => boolean;
 }
 
 function formatDuration(seconds: number): string {
@@ -28,6 +31,7 @@ export const PostWorkoutSummaryModal: React.FC<PostWorkoutSummaryModalProps> = (
   unit,
   accentColor,
   onClose,
+  isBarExercise,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const accentTextColor = getContrastTextColor(accentColor);
@@ -164,7 +168,8 @@ export const PostWorkoutSummaryModal: React.FC<PostWorkoutSummaryModalProps> = (
                   className="font-mono tabular-nums text-sm font-black shrink-0"
                   style={{ color: 'var(--accent-primary)' }}
                 >
-                  {formatDisplayWeight(pr.oneRepMaxEstLb, unit)} {unit} 1RM
+                  {shownWeight(pr.oneRepMaxEstLb, unit, isBarExercise?.(pr.exerciseId) ?? false)} {unit}
+                  {totalSuffix(isBarExercise?.(pr.exerciseId) ?? false)} 1RM
                 </span>
               </div>
             ))}

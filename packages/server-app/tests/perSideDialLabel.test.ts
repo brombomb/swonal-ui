@@ -17,9 +17,16 @@ describe('per-side dial label', () => {
     expect(dialUnitLabel(true, 'KG')).toBe('Applied KG per side');
   });
 
+  it('says total on a Smart Bar move (the dial shows the bar total)', () => {
+    expect(dialUnitLabel(false, 'LB', true)).toBe('Target LB total');
+    expect(dialUnitLabel(true, 'LB', true)).toBe('Applied LB total');
+    expect(dialUnitLabel(false, 'KG', true)).toBe('Target KG total');
+    expect(dialUnitLabel(true, 'KG', false)).toBe('Applied KG per side');
+  });
+
   it('is the line under the kiosk dial number', () => {
     const view = source('KioskView.tsx');
-    expect(view).toContain('{dialUnitLabel(telemetry.weight_enabled, activeUnit)}');
+    expect(view).toContain('{dialUnitLabel(telemetry.weight_enabled, activeUnit, activeBar)}');
     expect(view).not.toMatch(/`(Applied|Target) \$\{activeUnit\}`/);
   });
 

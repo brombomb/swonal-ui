@@ -21,8 +21,8 @@ class StrengthMovesSectionSourceTest {
         val tab = source("StrengthTab.kt")
         val builder = tab.substringAfter("private fun render(").substringBefore("\n    }\n")
         assertTrue(
-            builder.contains("\n        addRegionCards(report.current)\n        StrengthMovesSection.addTo(body, host, report, key.unit)\n"),
-            "the list goes right below the region cards, in the unit the tab was read with"
+            builder.contains("\n        addRegionCards(report.current)\n        StrengthMovesSection.addTo(body, host, report, key.unit, key.exercises)\n"),
+            "the list goes right below the region cards, in the unit and with the library the tab was read with"
         )
         assertEquals(1, Regex("""StrengthMovesSection\.""").findAll(tab).count())
     }

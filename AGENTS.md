@@ -2,6 +2,8 @@
 
 This repository (`swonal-ui`) is an offline-first, open-source control stack for rooted **Tonal V1** motorized resistance hardware (up to **200 lb** digital weight). All AI coding agents (Codex, Claude Code, Copilot, Cursor, Windsurf, Gemini/Antigravity, Aider, etc.) must follow these rules.
 
+For deep repository architecture, target-device/Termux quirks, Firefox 68 ESR rules, and wireless ADB playbooks, see [`agent.md`](./agent.md).
+
 ---
 
 ## 1. Architecture Principles
@@ -119,7 +121,7 @@ Run the checks for every package you touched:
   ```
 - **Tonal Daemon:**
   ```bash
-  cd packages/tonal-daemon && ruff check src tests && pytest -q
+  cd packages/tonal-daemon && ruff check --target-version py38 --select E9,F63,F7,F82 src tests && pytest -q
   ```
 - **Server App:**
   ```bash

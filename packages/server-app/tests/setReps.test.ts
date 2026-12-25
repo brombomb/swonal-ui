@@ -39,6 +39,12 @@ function deferred<T>() {
 }
 
 describe('decideRepsToLog (issue #16)', () => {
+  it('logs an uncounted timed set without inventing its placeholder rep', () => {
+    expect(decideRepsToLog(undefined, 0, 1, true)).toEqual({ kind: 'log', reps: 0 });
+    expect(decideRepsToLog(undefined, 3, 1, true)).toEqual({ kind: 'log', reps: 3 });
+    expect(decideRepsToLog(undefined, 0, 1, false)).toEqual({ kind: 'confirm', suggestedReps: 1 });
+  });
+
   it('logs counted reps as-is', () => {
     expect(decideRepsToLog(undefined, 7, 10)).toEqual({ kind: 'log', reps: 7 });
     expect(decideRepsToLog(undefined, 3, undefined)).toEqual({ kind: 'log', reps: 3 });

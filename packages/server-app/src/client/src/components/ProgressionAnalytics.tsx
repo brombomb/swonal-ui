@@ -3,11 +3,14 @@ import { BarChart3, CalendarDays, Flame, TrendingUp } from 'lucide-react';
 import { PersonalRecord, WorkoutSession } from '../types';
 import { buildExerciseSeries } from '../utils/progression';
 import { formatDisplayWeight, WeightUnit } from '../utils/units';
+import { shownLb, totalSuffix } from '../utils/barWeight';
 
 interface ProgressionAnalyticsProps {
   sessions: WorkoutSession[];
   personalRecords: PersonalRecord[];
   unit: WeightUnit;
+  /** Whether an exercise is a Smart Bar move: its 1RM chart shows bar totals. Absent: none are. */
+  isBarExercise?: (exerciseId: string) => boolean;
 }
 
 function getWeekStart(date: Date): Date {
@@ -23,6 +26,7 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
   sessions,
   personalRecords,
   unit,
+  isBarExercise,
 }) => {
   // 0. Workout Streaks & 12-Week (84-day) Consistency Heatmap
   const consistency = useMemo(() => {
@@ -198,7 +202,9 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
     const height = 160;
     const padX = 24;
     const padY = 20;
-    const values = pts.map((p) => formatDisplayWeight(p.est1RmLb, unit));
+    // A bar move's 1RM as the bar total (per arm x 2); volumes elsewhere stay per arm.
+    const bar = isBarExercise?.(activeSeries.exerciseId) ?? false;
+    const values = pts.map((p) => formatDisplayWeight(shownLb(p.est1RmLb, bar), unit));
     const minVal = Math.min(...values);
     const maxVal = Math.max(...values);
     const span = Math.max(5, maxVal - minVal);
@@ -206,7 +212,7 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
     const yMax = Math.ceil(maxVal + span * 0.2);
 
     const coords = pts.map((p, idx) => {
-      const val = formatDisplayWeight(p.est1RmLb, unit);
+      const val = formatDisplayWeight(shownLb(p.est1RmLb, bar), unit);
       const x =
         pts.length === 1
           ? width / 2
@@ -229,8 +235,8 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
     const delta = Math.round((latestVal - firstVal) * 10) / 10;
     const deltaPct = firstVal > 0 ? Math.round((delta / firstVal) * 100) : 0;
 
-    return { width, height, padY, yMin, yMax, coords, linePath, areaPath, latestVal, delta, deltaPct };
-  }, [activeSeries, unit]);
+    return { width, height, padY, yMin, yMax, coords, linePath, areaPath, latestVal, delta, deltaPct, bar };
+  }, [activeSeries, unit, isBarExercise]);
 
   return (
     <div className="space-y-4">
@@ -331,6 +337,7 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
                   style={{ color: 'var(--accent-primary)' }}
                 >
                   {chartGeom.latestVal} {unit}
+                  {totalSuffix(chartGeom.bar)}
                 </p>
               </div>
               {activeSeries.points.length > 1 && (
@@ -340,7 +347,8 @@ export const ProgressionAnalytics: React.FC<ProgressionAnalyticsProps> = React.m
                       chartGeom.delta >= 0 ? 'text-emerald-400' : 'text-amber-400'
                     }`}
                   >
-                    {chartGeom.delta >= 0 ? `+${chartGeom.delta}` : chartGeom.delta} {unit} (
+                    {chartGeom.delta >= 0 ? `+${chartGeom.delta}` : chartGeom.delta} {unit}
+                    {totalSuffix(chartGeom.bar)} (
                     {chartGeom.deltaPct >= 0 ? `+${chartGeom.deltaPct}%` : `${chartGeom.deltaPct}%`})
                   </p>
                   <p className="text-[11px] opacity-65">

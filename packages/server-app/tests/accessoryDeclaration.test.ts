@@ -5,6 +5,7 @@ import {
   expectAccessoryMessage,
   heldButtonEngageNotice,
   missedDaemonLinkDrop,
+  OFF_TONAL_STEP_NOTICE,
   MODE_SWITCH_IN_PROGRESS_NOTICE,
   sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
@@ -1059,6 +1060,19 @@ describe('heldButtonEngageNotice', () => {
     );
     expect(heldButtonEngageNotice({ reason: 'STEP_LOAD_PENDING', message: '  ' }, null)).toBe(STEP_LOAD_PENDING_FALLBACK);
     expect(heldButtonEngageNotice({ reason: 'STEP_LOAD_PENDING' }, null)).toBe(STEP_LOAD_PENDING_FALLBACK);
+  });
+
+  it('shows a held OFF_TONAL_STEP press as a notice: the kiosk shows a move done off the Tonal', () => {
+    expect(heldButtonEngageNotice({ reason: 'OFF_TONAL_STEP', message: 'Refused' }, null)).toBe(OFF_TONAL_STEP_NOTICE);
+    expect(heldButtonEngageNotice({ reason: 'OFF_TONAL_STEP' }, 'HANDLES')).toBe(OFF_TONAL_STEP_NOTICE);
+  });
+
+  it("leaves a held press whose disengage the daemon couldn't confirm to the cutout banner (the weight may be on)", () => {
+    for (const held of ['OFF_TONAL_STEP', 'STEP_LOAD_PENDING', 'ACCESSORY_PENDING']) {
+      expect(
+        heldButtonEngageNotice({ reason: 'HELD_PRESS_NOT_CONFIRMED_OFF', held_reason: held, message: 'may still be on' } as never, 'HANDLES')
+      ).toBeNull();
+    }
   });
 
   it('shows a held MODE_SWITCH_IN_PROGRESS press as a notice of its own, not the daemon\'s log message', () => {
