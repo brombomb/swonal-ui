@@ -575,6 +575,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             localArmGuideStyle = localArmGuideStyle.next()
             armStyleValTv.text = localArmGuideStyle.label
             app.prefs.armGuideStyle = localArmGuideStyle
+            (activity as? com.swonal.kiosk.ui.MainActivity)?.refreshArmGuides()
         }
         prefsCard.addView(armStyleRow)
 

@@ -48,14 +48,14 @@ class ArmWaveBackgroundGeometryTest {
         )
 
         // Tip Y sweeps noticeably upward (smaller Y) for A5 and downward (larger Y) for A1
-        assertTrue(outUp[1] < outLevel[1] - 50f, "A5 tip should sweep sharply upward: ${outUp[1]} vs ${outLevel[1]}")
-        assertTrue(outDown[1] > outLevel[1] + 50f, "A1 tip should sweep sharply downward: ${outDown[1]} vs ${outLevel[1]}")
+        assertTrue(outUp[1] < outLevel[1] - 40f, "A5 tip should sweep sharply upward: ${outUp[1]} vs ${outLevel[1]}")
+        assertTrue(outDown[1] > outLevel[1] + 40f, "A1 tip should sweep sharply downward: ${outDown[1]} vs ${outLevel[1]}")
         // Depth remains sleek and edge-hugging (< 25% of width)
         assertTrue(outLevel[0] < w * 0.25f, "Crest depth should stay shallow: ${outLevel[0]}")
     }
 
     @Test
-    fun `computeCrestPoint keeps y strictly monotonic across all angles and rotations`() {
+    fun `computeCrestPoint keeps y strictly monotonic at 1px resolution across all angles and rotations`() {
         val w = 1080f
         val h = 1920f
         val centerY = ArmWaveBackgroundView.heightToY(5f, railTop = 9, viewHeight = h)
@@ -63,15 +63,14 @@ class ArmWaveBackgroundGeometryTest {
         for (rot in 2..6) {
             for (ang in 1..5) {
                 var prevY = -1f
-                for (i in 0..48) {
-                    val s = (i.toFloat() / 48f) * h
+                for (sInt in 0..1920) {
                     ArmWaveBackgroundView.computeCrestPoint(
-                        s = s, centerY = centerY, viewWidth = w, viewHeight = h,
+                        s = sInt.toFloat(), centerY = centerY, viewWidth = w, viewHeight = h,
                         rotation = rot.toFloat(), angle = ang.toFloat(),
                         maxDepthFrac = ArmWaveBackgroundView.MAX_DEPTH_FRAC,
                         timeSec = 1.2f, phaseOffset = 0f, depthScale = 1f, outXY = out
                     )
-                    assertTrue(out[1] >= prevY, "Non-monotonic Y at rot=$rot ang=$ang i=$i: ${out[1]} < $prevY")
+                    assertTrue(out[1] >= prevY, "Non-monotonic Y at rot=$rot ang=$ang s=$sInt: ${out[1]} < $prevY")
                     prevY = out[1]
                 }
             }
@@ -122,6 +121,35 @@ class ArmWaveBackgroundGeometryTest {
         assertTrue(!leftAnim.isVisuallyPresent, "Matched left arm should have merged and exited")
         assertTrue(rightAnim.isVisuallyPresent, "Unmatched right arm must stay visible")
         assertTrue(rightAnim.visibility > 0.95f && rightAnim.slideProgress > 0.95f)
+    }
+
+    @Test
+    fun `unused arm on unilateral exercise exits without merging green`() {
+        val rightAnim = ArmWaveBackgroundView.SideAnim()
+        val initialArm = com.swonal.kiosk.model.ArmGuideArm(
+            height = 2, rotation = 4, angle = 3,
+            heightStatus = com.swonal.kiosk.model.ArmPartStatus.ADJUST,
+            rotationStatus = com.swonal.kiosk.model.ArmPartStatus.IN_SET,
+            angleStatus = com.swonal.kiosk.model.ArmPartStatus.IN_SET,
+            unlocked = false, used = true, matched = false
+        )
+        val stateBoth = com.swonal.kiosk.model.ArmGuideState(
+            heights = listOf(5), rotations = listOf(4), angles = listOf(3),
+            left = initialArm, right = initialArm, railTop = 9, allMatched = false
+        )
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateBoth.right, stateBoth, 9)
+        repeat(40) { ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f) }
+        assertTrue(rightAnim.isVisuallyPresent)
+
+        // Left arm became the working arm; right arm becomes unused (matched == false)
+        val unusedRight = initialArm.copy(used = false, matched = false)
+        val stateUnused = stateBoth.copy(right = unusedRight)
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateUnused.right, stateUnused, 9)
+        repeat(80) { ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f) }
+
+        assertTrue(!rightAnim.aligned, "Unused arm must not be marked aligned")
+        assertEquals(0f, rightAnim.mergeT, "Unused arm must exit without green merge")
+        assertTrue(!rightAnim.isVisuallyPresent, "Unused arm should have exited off screen")
     }
 
     @Test

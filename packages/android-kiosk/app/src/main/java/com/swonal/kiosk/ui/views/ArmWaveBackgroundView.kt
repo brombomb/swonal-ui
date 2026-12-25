@@ -47,6 +47,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
     private val density = context.resources.displayMetrics.density
 
     private var guideState: ArmGuideState? = null
+    private var lastExerciseKey: String? = null
     private var active: Boolean = false
     private var lastFrameMs: Long = 0L
     private var elapsedSec: Float = 0f
@@ -123,9 +124,16 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
      * Updates the live arm guide state.
      *
      * @param state Current arm guide state (null when no exercise or off-Tonal).
-     * @param showLive True when telemetry is live and weight is disengaged (`!weightEnabled`).
+     * @param showLive True when telemetry is live, weight is disengaged, and guides are not manually hidden.
+     * @param exerciseKey Active exercise identifier; changing exercises resets animation state so an
+     *   already-aligned next exercise never plays a stale green merge transition.
      */
-    fun update(state: ArmGuideState?, showLive: Boolean) {
+    fun update(state: ArmGuideState?, showLive: Boolean, exerciseKey: String? = null) {
+        if (exerciseKey != lastExerciseKey) {
+            lastExerciseKey = exerciseKey
+            leftAnim.resetHidden()
+            rightAnim.resetHidden()
+        }
         guideState = state
         active = showLive && state != null
 
@@ -586,7 +594,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         ) {
             if (!arm.used) {
                 anim.wantsVisible = false
-                anim.aligned = true
+                anim.aligned = false
                 return
             }
 
@@ -756,8 +764,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val crestDepth = crestAmp * sharpBell * breathe
             val depth = max(2f, baseDepth + crestDepth + (drift1 + drift2) * (0.38f + 0.62f * bell))
 
-            // Bounded parametric tip sweep: guaranteed monotonic (|d(yDeflect)/ds| < 0.72 < 1.0)
-            val maxDeflect = baseSpread * 0.92f
+            // Bounded parametric tip sweep derived from the compressed spread:
+            // max |d(sharpBell)/d(dy)| <= 0.69 / minSpread, so 1.15 * minSpread guarantees
+            // |d(yDeflect)/ds| <= 0.80 < 1.0 and strict monotonicity at every pixel.
+            val minSpread = max(12f, baseSpread * (1f - abs(angleNorm) * 0.42f))
+            val maxDeflect = minSpread * 1.15f
             val yDeflect = -angleNorm * sharpBell * maxDeflect
             val y = (s + yDeflect).coerceIn(0f, viewHeight)
 

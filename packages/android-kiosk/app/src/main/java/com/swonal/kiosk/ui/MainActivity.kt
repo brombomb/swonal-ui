@@ -2897,6 +2897,11 @@ class MainActivity : AppCompatActivity() {
         binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
     }
 
+    /** Re-renders arm guides immediately (e.g. when switching Edge Wave / Dot Guide in Settings). */
+    fun refreshArmGuides() {
+        renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
+    }
+
     /**
      * The arm guides beside the cable bars ([ArmGuideVisibility]), the ticks once an arm is set, and the chime.
      * Never up while the weight is on by any telemetry, or while the arm readings may be stale. Shows only: it
@@ -2946,7 +2951,11 @@ class MainActivity : AppCompatActivity() {
         if (useWaveStyle) {
             binding.leftArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
             binding.rightArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
-            armWaveBackground.update(guide, showLive = liveReady)
+            armWaveBackground.update(
+                state = guide,
+                showLive = liveReady && phase != ArmGuideVisibility.Phase.HIDDEN,
+                exerciseKey = ex?.id
+            )
         } else {
             armWaveBackground.hideImmediately()
             if (guide != null) {
