@@ -208,6 +208,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     routineModes,
     activeExercise,
     activeAccessory,
+    activeTemplateName,
+    routineSteps,
     currentStep, currentStepIdx,
     restSecondsRemaining,
     vbtMetrics,
@@ -2086,6 +2088,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] uppercase tracking-widest font-bold flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                       <span className="opacity-65">Active Movement</span>
+                      {activeTemplateName && currentStep && routineSteps.length > 0 && (
+                        <span
+                          className="px-2 py-px rounded-full border text-[10px] font-extrabold tracking-wider truncate min-w-0 max-w-full"
+                          style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-secondary)' }}
+                        >
+                          {activeTemplateName} • Step {currentStepIdx + 1}/{routineSteps.length}
+                        </span>
+                      )}
                       {sidesTag(sidesOf(activeExercise)) && (
                         <span
                           className="px-2 py-px rounded-full border text-[10px] font-extrabold tracking-wider truncate min-w-0 max-w-full"

@@ -1,3 +1,8 @@
+import {
+  computeActiveWorkoutSync,
+  INITIAL_REMOTE_WORKOUT_SYNC,
+  type RemoteWorkoutSyncTracker,
+} from '../utils/activeWorkoutSync';
 import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
 import { useProgramInterval } from './useProgramInterval';
 import { requiresProgramTargets } from '../../../routineCompatibility';
@@ -914,6 +919,81 @@ export function useSwonalState() {
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const unverifiedSession = useRef<string | null>(null);
   const installedSession = useRef<string | null>(null);
+  // In-flight local startWorkoutTemplate target so its own session_state echo does not bump
+  // workoutStartSeqRef and supersede the start before it sends step 0's motor load.
+  const pendingLocalStartRef = useRef<{ templateId: string; userId: string } | null>(null);
+  // True only for routines started by this Companion tab (startWorkoutTemplate). On the embedded
+  // Android Kiosk (stepLoadsSupportedRef), hydrated native routines remain false so Companion's
+  // weight-off auto-logger never races the Kiosk's cancelable Auto-Complete Set countdown.
+  const routineOwnedLocallyRef = useRef<boolean>(false);
+  const lastRemoteWorkoutSyncRef = useRef<RemoteWorkoutSyncTracker>(INITIAL_REMOTE_WORKOUT_SYNC);
+
+  // Hydrate or follow the active routine/exercise when started or stepped on another device
+  // (e.g. directly on the Android Kiosk) via /api/state or WebSocket session_state broadcasts.
+  useEffect(() => {
+    const action = computeActiveWorkoutSync({
+      sessionState,
+      templates,
+      exercises,
+      flatten: flattenTemplateBlocks,
+      last: lastRemoteWorkoutSyncRef.current,
+      currentRoutineSessionId: installedSession.current,
+      currentRoutineSteps: installedSteps,
+    });
+    lastRemoteWorkoutSyncRef.current = action.next;
+    if (action.type === 'noop') return;
+    // Do not treat the server's WS echo of this client's own in-flight startWorkoutTemplate or
+    // completeWorkout as newer remote navigation: bumping workoutStartSeqRef here would supersede
+    // the pending HTTP response before it sends step 0's load or renders the workout summary.
+    const isOwnStartEcho =
+      action.type === 'install_routine' &&
+      startsInFlightRef.current > 0 &&
+      pendingLocalStartRef.current !== null &&
+      pendingLocalStartRef.current.templateId === sessionState.activeTemplateId &&
+      pendingLocalStartRef.current.userId === sessionState.activeUserId;
+    const isOwnFinishEcho =
+      action.type === 'clear_routine' &&
+      finishesInFlightRef.current > 0 &&
+      finishedHereRef.current !== null &&
+      sessionState.activeSessionId === null;
+    if (!isOwnStartEcho && !isOwnFinishEcho) {
+      // Retire any in-flight step/lifter loads from the previous step or exercise without issuing a
+      // new motor load solely to mirror the remote display.
+      workoutStartSeqRef.current += 1;
+    }
+    if (action.type === 'install_routine') {
+      routineOwnedLocallyRef.current = false;
+      unverifiedSession.current = null;
+      installedSession.current = action.sessionId;
+      setRoutineSessionId(action.sessionId);
+      setActiveTemplateName(action.templateName);
+      setRoutineSteps(action.steps);
+      setCurrentStepIdx(action.stepIndex);
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'set_step') {
+      setCurrentStepIdx(action.stepIndex);
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'select_free_exercise') {
+      if (action.clearRoutine) {
+        routineOwnedLocallyRef.current = false;
+        unverifiedSession.current = null;
+        installedSession.current = null;
+        setRoutineSessionId(null);
+        setActiveTemplateName(null);
+        setRoutineSteps([]);
+        setCurrentStepIdx(0);
+      }
+      setSelectedExerciseId(action.exerciseId);
+    } else if (action.type === 'clear_routine') {
+      routineOwnedLocallyRef.current = false;
+      unverifiedSession.current = null;
+      installedSession.current = null;
+      setRoutineSessionId(null);
+      setActiveTemplateName(null);
+      setRoutineSteps([]);
+      setCurrentStepIdx(0);
+    }
+  }, [sessionState, templates, exercises, installedSteps]);
   const sharedSessionIdRef = useRef<string | null>(null);
   // The session this client's own finish ends, noted before that finish goes out (and restored if it fails): its
   // session update, which can come before or after the finish's reply, then clears no declaration
@@ -2317,6 +2397,12 @@ export function useSwonalState() {
         return false;
       }
       workoutStartSeqRef.current += 1;
+      routineOwnedLocallyRef.current = false;
+      lastRemoteWorkoutSyncRef.current = {
+        ...lastRemoteWorkoutSyncRef.current,
+        routineHydrated: false,
+        localFreeLiftOverride: true,
+      };
       unverifiedSession.current = null;
       installedSession.current = null;
       setRoutineSessionId(null);
@@ -2386,6 +2472,8 @@ export function useSwonalState() {
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
       startsInFlightRef.current += 1;
+      const pendingStart = { templateId: template.id, userId: targetUserId };
+      pendingLocalStartRef.current = pendingStart;
       let resp: Response | null = null;
       let verifiedRevision: number | null = templateSeq;
       let body: unknown = null;
@@ -2407,6 +2495,7 @@ export function useSwonalState() {
             startOwnerMatches(targetUserId, chosenLifterRef.current, lifterChangeSeqRef.current - lifterSeq, false));
         }
       } finally {
+        if (pendingLocalStartRef.current === pendingStart) pendingLocalStartRef.current = null;
         startsInFlightRef.current -= 1;
         setBusy(null);
       }
@@ -2457,13 +2546,31 @@ export function useSwonalState() {
         );
       }
       const steps = flattenTemplateBlocks(template.blocks);
+      routineOwnedLocallyRef.current = true;
+      lastRemoteWorkoutSyncRef.current = {
+        sessionId: session?.id ?? null,
+        templateId: template.id,
+        stepIndex: 0,
+        exerciseId: steps[0]?.exerciseId ?? null,
+        routineHydrated: true,
+        localFreeLiftOverride: false,
+      };
       unverifiedSession.current = null;
       installedSession.current = session?.id ?? null;
       setRoutineSessionId(installedSession.current);
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
       setCurrentStepIdx(0);
-      if (session?.id) setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
+      if (session?.id) {
+        setSessionState((prev) => ({
+          ...prev,
+          activeSessionId: session.id,
+          activeTemplateId: template.id,
+          activeTemplateName: template.name,
+          activeStepIndex: 0,
+          activeExerciseId: steps[0]?.exerciseId ?? prev.activeExerciseId,
+        }));
+      }
       if (steps[0]) {
         const firstStep = steps[0];
         setSelectedExerciseId(firstStep.exerciseId);
@@ -2586,6 +2693,7 @@ export function useSwonalState() {
       ) {
         showMotorNotice(LOAD_NOT_SENT);
       }
+      routineOwnedLocallyRef.current = false;
       unverifiedSession.current = null;
       installedSession.current = null;
       setRoutineSessionId(null);
@@ -3138,6 +3246,10 @@ export function useSwonalState() {
     autoLogCallbackRef.current = (setReps: number) => {
       // Off the Tonal, a weight-off frame never logs a set: reps on the cables say nothing about it (an engage
       // another client made), and the set's weight is the dumbbell's. The reps stay held; the lifter logs with Log.
+      // On the embedded Android Kiosk (stepLoadsSupportedRef), hydrated native routines are owned
+      // by the Kiosk's Auto-Complete Set countdown; on the Node server (no native auto-logger),
+      // browser-managed routines recover weight-off auto-logging after a reload.
+      if (!routineOwnedLocallyRef.current && stepLoadsSupportedRef.current) return;
       if (!activeTemplateName || !currentStep || isTimedOnly(currentStep) || isOffTonal(activeExercise)) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
       if (reps != null) void logSetOnce(() => logCompletedSet(reps));

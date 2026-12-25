@@ -397,6 +397,9 @@ data class SharedSessionState(
     val activePartnerIndex: Int = 0,
     val activeSessionId: String? = null,
     val activeExerciseId: String? = null,
+    val activeTemplateId: String? = null,
+    val activeTemplateName: String? = null,
+    val activeStepIndex: Int? = null,
     val queuedWorkout: QueuedWorkoutPayload? = null,
     val restTimerEndsAt: Long? = null
 )

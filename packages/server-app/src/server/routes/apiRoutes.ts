@@ -867,11 +867,28 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions', async (req, res, next) => {
     try {
       const parsed = CreateSessionSchema.parse(req.body);
+      let templateName: string | null = null;
+      let firstExerciseId: string | null = null;
       if (parsed.templateId) {
         const template = await prisma.workoutTemplate.findUnique({ where: { id: parsed.templateId } });
         if (template && requiresProgramTargetsJson(template.blocksJson)) {
           res.status(409).json({ error: PROGRAM_TARGETS_TRAINER_NOTICE });
           return;
+        }
+        if (template) {
+          templateName = template.name;
+          try {
+            const blocks = JSON.parse(template.blocksJson) as Array<{ items?: Array<{ exerciseId?: string }> }>;
+            for (const block of blocks) {
+              const exId = block.items?.find((item) => typeof item.exerciseId === 'string')?.exerciseId;
+              if (exId) {
+                firstExerciseId = exId;
+                break;
+              }
+            }
+          } catch {
+            // Keep null exerciseId if blocksJson is malformed.
+          }
         }
       }
       const session = await prisma.workoutSession.create({
@@ -881,7 +898,13 @@ const PUBLIC_USER_SELECT = {
         },
       });
       sessionCoordinator.setActiveUser(parsed.userId);
-      sessionCoordinator.setActiveSession(session.id);
+      sessionCoordinator.setActiveSession(
+        session.id,
+        firstExerciseId,
+        parsed.templateId
+          ? { templateId: parsed.templateId, templateName, stepIndex: 0 }
+          : { templateId: null, templateName: null, stepIndex: null }
+      );
       res.status(201).json(session);
     } catch (err) {
       next(err);

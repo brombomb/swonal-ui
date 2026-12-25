@@ -109,6 +109,7 @@ data class KioskUiState(
     val templates: List<WorkoutTemplate> = emptyList(),
     val sessionState: SharedSessionState = SharedSessionState(),
     val activeExerciseId: String? = null,
+    val activeTemplateId: String? = null,
     val activeTemplateName: String? = null,
     val routineSteps: List<RoutineStep> = emptyList(),
     val currentStepIdx: Int = 0,
@@ -10177,7 +10178,23 @@ class SwonalRepository(
                     .also { sent = it } == MotorSend.SENT
             },
             change = {
-                it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = restoredId)
+                it.copy(
+                    activeTemplateId = null,
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    activeExerciseId = restoredId
+                )
+            },
+            onApplied = {
+                restoredId?.let {
+                    localEngine.setActiveWorkoutState(
+                        exerciseId = it,
+                        templateId = null,
+                        templateName = null,
+                        stepIndex = null
+                    )
+                }
             }
         )
         if (!applied) {
@@ -11311,16 +11328,49 @@ class SwonalRepository(
                     },
                     change = {
                         it.copy(
+                            activeTemplateId = templateId,
                             activeTemplateName = templateName,
                             routineSteps = steps,
                             currentStepIdx = initialIndex,
                             activeExerciseId = step0.exerciseId,
                             sessionState = if (prepared != null) {
-                                it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
-                            } else it.sessionState.copy(activeUserId = uid)
+                                it.sessionState.copy(
+                                    activeUserId = uid,
+                                    activeSessionId = prepared.session.id,
+                                    activeExerciseId = step0.exerciseId,
+                                    activeTemplateId = templateId,
+                                    activeTemplateName = templateName,
+                                    activeStepIndex = initialIndex
+                                )
+                            } else {
+                                it.sessionState.copy(
+                                    activeUserId = uid,
+                                    activeExerciseId = step0.exerciseId,
+                                    activeTemplateId = templateId,
+                                    activeTemplateName = templateName,
+                                    activeStepIndex = initialIndex
+                                )
+                            }
                         )
                     },
-                    beforeApply = { prepared?.let { localEngine.activatePreparedSession(it) } },
+                    beforeApply = {
+                        if (prepared != null) {
+                            localEngine.activatePreparedSession(
+                                prepared,
+                                exerciseId = step0.exerciseId,
+                                templateId = templateId,
+                                templateName = templateName,
+                                stepIndex = initialIndex
+                            )
+                        } else {
+                            localEngine.setActiveWorkoutState(
+                                exerciseId = step0.exerciseId,
+                                templateId = templateId,
+                                templateName = templateName,
+                                stepIndex = initialIndex
+                            )
+                        }
+                    },
                     // The set shown ends in the same locked step that shows the routine: its held
                     // reps, its countdown and an open "No reps counted" prompt for it. Not later: a
                     // set counted, a prompt opened or a log claimed for step 0 after the routine is
@@ -11437,6 +11487,7 @@ class SwonalRepository(
         changeExerciseWhenWeightOff(
             change = {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
@@ -11452,7 +11503,15 @@ class SwonalRepository(
                 sendAttachmentAndWeight(now.accessoryFor(exercise), loadFor = exercise.id) { sendFreeLiftLoad(settings) }
             },
             // Only a committed native selection supersedes the pending Companion classification.
-            onApplied = { reducedProgramSet = null },
+            onApplied = {
+                reducedProgramSet = null
+                localEngine.setActiveWorkoutState(
+                    exerciseId = exercise.id,
+                    templateId = null,
+                    templateName = null,
+                    stepIndex = null
+                )
+            },
             afterChange = {
                 resetReps()
                 ui.activeUser?.id?.let { uid ->
@@ -11489,6 +11548,15 @@ class SwonalRepository(
                             allowWhileEngaged = false, owedIfLinkLost = false
                         )
                     }
+                },
+                onApplied = {
+                    val now = _uiStateFlow.value
+                    localEngine.setActiveStep(
+                        exerciseId = step.exerciseId,
+                        stepIndex = nextIdx,
+                        templateId = now.activeTemplateId,
+                        templateName = now.activeTemplateName
+                    )
                 },
                 afterChange = {
                     resetReps()
@@ -12156,8 +12224,11 @@ class SwonalRepository(
             var sessionId = ui.sessionState.activeSessionId
             var createdSessionId: String? = null
             if (sessionId == null) {
+                val runningTemplateId = if (ui.routineSteps.isNotEmpty()) {
+                    localEngine.getSessionState().activeTemplateId
+                } else null
                 val prepared = try {
-                    localEngine.prepareSession(user.id)
+                    localEngine.prepareSession(user.id, runningTemplateId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -12171,7 +12242,7 @@ class SwonalRepository(
                     if (state.activeSessionId != null ||
                         (prepared.user != null && state.activeUserId.isNotBlank() && state.activeUserId != user.id)
                     ) return@synchronized false
-                    activateSessionLocked(prepared)
+                    activateSessionLocked(prepared, preserveRunningRoutine = true)
                     _uiStateFlow.update { it.copy(sessionState = it.sessionState.copy(activeSessionId = id)) }
                     true
                 }
@@ -12739,6 +12810,13 @@ class SwonalRepository(
                                     if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
                                 }
                                 if (advanced) {
+                                    val now = _uiStateFlow.value
+                                    localEngine.setActiveStep(
+                                        exerciseId = nextStep.exerciseId,
+                                        stepIndex = nextIdx,
+                                        templateId = now.activeTemplateId,
+                                        templateName = now.activeTemplateName
+                                    )
                                     loggedAwaitingAdvance = null
                                     // The partner's rotation weight is the next step's (the same exercise, mode and %),
                                     // and still the newest asked for: it stays so, not dropped as one owed for the step
@@ -13183,11 +13261,46 @@ class SwonalRepository(
     }
 
     /** Under telemetryLock, serialize session publication with attachment and weight delivery. */
-    private fun activateSessionLocked(prepared: LocalWorkoutEngine.PreparedSession) {
+    private fun activateSessionLocked(
+        prepared: LocalWorkoutEngine.PreparedSession,
+        preserveRunningRoutine: Boolean = false
+    ) {
+        val ui = _uiStateFlow.value
+        val curState = localEngine.getSessionState()
+        val tplId: String?
+        val templateName: String?
+        val stepIndex: Int?
+        val exerciseId: String?
+        if (preserveRunningRoutine) {
+            if (ui.routineSteps.isNotEmpty()) {
+                tplId = ui.activeTemplateId ?: curState.activeTemplateId
+                templateName = ui.activeTemplateName ?: curState.activeTemplateName
+                stepIndex = ui.currentStepIdx
+                exerciseId = ui.activeExerciseId ?: curState.activeExerciseId
+            } else {
+                // Free Lift committed while prepareSession was suspended: do not republish the departed routine.
+                tplId = null
+                templateName = null
+                stepIndex = null
+                exerciseId = ui.activeExerciseId ?: curState.activeExerciseId
+            }
+        } else {
+            tplId = prepared.session.templateId
+            val tpl = tplId?.let { id -> ui.templates.firstOrNull { it.id == id } }
+            templateName = tpl?.name ?: prepared.session.template?.name
+            stepIndex = if (tplId != null) 0 else null
+            exerciseId = tpl?.let { Units.flattenTemplateBlocks(it.blocks).firstOrNull()?.exerciseId }
+        }
         // An engage can carry a weight without telemetryLock. Serialize that send with
         // activation, including a first Free Lift log that preserves ordinary owed loads.
         synchronized(weightSendLock) {
-            localEngine.activatePreparedSession(prepared)
+            localEngine.activatePreparedSession(
+                prepared,
+                exerciseId = exerciseId,
+                templateId = tplId,
+                templateName = templateName,
+                stepIndex = stepIndex
+            )
             owedWeight?.takeIf { staleSessionWeightLocked(it.seq) }?.let {
                 dropOwedWeightForAnotherLifterLocked(it)
             }
@@ -13573,13 +13686,26 @@ class SwonalRepository(
             bumpWeightIntent()
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
             // Held first, until completed below: a pull in between treats it as in progress.
-            sessionId?.let { localEngine.holdSession(it); localEngine.clearActiveSessionIf(it) }
+            if (sessionId != null) {
+                localEngine.holdSession(sessionId)
+                localEngine.clearActiveSessionIf(sessionId)
+            } else {
+                localEngine.clearActiveRoutineMetadata()
+            }
             _uiStateFlow.update {
                 it.copy(
+                    activeTemplateId = null,
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
-                    sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
+                    sessionState = it.sessionState.copy(
+                        activeSessionId = null,
+                        activeExerciseId = null,
+                        activeTemplateId = null,
+                        activeTemplateName = null,
+                        activeStepIndex = null,
+                        restTimerEndsAt = null
+                    )
                 )
             }
             // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
