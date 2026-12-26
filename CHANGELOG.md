@@ -2,6 +2,76 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.52.2](https://github.com/brombomb/swonal-ui/compare/v2.52.1...v2.52.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** don't show an off-Tonal barbell move at twice its weight ([#437](https://github.com/brombomb/swonal-ui/issues/437)) ([41b5106](https://github.com/brombomb/swonal-ui/commit/41b51063e114651ff45ecfc03500926be4cab562))
+
+## [2.52.1](https://github.com/brombomb/swonal-ui/compare/v2.52.0...v2.52.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk:** retry HR notification-enable on Android 6 (Garmin Venu status 14) ([#440](https://github.com/brombomb/swonal-ui/issues/440)) ([044ce81](https://github.com/brombomb/swonal-ui/commit/044ce81c82a3fea26184110fe5ac341aa9893a8a))
+
+## [2.52.0](https://github.com/brombomb/swonal-ui/compare/v2.51.0...v2.52.0) (2026-12-23)
+
+
+### New Features
+
+* **kiosk,server-app:** show Smart Bar weights as the bar total and send half to the motor, like stock Tonal ([#380](https://github.com/brombomb/swonal-ui/issues/380)) ([035a50d](https://github.com/brombomb/swonal-ui/commit/035a50dcec7c14c1c8fa9f685d1150d3edce86a9))
+
+## [2.51.0](https://github.com/brombomb/swonal-ui/compare/v2.50.0...v2.51.0) (2026-12-23)
+
+
+### New Features
+
+* off-Tonal moves never load the cables, and log the weight you used ([#339](https://github.com/brombomb/swonal-ui/issues/339)) ([f1f5e4e](https://github.com/brombomb/swonal-ui/commit/f1f5e4e675c3fc41ce1adafb4ecd3bc8e2662931))
+
+## [2.50.0](https://github.com/brombomb/swonal-ui/compare/v2.49.1...v2.50.0) (2026-12-23)
+
+
+### New Features
+
+* **companion:** import catalogs, choose programs and start standalone workouts ([#374](https://github.com/brombomb/swonal-ui/issues/374)) ([9faff76](https://github.com/brombomb/swonal-ui/commit/9faff76f3c4d0fb36840d74c3d40f552116e283a))
+
+## [2.49.1](https://github.com/brombomb/swonal-ui/compare/v2.49.0...v2.49.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **daemon,kiosk:** leave the board's own cable speed alone, relay start_point_moved ([#431](https://github.com/brombomb/swonal-ui/issues/431)) ([4f27101](https://github.com/brombomb/swonal-ui/commit/4f2710175fabfa72b33b259938963dbe5df6eaa9))
+
+## [2.49.0](https://github.com/brombomb/swonal-ui/compare/v2.48.0...v2.49.0) (2026-12-23)
+
+
+### New Features
+
+* **daemon,kiosk:** say when the motor board moves the load's start point ([#413](https://github.com/brombomb/swonal-ui/issues/413)) ([8fdb4d8](https://github.com/brombomb/swonal-ui/commit/8fdb4d88b183169f6e2ad1fa3d9511233ffcdf68))
+* **kiosk,server-app:** quick weights on the weight keypad by machine ([#426](https://github.com/brombomb/swonal-ui/issues/426)) ([03c2add](https://github.com/brombomb/swonal-ui/commit/03c2add61363ae8cfeb5dce7368b43799e647524))
+
+## [2.48.0](https://github.com/brombomb/swonal-ui/compare/v2.47.1...v2.48.0) (2026-12-23)
+
+
+### New Features
+
+* **kiosk:** delete a training program ([#415](https://github.com/brombomb/swonal-ui/issues/415)) ([ece76bf](https://github.com/brombomb/swonal-ui/commit/ece76bfb3e6e1b47c4ff4a9d7e0b5a9b8e11b6eb))
+* **kiosk:** regroup the workout screen by task and keep the load dial clear ([#425](https://github.com/brombomb/swonal-ui/issues/425)) ([915368c](https://github.com/brombomb/swonal-ui/commit/915368cf3266f7fd7f11c2c3201d2194b8ae8e52))
+
+## [2.47.1](https://github.com/brombomb/swonal-ui/compare/v2.47.0...v2.47.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **daemon:** a press made while the weight is on never engages ([#419](https://github.com/brombomb/swonal-ui/issues/419)) ([6747d45](https://github.com/brombomb/swonal-ui/commit/6747d4508c846e77791adeff54827e64930f7a45))
+* **daemon:** an engage waiting behind a safety cutoff is refused, not sent after it ([#423](https://github.com/brombomb/swonal-ui/issues/423)) ([9b4121e](https://github.com/brombomb/swonal-ui/commit/9b4121ec4ffdf841bcbea40af7b30d88215839b8))
+* **daemon:** lock the motor port again before every open ([#416](https://github.com/brombomb/swonal-ui/issues/416)) ([84b88a4](https://github.com/brombomb/swonal-ui/commit/84b88a4a4cd6e7d42b464c8cb84fc8fab441dd1a))
+* **daemon:** the profile echo leaves out the byte the board fills in ([#421](https://github.com/brombomb/swonal-ui/issues/421)) ([61b1af0](https://github.com/brombomb/swonal-ui/commit/61b1af062d39e758c69f2106b579cbde1e33f937))
+* **kiosk:** a weight-off counts as done only when the daemon acknowledged it ([#420](https://github.com/brombomb/swonal-ui/issues/420)) ([43a9f4f](https://github.com/brombomb/swonal-ui/commit/43a9f4f6f110a1bd0a3471f84e5c328b85f03b74))
+* **kiosk:** let a routine item with per-set targets be removed from its block ([#411](https://github.com/brombomb/swonal-ui/issues/411)) ([f105f8e](https://github.com/brombomb/swonal-ui/commit/f105f8e477f909367c571206d9f1652f07849dbd))
+
 ## [2.47.0](https://github.com/brombomb/swonal-ui/compare/v2.46.0...v2.47.0) (2026-12-22)
 
 

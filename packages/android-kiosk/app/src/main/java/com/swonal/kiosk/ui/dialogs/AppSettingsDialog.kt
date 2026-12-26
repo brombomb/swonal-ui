@@ -2487,8 +2487,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     val result = applied.command
                     if (!isAdded) return@launch
                     if (result == null || result.exitCode == com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN) {
-                        // Stopped waiting: the change may still land.
-                        stockValueTv.text = "Not confirmed"
+                        // Stopped waiting: the change may still land. Reconcile with the observed package state.
+                        val observed = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+                            requireContext(),
+                            app.prefs.stockTonalDisabled
+                        )
+                        stockDisabled = observed
+                        app.prefs.stockTonalDisabled = observed
+                        stockValueTv.text = "Not confirmed (${stockLabel(observed)})"
+                        liveSwitchToStockRow?.visibility = if (observed) View.GONE else View.VISIBLE
                         Toast.makeText(
                             requireContext(),
                             "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state.",
@@ -2511,7 +2518,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
-                        stockValueTv.text = stockLabel(stockDisabled)
+                        // Partial package commands can still change com.tonal.app before a later failure.
+                        val observed = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+                            requireContext(),
+                            app.prefs.stockTonalDisabled
+                        )
+                        stockDisabled = observed
+                        app.prefs.stockTonalDisabled = observed
+                        stockValueTv.text = stockLabel(observed)
+                        liveSwitchToStockRow?.visibility = if (observed) View.GONE else View.VISIBLE
                         val detail = result.stderr.ifBlank { result.stdout }.trim().take(120)
                         Toast.makeText(
                             requireContext(),
@@ -3122,7 +3137,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             if (colIdx < cols - 1) marginEnd = dp(8)
                         }
                         setOnClickListener {
-                            repo.selectFreeExercise(ex)
+                            val ui = repo.uiStateFlow.value
+                            if (ui.authRequired) return@setOnClickListener
+                            val activeRoutine = ui.activeTemplateName
+                                ?: if (ui.routineSteps.isNotEmpty()) "your active routine" else null
+                            if (activeRoutine != null) {
+                                if (repo.isWeightCurrentlyEngaged()) {
+                                    Toast.makeText(
+                                        requireContext(),
+                                        "Disengage weight before switching exercises",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@setOnClickListener
+                                }
+                                android.app.AlertDialog.Builder(requireContext())
+                                    .setTitle("Leave active routine?")
+                                    .setMessage("Selecting ${ex.name} will replace \"$activeRoutine\" with a free lift.")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Switch") { _, _ ->
+                                        if (isAdded) repo.selectFreeExercise(ex)
+                                    }
+                                    .show()
+                            } else {
+                                repo.selectFreeExercise(ex)
+                            }
                         }
                         addView(TextView(requireContext()).apply {
                             text = ex.name

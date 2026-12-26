@@ -30,8 +30,6 @@ reviews:
     drafts: false
     incremental_review: true
     pause_after_reviewed_commits: 5
-    ignore_title_keywords:
-      - "chore(main): release"
     labels:
       - "!autorelease: pending"
       - "!skip-review"

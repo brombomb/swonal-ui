@@ -10,6 +10,7 @@ import android.widget.TextView
 import com.swonal.kiosk.db.history.PrTimelineEntry
 import com.swonal.kiosk.db.history.PrTimelineRules
 import com.swonal.kiosk.db.history.prTimeline
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -251,7 +252,7 @@ class PrsTab : HistoryPage {
             PrTimelineRules.modeTag(e.mode)?.let { addView(tag(host, it)) }
             if (e.isFirst) addView(tag(host, "FIRST"))
             addView(TextView(ctx).apply {
-                text = PrTimelineRules.recordText(e, unit)
+                text = PrTimelineRules.recordText(e, unit, BarWeight.isBarMove(e.exerciseId, host.repo.uiStateFlow.value.exercises))
                 textSize = 17f
                 typeface = SwonalFonts.interExtraBold(ctx)
                 setTextColor(p.textPrimary)

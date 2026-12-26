@@ -2087,6 +2087,28 @@ class SwonalDatabase(
      */
     suspend fun listPrs(userId: String): List<PersonalRecord> = withDb { c -> derivedPrsUnlocked(c, userId) }
 
+    /**
+     * The weight of [userId]'s newest live set of [exerciseId] with at least one rep (neither it nor its workout
+     * deleted), or null if there is none. Newest by the set's own time, in canonical UTC as in [derivedPrsUnlocked].
+     * On a move done off the Tonal that is the weight the lifter last entered for it ("Done off the Tonal").
+     */
+    suspend fun lastSetWeightLb(userId: String, exerciseId: String): Double? = withDb { c ->
+        c.prepare(
+            """
+            SELECT sl.weight_lb
+            FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
+            WHERE sl.user_id = ? AND sl.exercise_id = ? AND sl.reps_completed >= 1
+              AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
+            ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) DESC, sl.rowid DESC
+            LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, exerciseId)
+            if (s.step()) s.getDouble(0) else null
+        }
+    }
+
     /** One exercise's derived record, as in [listPrs] (overload hint, partner start weight). */
     suspend fun getPrForExercise(userId: String, exerciseId: String): PersonalRecord? = withDb { c ->
         derivedPrsUnlocked(c, userId, exerciseId).firstOrNull()

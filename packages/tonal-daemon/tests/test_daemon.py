@@ -23,10 +23,12 @@ from src.motor_bridge import (
     MSG_ARM_POSITION,
     MSG_CART_POSITION,
     MSG_COLUMN_ROTATION,
+    ButtonEngageHeld,
     ButtonEngageRefused,
     ModeSwitchEngageRefused,
     MotorBridge,
     MotorLoadRefused,
+    OffTonalStepRefused,
     StepLoadPendingRefused,
     decode_arm_position,
     decode_cart_position,
@@ -2854,9 +2856,9 @@ async def test_the_failsafe_disengage_runs_beside_the_telemetry_loop(monkeypatch
     calls = []
     real_disable = bridge.disable_resistance
 
-    async def counting_disable(report_off=True):
+    async def counting_disable(report_off=True, **kwargs):
         calls.append(report_off)
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", counting_disable)
     try:
@@ -4450,10 +4452,10 @@ async def test_a_queued_failsafe_stop_behind_an_unconfirmed_weight_off_waits_onl
     queued: list = []
     real_disable = bridge.disable_resistance
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
     held = False
@@ -4848,10 +4850,10 @@ async def test_a_failsafe_disengage_that_waited_for_the_lock_is_rechecked(monkey
             raise TypeError("frame build failed")
         return real_build()
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)  # the fail-safe decided to send it
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "_build_frame_from_swolectl", build)
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
@@ -5066,10 +5068,10 @@ async def test_a_queued_failsafe_disengage_leaves_the_retry_to_the_loop_after_a_
         release.wait(timeout=5.0)
         original_enable()
 
-    async def disable_resistance(report_off=True):
+    async def disable_resistance(report_off=True, **kwargs):
         if not report_off:
             queued.append(True)  # the fail-safe decided to send it
-        await real_disable(report_off)
+        await real_disable(report_off, **kwargs)
 
     monkeypatch.setattr(bridge, "disable_resistance", disable_resistance)
     try:
@@ -6337,6 +6339,7 @@ async def test_button_engage_refused_while_expected_attachment_differs(monkeypat
         "active_accessory": "HANDLES",
         "button_engage_held": True,
         "step_load_hold": False,
+        "off_tonal_step": False,
         "weight_enabled": False,
         "persisted": None,  # --mock with no file configured
         "superseded": False,
@@ -6476,6 +6479,202 @@ def test_websocket_expect_accessory_ack_error_and_health(monkeypatch):
             assert ack["expected_accessory"] is None
             assert ack["button_engage_held"] is False
         assert client.get("/health").json()["expected_accessory"] is None
+
+
+@pytest.mark.asyncio
+async def test_button_engage_refused_while_an_off_tonal_step_is_shown(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    assert bridge.off_tonal_step_held is False  # opt-in: off until an app sets it
+    bridge.set_off_tonal_step(True)
+
+    with pytest.raises(OffTonalStepRefused) as refused:
+        await bridge.toggle_resistance(from_button=True)
+    assert isinstance(refused.value, ButtonEngageHeld)  # handled wherever a held press is
+    assert not isinstance(refused.value, ButtonEngageRefused)  # not an owed attachment
+    assert refused.value.code == "OFF_TONAL_STEP"
+    assert bridge.weight_enabled is False
+
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert len(broadcasts) == 2
+    event = broadcasts[0]
+    assert set(event) == {"type", "reason", "source", "message", "timestamp"}
+    assert event["type"] == "safety_event"
+    assert event["reason"] == "OFF_TONAL_STEP"
+    assert event["source"] == "button"
+    assert event["message"] == str(refused.value)
+    assert "off the Tonal" in event["message"]
+    # The press itself is still broadcast, as before.
+    assert broadcasts[1] == {"type": "handle_event", "action": "toggle_weight", "source": "ble"}
+
+    # Cleared (the app moved on to a Tonal step): the next press engages as before.
+    bridge.set_off_tonal_step(False)
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_step_never_holds_weight_off_or_an_app_engage(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.enable_resistance()
+    bridge.set_off_tonal_step(True)  # moved to an off-Tonal step with the weight still on
+
+    # A press that turns the weight off is never held.
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+    # emergency_stop is never held either.
+    await bridge.enable_resistance()
+    await daemon_main.handle_ble_event({"type": "handle_event", "action": "emergency_stop", "source": "ble"})
+    assert bridge.weight_enabled is False
+
+    # The hold is for button presses only: an app refuses its own Weight On on such a step.
+    assert await bridge.toggle_resistance() is True
+    await bridge.disable_resistance()
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_step_rejects_anything_but_a_bool():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    for held in (True, False):
+        bridge.set_off_tonal_step(held)
+        for bad in (None, 1, 0, "true", "false", [], {}):
+            with pytest.raises(ValueError):
+                bridge.set_off_tonal_step(bad)
+            assert bridge.off_tonal_step_held is held  # unchanged
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_and_step_load_holds_are_separate(monkeypatch):
+    """Both holds can be on at once, each with its own reason, and clearing one leaves the other:
+    a press engages only once neither holds it."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.set_button_engage_hold(True)
+    bridge.set_off_tonal_step(True)
+    state = bridge.accessory_expectation_state()
+    assert state["button_engage_held"] is True
+    assert state["step_load_hold"] is True
+    assert state["off_tonal_step"] is True
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert broadcasts[0]["reason"] == "OFF_TONAL_STEP"  # reported first
+    assert bridge.weight_enabled is False
+
+    # The step load went out: the off-Tonal hold still holds the press.
+    bridge.set_button_engage_hold(False)
+    assert bridge.off_tonal_step_held is True
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert broadcasts[0]["reason"] == "OFF_TONAL_STEP"
+    assert bridge.weight_enabled is False
+
+    # The other way round: the off-Tonal step is left while a step load is still held.
+    bridge.set_button_engage_hold(True)
+    bridge.set_off_tonal_step(False)
+    assert bridge.step_load_hold is True
+    state = bridge.accessory_expectation_state()
+    assert state["button_engage_held"] is True
+    assert state["off_tonal_step"] is False
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert broadcasts[0]["reason"] == "STEP_LOAD_PENDING"
+    assert bridge.weight_enabled is False
+
+    bridge.set_button_engage_hold(False)
+    assert bridge.accessory_expectation_state()["button_engage_held"] is False
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_step_is_reported_before_an_owed_attachment(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.set_expected_accessory("BAR")
+    bridge.set_off_tonal_step(True)
+    assert bridge.accessory_expectation_state()["off_tonal_step"] is True
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert broadcasts[0]["reason"] == "OFF_TONAL_STEP"
+    assert "expected_accessory" not in broadcasts[0]  # no attachment would make it right
+
+    # Without the off-Tonal hold the owed attachment still holds it, as before.
+    bridge.set_off_tonal_step(False)
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert broadcasts[0]["reason"] == "ACCESSORY_PENDING"
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_step_holds_a_button_press_already_waiting_for_the_lock(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.state = "IDLE_WEIGHT_OFF"
+    disengages = _count_disengages(monkeypatch, bridge)
+    await bridge._cmd_lock.acquire()  # e.g. an earlier command in flight
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0)  # the press passed its first check and waits for the lock
+        assert not press.done()
+        bridge.set_off_tonal_step(True)  # applied at once, without the lock
+    finally:
+        bridge._cmd_lock.release()
+    with pytest.raises(OffTonalStepRefused):
+        await press
+    assert disengages == ["IDLE_WEIGHT_OFF"]  # refused under the lock: disengaged there
+    assert bridge.weight_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_off_tonal_step_is_not_kept_across_a_daemon_restart(monkeypatch, tmp_path):
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected.json")
+    bridge = MotorBridge(config)
+    bridge.set_off_tonal_step(True)
+    assert list(tmp_path.iterdir()) == []  # nothing written to disk
+
+    restarted = MotorBridge(config)  # the daemon restarts: the kiosk sends it again on reconnect
+    assert restarted.off_tonal_step_held is False
+    broadcasts = await _press_button(monkeypatch, restarted)
+    assert restarted.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+def test_websocket_off_tonal_step_sets_and_clears_the_hold(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    monkeypatch.setattr(daemon_main, "_cli_mock_override", True)
+
+    def next_of(ws, msg_type: str) -> dict:
+        for _ in range(30):
+            msg = ws.receive_json()
+            if msg.get("type") == msg_type:
+                return msg
+        raise AssertionError("no %s message" % msg_type)
+
+    with TestClient(daemon_main.app) as client:
+        health = client.get("/health").json()
+        assert health["off_tonal_step"] is False
+        assert health["step_load_hold"] is False
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "off_tonal_step", "held": True})
+            # No reply to a valid one: an invalid one that follows answers, so the first was applied.
+            ws.send_json({"type": "off_tonal_step", "held": "yes"})
+            err = next_of(ws, "error")
+            assert err["command"] == "off_tonal_step"
+            assert "held must be true or false" in err["message"]
+            assert daemon_main.motor.off_tonal_step_held is True
+            health = client.get("/health").json()
+            assert health["off_tonal_step"] is True
+            assert health["step_load_hold"] is False  # its own hold, not the step-load one
+
+            ws.send_json({"type": "off_tonal_step"})  # missing: refused, unchanged
+            assert next_of(ws, "error")["command"] == "off_tonal_step"
+            assert daemon_main.motor.off_tonal_step_held is True
+        # It survives the client's disconnect (the kiosk sends it again on reconnect).
+        assert client.get("/health").json()["off_tonal_step"] is True
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "off_tonal_step", "held": False})
+            ws.send_json({"type": "off_tonal_step", "held": 1})
+            next_of(ws, "error")
+            assert client.get("/health").json()["off_tonal_step"] is False
 
 
 def _link_bridge_with_reconnect(
@@ -7114,7 +7313,7 @@ async def test_button_engage_hold_is_not_kept_across_a_daemon_restart(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held_by", ["step_load", "attachment"])
+@pytest.mark.parametrize("held_by", ["step_load", "attachment", "off_tonal"])
 async def test_held_board_relayed_button_2_press_disengages_the_firmware_latch(
     monkeypatch, tmp_path, held_by
 ):
@@ -7132,6 +7331,8 @@ async def test_held_board_relayed_button_2_press_disengages_the_firmware_latch(
     try:
         if held_by == "step_load":
             bridge.set_button_engage_hold(True)
+        elif held_by == "off_tonal":
+            bridge.set_off_tonal_step(True)
         else:
             await bridge.set_expected_accessory("BAR")
         writes_before = len(log)
@@ -7143,11 +7344,17 @@ async def test_held_board_relayed_button_2_press_disengages_the_firmware_latch(
         assert first.telemetry.device_enabled is False  # the latch is off again
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert not any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
-        reason = "STEP_LOAD_PENDING" if held_by == "step_load" else "ACCESSORY_PENDING"
+        reason = {
+            "step_load": "STEP_LOAD_PENDING",
+            "off_tonal": "OFF_TONAL_STEP",
+            "attachment": "ACCESSORY_PENDING",
+        }[held_by]
         assert [b.get("reason") for b in broadcasts if b["type"] == "safety_event"] == [reason]
 
         if held_by == "step_load":
             bridge.set_button_engage_hold(False)
+        elif held_by == "off_tonal":
+            bridge.set_off_tonal_step(False)
         else:
             await bridge.set_accessory("BAR")
         writes_before = len(log)
@@ -7245,7 +7452,8 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
     """The disengage write returns, but no board telemetry follows it: nothing confirms the
     latch off. A WEIGHT OFF sent meanwhile (past the lock) returns too and still leaves the
     weight possibly on; the bridge ends in FAULT with weight_enabled True (the watchdog and
-    WEIGHT OFF keep retrying), and the refusal is still broadcast."""
+    WEIGHT OFF keep retrying), and the press is broadcast as HELD_PRESS_NOT_CONFIRMED_OFF (the
+    weight may be on), not as the hold's refusal."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
@@ -7273,7 +7481,8 @@ async def test_held_press_stays_possibly_on_without_fresh_telemetry_after_its_wr
         ]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
-        assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
+        assert [b.get("reason") for b in broadcasts] == ["HELD_PRESS_NOT_CONFIRMED_OFF", None]
+        assert broadcasts[0]["held_reason"] == "STEP_LOAD_PENDING"
 
         first.sends_samples = True
         await bridge.disable_resistance()  # WEIGHT OFF retries it
@@ -7422,8 +7631,14 @@ async def test_a_press_while_a_held_press_confirms_joins_its_confirmation(
         else:
             assert bridge.state == "FAULT"
             assert bridge.weight_enabled is True
-        reasons = [b.get("reason") for b in broadcasts if b["type"] == "safety_event"]
-        assert reasons == ["STEP_LOAD_PENDING"]  # the later presses were WEIGHT OFFs
+        events = [b for b in broadcasts if b["type"] == "safety_event"]
+        # One refusal: the later presses were WEIGHT OFFs. Unconfirmed off, it is reported as
+        # possibly on, with the hold's reason alongside, never as a plain held press.
+        if latch == "turns_off":
+            assert [e.get("reason") for e in events] == ["STEP_LOAD_PENDING"]
+        else:
+            assert [e.get("reason") for e in events] == ["HELD_PRESS_NOT_CONFIRMED_OFF"]
+            assert events[0]["held_reason"] == "STEP_LOAD_PENDING"
         assert [b["type"] for b in broadcasts].count("handle_event") == 1 + more_presses
     finally:
         release.set()
@@ -7652,8 +7867,9 @@ async def test_failsafe_fault_during_a_held_press_stands_when_its_stop_queues_be
         writes_before = len(log)
         first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
         press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
-        with pytest.raises(StepLoadPendingRefused):
+        with pytest.raises(StepLoadPendingRefused) as held:
             await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True  # reported as possibly on, not a held press
         assert stop_parked == [True]  # it reached the bridge while the press held the lock
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
@@ -7777,6 +7993,306 @@ async def test_held_press_in_fault_on_the_board_confirms_off_and_keeps_fault(
         assert bridge._board_disengage_confirmed()
     finally:
         await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_frames_mark_a_held_press_fault_as_only_its_confirmation(monkeypatch, tmp_path):
+    """tonal-dsx.180: while a refused press (here on an off-Tonal step) confirms its disengage, the
+    bridge reads FAULT with the weight possibly on, as before; its frames also say that this FAULT
+    is only the press's own (held_press_confirming), so the kiosk can hold back its fault banner
+    until the press's safety_event says how it ended. Before the press and once it is confirmed
+    off the flag is False."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    writing, release = _slow_first_disable(first)
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("IDLE_WEIGHT_OFF", False)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+        press = asyncio.ensure_future(daemon_main.handle_ble_event(relayed))
+        assert await _wait_for(writing.is_set)
+        frame = bridge._build_frame_from_swolectl()
+        assert frame.motor_state == "FAULT"  # the weight still counts as possibly on
+        assert frame.held_press_confirming is True
+        assert frame.weight_enabled is True  # the board's own latch, as read
+        assert broadcasts == []  # the refusal waits for the confirmation
+
+        release.set()
+        await asyncio.wait_for(press, 3.0)
+        assert [b.get("reason") for b in broadcasts] == ["OFF_TONAL_STEP", None]
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("IDLE_WEIGHT_OFF", False)
+    finally:
+        release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_a_held_press_that_ends_unconfirmed_is_no_longer_marked_as_only_its_confirmation(
+    monkeypatch, tmp_path
+):
+    """The same press, but no telemetry follows its write: once the confirmation gives up, the
+    FAULT stands (HELD_PRESS_NOT_CONFIRMED_OFF) and the frames no longer mark it as the press's
+    own, so the kiosk shows it."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)  # after bring-up
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        first.sends_samples = False  # from here no telemetry arrives
+        (relayed,) = _bar_button_press(bridge, button_byte=0x11)
+        press = asyncio.ensure_future(daemon_main.handle_ble_event(relayed))
+        assert await _wait_for(lambda: bridge._build_frame_from_swolectl().held_press_confirming)
+        await asyncio.wait_for(press, 3.0)
+        assert [b.get("reason") for b in broadcasts] == ["HELD_PRESS_NOT_CONFIRMED_OFF", None]
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+    finally:
+        first.sends_samples = True
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_a_fault_a_held_press_did_not_cause_is_never_marked_as_its_confirmation(
+    monkeypatch, tmp_path
+):
+    """A press made in a FAULT that was already there (here a failed disengage's) confirms its own
+    disengage too, but that FAULT is not the press's: never held_press_confirming. Nor is one the
+    telemetry-loop fail-safe enters while a press from IDLE_WEIGHT_OFF confirms: from then on the
+    frames read a real FAULT."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    await _stop_loop(bridge)  # drive the fail-safe by hand
+    writing, release = _slow_first_disable(first)
+    writing2 = threading.Event()
+    release2 = threading.Event()  # set in finally too, so a failed check never leaves a write blocked
+    press = None
+    try:
+        bridge.state = "FAULT"
+        bridge.weight_enabled = False
+        bridge.set_off_tonal_step(True)
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(writing.is_set)
+        assert bridge._held_press_confirming is True
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        release.set()
+        with pytest.raises(OffTonalStepRefused):
+            await asyncio.wait_for(press, 4.0)
+
+        # From IDLE_WEIGHT_OFF: the press's own FAULT, until the fail-safe decides one.
+        bridge.state = "IDLE_WEIGHT_OFF"
+        real_disable = first.disable_resistance
+        calls: list = []
+
+        def slow_press_write():
+            calls.append("disable_resistance")
+            if len(calls) == 1:
+                writing2.set()
+                release2.wait(5.0)
+            real_disable()
+
+        first.disable_resistance = slow_press_write
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(writing2.is_set)
+        assert bridge._build_frame_from_swolectl().held_press_confirming is True
+        now = time.monotonic()
+        bridge._loop_errors_since = now - motor_bridge_mod.TELEMETRY_LOOP_FAULT_SEC - 1.0
+        await bridge._telemetry_loop_failsafe(TypeError("frame build failed"), now)
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        release2.set()
+        with pytest.raises(OffTonalStepRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True
+        assert bridge._build_frame_from_swolectl().held_press_confirming is False
+    finally:
+        release.set()
+        release2.set()
+        bridge._loop_errors_since = None
+        await _finish_task(press)
+        await asyncio.gather(bridge._settle_loop_stop(), return_exceptions=True)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_a_held_press_fault_shows_at_the_cap_while_a_slow_disengage_write_still_runs(
+    monkeypatch, tmp_path
+):
+    """CodeRabbit (#339, 4996058830): the press's flags are cleared only after its own disengage
+    write returns (and the drain after it), which can outlast the cap. The frames stop marking the
+    FAULT as only the press's own at the cap, so the kiosk shows it and Recover Motor then, while
+    the flags (and fault accounting) stay as they were until the press ends."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    monkeypatch.setattr(motor_bridge_mod, "HELD_PRESS_CONFIRM_CAP_SEC", 0.4)
+    writing, release = _slow_first_disable(first)
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        assert await _wait_for(writing.is_set)
+        assert bridge._build_frame_from_swolectl().held_press_confirming is True
+        await asyncio.sleep(0.6)  # past the cap; the write is still blocked in its worker thread
+        assert not press.done()
+        assert bridge._held_press_confirming is True  # the flags stay until the write returns
+        assert bridge._held_press_fault_provisional is True
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        release.set()
+        with pytest.raises(OffTonalStepRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True
+        assert bridge._build_frame_from_swolectl().held_press_confirming is False
+    finally:
+        release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_a_held_press_whose_confirmation_fails_early_shows_its_fault_before_the_drain_ends(
+    monkeypatch, tmp_path
+):
+    """The same, when the confirmation raises before the cap: the frames read the FAULT as real at
+    once, while the drain of WEIGHT OFF writes sent past the lock still waits."""
+    log: list = []
+    bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the refusal acts
+    draining = asyncio.Event()
+    drain_release = asyncio.Event()
+    seen: list = []
+
+    async def failing_confirmation(epoch, watches):
+        seen.append(bridge._build_frame_from_swolectl().held_press_confirming)
+        raise RuntimeError("disengage write failed")
+
+    real_end = bridge._end_bring_up_offs
+
+    async def slow_drain():
+        draining.set()
+        await drain_release.wait()
+        return await real_end()
+
+    monkeypatch.setattr(bridge, "_send_and_confirm_held_press_off", failing_confirmation)
+    monkeypatch.setattr(bridge, "_end_bring_up_offs", slow_drain)
+    press = None
+    try:
+        bridge.set_off_tonal_step(True)
+        first._new_sample(device_enabled=True)  # the board latched button 2 on by itself
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.wait_for(draining.wait(), 3.0)
+        assert seen == [True]  # marked while it confirmed
+        assert bridge._held_press_confirming is True  # still draining
+        frame = bridge._build_frame_from_swolectl()
+        assert (frame.motor_state, frame.held_press_confirming) == ("FAULT", False)
+        drain_release.set()
+        with pytest.raises(OffTonalStepRefused) as held:
+            await asyncio.wait_for(press, 4.0)
+        assert held.value.off_not_confirmed is True
+    finally:
+        drain_release.set()
+        await _finish_task(press)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("first_hold", ["step_load", "attachment"])
+async def test_a_press_waiting_for_the_lock_reports_the_app_hold_that_applies_once_it_has_it(
+    monkeypatch, first_hold
+):
+    """CodeRabbit (#339 round 3): a press refused by one app hold before the lock, while the
+    kiosk sets the off-Tonal hold as it waits, is reported as OFF_TONAL_STEP, as a press that finds
+    both set is (the order of _check_button_engage_allowed()). A hold that clears while it waits
+    keeps the refusal it first met: the press is still answered as refused, never as an engage."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.state = "IDLE_WEIGHT_OFF"
+    if first_hold == "step_load":
+        bridge.set_button_engage_hold(True)
+    else:
+        await bridge.set_expected_accessory("BAR")
+    await bridge._cmd_lock.acquire()  # e.g. a command in flight
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        for _ in range(5):
+            await asyncio.sleep(0)  # refused by the first hold, now waiting for the lock
+        assert not press.done()
+        bridge.set_off_tonal_step(True)
+    finally:
+        bridge._cmd_lock.release()
+    with pytest.raises(OffTonalStepRefused):
+        await asyncio.wait_for(press, 3.0)
+    assert bridge.weight_enabled is False
+
+    # The hold it met clears while the press waits (and none other is set): still that refusal, nothing engages.
+    bridge.set_off_tonal_step(False)
+    await bridge.set_expected_accessory(None)  # takes the lock: before the press waits for it
+    bridge.set_button_engage_hold(True)
+    await bridge._cmd_lock.acquire()
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not press.done()
+        bridge.set_button_engage_hold(False)
+    finally:
+        bridge._cmd_lock.release()
+    with pytest.raises(StepLoadPendingRefused):
+        await asyncio.wait_for(press, 3.0)
+    assert bridge.weight_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_held_press_with_no_controller_on_hardware_is_not_reported_off(monkeypatch):
+    """CodeRabbit (#339 round 3): on hardware with no controller (a bring-up that failed before it
+    made one), the held press's disengage reaches nothing, so the board's own latch from the press
+    is not confirmed off: reported as HELD_PRESS_NOT_CONFIRMED_OFF, never as the hold's own reason.
+    Only --mock, where nothing can latch, counts a returned disengage as off."""
+    bridge = MotorBridge(make_test_config(mock_mode=False))
+    monkeypatch.setattr(daemon_main, "motor", bridge)
+    broadcasts: list = []
+
+    async def fake_broadcast(payload: str) -> None:
+        broadcasts.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", fake_broadcast)
+    bridge._controller = None
+    bridge.state = "FAULT"
+    bridge.weight_enabled = False
+    bridge.set_off_tonal_step(True)
+    await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+    safety = [b for b in broadcasts if b.get("type") == "safety_event"]
+    assert [b["reason"] for b in safety] == ["HELD_PRESS_NOT_CONFIRMED_OFF"]
+    assert safety[0]["held_reason"] == "OFF_TONAL_STEP"
+
+    mock = MotorBridge(make_test_config(mock_mode=True))
+    mock.state = "IDLE_WEIGHT_OFF"
+    mock.set_off_tonal_step(True)
+    with pytest.raises(OffTonalStepRefused) as held:
+        await mock.toggle_resistance(from_button=True)
+    assert held.value.off_not_confirmed is False
 
 
 def _watchdog_firings(bridge: MotorBridge) -> list:
@@ -8613,7 +9129,9 @@ async def test_held_press_watches_the_latch_without_a_gap_after_its_confirmation
 async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch, tmp_path):
     """A toggle sent while the held press drains the WEIGHT OFF writes sent meanwhile finds the
     weight possibly on (a WEIGHT OFF), but the bypass is closed by then, so it waits for the
-    lock. Once the press confirms off, that toggle must not engage the weight."""
+    lock. Once the press confirms off, that toggle must not engage the weight: its direction was
+    decided when it arrived, so under the lock it is still a WEIGHT OFF (one more disengage,
+    returning False), not an engage."""
     log: list = []
     bridge, first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
     await bridge.initialize()
@@ -8629,6 +9147,15 @@ async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch
         return await original_end()
 
     monkeypatch.setattr(bridge, "_end_bring_up_offs", end_bring_up_offs)
+    original_disable = bridge._disable_resistance_unlocked
+    toggle_disables: list = []
+
+    async def disable_unlocked(*args, **kwargs):
+        if toggles and asyncio.current_task() is toggles[0]:
+            toggle_disables.append(True)
+        await original_disable(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_disable_resistance_unlocked", disable_unlocked)
     try:
         bridge.set_button_engage_hold(True)
         writes_before = len(log)
@@ -8636,9 +9163,10 @@ async def test_toggle_sent_while_a_held_press_drains_does_not_engage(monkeypatch
         with pytest.raises(StepLoadPendingRefused):
             await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 3.0)
         assert bridge.state == "IDLE_WEIGHT_OFF"
-        with pytest.raises(RuntimeError):
-            await asyncio.wait_for(toggles[0], 3.0)
+        assert await asyncio.wait_for(toggles[0], 3.0) is False  # a WEIGHT OFF, not an engage
         assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert toggle_disables == [True]  # the toggle sent its own disengage, after the press's
         assert "enable_resistance" not in _motor_writes(log, "old", writes_before)
     finally:
         for task in toggles:
@@ -8769,11 +9297,27 @@ def _count_disengages(monkeypatch, bridge: MotorBridge) -> list:
     calls: list = []
     real = bridge._disable_resistance_unlocked
 
-    async def spy() -> None:
+    async def spy(*args, **kwargs) -> None:
+        # Any arguments (a switch's disengage_after_refused_press() passes report_off / hold_on): a
+        # spy that refused them would raise, and the disengage would never run.
         calls.append(bridge.state)
-        await real()
+        await real(*args, **kwargs)
 
     monkeypatch.setattr(bridge, "_disable_resistance_unlocked", spy)
+    return calls
+
+
+def _count_held_press_confirmations(monkeypatch, bridge: MotorBridge) -> list:
+    """Record the bridge state at each held-press confirmation (_disengage_after_held_press_unlocked),
+    then run it."""
+    calls: list = []
+    real = bridge._disengage_after_held_press_unlocked
+
+    async def spy() -> bool:
+        calls.append(bridge.state)
+        return await real()
+
+    monkeypatch.setattr(bridge, "_disengage_after_held_press_unlocked", spy)
     return calls
 
 
@@ -8802,10 +9346,16 @@ async def test_held_press_disengage_never_undoes_an_app_engage_that_came_first(m
 
 
 @pytest.mark.asyncio
-async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatch):
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP", "ACCESSORY_PENDING"])
+async def test_held_press_disengage_failure_is_reported_as_possibly_on_not_as_a_refusal(
+    monkeypatch, hold
+):
     """The disengage write fails (EIO) after a press that came while the weight was off: the
-    latch may still be on, so the bridge goes to FAULT with the weight reported possibly on, the
-    refusal and the press are still broadcast, and the heartbeat watchdog retries the disengage."""
+    latch may still be on, so the bridge goes to FAULT with the weight reported possibly on, and
+    the press is broadcast as HELD_PRESS_NOT_CONFIRMED_OFF (a reason no app treats as a held
+    press, so they show a cutout), never as the hold's own reason, which apps take as "nothing
+    engaged". The hold's reason rides along as held_reason. The heartbeat watchdog retries the
+    disengage."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -8822,14 +9372,26 @@ async def test_held_press_disengage_failure_still_reports_the_refusal(monkeypatc
 
         real_disable = ctrl.disable_resistance
         ctrl.disable_resistance = disable_eio
-        bridge.set_button_engage_hold(True)
+        if hold == "OFF_TONAL_STEP":
+            bridge.set_off_tonal_step(True)
+        elif hold == "ACCESSORY_PENDING":
+            await bridge.set_expected_accessory("BAR")
+        else:
+            bridge.set_button_engage_hold(True)
         assert bridge.weight_enabled is False
         mark = len(log)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
         assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True  # not confirmed off: /health must not say off
-        assert [b.get("reason") for b in broadcasts] == ["STEP_LOAD_PENDING", None]
+        assert [b.get("reason") for b in broadcasts] == ["HELD_PRESS_NOT_CONFIRMED_OFF", None]
+        event = broadcasts[0]
+        assert event["type"] == "safety_event"
+        assert event["source"] == "button"
+        assert event["held_reason"] == hold
+        if hold == "ACCESSORY_PENDING":  # the owed attachment's fields ride along
+            assert event["expected_accessory"] == "BAR"
+        assert "may still be on" in event["message"]
         assert broadcasts[1]["type"] == "handle_event"
 
         ctrl.disable_resistance = real_disable
@@ -8904,9 +9466,13 @@ async def test_held_press_disengages_in_fault_where_the_weight_may_be_on(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch):
+@pytest.mark.parametrize("hold", ["STEP_LOAD_PENDING", "OFF_TONAL_STEP", "ACCESSORY_PENDING"])
+async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch, hold):
     """allow_motor_commands: false: like the automatic cutoffs, the refused press sends no
-    disengage (swolectl would refuse it) and leaves the state alone."""
+    disengage (swolectl would refuse it) and leaves the state alone. Nothing confirmed off the
+    latch the board may have set on by itself for the press, so it is broadcast as
+    HELD_PRESS_NOT_CONFIRMED_OFF (a cutout in every app), never as the hold's own reason, which
+    apps take to mean the motor stayed off."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
@@ -8926,11 +9492,20 @@ async def test_held_press_sends_nothing_on_a_read_only_link(monkeypatch):
         state = bridge.state
         assert state != "FAULT"
         refused.clear()
-        bridge.set_button_engage_hold(True)
+        if hold == "OFF_TONAL_STEP":
+            bridge.set_off_tonal_step(True)
+        elif hold == "ACCESSORY_PENDING":
+            await bridge.set_expected_accessory("BAR")
+        else:
+            bridge.set_button_engage_hold(True)
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
         assert refused == []
         assert bridge.state == state
-        assert broadcasts[0]["reason"] == "STEP_LOAD_PENDING"
+        assert broadcasts[0]["reason"] == "HELD_PRESS_NOT_CONFIRMED_OFF"
+        assert broadcasts[0]["held_reason"] == hold
+        if hold == "ACCESSORY_PENDING":
+            assert broadcasts[0]["expected_accessory"] == "BAR"
+        assert "may still be on" in broadcasts[0]["message"]
     finally:
         await _stop_loop(bridge)
 
@@ -9553,6 +10128,252 @@ async def test_toggle_off_during_a_reinit_turns_off_and_a_queued_toggle_on_is_re
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert await bridge.toggle_resistance(from_button=True) is True  # asked again: engages
     finally:
+        await _stop_loop(bridge)
+
+
+def _hold_next_disengage(ctrl):
+    """Hold the controller's next disable_resistance write until the returned `release` is set
+    (a cutoff mid-disengage, holding _cmd_lock); `started` is set once it is in the write."""
+    started, release = threading.Event(), threading.Event()
+    real_disable = ctrl.disable_resistance
+
+    def held_disable():
+        started.set()
+        release.wait(5.0)
+        ctrl.disable_resistance = real_disable
+        real_disable()
+
+    ctrl.disable_resistance = held_disable
+    return started, release
+
+
+@pytest.mark.parametrize("caller", ["app", "button", "button_with_declaration"])
+@pytest.mark.parametrize("cutoff", ["weight_off", "set_accessory"])
+async def test_press_meant_as_weight_off_never_engages_after_a_cutoff_wins_the_lock(
+    monkeypatch, tmp_path, cutoff, caller
+):
+    """The weight is on; a cutoff holds _cmd_lock in its disengage (weight_off: the watchdog,
+    inactivity, bar tilt, uncommanded-engage guard and WebSocket-loss cutoffs all call
+    disable_resistance(); set_accessory: an attachment change while on). A toggle pressed
+    meanwhile is a WEIGHT OFF: when it gets the lock and finds the weight already off, it must
+    not engage it (nor be refused as an engage), only disengage once more."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    if caller == "button_with_declaration":
+        bridge._expected_accessory_path = tmp_path / "expected-accessory.json"  # not the device's
+        await bridge.set_expected_accessory("ROPE")  # an app's step owes another attachment
+    try:
+        started, release = _hold_next_disengage(ctrl)
+        mark = len(log)
+        if cutoff == "weight_off":
+            cut = asyncio.ensure_future(bridge.disable_resistance())
+        else:
+            cut = asyncio.ensure_future(bridge.set_accessory("BAR"))
+        try:
+            assert await _wait_for(started.is_set)  # the cutoff holds the lock, write in flight
+            assert bridge.weight_enabled is True
+            press = asyncio.ensure_future(bridge.toggle_resistance(from_button=caller != "app"))
+            await asyncio.sleep(0.05)
+            assert not press.done()  # waits for the cutoff's lock
+        finally:
+            release.set()
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert await asyncio.wait_for(press, timeout=2.0) is False
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert ctrl.telemetry.device_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_press_meant_as_weight_off_goes_past_a_reinit_queued_ahead_of_it(monkeypatch):
+    """A cutoff holds _cmd_lock and a re-init is queued ahead of a toggle pressed while the weight
+    is on. The re-init takes the lock with the weight already off; the toggle is still a WEIGHT
+    OFF, so it goes past the re-init's lock instead of waiting it out and engaging after it."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    _slow_handshake(ctrl, 0.5)
+    try:
+        started, release = _hold_next_disengage(ctrl)
+        mark = len(log)
+        cut = asyncio.ensure_future(bridge.disable_resistance())
+        try:
+            assert await _wait_for(started.is_set)
+            init = asyncio.ensure_future(bridge.initialize())  # queued for the lock first
+            await asyncio.sleep(0)
+            press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+            await asyncio.sleep(0.05)
+            assert not press.done()
+        finally:
+            release.set()
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert await asyncio.wait_for(press, timeout=0.3) is False
+        assert bridge._bring_up_active  # the re-init holds the lock: the press went past it
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        await init
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_press_meant_as_weight_on_that_finds_the_weight_on_turns_it_off():
+    """The reverse race keeps its behaviour: a press made while the weight was off, queued behind
+    a command that engaged it, toggles it off (never a second engage)."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge._cmd_lock.acquire()
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0)
+        assert not press.done()
+        await bridge._enable_resistance_unlocked()  # e.g. the app's enable_weight held the lock
+    finally:
+        bridge._cmd_lock.release()
+    assert await press is False
+    assert bridge.weight_enabled is False
+    assert bridge.state == "IDLE_WEIGHT_OFF"
+
+
+@pytest.mark.parametrize("engage", ["enable", "toggle", "button"])
+@pytest.mark.parametrize("off", ["cutoff", "failsafe", "automatic"])
+async def test_an_engage_queued_behind_a_cutoff_does_not_engage_after_it(monkeypatch, off, engage):
+    """An enable is in flight (it holds _cmd_lock), a disengage nobody asked for waits behind it
+    (a telemetry-loop cutoff, the loop's fail-safe, or the automatic one when the kiosk's
+    WebSocket goes away), and another engage waits behind that. It is refused, not sent right
+    after the cutoff."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    cut = asked = None
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            if off == "automatic":
+                cut = asyncio.ensure_future(bridge.disengage_automatically())
+            else:
+                bridge._dispatch_loop_stop(
+                    "Test cutoff", time.monotonic(), report_off=off == "cutoff"
+                )
+                cut = bridge._loop_stop_task
+            await asyncio.sleep(0)
+            # Asked for while the weight still reads off (the enable in flight has not reported
+            # yet), so a toggle is meant as WEIGHT ON.
+            bridge.weight_enabled = False
+            ctrl.telemetry.device_enabled = False
+            asked = asyncio.ensure_future(
+                bridge.enable_resistance()
+                if engage == "enable"
+                else bridge.toggle_resistance(from_button=engage == "button")
+            )
+            await asyncio.sleep(0)
+            assert not cut.done() and not asked.done()
+        finally:
+            bridge._cmd_lock.release()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(asked, timeout=2.0)
+        await asyncio.wait_for(cut, timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+
+        await bridge.enable_resistance()  # asked for after the cutoff: engages as before
+        assert bridge.weight_enabled is True
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "enable_resistance"]
+    finally:
+        for task in (cut, asked):
+            if task is not None:
+                await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("by_daemon", [True, False])
+async def test_an_engage_asked_for_during_an_off_past_an_idle_reinit(monkeypatch, by_daemon):
+    """The weight is off and a re-init holds the lock, so a disengage goes past it. An enable asked
+    for while that write runs waits for the re-init. After the automatic disengage (the kiosk's
+    connection went away) it is refused; after a WEIGHT OFF someone asked for, the newer engage
+    stands, as on main."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    writing, release = _slow_first_disable(ctrl)
+    tasks: list = []
+    try:
+        mark = len(log)
+        tasks.append(asyncio.ensure_future(bridge.initialize()))
+        assert await _wait_for(bridge._can_preempt_bring_up)
+        off = bridge.disengage_automatically if by_daemon else bridge.disable_resistance
+        tasks.append(asyncio.ensure_future(off()))
+        assert await _wait_for(writing.is_set)
+        tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+        await asyncio.sleep(0.05)
+        assert not tasks[2].done()
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tasks[:2]), timeout=3.0)
+        if by_daemon:
+            with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+                await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+        else:
+            await asyncio.wait_for(tasks[2], timeout=2.0)
+            assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        release.set()
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+async def test_an_engage_queued_behind_a_failsafe_stop_that_needs_no_write_is_refused(monkeypatch):
+    """A WEIGHT OFF someone asked for runs first, so the fail-safe's stop queued behind it leaves
+    its own write out (that one was just sent). The engage behind it is refused all the same."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    tasks: list = []
+    try:
+        mark = len(log)
+        await bridge._cmd_lock.acquire()
+        try:
+            tasks.append(asyncio.ensure_future(bridge.disable_resistance()))
+            tasks.append(
+                asyncio.ensure_future(bridge.disable_resistance(report_off=False, by_daemon=True))
+            )
+            tasks.append(asyncio.ensure_future(bridge.enable_resistance()))
+            await asyncio.sleep(0)
+        finally:
+            bridge._cmd_lock.release()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(tasks[2], timeout=2.0)
+        await asyncio.wait_for(asyncio.gather(*tasks[:2]), timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+    finally:
+        for task in tasks:
+            await _finish_task(task)
+        await _stop_loop(bridge)
+
+
+async def test_an_engage_asked_for_while_a_cutoff_is_being_sent_does_not_engage(monkeypatch):
+    """The cutoff's write is already running when the enable is asked for: refused too."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    writing, release = _slow_first_disable(ctrl)
+    asked = None
+    try:
+        mark = len(log)
+        bridge._dispatch_loop_stop("Test cutoff", time.monotonic())
+        assert await _wait_for(writing.is_set)
+        asked = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.05)
+        assert not asked.done()
+        release.set()
+        with pytest.raises(RuntimeError, match="turned off .* while this enable waited"):
+            await asyncio.wait_for(asked, timeout=2.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        release.set()
+        if asked is not None:
+            await _finish_task(asked)
         await _stop_loop(bridge)
 
 
@@ -14056,6 +14877,127 @@ async def test_button_press_during_a_switch_reports_the_switch_not_the_attachmen
         await bridge.toggle_resistance(from_button=True)
 
 
+async def test_a_press_during_a_switch_on_an_off_tonal_step_never_engages(monkeypatch):
+    """A mode switch (#315) while the kiosk shows an off-Tonal step: the press is reported as the
+    switch (its hold covers every engage, and its press gets the switch's own disengage), never
+    engages, and once the switch ends the off-Tonal hold still holds the next press. Order:
+    MODE_SWITCH_IN_PROGRESS, OFF_TONAL_STEP, STEP_LOAD_PENDING, ACCESSORY_PENDING."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    refused_answers: list = []
+    real_answer = bridge.disengage_after_refused_press
+
+    async def answer() -> bool:
+        refused_answers.append(bridge.state)
+        return await real_answer()
+
+    monkeypatch.setattr(bridge, "disengage_after_refused_press", answer)
+    await bridge.set_expected_accessory("BAR")
+    bridge.set_button_engage_hold(True)
+    bridge.set_off_tonal_step(True)
+    bridge.begin_engage_block("mode switch to Custom")
+
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert broadcasts[0]["reason"] == "MODE_SWITCH_IN_PROGRESS"
+    assert "held_reason" not in broadcasts[0]
+    assert len(refused_answers) == 1  # the switch's own disengage for its press
+
+    # The switch ends: the app holds report in their order, and none engages.
+    bridge.end_engage_block("mode switch to Custom")
+    for clear, reason in (
+        (lambda: bridge.set_off_tonal_step(False), "OFF_TONAL_STEP"),
+        (lambda: bridge.set_button_engage_hold(False), "STEP_LOAD_PENDING"),
+        (lambda: None, "ACCESSORY_PENDING"),
+    ):
+        broadcasts = await _press_button(monkeypatch, bridge)
+        assert bridge.weight_enabled is False
+        assert broadcasts[0]["reason"] == reason
+        clear()
+    assert len(refused_answers) == 1  # an app hold's press is answered by toggle_resistance()
+
+
+async def test_a_switch_that_begins_while_an_off_tonal_press_waits_for_the_lock(monkeypatch):
+    """The press passed its first check, then the off-Tonal hold and a mode switch both landed
+    while it waited for the command lock: under the lock the switch's refusal comes first, and
+    nothing engages."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.state = "IDLE_WEIGHT_OFF"
+    disengages = _count_disengages(monkeypatch, bridge)
+    await bridge._cmd_lock.acquire()  # e.g. an earlier command in flight
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0)
+        assert not press.done()
+        bridge.set_off_tonal_step(True)
+        bridge.begin_engage_block("mode switch to Stock")
+    finally:
+        bridge._cmd_lock.release()
+    with pytest.raises(ModeSwitchEngageRefused):
+        await press
+    assert bridge.weight_enabled is False
+    # Not the held-press disengage under the lock: handle_ble_event answers a switch's press
+    # (disengage_after_refused_press()), which doesn't queue behind a release of the port.
+    assert disengages == []
+    bridge.end_engage_block("mode switch to Stock")
+    with pytest.raises(OffTonalStepRefused):
+        await bridge.toggle_resistance(from_button=True)
+    assert bridge.weight_enabled is False
+
+
+@pytest.mark.parametrize("hold", ["off_tonal_step", "step_load", "accessory"])
+async def test_a_switch_that_begins_while_a_held_press_waits_for_the_lock_takes_over(monkeypatch, hold):
+    """An app hold refused the press before the lock (it was set already), and a mode switch
+    began while the press waited for the lock to disengage: under the lock the switch comes
+    first, as on the engage path. The press is reported as MODE_SWITCH_IN_PROGRESS and answered by
+    disengage_after_refused_press(), not by the held-press confirmation (which would hold the lock
+    for the switch's bring-up or, once the port is released to Stock, send nothing and report a
+    HELD_PRESS_NOT_CONFIRMED_OFF cutout)."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.state = "IDLE_WEIGHT_OFF"
+    if hold == "off_tonal_step":
+        bridge.set_off_tonal_step(True)
+    elif hold == "step_load":
+        bridge.set_button_engage_hold(True)
+    else:
+        await bridge.set_expected_accessory("BAR")
+    held_press_confirmations = _count_held_press_confirmations(monkeypatch, bridge)
+    refused_answers: list = []
+    real_answer = bridge.disengage_after_refused_press
+
+    async def answer() -> bool:
+        sent = await real_answer()
+        refused_answers.append(sent)
+        return sent
+
+    monkeypatch.setattr(bridge, "disengage_after_refused_press", answer)
+    monkeypatch.setattr(daemon_main, "motor", bridge)
+    broadcasts: list = []
+
+    async def fake_broadcast(payload: str) -> None:
+        broadcasts.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", fake_broadcast)
+    await bridge._cmd_lock.acquire()  # e.g. a command in flight
+    try:
+        press = asyncio.ensure_future(
+            daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        )
+        for _ in range(5):
+            await asyncio.sleep(0)  # refused by the app hold, now waiting for the lock
+        assert not press.done()
+        bridge.begin_engage_block("mode switch to Stock")
+    finally:
+        bridge._cmd_lock.release()
+    await asyncio.wait_for(press, 3.0)
+    assert bridge.weight_enabled is False
+    assert [b.get("reason") for b in broadcasts if b.get("type") == "safety_event"] == [
+        "MODE_SWITCH_IN_PROGRESS"
+    ]
+    assert held_press_confirmations == []  # no held-press confirmation under the lock
+    assert refused_answers == [True]  # the switch's own answer, its disengage sent
+    bridge.end_engage_block("mode switch to Stock")
+
+
 async def test_switch_disengage_needs_the_settle_window_not_one_off_sample(monkeypatch):
     """The switch's own disengage counts as confirmed only with the reconnect's settle window.
     A latch that reads off in one or two samples and then on again is not confirmed, so the
@@ -14442,8 +15384,10 @@ async def _refused_press_bridge(monkeypatch, cause: str, tmp_path):
     broadcasts = _capture_broadcasts(monkeypatch, bridge)
     await bridge.initialize()
     assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
-    if cause == "mode_switch":
+    if cause.startswith("mode_switch"):
         bridge.begin_engage_block("mode switch to Custom")
+    if cause in ("off_tonal_step", "mode_switch_off_tonal"):
+        bridge.set_off_tonal_step(True)  # the kiosk shows a move done off the Tonal
     elif cause == "accessory_pending":
         await bridge.set_expected_accessory("BAR")
     elif cause == "maintenance":
@@ -14458,6 +15402,9 @@ async def _refused_press_bridge(monkeypatch, cause: str, tmp_path):
     [
         ("mode_switch", "MODE_SWITCH_IN_PROGRESS"),
         ("accessory_pending", "ACCESSORY_PENDING"),
+        ("off_tonal_step", "OFF_TONAL_STEP"),
+        # Both at once: the switch's reason, and its own disengage (DECISIONS section 8's order).
+        ("mode_switch_off_tonal", "MODE_SWITCH_IN_PROGRESS"),
         ("maintenance", None),
         ("fault", None),
     ],
@@ -14482,7 +15429,8 @@ async def test_refused_button_press_turns_off_the_boards_own_engage(monkeypatch,
         safety = [b for b in broadcasts if b.get("type") == "safety_event"]
         assert [b["reason"] for b in safety] == ([reason] if reason else [])
         assert broadcasts[-1] == HANDLE_TOGGLE  # the press itself is still broadcast, last
-        if cause == "mode_switch":
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+        if cause.startswith("mode_switch"):
             bridge.end_engage_block("mode switch to Custom")
             assert bridge.state == "IDLE_WEIGHT_OFF"  # an idle bridge stays idle, not FAULT
     finally:
@@ -14620,6 +15568,160 @@ async def test_a_press_inside_the_debounce_window_still_toggles_nothing_without_
         await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE, source="mcb_ble", debounced=True))
         assert _motor_writes(log, "ctrl", mark) == ["enable_resistance"]
         assert len([b for b in broadcasts if b.get("type") == "handle_event"]) == 1
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("takes_effect", [True, False], ids=["turns_off", "stays_on"])
+@pytest.mark.parametrize(
+    "cause, reason", [("off_tonal_step", "OFF_TONAL_STEP"), ("accessory_pending", "ACCESSORY_PENDING")]
+)
+async def test_a_press_inside_the_debounce_window_is_answered_while_an_app_holds_engages(
+    monkeypatch, tmp_path, caplog, cause, reason, takes_effect
+):
+    """CodeRabbit on #339: the debounce path only knew the mode switch's hold, so with an app's hold
+    alone a press the board latched on for got no answer until the uncommanded-engage guard. It gets
+    the held press's confirmed disengage and report, and never toggles."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.6)
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, cause, tmp_path)
+    handled = _relay_presses_to_the_handler(bridge)
+    caplog.set_level(logging.WARNING)
+    try:
+        mark = len(log)
+        ctrl.disable_takes_effect = takes_effect
+        bridge._last_mcb_button_ts = time.monotonic()  # a press was accepted just now
+        _press_relayed_by_the_board(bridge, ctrl)
+        assert len(handled) == 1
+        await asyncio.wait_for(asyncio.gather(*handled), 5.0)
+        writes = _motor_writes(log, "ctrl", mark)
+        assert writes and set(writes) == {"disable_resistance"}
+        events = [b for b in broadcasts if b.get("type") == "safety_event"]
+        assert len(events) == 1
+        if takes_effect:
+            assert events[0]["reason"] == reason
+            assert ctrl.telemetry.device_enabled is False
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        else:
+            assert events[0]["reason"] == "HELD_PRESS_NOT_CONFIRMED_OFF"
+            assert events[0]["held_reason"] == reason
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        presses = [b for b in broadcasts if b.get("type") == "handle_event"]
+        assert len(presses) == 1 and "debounced" not in presses[0]
+        assert any("(a press inside the debounce window)" in r.getMessage() for r in caplog.records)
+    finally:
+        ctrl.disable_takes_effect = True
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("hold_clears", [False, True], ids=["still_held", "hold_cleared"])
+async def test_a_bounce_while_a_held_press_confirms_joins_it_and_is_reported_once(
+    monkeypatch, tmp_path, hold_clears
+):
+    """The bounce of a press on an off-Tonal step comes while that press still confirms its
+    disengage: its latch is turned off by one more WEIGHT OFF, and the lifter gets one notice. Also
+    when the lifter has moved on to a Tonal step by then: its latch would fail the confirmation."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "off_tonal_step", tmp_path)
+    handled = _relay_presses_to_the_handler(bridge)
+    try:
+        mark = len(log)
+        _press_relayed_by_the_board(bridge, ctrl)
+        assert await _wait_for(lambda: len(_motor_writes(log, "ctrl", mark)) == 1)
+        assert bridge._held_press_confirming
+        if hold_clears:
+            bridge.set_off_tonal_step(False)
+        _press_relayed_by_the_board(bridge, ctrl)
+        await asyncio.wait_for(asyncio.gather(*handled), 5.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert [b["reason"] for b in broadcasts if b.get("type") == "safety_event"] == ["OFF_TONAL_STEP"]
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_bounce_of_the_press_that_turns_the_weight_off_is_answered_after_its_write(
+    monkeypatch, tmp_path
+):
+    """The weight is on while an app holds engages for the next step, and a press turns it off. Its
+    bounce comes before that write has returned (the weight still reads on) and latches the board on
+    again: it waits for the write and is then disengaged, not taken for a press with the weight on."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "none", tmp_path)
+    await bridge.enable_resistance()
+    bridge.set_button_engage_hold(True)
+    real_disable = ctrl.disable_resistance
+    writing, release = threading.Event(), threading.Event()
+
+    def slow_disable():
+        real_disable()
+        if not writing.is_set():
+            writing.set()
+            release.wait(5.0)  # sent; its write hasn't returned
+
+    ctrl.disable_resistance = slow_disable
+    try:
+        mark = len(log)
+        first = asyncio.ensure_future(daemon_main.handle_ble_event(dict(HANDLE_TOGGLE)))
+        assert await _wait_for(writing.is_set)
+        assert bridge.weight_enabled is True
+        ctrl._new_sample(device_enabled=True)  # the bounce: the board latched on for it
+        bounce = asyncio.ensure_future(
+            daemon_main.handle_ble_event(dict(HANDLE_TOGGLE, source="mcb_ble", debounced=True))
+        )
+        await asyncio.sleep(0.05)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, bounce), 5.0)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert [b["reason"] for b in broadcasts if b.get("type") == "safety_event"] == ["STEP_LOAD_PENDING"]
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
+async def test_a_press_inside_the_debounce_window_leaves_an_engaged_weight_on(monkeypatch, tmp_path):
+    """The weight was turned on by an app while an off-Tonal step is held: a bounce turns nothing
+    off (it is never a toggle), as before the holds."""
+    bridge, ctrl, log, broadcasts = await _refused_press_bridge(monkeypatch, "off_tonal_step", tmp_path)
+    try:
+        await bridge.enable_resistance()  # an app's own engage is never held
+        mark = len(log)
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE, source="mcb_ble", debounced=True))
+        assert _motor_writes(log, "ctrl", mark) == []
+        assert bridge.weight_enabled is True
+        assert broadcasts == []
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("from_button", [True, False], ids=["button", "app"])
+async def test_off_tonal_step_set_during_the_enables_profile_write_holds_a_button_press(
+    monkeypatch, tmp_path, from_button
+):
+    """CodeRabbit on #339: the hold needs no command lock, so it can land while a press that passed
+    both checks waits for its enable's profile write. The press must not engage then; an app's own
+    toggle still does."""
+    bridge, ctrl, log, _broadcasts = await _refused_press_bridge(monkeypatch, "none", tmp_path)
+    real_set = bridge._set_target_weight_unlocked
+
+    async def set_target(*args, **kwargs):
+        await real_set(*args, **kwargs)
+        bridge.set_off_tonal_step(True)  # the kiosk moves to an off-Tonal step meanwhile
+
+    monkeypatch.setattr(bridge, "_set_target_weight_unlocked", set_target)
+    ctrl.configured_profile = None  # the enable has to send the profile first
+    try:
+        mark = len(log)
+        if from_button:
+            with pytest.raises(OffTonalStepRefused) as refused:
+                await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 5.0)
+            assert refused.value.off_not_confirmed is False
+            assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+            assert "disable_resistance" in _motor_writes(log, "ctrl", mark)
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        else:
+            assert await bridge.toggle_resistance() is True
+            assert "enable_resistance" in _motor_writes(log, "ctrl", mark)
     finally:
         await _stop_loop(bridge)
 

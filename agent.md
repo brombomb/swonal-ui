@@ -1,6 +1,6 @@
 # Agent Guide (`agent.md`)
 
-Context, hardware constraints, design decisions, and operational playbooks for continuing work on **swonal-ui**.
+Deep architecture, target-device quirks, browser compatibility rules, and operational playbooks for **swonal-ui**. For canonical engineering rules, hardware safety invariants, and recurring PR pitfalls, see [`AGENTS.md`](./AGENTS.md).
 
 ---
 
@@ -86,7 +86,7 @@ Context, hardware constraints, design decisions, and operational playbooks for c
   - `tabular-nums` on all live weights, reps, velocities, and ROM counters.
   - Uniform `stroke-width: 1.75` on all `svg.lucide` icons.
 - **Kiosk Layout (`KioskView.tsx`)**:
-  - Fixed-height (`h-36`) movement stepper + docked Form Demo bar so toggling the Form Demo causes zero vertical layout jump.
+  - Grouped like the native workout screen: exercise (Up Next, Prev / Routines / Next, Form Demo), setup (arms and attachments beside mode and assist), set, symmetry and velocity or the rest timer, weight, coach. Everything above the dial keeps a fixed height and warnings lie over the exercise card, so nothing that comes and goes moves or covers `WEIGHT OFF`.
   - Cable travel bars (`renderCableBar`) use `w-32 shrink-0` (prevents negative velocity values from shifting bars horizontally) and an `inset-[2px]` inner track with a `58px` `rounded-full` puck mapped via `calc(${travelPct}% - ${(travelPct / 100) * 58}px)` so `0%` sits flush at the bottom with no crescent gap.
   - Quick Preferences dropdown uses `var(--bg-surface-solid)` (opaque) with a `pointerdown` + `Escape` click-away listener (`quickSettingsRef`).
   - VBT velocity bar animates smoothly (`transition-all duration-75`) from live velocity during reps and holds `velocityDropPct * 2%` between reps.

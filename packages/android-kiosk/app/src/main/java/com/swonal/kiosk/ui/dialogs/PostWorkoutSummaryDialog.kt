@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.heartrate.HeartRateZones
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
@@ -70,6 +71,8 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
         val ui = repo.uiStateFlow.value
         val unit = ui.activeUnit
+        // Smart Bar moves show bar totals ([BarWeight]).
+        val isBarMove = { exerciseId: String -> BarWeight.isBarMove(exerciseId, ui.exercises) }
         val v = SummaryViews(requireContext(), palette)
         val motion = SummaryMotion(enabled = savedInstanceState == null).also { this.motion = it }
         breakdownExpanded = savedInstanceState?.getBoolean(STATE_BREAKDOWN_EXPANDED, false) ?: false
@@ -118,7 +121,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             StatCell("AVG RPE", avgRpe, "Average RPE")
         )))
         if (prHits.isNotEmpty()) {
-            content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit) }, motion))
+            content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit, isBarMove) }, motion))
         }
 
         // Strength (owner only, loads later) and heart rate share a row; either one alone fills it.
@@ -136,7 +139,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         } else {
             muscleSplit(ownSets)?.let { content.addView(v.muscleSection(it, motion)) }
             lateinit var breakdown: View
-            breakdown = v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { open ->
+            breakdown = v.breakdown(exerciseBreakdown(ownSets, prHits, unit, isBarMove), breakdownExpanded) { open ->
                 breakdownExpanded = open
                 // The breakdown is the last section: bring the rows that just opened into view, but never
                 // past its top, so the toggle just tapped stays on screen when the rows are taller than the view.

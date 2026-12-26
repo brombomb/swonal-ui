@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.dialogs.summary
 
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.db.history.PrRule
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.Units
@@ -178,8 +179,14 @@ internal data class ExerciseLine(val name: String, val sets: String, val best: S
  * [sets] grouped by exercise in first-appearance order: its name, set count and best set, chosen as the
  * PR log ranks sets ([PrRule]: heaviest, then most reps; a bodyweight exercise by reps alone). [pr] when
  * one of [prHits] names the exercise. A set with no counted rep is never the best ("—" when none counts).
+ * A Smart Bar move ([isBarMove] by exercise id) shows its best set as the bar total ([BarWeight]).
  */
-internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: String): List<ExerciseLine> {
+internal fun exerciseBreakdown(
+    sets: List<SetLog>,
+    prHits: List<PrHit>,
+    unit: String,
+    isBarMove: (String) -> Boolean = { false }
+): List<ExerciseLine> {
     val groups = LinkedHashMap<String, MutableList<SetLog>>()
     sets.forEach { set -> groups.getOrPut(set.exerciseId.ifBlank { set.exercise?.name.orEmpty() }) { ArrayList() }.add(set) }
     val prNames = prHits.map { it.exerciseName }.toSet()
@@ -192,8 +199,9 @@ internal fun exerciseBreakdown(sets: List<SetLog>, prHits: List<PrHit>, unit: St
                 best = PrRule.Best(set.weightLb, set.repsCompleted)
             }
         }
-        val bestText = best?.let { setText(it.weightLb, it.reps, bodyweight, unit) } ?: NO_BEST_SET
-        val bestSpoken = best?.let { setSpoken(it.weightLb, it.reps, bodyweight, unit) } ?: "no counted set"
+        val bar = isBarMove(group.first().exerciseId)
+        val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: NO_BEST_SET
+        val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: "no counted set"
         val pr = name in prNames
         val setCount = plural(group.size, "set", "sets")
         ExerciseLine(name, setCount, bestText, pr, "$name, $setCount, best $bestSpoken" + if (pr) ", personal record" else "")
@@ -210,28 +218,33 @@ internal data class PrCardText(val name: String, val headline: String, val unitL
  * in a summary saved before it was kept: there it is left out. When two different weights would read
  * the same in kg's 0.5 kg steps ("71 × 5, was 71 × 6"), the card shows both to 0.1 kg (D21), as History's
  * PR log does; the breakdown keeps 0.5 kg steps, so in that case only it can read 71 where the card reads 71.2.
+ * A Smart Bar move (one of [sets] of that exercise is one, [isBarMove] by exercise id) shows the bar totals
+ * ([BarWeight]), the record it beat included; the 0.1 kg rule then compares the totals.
  */
-internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String): PrCardText {
+internal fun prCardText(hit: PrHit, sets: List<SetLog>, unit: String, isBarMove: (String) -> Boolean = { false }): PrCardText {
     val bodyweight = sets.any { it.exercise?.name == hit.exerciseName && ExerciseHistoryRules.isBodyweight(it.exercise?.accessory) }
+    val bar = sets.any { it.exercise?.name == hit.exerciseName && isBarMove(it.exerciseId) }
+    val weight = BarWeight.shownLb(hit.weightLb, bar)
     // A bodyweight record is its reps, whatever weight it carried.
-    val prevWeightLb = if (bodyweight) 0.0 else hit.prevWeightLb
+    val prevWeightLb = if (bodyweight) 0.0 else hit.prevWeightLb?.let { BarWeight.shownLb(it, bar) }
     val prevReps = hit.prevReps
     val beaten = if (prevWeightLb != null && prevReps != null) prevWeightLb to prevReps else null
-    val exact = !bodyweight && prevWeightLb != null && prevWeightLb != hit.weightLb &&
-        Units.formatCompactWeight(prevWeightLb, unit) == Units.formatCompactWeight(hit.weightLb, unit)
-    val was = beaten?.let { (w, r) -> "was ${setText(w, r, bodyweight, unit, exact)}" }
-    val wasSpoken = beaten?.let { (w, r) -> ", was ${setSpoken(w, r, bodyweight, unit, exact)}" }.orEmpty()
-    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(hit.weightLb, hit.reps, bodyweight, unit, exact)}$wasSpoken"
+    val exact = !bodyweight && prevWeightLb != null && prevWeightLb != weight &&
+        Units.formatCompactWeight(prevWeightLb, unit) == Units.formatCompactWeight(weight, unit)
+    val was = beaten?.let { (w, r) -> "was ${setText(w, r, bodyweight, unit, exact = exact)}" }
+    val wasSpoken = beaten?.let { (w, r) -> ", was ${setSpoken(w, r, bodyweight, unit, bar, exact)}" }.orEmpty()
+    val spoken = "${hit.exerciseName}, new personal record, ${setSpoken(weight, hit.reps, bodyweight, unit, bar, exact)}$wasSpoken"
     if (bodyweight) {
         return PrCardText(hit.exerciseName, number(hit.reps), if (hit.reps == 1) "rep" else "reps", was, spoken)
     }
-    val oneRm = Units.formatCompactWeight(hit.oneRepMaxEst, unit)
+    val oneRm = BarWeight.compact(hit.oneRepMaxEst, unit, bar)
+    val word = if (bar) "${unitWord(unit)} ${BarWeight.TOTAL_WORD}" else unitWord(unit)
     return PrCardText(
         hit.exerciseName,
-        setText(hit.weightLb, hit.reps, bodyweight = false, unit = unit, exact = exact),
-        unitWord(unit),
+        setText(weight, hit.reps, bodyweight = false, unit = unit, exact = exact),
+        word,
         listOfNotNull(was, "est. 1RM $oneRm").joinToString(" · "),
-        "$spoken, estimated one rep max $oneRm ${unitWord(unit)}"
+        "$spoken, estimated one rep max $oneRm $word"
     )
 }
 
@@ -257,13 +270,22 @@ internal fun sparklineLevels(values: List<Int>): FloatArray {
     return FloatArray(values.size) { i -> if (span == 0) 0.5f else (values[i] - low).toFloat() / span }
 }
 
-/** "155 × 6" in [unit] (kg to 0.1 kg when [exact], else in 0.5 kg steps), or "15 reps" for a bodyweight exercise. */
-private fun setText(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, exact: Boolean = false): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit, exact)} × ${number(reps)}"
+/**
+ * "155 × 6" in [unit] (kg to 0.1 kg when [exact], else in 0.5 kg steps; "80 total × 6" for a bar total, [barTotal]),
+ * or "15 reps" for a bodyweight exercise.
+ */
+private fun setText(
+    weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, barTotal: Boolean = false, exact: Boolean = false
+): String =
+    if (bodyweight) plural(reps, "rep", "reps")
+    else "${Units.formatCompactWeight(weightLb, unit, exact)}${if (barTotal) " ${BarWeight.TOTAL_WORD}" else ""} × ${number(reps)}"
 
-/** [setText] as TalkBack reads it: "155 lb for 6 reps" (no multiplication sign). */
-private fun setSpoken(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, exact: Boolean = false): String =
-    if (bodyweight) plural(reps, "rep", "reps") else "${Units.formatCompactWeight(weightLb, unit, exact)} ${unitWord(unit)} for ${plural(reps, "rep", "reps")}"
+/** [setText] as TalkBack reads it: "155 lb for 6 reps" (no multiplication sign); "lb total" on a bar move. */
+private fun setSpoken(
+    weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, barTotal: Boolean = false, exact: Boolean = false
+): String =
+    if (bodyweight) plural(reps, "rep", "reps")
+    else "${Units.formatCompactWeight(weightLb, unit, exact)} ${BarWeight.unitWord(unit, barTotal)} for ${plural(reps, "rep", "reps")}"
 
 /** "lb" or "kg". */
 internal fun unitWord(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"

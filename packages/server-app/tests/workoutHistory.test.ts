@@ -4,6 +4,8 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { computeOverloadSuggestion } from '../src/server/services/overloadSuggestion';
+import { getUserProfileAndPrs, getUserStrengthHistory } from '../src/server/mcp/mcpServer';
+import { PER_ARM_READ_NOTE } from '../src/server/mcp/resistanceModes';
 import {
   flattenPlanSteps,
   getWorkoutHistory,
@@ -100,6 +102,7 @@ describe('MCP workout history (get_workout_history)', () => {
       bench: await exerciseId('Bench Press'),
       row: await exerciseId('Seated Cable Row'),
       curl: await exerciseId('Bicep Curl'),
+      rdl: await exerciseId('Romanian Deadlift'),
     };
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
@@ -457,6 +460,46 @@ describe('MCP workout history (get_workout_history)', () => {
     const u = await makeUser('History Lighter Reps Notes');
     await makeSession(u, T0, [['bench', 1, 50, 8]]);
     expect((await getWorkoutHistory({ userId: u })).notes.lighterReps).toContain('assistedReps');
+  });
+
+  it('SAFETY says every weight it returns is per arm, and marks Smart Bar moves', async () => {
+    // Lifters now quote bar weights as the total the apps show (2x per arm). An agent must not pair such a total
+    // with a per-arm number from here, or program it per arm (safety review F3).
+    const u = await makeUser('History Bar Moves');
+    await makeSession(u, T0, [['rdl', 1, 40, 8], ['bench', 1, 50, 8]]);
+
+    const history = await getWorkoutHistory({ userId: u });
+    expect(exerciseOf(history.sessions[0], 'Romanian Deadlift')).toMatchObject({ barMove: true });
+    expect(exerciseOf(history.sessions[0], 'Romanian Deadlift').sets[0].weight).toBe(40); // per arm, as stored
+    expect(exerciseOf(history.sessions[0], 'Bench Press')).not.toHaveProperty('barMove');
+    expect(history.notes.weights).toBe(PER_ARM_READ_NOTE);
+
+    const rdl = await getUserStrengthHistory({ userId: u, exerciseId: ids.rdl });
+    expect(rdl.barMove).toBe(true);
+    expect(rdl.recentLogs[0].weightLb).toBe(40);
+    expect(await getUserStrengthHistory({ userId: u, exerciseId: ids.bench })).not.toHaveProperty('barMove');
+
+    const prs = (await getUserProfileAndPrs(u)).personalRecords;
+    expect(prs.find((p) => p.exerciseId === ids.rdl)).toMatchObject({ barMove: true, maxWeightLb: 40 });
+    expect(prs.find((p) => p.exerciseId === ids.bench)).not.toHaveProperty('barMove');
+
+    expect(PER_ARM_READ_NOTE).toMatch(/Every weight returned is per arm/);
+    expect(PER_ARM_READ_NOTE).toMatch(/halve it/);
+    const client = new Client({ name: 'history-per-arm-test', version: '1.0.0' });
+    await client.connect(new SSEClientTransport(new URL(`${baseUrl}/mcp/sse`)));
+    try {
+      const { tools } = await client.listTools();
+      const description = (name: string) => tools.find((t) => t.name === name)?.description ?? '';
+      for (const name of ['get_user_strength_history', 'get_workout_history', 'list_workout_templates', 'queue_workout_for_session']) {
+        expect(description(name), name).toContain(PER_ARM_READ_NOTE);
+      }
+      const { resourceTemplates } = await client.listResourceTemplates();
+      for (const uri of ['swonal://users/{userId}/profile-and-prs', 'swonal://users/{userId}/workouts']) {
+        expect(resourceTemplates.find((r) => r.uriTemplate === uri)?.description, uri).toContain(PER_ARM_READ_NOTE);
+      }
+    } finally {
+      await client.close();
+    }
   });
 
   it('shows weights in kg for a kg lifter (or when asked), and works over MCP', async () => {
