@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.55.0](https://github.com/brombomb/swonal-ui/compare/v2.54.0...v2.55.0) (2026-12-26)
+
+
+### New Features
+
+* **mcp:** browse and manage training programs with server sync ([#373](https://github.com/brombomb/swonal-ui/issues/373)) ([04f7a0d](https://github.com/brombomb/swonal-ui/commit/04f7a0d457ad5226cc3a1270ea5f53ef1505af78))
+
 ## [2.54.0](https://github.com/brombomb/swonal-ui/compare/v2.53.0...v2.54.0) (2026-12-26)
 
 
