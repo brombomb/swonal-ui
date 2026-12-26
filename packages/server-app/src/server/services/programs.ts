@@ -71,6 +71,8 @@ export async function deleteProgram(input: { userId: unknown; programId: unknown
   const { userId, id } = programDeletionSchema.pick({ userId: true, id: true })
     .parse({ userId: input.userId, id: input.programId });
   return prisma.$transaction(async tx => {
+    if (!(await tx.user.findFirst({ where: { id: userId, deletedAt: null } })))
+      throw new InvalidProgram('Unknown lifter.');
     const plan = (await listPrograms(userId, tx)).find(p => p.id === id);
     if (!plan) return isProgramDeleted(tx, id, userId);
     if (input.revision !== undefined && input.revision !== plan.run.revision)

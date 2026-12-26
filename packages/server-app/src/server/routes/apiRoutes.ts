@@ -805,8 +805,9 @@ const PUBLIC_USER_SELECT = {
     try {
       // A revision that is empty or not a number is refused, never read as "none given".
       const raw = req.query.revision;
-      const revision = raw === undefined ? undefined : Number(raw);
-      if (raw !== undefined && (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(revision))) {
+      // Checked before converting: Number() throws on some objects the query parser can make.
+      const revision = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : undefined;
+      if (raw !== undefined && !Number.isSafeInteger(revision)) {
         res.status(400).json({ error: 'Invalid revision' });
         return;
       }

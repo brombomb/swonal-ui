@@ -70,6 +70,8 @@ it('refuses a stale or malformed revision, a missing lifter and a program the li
     expect((await remove(plan.id, `?userId=${userId}&revision=${revision}`)).status, `revision=${revision}`).toBe(400);
   }
   expect((await remove(plan.id, '')).status, 'no lifter named').toBe(400);
+  expect((await remove(plan.id, `?userId=${userId}&revision[toString]=x`)).status, 'a revision object').toBe(400);
+  expect((await remove(plan.id, '?userId=nobody')).status, 'unknown lifter').toBe(400);
   expect((await remove('not-an-id', `?userId=${userId}`)).status).toBe(400);
   expect((await remove(randomUUID(), `?userId=${userId}`)).status).toBe(404);
   // Refused as malformed, not looked up.
@@ -78,4 +80,14 @@ it('refuses a stale or malformed revision, a missing lifter and a program the li
   expect(broadcast).not.toHaveBeenCalled();
   expect((await listPrograms(userId)).map(p => p.id)).toEqual([plan.id]);
   expect(await prisma.programDeletion.count({ where: { userId: { in: [userId, otherId] } } })).toBe(0);
+});
+
+it('refuses a removed lifter, also for a program that was already deleted', async () => {
+  const { userId, templateId } = await lifterWithRoutine('Removed lifter');
+  const kept = await createProgram({ userId, name: 'Kept', weeks: [[templateId]] });
+  const gone = await createProgram({ userId, name: 'Gone', weeks: [[templateId]] });
+  expect((await remove(gone.id, `?userId=${userId}`)).status).toBe(200);
+  await prisma.user.update({ where: { id: userId }, data: { deletedAt: new Date() } });
+  for (const { id } of [kept, gone]) expect((await remove(id, `?userId=${userId}`)).status).toBe(400);
+  expect(await prisma.trainingProgram.findUnique({ where: { id: kept.id } })).not.toBeNull();
 });
