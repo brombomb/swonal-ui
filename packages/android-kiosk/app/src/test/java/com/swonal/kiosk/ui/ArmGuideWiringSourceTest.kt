@@ -23,11 +23,25 @@ class ArmGuideWiringSourceTest {
     @Test
     fun `the guides are down while the weight is on or a Weight On request is unanswered`() {
         val render = body("private fun renderArmGuides(", "private fun renderAccessoryButtonsIfChanged(")
-        assertTrue(render.contains("armGuideWeightOn = frame.weightEnabled || repo.loadBlockedNow()"), render)
+        assertTrue(render.contains("armGuideWeightOn = armGuidesBlocked(frame.weightEnabled)"), render)
         assertTrue(render.contains("live = readingsLive && !armGuideWeightOn"), render)
         assertTrue(render.contains("postDelayed(armGuideRecheck, ARM_GUIDE_RECHECK_MS)"), render)
         val observed = body("private fun onWeightObserved(", "private fun applyWorkoutLayout(")
-        assertTrue(observed.contains("(engagedNow || app.repository.loadBlockedNow()) != armGuideWeightOn"), observed)
+        assertTrue(observed.contains("armGuidesBlocked(engagedNow) != armGuideWeightOn"), observed)
+    }
+
+    @Test
+    fun `the guides come back only once this Tonal confirms the weight off`() {
+        val blocked = body("private fun armGuidesBlocked(", "\n    }")
+        assertTrue(
+            blocked.contains("engagedNow || repo.loadBlockedNow() || (armGuideWeightOn && !repo.workoutScreenMayChange())"),
+            blocked
+        )
+    }
+
+    @Test
+    fun `a Weight On request from any source renders the guides without waiting for a frame`() {
+        assertTrue(activity.contains("repo.engageRequestFlow.collect { renderArmGuides("))
     }
 
     @Test

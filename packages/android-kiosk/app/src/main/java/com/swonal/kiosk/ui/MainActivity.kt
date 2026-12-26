@@ -1790,6 +1790,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1a. A Weight On request from anywhere takes the arm guides down now, not at the next frame.
+                launch {
+                    repo.engageRequestFlow.collect { renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value) }
+                }
+
                 // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
@@ -2699,7 +2704,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onWeightObserved(engagedNow: Boolean) {
         // The local daemon's frames can report the weight before (or without) one on telemetryFlow.
-        if ((engagedNow || app.repository.loadBlockedNow()) != armGuideWeightOn) {
+        if (armGuidesBlocked(engagedNow) != armGuideWeightOn) {
             renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
         }
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
@@ -2893,10 +2898,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Whether the weight keeps the arm guides down: it is on, or a Weight On request is unanswered
+     * ([com.swonal.kiosk.net.SwonalRepository.loadBlockedNow]). Once down for that, they come back only when this
+     * Tonal's own telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]):
+     * a frame the server relays from another Tonal must not.
+     */
+    private fun armGuidesBlocked(engagedNow: Boolean): Boolean {
+        val repo = app.repository
+        return engagedNow || repo.loadBlockedNow() || (armGuideWeightOn && !repo.workoutScreenMayChange())
+    }
+
+    /**
      * The arm guides beside the cable bars ([ArmGuideVisibility]), the ticks once an arm is set, and the chime.
      * Never up while the weight is on by any telemetry, while a Weight On request is unanswered
-     * ([com.swonal.kiosk.net.SwonalRepository.loadBlockedNow]), or while the arm readings may be stale. Shows only: it
-     * sends the motor nothing.
+     * ([armGuidesBlocked]), or while the arm readings may be stale. Shows only: it sends the motor nothing.
      */
     private fun renderArmGuides(frame: TelemetryFrame, ui: KioskUiState) {
         // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
@@ -2931,7 +2946,7 @@ class MainActivity : AppCompatActivity() {
             lastArmGuide = ex?.let { ArmGuide.build(frame, it, lastArmGuide) }
         }
         val guide = lastArmGuide
-        armGuideWeightOn = frame.weightEnabled || repo.loadBlockedNow()
+        armGuideWeightOn = armGuidesBlocked(frame.weightEnabled)
         binding.root.removeCallbacks(armGuideRecheck)
         if (armGuideWeightOn && !frame.weightEnabled && !repo.isWeightCurrentlyEngaged()) {
             binding.root.postDelayed(armGuideRecheck, ARM_GUIDE_RECHECK_MS)
