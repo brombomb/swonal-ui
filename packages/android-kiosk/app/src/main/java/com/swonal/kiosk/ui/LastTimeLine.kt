@@ -5,6 +5,7 @@ import android.widget.TextView
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.LastTime
 import com.swonal.kiosk.db.history.LastTimeQueries
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.util.IsoTime
@@ -40,13 +41,15 @@ object LastTimeLine {
         val exerciseId: String,
         val sessionId: String?,
         val unit: String,
-        val setsLogged: Long
+        val setsLogged: Long,
+        /** A Smart Bar move: weights show as bar totals ([BarWeight]). */
+        val barTotal: Boolean = false
     )
 
     fun keyOf(ui: KioskUiState, setsLogged: Long): Key? {
         val userId = ui.activeUser?.id ?: return null
         val exerciseId = ui.activeExercise?.id ?: return null
-        return Key(userId, exerciseId, ui.sessionState.activeSessionId, ui.activeUnit, setsLogged)
+        return Key(userId, exerciseId, ui.sessionState.activeSessionId, ui.activeUnit, setsLogged, ui.activeBarMove)
     }
 
     /**
@@ -89,7 +92,7 @@ object LastTimeLine {
                 }
                 ensureActive()
                 shownFor = key
-                send(lastTime?.let { LastTimeFormat.format(it, key.unit) })
+                send(lastTime?.let { LastTimeFormat.format(it, key.unit, barTotal = key.barTotal) })
             }
         }
     }.distinctUntilChanged()
@@ -118,7 +121,8 @@ object LastTimeFormat {
         unit: String,
         nowMs: Long = System.currentTimeMillis(),
         timeZone: TimeZone = TimeZone.getDefault(),
-        locale: Locale = Locale.getDefault()
+        locale: Locale = Locale.getDefault(),
+        barTotal: Boolean = false
     ): String {
         val bodyweight = lastTime.bodyweight
         val shown = lastTime.sets.take(MAX_SETS_SHOWN)
@@ -126,17 +130,17 @@ object LastTimeFormat {
             shown.joinToString(", ") { it.reps.toString() } + " reps"
         } else {
             shown.joinToString(", ") { s ->
-                val w = if (s.weightLb <= 0.0) "BW" else Units.formatCompactWeight(s.weightLb, unit)
+                val w = if (s.weightLb <= 0.0) "BW" else BarWeight.compact(s.weightLb, unit, barTotal)
                 "$w×${s.reps}"
             }
         }
         val more = lastTime.sets.size - shown.size
         val setsText = if (more > 0) "$sets +$more" else sets
-        val unitLabel = if (Units.isKg(unit)) "kg" else "lb"
+        val unitLabel = BarWeight.unitWord(unit, barTotal)
         val pr = when {
             bodyweight && lastTime.prReps != null -> " · PR ${lastTime.prReps} reps"
             !bodyweight && lastTime.prWeightLb != null ->
-                " · PR ${Units.formatCompactWeight(lastTime.prWeightLb, unit)} $unitLabel"
+                " · PR ${BarWeight.compact(lastTime.prWeightLb, unit, barTotal)} $unitLabel"
             else -> ""
         }
         val day = formatDay(lastTime.startedAt, nowMs, timeZone, locale)

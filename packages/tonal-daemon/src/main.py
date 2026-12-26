@@ -29,6 +29,7 @@ from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
     ButtonEngageHeld,
     DisengageNotConfirmedError,
+    HELD_PRESS_NOT_CONFIRMED_OFF,
     LinkLostDuringBringUpError,
     MAX_DECLARATION_OWNER_LEN,
     MotorBridge,
@@ -179,6 +180,41 @@ async def _refuse_press_during_engage_hold(exc: ModeSwitchEngageRefused, note: s
     )
 
 
+async def _report_held_press(exc: ButtonEngageHeld, note: str = "") -> None:
+    """Tell every client why a press an app holds engaged nothing (after its disengage)."""
+    # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
+    # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
+    # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
+    # holds the next step's load (hold_button_engage): engaging now would lift the old
+    # step's weight. OFF_TONAL_STEP: an app shows a step done off the Tonal
+    # (off_tonal_step): nothing should engage. toggle_resistance has already tried to send
+    # a disengage (the board latches a button-2 press on by itself). Tell every client why
+    # nothing engaged. If the weight isn't confirmed off (the disengage failed or wasn't
+    # confirmed, or none could be sent: a read-only link), it may be on:
+    # that is what every client is told instead (HELD_PRESS_NOT_CONFIRMED_OFF, which no app
+    # takes for a held press, so each shows a cutout), with the hold's reason in held_reason.
+    if exc.off_not_confirmed:
+        logger.critical("Button engage refused, but the weight is NOT confirmed off: %s%s", exc, note)
+        refusal = {
+            "type": "safety_event",
+            "reason": HELD_PRESS_NOT_CONFIRMED_OFF,
+            "source": "button",
+            "held_reason": exc.code,
+        }
+        refusal.update(exc.safety_event_fields())
+        refusal["message"] = (
+            "A handle button press was refused (%s), but the motor board has not "
+            "confirmed the weight off: it may still be on." % exc
+        )
+    else:
+        logger.warning("Button engage refused: %s%s", exc, note)
+        refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
+        refusal.update(exc.safety_event_fields())
+        refusal["message"] = str(exc)
+    refusal["timestamp"] = time.time()
+    await _broadcast_payload(json.dumps(refusal))
+
+
 async def handle_ble_event(event: dict) -> None:
     """Smart Handle / Bar button (or MCB BLE relay) event: act on the motor, then broadcast it."""
     if event.get("debounced"):
@@ -190,8 +226,23 @@ async def handle_ble_event(event: dict) -> None:
         # weight until the uncommanded-engage guard). Decided here, on the event loop, so a hold
         # that ended after the board relayed it can't make it engage.
         event = {k: v for k, v in event.items() if k != "debounced"}  # the wire format stays
-        reason = getattr(motor, "engage_block_reason", None) if motor is not None else None
-        if reason is None or event.get("action") != "toggle_weight":
+        if motor is None or event.get("action") != "toggle_weight":
+            return
+        reason = getattr(motor, "engage_block_reason", None)
+        if reason is None:
+            # An app's hold (an off-Tonal step, an owed step load or attachment) gets the same: the
+            # press is answered with a confirmed disengage, and reported as a held one.
+            try:
+                await motor.answer_debounced_press()
+                return
+            except ModeSwitchEngageRefused as exc:  # a switch began while it waited
+                await _refuse_press_during_engage_hold(exc, " (a press inside the debounce window)")
+            except ButtonEngageHeld as exc:
+                await _report_held_press(exc, " (a press inside the debounce window)")
+            except Exception as exc:
+                logger.critical("A press inside the debounce window could not be answered: %s", exc)
+                return
+            await _broadcast_payload(json.dumps(event))
             return
         await _refuse_press_during_engage_hold(
             ModeSwitchEngageRefused(reason), " (a press inside the debounce window)"
@@ -208,18 +259,7 @@ async def handle_ble_event(event: dict) -> None:
         except ModeSwitchEngageRefused as exc:
             await _refuse_press_during_engage_hold(exc)
         except ButtonEngageHeld as exc:
-            # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
-            # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
-            # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
-            # holds the next step's load (hold_button_engage): engaging now would lift the old
-            # step's weight. toggle_resistance has already tried to send a disengage (the board
-            # latches a button-2 press on by itself). Tell every client why nothing engaged.
-            logger.warning("Button engage refused: %s", exc)
-            refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
-            refusal.update(exc.safety_event_fields())
-            refusal["message"] = str(exc)
-            refusal["timestamp"] = time.time()
-            await _broadcast_payload(json.dumps(refusal))
+            await _report_held_press(exc)
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged
             # Still broadcast below so the kiosk sees the button press. While the link is down the
             # board may keep its last resistance (it does not reliably drop it when it stops
@@ -431,6 +471,8 @@ async def get_health():
         "accessory": motor.active_accessory,
         "expected_accessory": motor.expected_accessory,
         "step_load_hold": motor.step_load_hold,
+        # An app shows an off-Tonal step: button engages are held (off_tonal_step).
+        "off_tonal_step": motor.off_tonal_step_held,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
         # Read-only copy of the safety range the daemon enforces on set_weight, so clients can show
@@ -643,6 +685,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 # only; the kiosk sends its current value again after every (re)connect.
                 try:
                     motor.set_button_engage_hold(data.get("held"))
+                except ValueError as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
+                    )
+            elif msg_type == "off_tonal_step":
+                # Opt-in: the step this app shows is done off the Tonal (dumbbells, bodyweight).
+                # While held, a handle / bar button press can't engage. A separate hold from
+                # hold_button_engage (each is set and cleared on its own). No reply unless invalid.
+                try:
+                    motor.set_off_tonal_step(data.get("held"))
                 except ValueError as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})

@@ -89,6 +89,40 @@ export function setMachineMaxFromHealth(health: unknown): number {
   return currentMachineMaxLb;
 }
 
+/**
+ * The `machine_model` a daemon /health reply reports ("tonal1" / "tonal2"), or null. Also null for a reply with
+ * nothing to read, as the per-cable top then falls back to a Tonal 1's ([setMachineMaxFromHealth]).
+ */
+export function machineModelFromHealth(health: unknown): string | null {
+  if (healthUnread(health)) return null;
+  const model = (health as Record<string, unknown>).machine_model;
+  return typeof model === 'string' ? model : null;
+}
+
+// Per cable, each list up to near its machine's own limit. Same numbers as the kiosk's KeypadPresets.
+const QUICK_WEIGHTS = {
+  tonal1: { LB: [10, 25, 35, 50, 75, 100], KG: [5, 10, 15, 25, 35, 45] },
+  tonal2: { LB: [10, 25, 50, 75, 100, 125], KG: [5, 10, 20, 30, 45, 55] },
+} as const;
+
+/**
+ * The weight keypad's quick weights in [unit]: a Tonal 1's unless [machineModel] is "tonal2". With [barTotal] (a
+ * Smart Bar move, utils/barWeight.ts) they are bar totals: twice the per-cable numbers.
+ */
+export function quickWeights(unit: WeightUnit, machineModel: string | null, barTotal = false): readonly number[] {
+  const perCable: readonly number[] = QUICK_WEIGHTS[machineModel === 'tonal2' ? 'tonal2' : 'tonal1'][unit];
+  return barTotal ? perCable.map((w) => w * 2) : perCable;
+}
+
+/**
+ * Whether quick weight [preset] (in [unit]) is within the per-cable top [maxLb], compared in unrounded lb: under a
+ * 99 lb top the dial's rounded 45 kg is really 99.2 lb, so it isn't. Same as the kiosk's WeightLimits.fitsMax. An
+ * owner's lower cap can put some of a machine's quick weights above it.
+ */
+export function quickWeightFits(preset: number, unit: WeightUnit, maxLb: number): boolean {
+  return (unit === 'KG' ? preset * KG_TO_LB : preset) <= maxLb + 1e-9;
+}
+
 export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = false): number {
   if (unit === 'KG') {
     const kg = weightLb * LB_TO_KG;
@@ -100,10 +134,11 @@ export function formatDisplayWeight(weightLb: number, unit: WeightUnit, exact = 
 /**
  * The line under the kiosk dial's number: "Target LB per side" / "Applied LB per side" (shown uppercase). The weight
  * is what each cable pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the
- * LEFT/RIGHT cable bars show no weight of their own.
+ * LEFT/RIGHT cable bars show no weight of their own. On a Smart Bar move ([bar]) the dial shows the bar's total (twice
+ * the per-cable weight, barWeight.ts), so the line is "Target LB total" / "Applied LB total" instead.
  */
-export function dialUnitLabel(weightEnabled: boolean, unit: WeightUnit): string {
-  return `${weightEnabled ? 'Applied' : 'Target'} ${unit} per side`;
+export function dialUnitLabel(weightEnabled: boolean, unit: WeightUnit, bar = false): string {
+  return `${weightEnabled ? 'Applied' : 'Target'} ${unit} ${bar ? 'total' : 'per side'}`;
 }
 
 export function stepDisplayWeight(

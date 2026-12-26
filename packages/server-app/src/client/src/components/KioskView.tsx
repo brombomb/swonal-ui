@@ -1,3 +1,6 @@
+import { isTimedOnly } from '../utils/setPlan';
+import { closeLoadedLibrary } from '../utils/workoutStart';
+import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -88,6 +91,7 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
 import { nextKeypadDraft } from '../utils/keypadDraft';
@@ -97,6 +101,7 @@ import {
   Exercise,
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
+  modeSupportsModifier,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
@@ -109,15 +114,29 @@ import {
   dialUnitLabel,
   formatDisplayWeight,
   getContrastTextColor,
-  KG_TO_LB,
+  liveModifierPctStep,
   MIN_WEIGHT_LB,
   motorTopLb,
-  stepDisplayWeight,
+  quickWeightFits,
+  quickWeights,
 } from '../utils/units';
+import {
+  isBarExerciseId,
+  isBarMove,
+  barPerArmLimits,
+  barRangeLabel,
+  perArmFromShown,
+  shownLimits,
+  shownWeight,
+  stepPerArm,
+  totalSuffix,
+  unitLabel,
+} from '../utils/barWeight';
 import {
   executeCoachSuggestedAction,
   matchClientVoiceCommand,
   speakCoachAudio,
+  VOICE_BAR_CHANGED_REPLY,
   voiceReplySentNothing,
 } from '../utils/voiceCommands';
 
@@ -187,8 +206,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setWeightEnabled,
     setWeightMode,
     tapModePill,
+    assistAdds,
     applyDaemonHealth,
     machineMaxLb,
+    machineModel,
     setAccessory,
     alignMockArmsToExercise,
     switchUser,
@@ -210,7 +231,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     dismissWorkoutSummary,
     skipRestTimer,
     skipRest,
-    extendRestTimer,
+    extendRestTimer, pausedRest, toggleRestPause,
     toggleMusicPlay,
     nextTrack,
     previousTrack,
@@ -235,6 +256,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const weightDialogRef = useRef<HTMLDialogElement>(null);
   const [weightInputDraft, setWeightInputDraft] = useState<string>('');
   const [weightReplaceNext, setWeightReplaceNext] = useState(true);
+  // Smart Bar move (accessory BAR, both sides together): weights show and are typed as the bar total, sent per arm.
+  const activeBar = isBarMove(activeExercise);
+  // Whether the keypad was opened on a bar move: what is typed is read that way, or not sent (keypadMoveUnchanged).
+  const [weightKeypadBar, setWeightKeypadBar] = useState(false);
+  const [weightKeypadNotice, setWeightKeypadNotice] = useState<string | null>(null);
 
   // Friends & Nostr P2P Modal State
   const [friendsKioskTab, setFriendsKioskTab] = useState<'mycode' | 'feed' | 'add'>('mycode');
@@ -257,8 +283,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [kioskAddFriendMsg, setKioskAddFriendMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises'>('routines');
+  const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises' | 'programs'>('routines');
+  const beginSelection = useWorkoutSelection(activeUser?.id, libraryTab);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const libraryEngaged = useRef(telemetry.weight_enabled);
+  useLayoutEffect(() => {
+    libraryEngaged.current = telemetry.weight_enabled;
+    closeLoadedLibrary(libraryDialogRef.current, telemetry.weight_enabled);
+  }, [telemetry.weight_enabled, libraryOpen]);
+  useLayoutEffect(() => subscribeLiveTelemetry(frame => {
+    libraryEngaged.current = frame.weight_enabled;
+    closeLoadedLibrary(libraryDialogRef.current, frame.weight_enabled);
+  }), [subscribeLiveTelemetry]);
+  const openLibrary = (tab: typeof libraryTab) => {
+    if (libraryEngaged.current || telemetry.weight_enabled) return;
+    setLibraryTab(tab);
+    setLibraryOpen(true);
+    libraryDialogRef.current?.showModal();
+  };
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
   const [routineSort, setRoutineSort] = useRoutineSort();
   const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
@@ -330,6 +372,17 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     void fetchTicker();
   }, [restSecondsRemaining > 0, activeUser?.id]);
   const [coachPrompt, setCoachPrompt] = useState('');
+  // Typed coach text: whether a Smart Bar move showed when typing began, so a move changed before Send or Enter
+  // doesn't reinterpret the number (the action keeps it, and its bar check refuses it on the other move), as
+  // speech keeps the move its first words were heard on. Null: nothing typed since the last send (a send again,
+  // as the refusal asks, reads the move then).
+  const coachTypedBarRef = useRef<boolean | null>(null);
+  /** Sends the typed prompt with the move it was typed on; the next keystroke or send reads the move then. */
+  const sendTypedCoachPrompt = () => {
+    const typedBar = coachTypedBarRef.current ?? undefined;
+    coachTypedBarRef.current = null;
+    void askCoach(coachPrompt, typedBar);
+  };
   const [coachReply, setCoachReply] = useState<string>(
     'Tap AirPods Voice or say "Add 5 pounds", "Chains mode", "Weight on", or "Next exercise".'
   );
@@ -426,6 +479,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       const reply = executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
         activeUnit,
+        bar: activeBar,
         exercises,
         setTargetWeight,
         setWeightEnabled,
@@ -443,6 +497,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     [
       telemetry.target_weight_lb,
       activeUnit,
+      activeBar,
       exercises,
       setTargetWeight,
       setWeightEnabled,
@@ -545,12 +600,20 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     executeVoiceActionRef.current = executeVoiceAction;
   });
 
-  const askCoach = async (promptText: string) => {
+  /**
+   * [heardBar]: whether a Smart Bar move showed as the words began: speech's first words heard, or typing's first
+   * character (coachTypedBarRef); left out: the move now.
+   */
+  const askCoach = async (promptText: string, heardBar?: boolean) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
 
+    // On a bar move spoken weights are bar totals; the coach is told so (barTotal) and its actions are marked with it.
+    // Speech: the move as its first words were heard, so one changed during the pause after them doesn't reinterpret
+    // them (the action keeps it, and its bar check refuses it on the other move).
+    const askedBar = heardBar ?? activeBar;
     // Zero-latency client-side voice command detection & immediate auto-execution
-    const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
+    const fastAction = matchClientVoiceCommand(trimmed, activeUnit, askedBar);
     let executedClientSide = false;
     let spokenConfirmation = '';
     // Busy from the start: "complete set" waits for its log, and the Send button shows that.
@@ -577,14 +640,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           repCount: telemetry.rep_count,
           meanVelocity: vbtMetrics.currentVelocity,
           velocityDropPct: vbtMetrics.velocityDropPct,
+          ...(askedBar ? { barTotal: true } : {}),
         }),
       });
       if (res.ok) {
         const data = (await res.json()) as {
           reply: string;
           suggestedAction?: CoachSuggestedAction | null;
+          barTotal?: boolean;
         };
-        const rawServerAction = data.suggestedAction ?? null;
+        const serverAction = data.suggestedAction ?? null;
+        // A server that didn't read spoken weights as bar totals (no barTotal echo) would send the total per arm:
+        // drop its weight action. Otherwise mark the action with the move it was heard for.
+        const serverWeightUnconfirmed =
+          askedBar &&
+          data.barTotal !== true &&
+          (serverAction?.type === 'set_weight_delta' || serverAction?.type === 'set_weight_target');
+        const rawServerAction =
+          serverAction && !serverWeightUnconfirmed ? { ...serverAction, bar: askedBar } : null;
         const safeServerAction =
           rawServerAction &&
           rawServerAction.type !== 'toggle_weight' &&
@@ -617,6 +690,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const voiceMicActiveRef = useRef(false);
   const voicePauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voicePendingRef = useRef('');
+  // Whether a Smart Bar move showed as the pending utterance's first words were heard (null: none pending).
+  const voicePendingBarRef = useRef<boolean | null>(null);
   const voiceLastSubmittedIdxRef = useRef(0);
   const voiceRecognitionRef = useRef<{
     stop: () => void;
@@ -638,8 +713,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   // latest askCoach through a ref so voice commands see current state (rep count, weight, exercise).
   // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
   const askCoachRef = useRef(askCoach);
+  // The move shown, for the recognizer's handler (kept from the render that started it).
+  const activeBarRef = useRef(activeBar);
   useLayoutEffect(() => {
     askCoachRef.current = askCoach;
+    activeBarRef.current = activeBar;
   });
 
   const stopVoiceListening = () => {
@@ -694,6 +772,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       recognition.maxAlternatives = 1;
       voiceLastSubmittedIdxRef.current = 0;
       voicePendingRef.current = '';
+      voicePendingBarRef.current = null;
       voiceRecognitionRef.current = recognition;
 
       recognition.onresult = (event) => {
@@ -703,6 +782,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         }
         const trimmed = segment.trim();
         if (trimmed) {
+          if (!voicePendingRef.current) voicePendingBarRef.current = activeBarRef.current;
           voicePendingRef.current = trimmed;
           setCoachPrompt(trimmed);
         }
@@ -716,8 +796,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           if (query) {
             voiceLastSubmittedIdxRef.current = event.results.length;
             voicePendingRef.current = '';
+            const heardBar = voicePendingBarRef.current ?? undefined;
+            voicePendingBarRef.current = null;
             setCoachPrompt('');
-            void askCoachRef.current(query);
+            void askCoachRef.current(query, heardBar);
           }
         }, 1400);
       };
@@ -1049,9 +1131,30 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const shownWeightLb = telemetry.weight_enabled
     ? telemetry.applied_resistance_lb
     : telemetry.target_weight_lb;
-  const displayWeight = formatDisplayWeight(shownWeightLb, activeUnit, telemetry.weight_enabled);
+  const displayWeight = shownWeight(shownWeightLb, activeUnit, activeBar, telemetry.weight_enabled);
   const displayTarget = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
-  const progress = Math.min(Math.max(shownWeightLb / machineMaxLb, 0.025), 1);
+  // The keypad reads what is typed as a bar total or not, as when it opened. If the move changed that since, nothing
+  // is sent: the keypad shows the new move's weight and says so.
+  const keypadMoveUnchanged = (): boolean => {
+    if (activeBar === weightKeypadBar) return true;
+    setWeightKeypadBar(activeBar);
+    setWeightInputDraft(
+      activeUnit === 'KG' ? displayWeight.toFixed(1).replace(/\.0$/, '') : String(Math.round(displayWeight))
+    );
+    setWeightReplaceNext(true);
+    setWeightKeypadNotice(
+      activeBar
+        ? 'The exercise changed to a bar move: weights are now the bar total. Check the weight and set it again.'
+        : 'The exercise changed: weights are no longer the bar total. Check the weight and set it again.'
+    );
+    return false;
+  };
+  // Per cable over the machine's per-cable top; on a bar move the bar's (barPerArmLimits: the same top, 200 shown on a
+  // Tonal 1, 250 on a Tonal 2), so the ring fills at its top.
+  const progress = Math.min(
+    Math.max(shownWeightLb / (activeBar ? barPerArmLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }).maxLb : machineMaxLb), 0.025),
+    1
+  );
   const strokeDashoffset = circumference - progress * circumference;
 
   const stepSmall = activeUnit === 'KG' ? 0.5 : 1;
@@ -1131,6 +1234,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             weightEnabled={telemetry.weight_enabled}
           />
 
+          {activeUser && swonal.programsAvailable && <button type="button" className="elevated-pill rounded-full px-3 min-h-12 font-bold text-sm"
+            disabled={telemetry.weight_enabled} onClick={() => openLibrary('programs')}>Calendar</button>}
           <WorkInControl
             users={users}
             activeUser={activeUser}
@@ -1413,8 +1518,974 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         </div>
       </header>
 
-      {/* NOTIFICATION BANNERS (AIRPODS VOICE TOAST / QUEUED WORKOUT / SAFETY CUTOUT / PR CELEBRATION) */}
-      <div className="space-y-3 my-3">
+      {/* NOTIFICATION BANNERS (QUEUED WORKOUT / SAFETY CUTOUT): over the exercise card, so they never move or cover
+          the load dial and its WEIGHT OFF */}
+      <div className="relative z-20 h-4 shrink-0">
+        <div className="absolute inset-x-0 top-4 space-y-3">
+        {safetyEvent && (
+          <div
+            className={`border-2 border-red-500 rounded-2xl px-6 py-4 flex items-center justify-between ${
+              isLightTheme ? 'text-red-800' : 'text-red-300'
+            }`}
+            style={{
+              background: 'linear-gradient(rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.15)), var(--bg-canvas)',
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <AlertTriangle size={28} className="text-red-400 shrink-0" />
+              <div>
+                <p className="text-lg font-black tracking-wide">
+                  SAFETY CUTOUT TRIGGERED: {safetyEvent.reason}
+                </p>
+                <p className="text-sm opacity-90">
+                  Resistance safely disabled
+                  {safetyEvent.delta !== undefined
+                    ? ` (Bar cable imbalance Δ ${safetyEvent.delta})`
+                    : ''}
+                  . Level the bar before re-engaging weight.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={clearSafetyEvent}
+              className="px-4 py-2 rounded-xl bg-red-500/30 hover:bg-red-500/40 font-bold text-sm"
+            >
+              Acknowledge
+            </button>
+          </div>
+        )}
+        {sessionState.queuedWorkout && (
+          <div
+            className="surface-card rounded-2xl px-6 py-4 flex items-center justify-between border-2"
+            style={{
+              background: 'var(--bg-canvas)',
+              borderColor: 'var(--accent-primary)',
+              boxShadow: '0 0 28px var(--accent-glow)',
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <Sparkles size={24} style={{ color: 'var(--accent-ink)' }} />
+              <div>
+                <p className="text-xs uppercase tracking-widest font-bold opacity-70">
+                  Queued From Companion / AI Coach
+                </p>
+                <p className="text-xl font-extrabold">{sessionState.queuedWorkout.templateName}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => sendWs({ type: 'clear_queued_workout' })}
+                className="elevated-pill px-4 py-2.5 rounded-xl font-semibold text-sm"
+              >
+                Dismiss
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void startWorkoutTemplate({
+                    id: sessionState.queuedWorkout!.templateId,
+                    name: sessionState.queuedWorkout!.templateName,
+                    blocks: sessionState.queuedWorkout!.blocks,
+                    userId: sessionState.queuedWorkout!.userId,
+                  })
+                }
+                disabled={swonal.busy !== null}
+                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
+                style={{ backgroundColor: 'var(--accent-primary)' }}
+              >
+                Start Workout
+              </button>
+            </div>
+          </div>
+        )}
+        </div>
+      </div>
+
+      {/* CENTER WORKOUT STAGE: grouped by task like the machine's own screen: exercise, setup, set, live form, weight,
+          coach. The heights above the dial are fixed, so nothing that comes and goes moves WEIGHT OFF. */}
+      <main className="flex-1 min-h-0 flex flex-col gap-4">
+        {/* 1. Exercise: what to do now, what's next, and the form demo */}
+        <section className="surface-card rounded-3xl p-5 h-[304px] shrink-0 flex gap-5">
+          <div className="min-w-0 flex-1 flex flex-col gap-3">
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="flex items-center gap-3 mb-1.5">
+                <span
+                  className="px-4 py-1.5 rounded-full text-sm font-extrabold uppercase tracking-wider min-w-0 truncate"
+                  style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                >
+                  {activeTemplateName
+                    ? `${activeTemplateName} • ${currentStep?.blockType.replace('_', ' ')} • Step ${currentStepIdx + 1}/${routineSteps.length}`
+                    : 'Free Lift Mode'}
+                </span>
+                {activeExercise && (
+                  <span className="text-base font-bold opacity-80 whitespace-nowrap shrink-0">
+                    {activeExercise.muscleGroup}
+                  </span>
+                )}
+                {sidesTag(sidesOf(activeExercise)) && (
+                  <span
+                    className="px-3 py-1 rounded-full border text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0"
+                    style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                  >
+                    {sidesTag(sidesOf(activeExercise))}
+                  </span>
+                )}
+              </div>
+              <h1 className="text-4xl font-black tracking-tight leading-tight">
+                {activeExercise?.name ?? (missingExerciseId ? 'Exercise not found' : 'Select Movement')}
+              </h1>
+              <div className="mt-1.5 text-lg font-bold opacity-85">
+                {!activeExercise && missingExerciseId ? (
+                  <span>
+                    This movement was deleted or isn&apos;t in this library. Skip this step or edit the
+                    routine.
+                  </span>
+                ) : currentStep ? (
+                  <span>
+                    Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
+                    {isTimedOnly(currentStep) ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
+                    {currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}
+                  </span>
+                ) : (
+                  <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
+                )}
+              {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
+              {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
+                  </div>
+            </div>
+
+            {/* Up Next Scheduled Movement Preview: one line, so it leaves the room to the exercise above */}
+            <div className="elevated-pill rounded-2xl px-4 py-2.5 shrink-0 flex items-baseline gap-3 min-w-0">
+              <span className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 shrink-0">
+                {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
+              </span>
+              {nextExercise && nextStep ? (
+                <>
+                  <span className="font-black text-base truncate">{nextExercise.name}</span>
+                  <span className="text-xs font-mono font-bold opacity-80 ml-auto truncate">
+                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
+                    {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}
+                  </span>
+                </>
+              ) : (
+                <span className="font-bold text-sm opacity-75 truncate">
+                  {activeTemplateName ? 'Final Step in Routine' : 'Free Lift — Tap Routines to Load'}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-stretch gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => stepRoutine(-1)}
+                disabled={swonal.busy !== null}
+                className="elevated-pill min-h-14 px-5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
+              >
+                <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
+                <span>{activeTemplateName ? 'Prev Step' : 'Prev Exercise'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={telemetry.weight_enabled}
+                onClick={() => openLibrary('routines')}
+                className="flex-1 min-h-14 elevated-pill px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 whitespace-nowrap"
+              >
+                <Dumbbell size={17} style={{ color: 'var(--accent-ink)' }} />
+                <span>Routines &amp; Exercises</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => stepRoutine(1)}
+                disabled={swonal.busy !== null}
+                className="elevated-pill min-h-14 px-5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
+              >
+                <span>{activeTemplateName ? 'Next Step' : 'Next Exercise'}</span>
+                <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
+              </button>
+            </div>
+          </div>
+
+          {activeExercise?.mediaUrl && showDemoPip && (
+            <div className="relative w-[380px] shrink-0 flex flex-col gap-2">
+              <div className="flex-1 min-h-0 rounded-xl overflow-hidden bg-slate-950 shrink-0 flex items-center justify-center">
+                {/\.(mp4|webm)(\?|$)/i.test(activeExercise.mediaUrl) ? (
+                  <video
+                    src={activeExercise.mediaUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={activeExercise.mediaUrl}
+                    alt={`${activeExercise.name} form demo`}
+                    className="w-full h-full object-contain"
+                  />
+                )}
+              </div>
+              <p className="text-sm font-extrabold truncate">
+                <span className="text-[11px] font-mono font-bold uppercase tracking-wider opacity-60 mr-2">
+                  Form Demo
+                </span>
+                {activeExercise.name}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowDemoPip(false)}
+                aria-label="Close Form Demo"
+                className="absolute right-0 top-0 min-w-12 min-h-12 flex items-center justify-center text-white opacity-75 hover:opacity-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* 2. Setup: arms and attachment beside the weight mode. z-10 keeps the arm info popover above the cards below. */}
+        <section className="surface-card relative z-10 rounded-3xl p-5 shrink-0 space-y-3">
+          <div className="grid grid-cols-2 gap-6">
+          <div className="min-w-0 h-[260px] flex flex-col gap-3">
+            {/* Arm Position Guide Badge + H/R/A Info Bubble */}
+            {activeExercise && (
+              <div className="relative w-full flex-1 flex">
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void alignMockArmsToExercise(activeExercise)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void alignMockArmsToExercise(activeExercise);
+                    }
+                  }}
+                  title={armsAligned ? 'Arms aligned — tap to re-verify' : 'Tap to sync arms to recommended position'}
+                  className={`w-full px-4 py-2.5 rounded-2xl border text-sm font-mono font-bold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90 whitespace-nowrap ${
+                    armsAligned
+                      ? ''
+                      : isLightTheme
+                        ? 'bg-amber-500/15 border-amber-600/45 text-amber-900'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                  }`}
+                  style={
+                    armsAligned
+                      ? {
+                          backgroundColor: 'var(--accent-muted)',
+                          borderColor: 'var(--accent-ink)',
+                          color: 'var(--accent-ink)',
+                        }
+                      : undefined
+                  }
+                >
+                  <div className="flex flex-col items-center gap-1.5">
+                    <span className="flex items-center gap-2">
+                      <CheckCircle2 size={18} />
+                      ARMS {armsAligned ? 'ALIGNED' : 'ADJUST'} • {activeAccessory ?? activeExercise.accessory}
+                    </span>
+                    <span className="text-3xl font-black">{formatArmTarget(activeExercise)}</span>
+                    {/* Where each arm is now */}
+                    <span className="flex gap-6 tabular-nums">
+                      {(['left', 'right'] as const).map((side) => (
+                        <span key={side}>
+                          {side === 'left' ? 'L' : 'R'} · H{telemetry.arm_positions?.height?.[side] ?? '–'} R
+                          {telemetry.arm_positions?.rotation?.[side] ?? '–'} A{telemetry.arm_positions?.angle?.[side] ?? '–'}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowArmInfo((v) => !v);
+                    }}
+                    aria-label="Explain Arm Position Codes"
+                    className={`absolute right-0 top-0 min-w-12 min-h-12 flex items-center justify-center bg-transparent border-0 rounded-full opacity-80 hover:opacity-100 transition ${
+                      isLightTheme ? 'hover:bg-black/10' : 'hover:bg-white/10'
+                    }`}
+                  >
+                    <Info size={16} />
+                  </button>
+                </div>
+                {showArmInfo && (
+                  <div
+                    className="absolute left-0 top-full mt-2 w-80 rounded-2xl p-4 shadow-2xl border text-xs space-y-1.5 z-40"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-solid)',
+                      borderColor: 'var(--border-top-highlight)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between font-bold uppercase tracking-wider opacity-75">
+                      <span>Arm Position Guide</span>
+                      <button type="button" onClick={() => setShowArmInfo(false)}>
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <p><strong>H (Height):</strong> Vertical rail notch (1 bottom – 9 top)</p>
+                    <p><strong>R (Rotation):</strong> Arm swing latch (2 – 6; 1 = stowed)</p>
+                    <p><strong>A (Angle):</strong> Arm tilt (1 pointing down – 5 pointing up; 0 = folded)</p>
+                    <p className="opacity-70">A range like R4–5 means any of those positions works.</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Consolidated Attachment Selector */}
+            <div className="w-full grid grid-cols-4 gap-2">
+              {ATTACHMENT_BUTTONS.map((acc) => {
+                const active = telemetry.accessory === acc;
+                return (
+                  <button
+                    key={acc}
+                    type="button"
+                    onClick={() => setAccessory(acc)}
+                    className={`min-h-14 px-2 rounded-xl font-mono text-xs font-black text-center ${
+                      active ? 'border-2' : 'elevated-pill opacity-75 hover:opacity-100'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            borderColor: 'var(--accent-ink)',
+                            backgroundColor: 'var(--accent-muted)',
+                            color: 'var(--accent-ink)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {accessoryLabel(acc, { short: true })}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Extra load of the weight mode; its room is kept inside the fixed height, so a mode change moves nothing */}
+            {modeSupportsModifier(telemetry.profile_mode) && (
+              <div className="w-full flex items-center justify-between gap-2 text-sm">
+                <span className="font-bold uppercase tracking-wider opacity-75">
+                  {liveModeLabel(telemetry.profile_mode)} Extra Load
+                </span>
+                <div className="flex items-center gap-3 font-mono tabular-nums font-black shrink-0">
+                  {[-5, 5].map((delta) => (
+                    <button
+                      key={delta}
+                      type="button"
+                      onClick={() => {
+                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, delta);
+                        if (nextPct === null) return;
+                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                      }}
+                      aria-label={delta < 0 ? 'Less extra load' : 'More extra load'}
+                      className={`elevated-pill min-w-16 min-h-12 rounded-xl hover:opacity-85 ${delta > 0 ? 'order-last' : ''}`}
+                    >
+                      {delta > 0 ? '+' : '-'}5%
+                    </button>
+                  ))}
+                  <span style={{ color: 'var(--accent-ink)' }}>+{telemetry.modifier_pct}%</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Dynamic Mode Selector Pills: a weight mode, then Spotter or Burnout beside it where combining is available
+              (utils/modePicks) */}
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2 content-between border-l pl-6" style={{ borderColor: 'var(--border-subtle)' }}>
+              {MODE_PILLS.map((id) => {
+                const active = isPillLit(telemetry.profile_mode, id);
+                return (
+                  <React.Fragment key={id}>
+                  {id === 'standard' && (
+                    <p className="col-span-2 text-sm font-bold opacity-75">MODE · pick one</p>
+                  )}
+                  {id === 'spotter' && (
+                    <p className="col-span-2 text-sm font-bold opacity-75 mt-1">
+                      ASSIST · optional, {assistAdds ? 'adds to mode' : 'replaces mode'}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => tapModePill(id)}
+                    className={`min-h-14 px-4 rounded-2xl font-extrabold text-base transition ${
+                      active ? '' : 'elevated-pill opacity-85 hover:opacity-100'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--accent-primary)',
+                            color: accentTextColor,
+                            boxShadow: '0 0 18px var(--accent-glow)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {modeLabel(id)}
+                    {active && !isAssistMode(id) && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
+                  </button>
+                  </React.Fragment>
+                );
+              })}
+          </div>
+          </div>
+
+          {experimentalModesEnabled && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                EXP
+              </span>
+              {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                const active = telemetry.profile_mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={m.description}
+                    onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                    className={`shrink-0 py-2.5 px-3.5 rounded-xl font-extrabold text-xs transition ${
+                      active ? '' : 'elevated-pill opacity-85 hover:opacity-100 border border-amber-500/30'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--accent-primary)',
+                            color: accentTextColor,
+                            boxShadow: '0 0 14px var(--accent-glow)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {m.label}
+                    {active && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 3. Set: completed reps and logging */}
+        <section className="surface-card rounded-3xl px-6 h-[104px] shrink-0 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6">
+            {!isTimedOnly(currentStep) && (
+              <>
+                <p className="text-sm uppercase tracking-widest font-bold opacity-65">Completed Reps</p>
+                <p className="font-mono tabular-nums text-7xl leading-none font-black">
+                  {setRepCount}
+                  {currentStep ? (
+                    <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
+                  ) : null}
+                </p>
+              </>
+            )}
+            {!!currentStep?.targetSeconds && (
+              <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />
+            )}
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => void completeSet()}
+              disabled={!activeExercise || swonal.busy !== null}
+              title={activeExercise ? undefined : 'No exercise to log this set against'}
+              className="min-h-[64px] px-8 py-4 rounded-2xl font-black text-lg transition hover:scale-[1.02] disabled:opacity-40 disabled:hover:scale-100"
+              style={{
+                backgroundColor: 'var(--accent-primary)',
+                color: accentTextColor,
+                boxShadow: '0 0 24px var(--accent-glow)',
+              }}
+            >
+              Complete &amp; Log Set
+            </button>
+            {sessionState.activeSessionId && (
+              <button
+                type="button"
+                onClick={() => void finishActiveWorkout()}
+                disabled={swonal.busy !== null}
+                className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition disabled:opacity-40"
+              >
+                Finish Workout
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* 4. Live Symmetry & VBT while lifting, the rest timer between sets, until the weight is on again (it still counts). The
+            room is always kept. */}
+        <div className="h-[104px] shrink-0">
+          {restSecondsRemaining > 0 && !(telemetry.weight_enabled && telemetryDisplayMode !== 'off') ? (
+            <div
+              className="h-full px-8 rounded-3xl surface-card border-2 flex items-center justify-center gap-8"
+              style={{
+                borderColor: 'var(--accent-primary)',
+                boxShadow: '0 0 36px var(--accent-glow)',
+              }}
+            >
+              <div>
+                <p className="text-xs uppercase tracking-widest font-bold opacity-70">
+                  Rest Timer
+                </p>
+                <p
+                  className="font-mono tabular-nums text-4xl font-black"
+                  style={{ color: 'var(--accent-ink)' }}
+                >
+                  {Math.floor(restSecondsRemaining / 60)}:
+                  {String(restSecondsRemaining % 60).padStart(2, '0')}
+                </p>
+              </div>
+              {recentFriendTicker && (
+                <div className="hidden lg:flex items-center gap-2 max-w-[280px] px-3.5 py-2 rounded-2xl elevated-pill text-xs font-bold truncate">
+                  <span className="text-sm">🔥</span>
+                  <span className="truncate">{recentFriendTicker}</span>
+                </div>
+              )}
+              <div className="flex items-center gap-2">
+                <button type="button" className="elevated-pill min-h-12 px-3 rounded-xl" onClick={toggleRestPause}>{pausedRest?'Resume':'Pause'}</button>
+                <button
+                  type="button"
+                  onClick={() => extendRestTimer(15)}
+                  className="elevated-pill px-5 py-3 rounded-xl font-bold text-base"
+                >
+                  +15s
+                </button>
+                <button
+                  type="button"
+                  onClick={skipRestTimer}
+                  className="px-5 py-3 rounded-xl font-bold text-base flex items-center gap-1.5"
+                  style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                >
+                  <SkipForward size={18} />
+                  <span>Skip</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            telemetryDisplayMode !== 'off' &&
+            (telemetryDisplayMode === 'always' || telemetry.weight_enabled || telemetry.rep_count > 0) && (
+            <section
+              className="h-full rounded-3xl px-6 py-3 border grid grid-cols-2 gap-6 divide-x"
+              style={{
+                backgroundColor: 'rgba(255, 255, 255, 0.025)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              {/* 1. Form Symmetry & Balance Meter */}
+              <div className="space-y-1.5 pr-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Scale size={18} style={{ color: 'var(--accent-ink)' }} />
+                    <h3 className="font-black text-sm uppercase tracking-wider">
+                      Form Symmetry &amp; Balance
+                    </h3>
+                  </div>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-black ${
+                      symmetryMetrics.status === 'critical'
+                        ? 'bg-red-500/20 text-red-400'
+                        : symmetryMetrics.status === 'drift'
+                          ? 'bg-amber-500/20 text-amber-400'
+                          : ''
+                    }`}
+                    style={
+                      symmetryMetrics.status === 'balanced'
+                        ? {
+                            backgroundColor: 'var(--accent-muted)',
+                            color: 'var(--accent-ink)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {symmetryMetrics.status.toUpperCase()} • Δ {symmetryMetrics.positionDelta.toFixed(1)}
+                  </span>
+                </div>
+                <div className="relative h-5 flex items-center">
+                  {/* Center notch tick */}
+                  <div
+                    className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 z-0 rounded-full"
+                    style={{
+                      backgroundColor: isLightTheme
+                        ? 'rgba(15, 23, 42, 0.25)'
+                        : 'rgba(255, 255, 255, 0.25)',
+                    }}
+                  />
+                  <div className="relative w-full h-3.5 rounded-full elevated-pill overflow-hidden">
+                    <div
+                      className="absolute top-0.5 bottom-0.5 w-6 rounded-full transition-all duration-75 z-10"
+                      style={{
+                        left: `calc(${Math.max(4, Math.min(92, 50 + symmetryMetrics.signedBalance * 1.1))}% - 12px)`,
+                        backgroundColor:
+                          symmetryMetrics.status === 'critical'
+                            ? '#EF4444'
+                            : symmetryMetrics.status === 'drift'
+                              ? '#F59E0B'
+                              : 'var(--accent-primary)',
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-xs font-mono tabular-nums font-bold opacity-75">
+                  <span>L {symmetryMetrics.leftLoadPct}%</span>
+                  <span>Centered Bar Target</span>
+                  <span>R {symmetryMetrics.rightLoadPct}%</span>
+                </div>
+              </div>
+
+              {/* 2. Velocity-Based Training (VBT) & Auto-Regulation */}
+              <div className="space-y-1.5 pl-6">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Gauge size={18} style={{ color: 'var(--accent-ink)' }} />
+                    <h3 className="font-black text-sm uppercase tracking-wider">
+                      Velocity &amp; Fatigue (VBT)
+                    </h3>
+                  </div>
+                  {vbtMetrics.fatigueAlert ? (
+                    <button
+                      type="button"
+                      onClick={() => setWeightMode('spotter')}
+                      className={`px-3 py-1 rounded-xl border text-xs font-black flex items-center gap-1 ${
+                        isLightTheme
+                          ? 'bg-amber-500/20 border-amber-600/50 text-amber-900'
+                          : 'bg-amber-500/25 border-amber-400/50 text-amber-300'
+                      }`}
+                    >
+                      <Zap size={14} />
+                      <span>Enable Spotter</span>
+                    </button>
+                  ) : (
+                    <span className="font-mono tabular-nums text-xs font-bold opacity-75">
+                      Peak {formatVelocity(vbtMetrics.peakSetVelocity, activeUnit).value}{' '}
+                      {formatVelocity(vbtMetrics.peakSetVelocity, activeUnit).unitLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between font-mono tabular-nums">
+                  <span className="text-2xl font-black">
+                    {formatVelocity(vbtMetrics.currentVelocity, activeUnit).value}{' '}
+                    <span className="text-xs font-bold opacity-70">
+                      {formatVelocity(vbtMetrics.currentVelocity, activeUnit).unitLabel}
+                    </span>
+                  </span>
+                  <span
+                    className={`text-base font-black ${
+                      vbtMetrics.velocityDropPct >= 25 ? 'text-amber-400' : ''
+                    }`}
+                    style={
+                      vbtMetrics.velocityDropPct < 25
+                        ? { color: 'var(--accent-ink)' }
+                        : undefined
+                    }
+                  >
+                    -{vbtMetrics.velocityDropPct.toFixed(0)}% Velocity Drop
+                  </span>
+                </div>
+                <div className="relative h-3.5 rounded-full elevated-pill overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-75"
+                    style={{
+                      width: `${
+                        vbtMetrics.currentVelocity >= 0.5
+                          ? Math.min(
+                              100,
+                              (vbtMetrics.currentVelocity /
+                                Math.max(vbtMetrics.peakSetVelocity, 60)) *
+                                100
+                            )
+                          : Math.min(100, vbtMetrics.velocityDropPct * 2)
+                      }%`,
+                      background:
+                        'linear-gradient(90deg, var(--accent-primary) 0%, #F59E0B 60%, #EF4444 100%)',
+                    }}
+                  />
+                  {/* 5-segment gauge dividers */}
+                  <div className="absolute inset-0 grid grid-cols-5 pointer-events-none">
+                    <div className="border-r border-black/35" />
+                    <div className="border-r border-black/35" />
+                    <div className="border-r border-black/35" />
+                    <div className="border-r border-black/35" />
+                    <div />
+                  </div>
+                </div>
+              </div>
+            </section>
+            )
+          )}
+        </div>
+
+        {/* Central 520px Weight Dial flanked closely by Left/Right Cable ROM Bars + Direct Steppers */}
+        <section className="relative flex flex-col items-center justify-center shrink-0 gap-3">
+
+          {/* Flanking ROM Bars + 520px Dial Row */}
+          <div className="flex items-center justify-center gap-10">
+            {/* Left Cable ROM & Velocity Bar */}
+            <KioskCableBar
+              side="left"
+              label="LEFT"
+              activeUnit={activeUnit}
+              initialCable={telemetry.left_cable}
+              subscribeLiveTelemetry={subscribeLiveTelemetry}
+            />
+
+            {/* 520px Interactive SVG Weight Gauge & Tap Target */}
+            <div className="relative flex items-center justify-center">
+              <div
+                aria-hidden="true"
+                className={`absolute w-[640px] h-[640px] rounded-full pointer-events-none transition-all duration-500 ${
+                  telemetry.weight_enabled ? 'opacity-95 scale-105' : 'opacity-25 scale-100'
+                }`}
+                style={{
+                  background: 'radial-gradient(circle, var(--accent-glow) 0%, transparent 66%)',
+                }}
+              />
+              <svg className="w-[520px] h-[520px] -rotate-90" viewBox="0 0 620 620">
+                <circle
+                  cx="310"
+                  cy="310"
+                  r={radius}
+                  stroke="var(--bg-elevated)"
+                  strokeWidth="36"
+                  fill="transparent"
+                />
+                {/* Concentric Compass / Load-Cell Tick Ring */}
+                <DialTickRing enabled={telemetry.weight_enabled} />
+                <circle
+                  cx="310"
+                  cy="310"
+                  r={radius}
+                  stroke={telemetry.weight_enabled ? 'var(--accent-primary)' : 'var(--text-muted)'}
+                  strokeOpacity={telemetry.weight_enabled ? 1 : 0.35}
+                  strokeWidth="36"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={strokeDashoffset}
+                  strokeLinecap="round"
+                  fill="transparent"
+                  className="transition-all duration-100"
+                />
+              </svg>
+
+              <button
+                type="button"
+                onClick={toggleWeight}
+                aria-label="Toggle Weight Resistance"
+                className={`absolute w-[400px] h-[400px] rounded-full flex flex-col items-center justify-center transition-all duration-300 border-4 ${
+                  telemetry.weight_enabled ? 'accent-glow-ring scale-[1.02]' : 'surface-card'
+                }`}
+                style={{
+                  borderColor: telemetry.weight_enabled
+                    ? 'var(--accent-primary)'
+                    : 'var(--border-subtle)',
+                  background: telemetry.weight_enabled
+                    ? 'radial-gradient(circle at 50% 35%, var(--accent-muted) 0%, var(--bg-surface-solid) 100%)'
+                    : 'var(--bg-dial-idle)',
+                  boxShadow: telemetry.weight_enabled
+                    ? undefined
+                    : 'inset 0 1px 0 rgba(255,255,255,0.09), inset 0 -10px 28px rgba(0,0,0,0.35)',
+                }}
+              >
+                <span
+                  role="button"
+                  tabIndex={0}
+                  title="Tap to enter exact weight"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const currentShown =
+                      activeUnit === 'KG'
+                        ? displayWeight.toFixed(1).replace(/\.0$/, '')
+                        : String(Math.round(displayWeight));
+                    setWeightInputDraft(currentShown);
+                    setWeightReplaceNext(true);
+                    setWeightKeypadBar(activeBar);
+                    setWeightKeypadNotice(null);
+                    weightDialogRef.current?.showModal();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const currentShown =
+                        activeUnit === 'KG'
+                          ? displayWeight.toFixed(1).replace(/\.0$/, '')
+                          : String(Math.round(displayWeight));
+                      setWeightInputDraft(currentShown);
+                      setWeightReplaceNext(true);
+                      setWeightKeypadBar(activeBar);
+                      setWeightKeypadNotice(null);
+                      weightDialogRef.current?.showModal();
+                    }
+                  }}
+                  className="font-mono tabular-nums text-[7.5rem] leading-none font-black tracking-tighter hover:opacity-80 cursor-pointer select-none"
+                >
+                  {activeUnit === 'KG'
+                    ? displayWeight.toFixed(1).replace(/\.0$/, '')
+                    : Math.round(displayWeight)}
+                </span>
+                <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
+                  {dialUnitLabel(telemetry.weight_enabled, activeUnit, activeBar)}
+                </span>
+                <div
+                  className={`mt-5 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
+                    telemetry.weight_enabled ? 'animate-pulse' : 'elevated-pill'
+                  }`}
+                  style={
+                    telemetry.weight_enabled
+                      ? {
+                          backgroundColor: 'var(--accent-primary)',
+                          borderColor: 'var(--accent-primary)',
+                          color: accentTextColor,
+                        }
+                      : { borderColor: 'var(--border-top-highlight)' }
+                  }
+                >
+                  {telemetry.weight_enabled ? 'WEIGHT ON' : 'WEIGHT OFF'}
+                </div>
+              </button>
+
+            </div>
+
+            {/* Right Cable ROM & Velocity Bar */}
+            <KioskCableBar
+              side="right"
+              label="RIGHT"
+              activeUnit={activeUnit}
+              initialCable={telemetry.right_cable}
+              subscribeLiveTelemetry={subscribeLiveTelemetry}
+            />
+          </div>
+
+          {/* Direct Weight Stepper Strip Directly Below Dial */}
+          <div className="flex items-center justify-center gap-4">
+            <button
+              type="button"
+              onClick={() =>
+                setWeight(stepPerArm(telemetry.target_weight_lb, -stepLarge, activeUnit, activeBar))
+              }
+              className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
+            >
+              -{stepLarge}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setWeight(stepPerArm(telemetry.target_weight_lb, -stepSmall, activeUnit, activeBar))
+              }
+              className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
+            >
+              -{stepSmall}
+            </button>
+            <span className="font-mono tabular-nums text-sm font-extrabold uppercase tracking-widest opacity-75 px-3 text-center min-w-[116px]">
+              {activeExercisePr?.oneRepMaxEst
+                ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
+                : telemetry.modifier_pct > 0
+                  ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
+                  : activeBar
+                    ? barRangeLabel(activeUnit, { minLb: MIN_WEIGHT_LB, maxLb: motorTopLb(machineMaxLb) })
+                    : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(motorTopLb(machineMaxLb), activeUnit)} ${activeUnit}`}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setWeight(stepPerArm(telemetry.target_weight_lb, stepSmall, activeUnit, activeBar))
+              }
+              className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
+            >
+              +{stepSmall}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setWeight(stepPerArm(telemetry.target_weight_lb, stepLarge, activeUnit, activeBar))
+              }
+              className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
+            >
+              +{stepLarge}
+            </button>
+          </div>
+
+          {/* PR Link & Progressive Overload Readiness (Main Dial Stage) */}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <a
+              href="/history"
+              title="View History & Strength Progression"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl elevated-pill font-mono tabular-nums text-sm font-extrabold hover:opacity-90"
+              style={{ color: activeExercisePr ? 'var(--accent-primary)' : undefined }}
+            >
+              <Trophy size={16} />
+              <span>
+                {activeExercisePr
+                  ? `PR 1RM: ${shownWeight(activeExercisePr.oneRepMaxEst, activeUnit, activeBar)} ${activeUnit}${totalSuffix(activeBar)} (Max ${shownWeight(activeExercisePr.maxWeightLb, activeUnit, activeBar)} ${activeUnit}${totalSuffix(activeBar)})`
+                  : 'PR 1RM: Baseline Pending'}
+              </span>
+            </a>
+            {lastPrBanner && (
+              <span
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm"
+                style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+              >
+                <Sparkles size={15} />
+                <span>{lastPrBanner}</span>
+              </span>
+            )}
+            {/* A motor change owed or refused, or a start or finish that failed. Kept mounted (empty and visually
+                hidden with no notice), so the first notice is announced too. Its dismissal (a load that couldn't be
+                confirmed) stays beside it, outside the live region. */}
+            {/* With no notice the wrapper takes no room in the row (the live region is visually hidden). */}
+            <span className={swonal.motorNotice ? 'inline-flex items-center gap-2' : 'contents'}>
+              <span
+                role="status"
+                aria-live="polite"
+                className={
+                  swonal.motorNotice
+                    ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
+                    : 'sr-only'
+                }
+                style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
+              >
+                {swonal.motorNotice && (
+                  <>
+                    <AlertTriangle size={15} />
+                    <span>{swonal.motorNotice}</span>
+                  </>
+                )}
+              </span>
+              {swonal.motorNoticeDismissable && (
+                <button
+                  type="button"
+                  onClick={swonal.dismissUnconfirmedLoad}
+                  className="elevated-pill min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-xl hover:opacity-80"
+                  aria-label="Dismiss load notice"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </span>
+            {overloadSuggestion?.ready && (
+              <button
+                type="button"
+                // A weight change in the shown mode: from the % asked for the shown load (setWeight's default).
+                onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}
+                title={overloadSuggestion.reason}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-extrabold text-sm hover:opacity-90"
+                style={{
+                  backgroundColor: 'var(--accent-muted)',
+                  borderColor: 'var(--accent-primary)',
+                  color: 'var(--accent-ink)',
+                }}
+              >
+                <TrendingUp size={16} />
+                <span>
+                  {/* The bump is per arm (and so is what is sent); on a bar move it shows as the total. */}
+                  +{shownWeight(overloadSuggestion.recommendedBumpLb, activeUnit, activeBar, true)}{' '}
+                  {activeUnit}
+                  {totalSuffix(activeBar)} Ready
+                </span>
+              </button>
+            )}
+          </div>
+        </section>
+
+        {/* 6. Voice: what was heard, then the coach (shown only when an AI provider is configured in Settings) */}
+        <div className="mt-auto space-y-3">
         {(isListening || voiceToast) && (
           <div
             className="surface-card rounded-2xl px-6 py-3.5 flex items-center justify-between gap-4 border"
@@ -1487,983 +2558,91 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
         )}
-        {sessionState.queuedWorkout && (
-          <div
-            className="surface-card rounded-2xl px-6 py-4 flex items-center justify-between border-2"
-            style={{
-              borderColor: 'var(--accent-primary)',
-              boxShadow: '0 0 28px var(--accent-glow)',
-            }}
-          >
-            <div className="flex items-center gap-3">
-              <Sparkles size={24} style={{ color: 'var(--accent-ink)' }} />
-              <div>
-                <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                  Queued From Companion / AI Coach
-                </p>
-                <p className="text-xl font-extrabold">{sessionState.queuedWorkout.templateName}</p>
-              </div>
+        {coachConfig &&
+          (coachConfig.provider !== 'local' ||
+            coachConfig.hasApiKey ||
+            Boolean(coachConfig.baseUrl)) && (
+        <div className="surface-card rounded-3xl p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Bot size={20} style={{ color: 'var(--accent-ink)' }} />
+              <h3 className="font-black text-base uppercase tracking-wider">
+                Voice Coach ({coachConfig.provider.toUpperCase()})
+              </h3>
             </div>
-            <div className="flex items-center gap-3">
+            <span className="text-xs font-mono opacity-65">
+              Configure AI Provider in Settings ⚙
+            </span>
+          </div>
+          <p className="text-sm font-medium opacity-85 line-clamp-2">{coachReply}</p>
+          <div className="flex items-center gap-2">
+            {typeof window !== 'undefined' &&
+              Boolean(
+                (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+                  .SpeechRecognition ||
+                  (window as unknown as { webkitSpeechRecognition?: unknown })
+                    .webkitSpeechRecognition
+              ) && (
               <button
                 type="button"
-                onClick={() => sendWs({ type: 'clear_queued_workout' })}
-                className="elevated-pill px-4 py-2.5 rounded-xl font-semibold text-sm"
-              >
-                Dismiss
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void startWorkoutTemplate({
-                    id: sessionState.queuedWorkout!.templateId,
-                    name: sessionState.queuedWorkout!.templateName,
-                    blocks: sessionState.queuedWorkout!.blocks,
-                    userId: sessionState.queuedWorkout!.userId,
-                  })
+                onClick={toggleVoiceListening}
+                aria-pressed={isListening}
+                className={`px-4 py-3 rounded-xl font-bold text-sm flex items-center gap-1.5 shrink-0 ${
+                  isListening ? 'bg-red-500 text-white animate-pulse' : ''
+                }`}
+                style={
+                  !isListening
+                    ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                    : undefined
                 }
-                disabled={swonal.busy !== null}
-                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
-                style={{ backgroundColor: 'var(--accent-primary)' }}
               >
-                Start Workout
+                {isListening ? <Mic size={18} /> : <MicOff size={18} />}
+                <span>{isListening ? 'Mic Open (Pause to Send)' : 'Mic Off'}</span>
               </button>
-            </div>
-          </div>
-        )}
-
-        {safetyEvent && (
-          <div className="bg-red-500/15 border-2 border-red-500 rounded-2xl px-6 py-4 flex items-center justify-between text-red-300">
-            <div className="flex items-center gap-3">
-              <AlertTriangle size={28} className="text-red-400 shrink-0" />
-              <div>
-                <p className="text-lg font-black tracking-wide">
-                  SAFETY CUTOUT TRIGGERED: {safetyEvent.reason}
-                </p>
-                <p className="text-sm opacity-90">
-                  Resistance safely disabled
-                  {safetyEvent.delta !== undefined
-                    ? ` (Bar cable imbalance Δ ${safetyEvent.delta})`
-                    : ''}
-                  . Level the bar before re-engaging weight.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={clearSafetyEvent}
-              className="px-4 py-2 rounded-xl bg-red-500/30 hover:bg-red-500/40 font-bold text-sm"
-            >
-              Acknowledge
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* CENTER WORKOUT STAGE */}
-      <main className="flex-1 flex flex-col justify-between py-2">
-        {/* Active Exercise & Routine Header Card */}
-        <section className="surface-card rounded-3xl px-8 py-6 flex items-center justify-between gap-6">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-3 mb-2">
-              <span
-                className="px-4 py-1.5 rounded-full text-sm font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0"
-                style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
-              >
-                {activeTemplateName
-                  ? `${activeTemplateName} • ${currentStep?.blockType.replace('_', ' ')} • Step ${currentStepIdx + 1}/${routineSteps.length}`
-                  : 'Free Lift Mode'}
-              </span>
-              {activeExercise && (
-                <span className="text-base font-bold opacity-80 whitespace-nowrap shrink-0">
-                  {activeExercise.muscleGroup}
-                </span>
-              )}
-              {sidesTag(sidesOf(activeExercise)) && (
-                <span
-                  className="px-3 py-1 rounded-full border text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0"
-                  style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-                >
-                  {sidesTag(sidesOf(activeExercise))}
-                </span>
-              )}
-            </div>
-            <h1 className="text-4xl font-black tracking-tight leading-tight">
-              {activeExercise?.name ?? (missingExerciseId ? 'Exercise not found' : 'Select Movement')}
-            </h1>
-            <div className="mt-2 text-lg font-bold opacity-85">
-              {!activeExercise && missingExerciseId ? (
-                <span>
-                  This movement was deleted or isn&apos;t in this library. Skip this step or edit the
-                  routine.
-                </span>
-              ) : currentStep ? (
-                <span>
-                  Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
-                  {currentStep.targetReps} reps{sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
-                </span>
-              ) : (
-                <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
-              )}
-            </div>
-          </div>
-
-          <div className="w-[316px] flex flex-col items-stretch justify-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setLibraryOpen(true);
-                libraryDialogRef.current?.showModal();
+            )}
+            <input
+              type="text"
+              value={coachPrompt}
+              onChange={(e) => {
+                const text = e.target.value;
+                if (!text.trim()) coachTypedBarRef.current = null;
+                else if (coachTypedBarRef.current === null || !coachPrompt.trim()) coachTypedBarRef.current = activeBar;
+                setCoachPrompt(text);
               }}
-              className="w-full elevated-pill px-4 py-2.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 whitespace-nowrap"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') sendTypedCoachPrompt();
+              }}
+              placeholder="Ask PRs or say 'Add 5 lbs'..."
+              className="flex-1 min-w-0 px-3.5 py-3 rounded-xl elevated-pill text-sm outline-none"
+            />
+            <button
+              type="button"
+              disabled={coachBusy}
+              onClick={sendTypedCoachPrompt}
+              aria-label="Send to Coach"
+              className="elevated-pill px-4 py-3 rounded-xl font-bold"
             >
-              <Dumbbell size={17} style={{ color: 'var(--accent-ink)' }} />
-              <span>Routines &amp; Exercises</span>
+              <Send size={18} />
             </button>
-
-            {/* Arm Position Guide Badge + H/R/A Info Bubble */}
-            {activeExercise && (
-              <div className="relative w-full">
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => void alignMockArmsToExercise(activeExercise)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      void alignMockArmsToExercise(activeExercise);
-                    }
-                  }}
-                  title={armsAligned ? 'Arms aligned — tap to re-verify' : 'Tap to sync arms to recommended position'}
-                  className={`w-full px-4 py-2.5 rounded-2xl border text-sm font-mono font-bold flex items-center justify-center gap-2 cursor-pointer hover:opacity-90 whitespace-nowrap ${
-                    armsAligned
-                      ? ''
-                      : isLightTheme
-                        ? 'bg-amber-500/15 border-amber-600/45 text-amber-900'
-                        : 'bg-amber-500/15 border-amber-500/40 text-amber-400'
-                  }`}
-                  style={
-                    armsAligned
-                      ? {
-                          backgroundColor: 'var(--accent-muted)',
-                          borderColor: 'var(--accent-ink)',
-                          color: 'var(--accent-ink)',
-                        }
-                      : undefined
-                  }
-                >
-                  <CheckCircle2 size={18} />
-                  <span>
-                    ARMS {armsAligned ? 'ALIGNED' : 'ADJUST'} • {formatArmTarget(activeExercise)} •{' '}
-                    {activeAccessory ?? activeExercise.accessory}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowArmInfo((v) => !v);
-                    }}
-                    aria-label="Explain Arm Position Codes"
-                    className={`ml-1 bg-transparent border-0 p-1 rounded-full opacity-80 hover:opacity-100 transition ${
-                      isLightTheme ? 'hover:bg-black/10' : 'hover:bg-white/10'
-                    }`}
-                  >
-                    <Info size={16} />
-                  </button>
-                </div>
-                {showArmInfo && (
-                  <div
-                    className="absolute right-0 top-14 w-80 rounded-2xl p-4 shadow-2xl border text-xs space-y-1.5 z-40"
-                    style={{
-                      backgroundColor: 'var(--bg-surface-solid)',
-                      borderColor: 'var(--border-top-highlight)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between font-bold uppercase tracking-wider opacity-75">
-                      <span>Arm Position Guide</span>
-                      <button type="button" onClick={() => setShowArmInfo(false)}>
-                        <X size={14} />
-                      </button>
-                    </div>
-                    <p><strong>H (Height):</strong> Vertical rail notch (1 bottom – 9 top)</p>
-                    <p><strong>R (Rotation):</strong> Arm swing latch (2 – 6; 1 = stowed)</p>
-                    <p><strong>A (Angle):</strong> Arm tilt (1 pointing down – 5 pointing up; 0 = folded)</p>
-                    <p className="opacity-70">A range like R4–5 means any of those positions works.</p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Consolidated Attachment Selector */}
-            <div className="w-full grid grid-cols-4 gap-2">
-              {ATTACHMENT_BUTTONS.map((acc) => {
-                const active = telemetry.accessory === acc;
-                return (
-                  <button
-                    key={acc}
-                    type="button"
-                    onClick={() => setAccessory(acc)}
-                    className={`px-3 py-2 rounded-xl font-mono text-xs font-black text-center ${
-                      active ? 'border-2' : 'elevated-pill opacity-75 hover:opacity-100'
-                    }`}
-                    style={
-                      active
-                        ? {
-                            borderColor: 'var(--accent-ink)',
-                            backgroundColor: 'var(--accent-muted)',
-                            color: 'var(--accent-ink)',
-                          }
-                        : undefined
-                    }
-                  >
-                    {accessoryLabel(acc, { short: true })}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Quick-Access Routine / Movement Stepper Bar + Docked Form Demo */}
-        <div className="flex items-center justify-between gap-4 px-2 mt-5 h-36">
-          <button
-            type="button"
-            onClick={() => stepRoutine(-1)}
-            disabled={swonal.busy !== null}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
-          >
-            <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
-            <span>{activeTemplateName ? 'Prev Step' : 'Prev Exercise'}</span>
-          </button>
-
-          {activeExercise?.mediaUrl && showDemoPip ? (
-            <div className="surface-card rounded-2xl px-4 py-3 flex items-center gap-4 max-w-xl">
-              <div className="w-44 h-28 rounded-xl overflow-hidden bg-slate-950 shrink-0 flex items-center justify-center">
-                {/\.(mp4|webm)(\?|$)/i.test(activeExercise.mediaUrl) ? (
-                  <video
-                    src={activeExercise.mediaUrl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <img
-                    src={activeExercise.mediaUrl}
-                    alt={`${activeExercise.name} form demo`}
-                    className="w-full h-full object-contain"
-                  />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-[11px] font-mono font-bold uppercase tracking-wider opacity-60">
-                  Form Demo
-                </p>
-                <p className="text-sm font-extrabold truncate">{activeExercise.name}</p>
-              </div>
+            {coachAction && (
               <button
                 type="button"
-                onClick={() => setShowDemoPip(false)}
-                aria-label="Close Form Demo"
-                className="opacity-60 hover:opacity-100 p-1.5 shrink-0"
+                onClick={() => {
+                  void Promise.resolve(executeVoiceAction(coachAction)).then((reply) => {
+                    // Offered for another move (bar total vs per arm): nothing was sent, say why.
+                    if (reply === VOICE_BAR_CHANGED_REPLY) setCoachReply(reply);
+                  });
+                  setCoachAction(null);
+                }}
+                className="px-3.5 py-3 rounded-xl bg-emerald-500/25 text-emerald-300 text-xs font-black shrink-0"
               >
-                <X size={16} />
+                {coachAction.label}
               </button>
-            </div>
-          ) : activeTemplateName && routineSteps.length > 0 ? (
-            <div className="text-xs font-mono font-bold uppercase tracking-widest opacity-70 text-center">
-              {`${activeTemplateName} • Step ${currentStepIdx + 1} / ${routineSteps.length}`}
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => stepRoutine(1)}
-            disabled={swonal.busy !== null}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
-          >
-            <span>{activeTemplateName ? 'Next Step' : 'Next Exercise'}</span>
-            <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
-          </button>
+            )}
+          </div>
         </div>
-
-        {/* Central ~620px Weight Dial flanked closely by Left/Right Cable ROM Bars + Direct Steppers */}
-        <section className="relative flex flex-col items-center justify-center my-auto py-2 gap-4">
-
-          {/* Flanking ROM Bars + 620px Dial Row */}
-          <div className="flex items-center justify-center gap-8">
-            {/* Left Cable ROM & Velocity Bar */}
-            <KioskCableBar
-              side="left"
-              label="LEFT"
-              activeUnit={activeUnit}
-              initialCable={telemetry.left_cable}
-              subscribeLiveTelemetry={subscribeLiveTelemetry}
-            />
-
-            {/* ~620px Interactive SVG Weight Gauge & Tap Target */}
-            <div className="relative flex items-center justify-center">
-              <div
-                aria-hidden="true"
-                className={`absolute w-[760px] h-[760px] rounded-full pointer-events-none transition-all duration-500 ${
-                  telemetry.weight_enabled ? 'opacity-95 scale-105' : 'opacity-25 scale-100'
-                }`}
-                style={{
-                  background: 'radial-gradient(circle, var(--accent-glow) 0%, transparent 66%)',
-                }}
-              />
-              <svg className="w-[620px] h-[620px] -rotate-90" viewBox="0 0 620 620">
-                <circle
-                  cx="310"
-                  cy="310"
-                  r={radius}
-                  stroke="var(--bg-elevated)"
-                  strokeWidth="36"
-                  fill="transparent"
-                />
-                {/* Concentric Compass / Load-Cell Tick Ring */}
-                <DialTickRing enabled={telemetry.weight_enabled} />
-                <circle
-                  cx="310"
-                  cy="310"
-                  r={radius}
-                  stroke={telemetry.weight_enabled ? 'var(--accent-primary)' : 'var(--text-muted)'}
-                  strokeOpacity={telemetry.weight_enabled ? 1 : 0.35}
-                  strokeWidth="36"
-                  strokeDasharray={circumference}
-                  strokeDashoffset={strokeDashoffset}
-                  strokeLinecap="round"
-                  fill="transparent"
-                  className="transition-all duration-100"
-                />
-              </svg>
-
-              <button
-                type="button"
-                onClick={toggleWeight}
-                aria-label="Toggle Weight Resistance"
-                className={`absolute w-[476px] h-[476px] rounded-full flex flex-col items-center justify-center transition-all duration-300 border-4 ${
-                  telemetry.weight_enabled ? 'accent-glow-ring scale-[1.02]' : 'surface-card'
-                }`}
-                style={{
-                  borderColor: telemetry.weight_enabled
-                    ? 'var(--accent-primary)'
-                    : 'var(--border-subtle)',
-                  background: telemetry.weight_enabled
-                    ? 'radial-gradient(circle at 50% 35%, var(--accent-muted) 0%, var(--bg-surface-solid) 100%)'
-                    : 'var(--bg-dial-idle)',
-                  boxShadow: telemetry.weight_enabled
-                    ? undefined
-                    : 'inset 0 1px 0 rgba(255,255,255,0.09), inset 0 -10px 28px rgba(0,0,0,0.35)',
-                }}
-              >
-                <span
-                  role="button"
-                  tabIndex={0}
-                  title="Tap to enter exact weight"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const currentShown =
-                      activeUnit === 'KG'
-                        ? displayWeight.toFixed(1).replace(/\.0$/, '')
-                        : String(Math.round(displayWeight));
-                    setWeightInputDraft(currentShown);
-                    setWeightReplaceNext(true);
-                    weightDialogRef.current?.showModal();
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const currentShown =
-                        activeUnit === 'KG'
-                          ? displayWeight.toFixed(1).replace(/\.0$/, '')
-                          : String(Math.round(displayWeight));
-                      setWeightInputDraft(currentShown);
-                      setWeightReplaceNext(true);
-                      weightDialogRef.current?.showModal();
-                    }
-                  }}
-                  className="font-mono tabular-nums text-[9rem] leading-none font-black tracking-tighter hover:opacity-80 cursor-pointer select-none"
-                >
-                  {activeUnit === 'KG'
-                    ? displayWeight.toFixed(1).replace(/\.0$/, '')
-                    : Math.round(displayWeight)}
-                </span>
-                <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
-                  {dialUnitLabel(telemetry.weight_enabled, activeUnit)}
-                </span>
-                <div
-                  className={`mt-6 px-10 py-4 rounded-full font-black text-lg tracking-widest uppercase border-2 shadow-lg transition ${
-                    telemetry.weight_enabled ? 'animate-pulse' : 'elevated-pill'
-                  }`}
-                  style={
-                    telemetry.weight_enabled
-                      ? {
-                          backgroundColor: 'var(--accent-primary)',
-                          borderColor: 'var(--accent-primary)',
-                          color: accentTextColor,
-                        }
-                      : { borderColor: 'var(--border-top-highlight)' }
-                  }
-                >
-                  {telemetry.weight_enabled ? 'WEIGHT ON' : 'WEIGHT OFF'}
-                </div>
-              </button>
-
-              {/* Peripheral Edge-Glow Rest Timer Overlay */}
-              {restSecondsRemaining > 0 && (
-                <div
-                  className="absolute -bottom-4 px-8 py-4 rounded-3xl surface-card border-2 flex items-center gap-6 z-20"
-                  style={{
-                    borderColor: 'var(--accent-primary)',
-                    boxShadow: '0 0 36px var(--accent-glow)',
-                  }}
-                >
-                  <div>
-                    <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                      Rest Timer
-                    </p>
-                    <p
-                      className="font-mono tabular-nums text-4xl font-black"
-                      style={{ color: 'var(--accent-ink)' }}
-                    >
-                      {Math.floor(restSecondsRemaining / 60)}:
-                      {String(restSecondsRemaining % 60).padStart(2, '0')}
-                    </p>
-                  </div>
-                  {recentFriendTicker && (
-                    <div className="hidden lg:flex items-center gap-2 max-w-[280px] px-3.5 py-2 rounded-2xl elevated-pill text-xs font-bold truncate">
-                      <span className="text-sm">🔥</span>
-                      <span className="truncate">{recentFriendTicker}</span>
-                    </div>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => extendRestTimer(15)}
-                      className="elevated-pill px-5 py-3 rounded-xl font-bold text-base"
-                    >
-                      +15s
-                    </button>
-                    <button
-                      type="button"
-                      onClick={skipRestTimer}
-                      className="px-5 py-3 rounded-xl font-bold text-base flex items-center gap-1.5"
-                      style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
-                    >
-                      <SkipForward size={18} />
-                      <span>Skip</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Right Cable ROM & Velocity Bar */}
-            <KioskCableBar
-              side="right"
-              label="RIGHT"
-              activeUnit={activeUnit}
-              initialCable={telemetry.right_cable}
-              subscribeLiveTelemetry={subscribeLiveTelemetry}
-            />
-          </div>
-
-          {/* Direct Weight Stepper Strip Directly Below Dial */}
-          <div className="flex items-center justify-center gap-4">
-            <button
-              type="button"
-              onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepLarge, activeUnit))
-              }
-              className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
-            >
-              -{stepLarge}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, -stepSmall, activeUnit))
-              }
-              className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
-            >
-              -{stepSmall}
-            </button>
-            <span className="font-mono tabular-nums text-sm font-extrabold uppercase tracking-widest opacity-75 px-3 text-center min-w-[116px]">
-              {activeExercisePr?.oneRepMaxEst
-                ? `${Math.round((telemetry.target_weight_lb / activeExercisePr.oneRepMaxEst) * 100)}% 1RM`
-                : telemetry.modifier_pct > 0
-                  ? `+${telemetry.modifier_pct}% ${liveModeLabel(telemetry.profile_mode)}`
-                  : `${formatDisplayWeight(MIN_WEIGHT_LB, activeUnit)}–${formatDisplayWeight(motorTopLb(machineMaxLb), activeUnit)} ${activeUnit}`}
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepSmall, activeUnit))
-              }
-              className="elevated-pill min-w-[84px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
-            >
-              +{stepSmall}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setWeight(stepDisplayWeight(telemetry.target_weight_lb, stepLarge, activeUnit))
-              }
-              className="elevated-pill min-w-[92px] min-h-[72px] px-6 py-4 rounded-2xl font-mono font-black text-3xl hover:opacity-85 transition"
-            >
-              +{stepLarge}
-            </button>
-          </div>
-
-          {/* PR Link & Progressive Overload Readiness (Main Dial Stage) */}
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-            <a
-              href="/history"
-              title="View History & Strength Progression"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl elevated-pill font-mono tabular-nums text-sm font-extrabold hover:opacity-90"
-              style={{ color: activeExercisePr ? 'var(--accent-primary)' : undefined }}
-            >
-              <Trophy size={16} />
-              <span>
-                {activeExercisePr
-                  ? `PR 1RM: ${formatDisplayWeight(activeExercisePr.oneRepMaxEst, activeUnit)} ${activeUnit} (Max ${formatDisplayWeight(activeExercisePr.maxWeightLb, activeUnit)} ${activeUnit})`
-                  : 'PR 1RM: Baseline Pending'}
-              </span>
-            </a>
-            {lastPrBanner && (
-              <span
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm"
-                style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
-              >
-                <Sparkles size={15} />
-                <span>{lastPrBanner}</span>
-              </span>
-            )}
-            {/* A motor change owed or refused, or a start or finish that failed. Kept mounted (empty and visually
-                hidden with no notice), so the first notice is announced too. Its dismissal (a load that couldn't be
-                confirmed) stays beside it, outside the live region. */}
-            {/* With no notice the wrapper takes no room in the row (the live region is visually hidden). */}
-            <span className={swonal.motorNotice ? 'inline-flex items-center gap-2' : 'contents'}>
-              <span
-                role="status"
-                aria-live="polite"
-                className={
-                  swonal.motorNotice
-                    ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
-                    : 'sr-only'
-                }
-                style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
-              >
-                {swonal.motorNotice && (
-                  <>
-                    <AlertTriangle size={15} />
-                    <span>{swonal.motorNotice}</span>
-                  </>
-                )}
-              </span>
-              {swonal.motorNoticeDismissable && (
-                <button
-                  type="button"
-                  onClick={swonal.dismissUnconfirmedLoad}
-                  className="elevated-pill min-w-[48px] min-h-[48px] inline-flex items-center justify-center rounded-xl hover:opacity-80"
-                  aria-label="Dismiss load notice"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </span>
-            {overloadSuggestion?.ready && (
-              <button
-                type="button"
-                // A weight change in the shown mode: from the % asked for the shown load (setWeight's default).
-                onClick={() => setWeight(overloadSuggestion.recommendedWeightLb)}
-                title={overloadSuggestion.reason}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border font-extrabold text-sm hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent-muted)',
-                  borderColor: 'var(--accent-primary)',
-                  color: 'var(--accent-ink)',
-                }}
-              >
-                <TrendingUp size={16} />
-                <span>
-                  +{formatDisplayWeight(overloadSuggestion.recommendedBumpLb, activeUnit, true)}{' '}
-                  {activeUnit} Ready
-                </span>
-              </button>
-            )}
-          </div>
-        </section>
-
-        {/* Conditional Live Symmetry & VBT Telemetry (Recessed, Lightweight Strip) */}
-        {telemetryDisplayMode !== 'off' &&
-          (telemetryDisplayMode === 'always' ||
-            telemetry.weight_enabled ||
-            telemetry.rep_count > 0) && (
-          <section
-            className="rounded-3xl px-6 py-4 mb-4 border grid grid-cols-2 gap-6 divide-x"
-            style={{
-              backgroundColor: 'rgba(255, 255, 255, 0.025)',
-              borderColor: 'var(--border-subtle)',
-            }}
-          >
-            {/* 1. Form Symmetry & Balance Meter */}
-            <div className="space-y-2.5 pr-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Scale size={18} style={{ color: 'var(--accent-ink)' }} />
-                  <h3 className="font-black text-sm uppercase tracking-wider">
-                    Form Symmetry &amp; Balance
-                  </h3>
-                </div>
-                <span
-                  className={`px-2.5 py-0.5 rounded-full text-xs font-mono font-black ${
-                    symmetryMetrics.status === 'critical'
-                      ? 'bg-red-500/20 text-red-400'
-                      : symmetryMetrics.status === 'drift'
-                        ? 'bg-amber-500/20 text-amber-400'
-                        : ''
-                  }`}
-                  style={
-                    symmetryMetrics.status === 'balanced'
-                      ? {
-                          backgroundColor: 'var(--accent-muted)',
-                          color: 'var(--accent-ink)',
-                        }
-                      : undefined
-                  }
-                >
-                  {symmetryMetrics.status.toUpperCase()} • Δ {symmetryMetrics.positionDelta.toFixed(1)}
-                </span>
-              </div>
-              <div className="relative h-5 flex items-center">
-                {/* Center notch tick */}
-                <div
-                  className="absolute left-1/2 -translate-x-1/2 top-0 bottom-0 w-0.5 z-0 rounded-full"
-                  style={{
-                    backgroundColor: isLightTheme
-                      ? 'rgba(15, 23, 42, 0.25)'
-                      : 'rgba(255, 255, 255, 0.25)',
-                  }}
-                />
-                <div className="relative w-full h-3.5 rounded-full elevated-pill overflow-hidden">
-                  <div
-                    className="absolute top-0.5 bottom-0.5 w-6 rounded-full transition-all duration-75 z-10"
-                    style={{
-                      left: `calc(${Math.max(4, Math.min(92, 50 + symmetryMetrics.signedBalance * 1.1))}% - 12px)`,
-                      backgroundColor:
-                        symmetryMetrics.status === 'critical'
-                          ? '#EF4444'
-                          : symmetryMetrics.status === 'drift'
-                            ? '#F59E0B'
-                            : 'var(--accent-primary)',
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center justify-between text-xs font-mono tabular-nums font-bold opacity-75">
-                <span>L {symmetryMetrics.leftLoadPct}%</span>
-                <span>Centered Bar Target</span>
-                <span>R {symmetryMetrics.rightLoadPct}%</span>
-              </div>
-            </div>
-
-            {/* 2. Velocity-Based Training (VBT) & Auto-Regulation */}
-            <div className="space-y-2.5 pl-6">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Gauge size={18} style={{ color: 'var(--accent-ink)' }} />
-                  <h3 className="font-black text-sm uppercase tracking-wider">
-                    Velocity &amp; Fatigue (VBT)
-                  </h3>
-                </div>
-                {vbtMetrics.fatigueAlert ? (
-                  <button
-                    type="button"
-                    onClick={() => setWeightMode('spotter')}
-                    className={`px-3 py-1 rounded-xl border text-xs font-black flex items-center gap-1 ${
-                      isLightTheme
-                        ? 'bg-amber-500/20 border-amber-600/50 text-amber-900'
-                        : 'bg-amber-500/25 border-amber-400/50 text-amber-300'
-                    }`}
-                  >
-                    <Zap size={14} />
-                    <span>Enable Spotter</span>
-                  </button>
-                ) : (
-                  <span className="font-mono tabular-nums text-xs font-bold opacity-75">
-                    Peak {formatVelocity(vbtMetrics.peakSetVelocity, activeUnit).value}{' '}
-                    {formatVelocity(vbtMetrics.peakSetVelocity, activeUnit).unitLabel}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-baseline justify-between font-mono tabular-nums">
-                <span className="text-2xl font-black">
-                  {formatVelocity(vbtMetrics.currentVelocity, activeUnit).value}{' '}
-                  <span className="text-xs font-bold opacity-70">
-                    {formatVelocity(vbtMetrics.currentVelocity, activeUnit).unitLabel}
-                  </span>
-                </span>
-                <span
-                  className={`text-base font-black ${
-                    vbtMetrics.velocityDropPct >= 25 ? 'text-amber-400' : ''
-                  }`}
-                  style={
-                    vbtMetrics.velocityDropPct < 25
-                      ? { color: 'var(--accent-ink)' }
-                      : undefined
-                  }
-                >
-                  -{vbtMetrics.velocityDropPct.toFixed(0)}% Velocity Drop
-                </span>
-              </div>
-              <div className="relative h-3.5 rounded-full elevated-pill overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-75"
-                  style={{
-                    width: `${
-                      vbtMetrics.currentVelocity >= 0.5
-                        ? Math.min(
-                            100,
-                            (vbtMetrics.currentVelocity /
-                              Math.max(vbtMetrics.peakSetVelocity, 60)) *
-                              100
-                          )
-                        : Math.min(100, vbtMetrics.velocityDropPct * 2)
-                    }%`,
-                    background:
-                      'linear-gradient(90deg, var(--accent-primary) 0%, #F59E0B 60%, #EF4444 100%)',
-                  }}
-                />
-                {/* 5-segment gauge dividers */}
-                <div className="absolute inset-0 grid grid-cols-5 pointer-events-none">
-                  <div className="border-r border-black/35" />
-                  <div className="border-r border-black/35" />
-                  <div className="border-r border-black/35" />
-                  <div className="border-r border-black/35" />
-                  <div />
-                </div>
-              </div>
-            </div>
-          </section>
         )}
-
-        {/* Unified Set Control Deck (Completed Reps, Up Next, & Dynamic Modes) */}
-        <section className="surface-card rounded-3xl px-8 py-5 space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            {/* Completed / Target Reps Callout */}
-            <div className="flex items-center gap-6">
-              <div>
-                <p className="text-sm uppercase tracking-widest font-bold opacity-65">
-                  Completed Reps
-                </p>
-                <p className="font-mono tabular-nums text-6xl font-black mt-0.5">
-                  {setRepCount}
-                  {currentStep ? (
-                    <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
-                  ) : null}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => void completeSet()}
-                disabled={!activeExercise || swonal.busy !== null}
-                title={activeExercise ? undefined : 'No exercise to log this set against'}
-                className="min-h-[64px] px-8 py-4 rounded-2xl font-black text-lg transition hover:scale-[1.02] disabled:opacity-40 disabled:hover:scale-100"
-                style={{
-                  backgroundColor: 'var(--accent-primary)',
-                  color: accentTextColor,
-                  boxShadow: '0 0 24px var(--accent-glow)',
-                }}
-              >
-                Complete &amp; Log Set
-              </button>
-              {sessionState.activeSessionId && (
-                <button
-                  type="button"
-                  onClick={() => void finishActiveWorkout()}
-                  disabled={swonal.busy !== null}
-                  className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition disabled:opacity-40"
-                >
-                  Finish Workout
-                </button>
-              )}
-            </div>
-
-            {/* Up Next Scheduled Movement Preview */}
-            <div className="elevated-pill rounded-2xl px-5 py-3.5 text-left max-w-sm">
-              <p className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 truncate">
-                {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
-              </p>
-              {nextExercise && nextStep ? (
-                <>
-                  <p className="font-black text-base truncate">{nextExercise.name}</p>
-                  <p className="text-xs font-mono font-bold opacity-80">
-                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetReps} reps
-                  </p>
-                </>
-              ) : (
-                <p className="font-bold text-sm opacity-75">
-                  {activeTemplateName ? 'Final Step in Routine' : 'Free Lift — Tap Routines to Load'}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Dynamic Mode Selector Pills (Unified inside Set Control Deck): a weight mode, then Spotter or Burnout
-              beside it where combining is available (utils/modePicks). */}
-          <div
-            className="border-t pt-4 flex items-center justify-between gap-3"
-            style={{ borderColor: 'var(--border-subtle)' }}
-          >
-            {MODE_PILLS.map((id) => {
-              const active = isPillLit(telemetry.profile_mode, id);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => tapModePill(id)}
-                  className={`flex-1 py-4 px-4 rounded-2xl font-extrabold text-base transition ${
-                    active ? '' : 'elevated-pill opacity-85 hover:opacity-100'
-                  }${id === 'spotter' ? ' ml-3' : ''}`}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: 'var(--accent-primary)',
-                          color: accentTextColor,
-                          boxShadow: '0 0 18px var(--accent-glow)',
-                        }
-                      : undefined
-                  }
-                >
-                  {modeLabel(id)}
-                  {active && !isAssistMode(id) && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
-                </button>
-              );
-            })}
-          </div>
-
-          {experimentalModesEnabled && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/40">
-                EXP
-              </span>
-              {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
-                const active = telemetry.profile_mode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    title={m.description}
-                    onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
-                    className={`shrink-0 py-2.5 px-3.5 rounded-xl font-extrabold text-xs transition ${
-                      active ? '' : 'elevated-pill opacity-85 hover:opacity-100 border border-amber-500/30'
-                    }`}
-                    style={
-                      active
-                        ? {
-                            backgroundColor: 'var(--accent-primary)',
-                            color: accentTextColor,
-                            boxShadow: '0 0 14px var(--accent-glow)',
-                          }
-                        : undefined
-                    }
-                  >
-                    {m.label}
-                    {active && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Voice Coach (Shown only when an AI provider is configured in Settings) */}
-          <div className="grid grid-cols-2 gap-4">
-
-            {/* 3. Voice Coach (Shown only when an AI provider is configured in Settings) */}
-            {coachConfig &&
-              (coachConfig.provider !== 'local' ||
-                coachConfig.hasApiKey ||
-                Boolean(coachConfig.baseUrl)) && (
-            <div className="col-span-2 surface-card rounded-3xl p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Bot size={20} style={{ color: 'var(--accent-ink)' }} />
-                  <h3 className="font-black text-base uppercase tracking-wider">
-                    Voice Coach ({coachConfig.provider.toUpperCase()})
-                  </h3>
-                </div>
-                <span className="text-xs font-mono opacity-65">
-                  Configure AI Provider in Settings ⚙
-                </span>
-              </div>
-              <p className="text-sm font-medium opacity-85 line-clamp-2">{coachReply}</p>
-              <div className="flex items-center gap-2">
-                {typeof window !== 'undefined' &&
-                  Boolean(
-                    (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
-                      .SpeechRecognition ||
-                      (window as unknown as { webkitSpeechRecognition?: unknown })
-                        .webkitSpeechRecognition
-                  ) && (
-                  <button
-                    type="button"
-                    onClick={toggleVoiceListening}
-                    aria-pressed={isListening}
-                    className={`px-4 py-3 rounded-xl font-bold text-sm flex items-center gap-1.5 shrink-0 ${
-                      isListening ? 'bg-red-500 text-white animate-pulse' : ''
-                    }`}
-                    style={
-                      !isListening
-                        ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
-                        : undefined
-                    }
-                  >
-                    {isListening ? <Mic size={18} /> : <MicOff size={18} />}
-                    <span>{isListening ? 'Mic Open (Pause to Send)' : 'Mic Off'}</span>
-                  </button>
-                )}
-                <input
-                  type="text"
-                  value={coachPrompt}
-                  onChange={(e) => setCoachPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void askCoach(coachPrompt);
-                  }}
-                  placeholder="Ask PRs or say 'Add 5 lbs'..."
-                  className="flex-1 min-w-0 px-3.5 py-3 rounded-xl elevated-pill text-sm outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={coachBusy}
-                  onClick={() => void askCoach(coachPrompt)}
-                  aria-label="Send to Coach"
-                  className="elevated-pill px-4 py-3 rounded-xl font-bold"
-                >
-                  <Send size={18} />
-                </button>
-                {coachAction && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void executeVoiceAction(coachAction);
-                      setCoachAction(null);
-                    }}
-                    className="px-3.5 py-3 rounded-xl bg-emerald-500/25 text-emerald-300 text-xs font-black shrink-0"
-                  >
-                    {coachAction.label}
-                  </button>
-                )}
-              </div>
-            </div>
-            )}
-          </div>
-        </section>
+        </div>
       </main>
 
 
@@ -2550,6 +2729,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         aria-labelledby="library-dialog-title"
         className="rounded-3xl p-8 max-w-4xl w-full max-h-[82vh] overflow-y-auto"
       >
+        <button type="button" className="sticky top-0 z-10 min-h-12 w-full rounded-xl bg-red-700 text-white font-bold mb-3"
+          onClick={() => setWeightEnabled(false)}>WEIGHT OFF</button>
         {libraryOpen && (
           <>
         <div className="flex items-center justify-between mb-6">
@@ -2586,6 +2767,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               >
                 Free Lift Catalog ({exercises.length})
               </button>
+              {swonal.programsAvailable && <button type="button" className="elevated-pill px-4 min-h-12 rounded-xl text-sm font-bold"
+                disabled={telemetry.weight_enabled}
+                aria-pressed={libraryTab === 'programs'} onClick={() => {
+                  if (!libraryEngaged.current && !telemetry.weight_enabled) setLibraryTab('programs');
+                }}>
+                Programs
+              </button>}
             </div>
           </div>
           <button
@@ -2597,7 +2785,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </button>
         </div>
 
-        {libraryTab === 'routines' ? (
+        {libraryTab === 'programs' && swonal.programsAvailable ? (
+          activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} server={swonal.isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+            busy={swonal.busy !== null} onStart={tpl => {
+              void startWorkoutTemplate(tpl);
+              libraryDialogRef.current?.close();
+              setLibraryTab('routines');
+            }}/>
+        ) : libraryTab !== 'exercises' ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-end gap-2">
               <RoutineListControls
@@ -2796,8 +2991,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                                     className="font-mono font-bold"
                                     style={{ color: 'var(--accent-ink)' }}
                                   >
-                                    1RM {formatDisplayWeight(pr.oneRepMaxEst, activeUnit)}{' '}
+                                    1RM {shownWeight(pr.oneRepMaxEst, activeUnit, isBarMove(ex))}{' '}
                                     {activeUnit}
+                                    {totalSuffix(isBarMove(ex))}
                                   </span>
                                 )}
                               </div>
@@ -3243,7 +3439,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       >
         <div className="flex items-center justify-between mb-4">
           <h2 id="weight-keypad-title" className="text-xl font-black">
-            Set Target Weight ({activeUnit})
+            Set Target Weight ({unitLabel(activeUnit, weightKeypadBar)})
           </h2>
           <button
             type="button"
@@ -3259,25 +3455,37 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <span className="font-mono tabular-nums text-5xl font-black">
             {weightInputDraft || '0'}
           </span>
-          <span className="ml-2 text-lg font-bold opacity-65">{activeUnit}</span>
+          <span className="ml-2 text-lg font-bold opacity-65">{unitLabel(activeUnit, weightKeypadBar)}</span>
         </div>
+        {weightKeypadNotice && (
+          <p role="status" className="text-sm font-bold text-center mb-3">
+            {weightKeypadNotice}
+          </p>
+        )}
 
         <div className="grid grid-cols-3 gap-2 mb-3">
-          {(activeUnit === 'KG' ? [10, 20, 30, 45, 60, 80] : [20, 45, 65, 95, 135, 185]).map(
-            (preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => {
-                  setWeight(activeUnit === 'KG' ? preset * KG_TO_LB : preset);
-                  weightDialogRef.current?.close();
-                }}
-                className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90"
-              >
-                {preset} {activeUnit}
-              </button>
-            )
-          )}
+          {quickWeights(activeUnit, machineModel, weightKeypadBar).map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={
+                !quickWeightFits(
+                  preset,
+                  activeUnit,
+                  shownLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }, weightKeypadBar).maxLb
+                )
+              }
+              onClick={() => {
+                if (!keypadMoveUnchanged()) return;
+                setWeight(perArmFromShown(preset, activeUnit, weightKeypadBar));
+                weightDialogRef.current?.close();
+              }}
+              className="elevated-pill py-2 rounded-xl font-mono font-bold text-xs hover:opacity-90 disabled:opacity-40"
+            >
+              {preset} {activeUnit}
+              {totalSuffix(weightKeypadBar)}
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-3 gap-2 mb-4">
@@ -3300,9 +3508,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         <button
           type="button"
           onClick={() => {
+            if (!keypadMoveUnchanged()) return;
             const val = Number(weightInputDraft);
             if (!Number.isNaN(val) && val > 0) {
-              setWeight(activeUnit === 'KG' ? val * KG_TO_LB : val);
+              // A bar total is halved (rounded down) to the per-arm weight; other moves as typed.
+              setWeight(perArmFromShown(val, activeUnit, weightKeypadBar));
             }
             weightDialogRef.current?.close();
           }}
@@ -3328,6 +3538,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         unit={activeUnit}
         accentColor={activeUser?.accentColor ?? '#00F0FF'}
         onClose={dismissWorkoutSummary}
+        isBarExercise={(exerciseId) => isBarExerciseId(exercises, exerciseId)}
       />
 
       {/* DIALOG: FRIENDS & P2P COMMUNITY */}

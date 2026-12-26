@@ -53,8 +53,10 @@ describe('the web client asks for step loads and never turns the weight off to m
 
   it("turns the weight off only for the lifter's own Weight Off", () => {
     const uses = hook.split('disable_weight').length - 1;
-    expect(uses).toBe(1);
+    // setWeightEnabled's, and the dial toggle's on a move done off the Tonal (a tap there never engages).
+    expect(uses).toBe(2);
     expect(callback('setWeightEnabled')).toContain("sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
+    expect(callback('toggleWeight')).toMatch(/if \(isOffTonal\(activeExercise\)\) \{\s*const off = sendWs\(\{ type: 'disable_weight' \}\);/);
   });
 
   it('sends a step_load where the server holds step loads (a kiosk), else the two loads flagged', () => {
@@ -86,9 +88,9 @@ describe('the web client asks for step loads and never turns the weight off to m
     const step = callback('stepRoutine');
     expect(step.match(/sendStepIntent\(/g)).toHaveLength(2);
     expect(step.match(/activeUser\?\.id\s*\)/g)).toHaveLength(2);
-    expect(callback('switchUser')).toMatch(/sendStepIntent\([\s\S]*?,\s*userId,\s*lifterSeq\s*\)/);
+    expect(callback('switchUser')).toMatch(/sendStepIntent\([\s\S]*?,\s*userId,\s*lifterSeq,\s*undefined,\s*records\s*\)/);
     expect(callback('selectFreeExercise')).toMatch(/sendStepIntent\([\s\S]*?,\s*activeUser\?\.id\s*\)/);
-    expect(callback('completeWorkout')).toMatch(/const lifterId = activeUser\?\.id;[\s\S]*sendStepIntent\([^)]*,\s*lifterId\)/);
+    expect(callback('completeWorkout')).toMatch(/const lifterId = activeUser\?\.id;[\s\S]*sendStepIntent\([^)]*,\s*lifterId, undefined, null\)/);
   });
 
   it("drops a lifter switch's suggested weight if the step or exercise changed while the records loaded", () => {
@@ -128,12 +130,12 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(show.slice(show.indexOf('setTimeout('))).toContain('setMotorNotice(motorNoticeStickyRef.current);');
     // A step change clears it, unless it is about the loads this step change sent. A lifter switch doesn't: the
     // step, and its refused load, stay the same.
-    expect(hook).toContain("const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;");
+    expect(hook).toContain("const stepKey = `${installedIndex}:${installedSteps[installedIndex]?.exerciseId ?? activeExercise?.id ?? 'none'}`;");
     const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
     expect(effect).toBeGreaterThanOrEqual(0);
     const end = hook.indexOf('}, [', effect);
     // A workout started or ended is a step change too, even on the same step index and exercise.
-    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey, routineSteps])');
+    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey, installedSteps])');
     const body = hook.slice(effect, end);
     expect(body).toContain(
       'stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)'
@@ -228,8 +230,8 @@ describe('a workout start or finish changes this client only once the server sai
     expect(read, 'the queued workout is read before the start awaits anything').toBeGreaterThanOrEqual(0);
     expect(read).toBeLessThan(body.indexOf('await '));
     const clear = body.indexOf("{ type: 'clear_queued_workout', queuedAt: queuedWhenTapped.queuedAt }");
-    expect(clear).toBeGreaterThan(body.indexOf('if (queuedWhenTapped) {'));
-    expect(body.indexOf('if (queuedWhenTapped) {')).toBeGreaterThan(body.indexOf('if (!resp.ok) {'));
+    expect(clear).toBeGreaterThan(body.indexOf('if (queuedWhenTapped && !replaceQueueOnHub) {'));
+    expect(body.indexOf('if (queuedWhenTapped && !replaceQueueOnHub) {')).toBeGreaterThan(body.indexOf('if (!resp.ok) {'));
     // No clear that would dismiss whatever is queued by the time it arrives.
     expect(body).not.toContain("sendWs({ type: 'clear_queued_workout' });");
   });
@@ -240,7 +242,7 @@ describe('a workout start or finish changes this client only once the server sai
     expect(moved, 'the start moves the workout sequence on before it awaits anything').toBeGreaterThanOrEqual(0);
     expect(moved).toBeLessThan(body.indexOf('await '));
     const notOk = body.indexOf('if (!resp.ok) {');
-    const sameSeq = body.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';");
+    const sameSeq = body.indexOf("if (seq !== workoutStartSeqRef.current || !ownerMatches) return 'superseded';");
     expect(sameSeq).toBeGreaterThan(notOk);
     for (const change of ['setActiveTemplateName(template.name);', 'setRoutineSteps(steps);', 'setSelectedExerciseId(', 'sendStepIntent(']) {
       expect(body.indexOf(change), change).toBeGreaterThan(sameSeq);
@@ -327,7 +329,7 @@ describe('a workout start or finish changes this client only once the server sai
 
   it('a start moves the routine seq on as it installs the new routine, so an old-routine set log does not advance it', () => {
     const start = callback('startWorkoutTemplate');
-    const check = start.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';");
+    const check = start.indexOf("if (seq !== workoutStartSeqRef.current || !ownerMatches) return 'superseded';");
     expect(check).toBeGreaterThanOrEqual(0);
     const bump = start.indexOf('workoutStartSeqRef.current += 1;', check);
     expect(bump).toBeGreaterThan(check);
@@ -369,7 +371,7 @@ describe('a workout start or finish changes this client only once the server sai
       'sessionId !== null && sharedSessionIdRef.current !== null && sharedSessionIdRef.current !== sessionId;'
     );
     expect(replaced).toBeGreaterThan(body.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
-    const ask = body.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)');
+    const ask = body.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId, undefined, null)');
     expect(body.slice(replaced, ask)).toContain('!replacedElsewhere &&');
   });
 
@@ -651,7 +653,7 @@ describe("on server-app the web client declares a refused step's attachment to t
     const sameSeq = finish.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
     const cleared = finish.indexOf('sendDeclaration(accessoryDeclaration.workoutEnded());', sameSeq);
     expect(cleared).toBeGreaterThan(sameSeq);
-    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)'));
+    expect(cleared).toBeLessThan(finish.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId, undefined, null)'));
   });
 
   it("notes its own finish before it goes out, so that finish's session update clears nothing, and restores it on failure", () => {

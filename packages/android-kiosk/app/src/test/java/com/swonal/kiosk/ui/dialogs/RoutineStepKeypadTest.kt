@@ -134,29 +134,29 @@ class RoutineStepKeypadTest {
         assertEquals(2.5, weight(45.0, "KG", only5))
     }
 
-    private fun enabled(unit: String, limits: WeightLimits) =
-        KeypadPresets.weights(unit).map { it to RoutineStepKeypad.isWeightPresetEnabled(it.toDouble(), unit, limits) }
+    private fun enabled(unit: String, limits: WeightLimits, model: String? = "tonal1") =
+        KeypadPresets.weights(unit, model).map { it to RoutineStepKeypad.isWeightPresetEnabled(it.toDouble(), unit, limits) }
 
     @Test
     fun `quick weights can be picked only inside both ends of the range`() {
         assertEquals(
-            listOf(20 to true, 45 to true, 65 to true, 95 to true, 135 to true, 185 to true),
+            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to true, 100 to true),
             enabled("LB", default)
         )
         assertEquals(
-            listOf(20 to true, 45 to true, 65 to false, 95 to false, 135 to false, 185 to false),
+            listOf(10 to true, 25 to true, 35 to true, 50 to true, 75 to false, 100 to false),
             enabled("LB", cap60)
         )
         assertEquals(
-            listOf(20 to false, 45 to true, 65 to true, 95 to true, 135 to true, 185 to true),
+            listOf(10 to false, 25 to true, 35 to true, 50 to true, 75 to true, 100 to true),
             enabled("LB", from25)
         )
         assertEquals(
-            listOf(10 to true, 20 to true, 30 to true, 45 to true, 60 to true, 80 to true),
+            listOf(5 to true, 10 to true, 15 to true, 25 to true, 35 to true, 45 to true),
             enabled("KG", default)
         )
         assertEquals(
-            listOf(10 to true, 20 to true, 30 to false, 45 to false, 60 to false, 80 to false),
+            listOf(5 to true, 10 to true, 15 to true, 25 to true, 35 to false, 45 to false),
             enabled("KG", cap60)
         )
         // A one-value range below every quick weight disables them all
@@ -165,6 +165,41 @@ class RoutineStepKeypadTest {
         // The ends themselves can be picked
         assertTrue(RoutineStepKeypad.isWeightPresetEnabled(60.0, "LB", cap60))
         assertTrue(RoutineStepKeypad.isWeightPresetEnabled(25.0, "LB", from25))
+    }
+
+    @Test
+    fun `a kg quick weight whose real weight is over the cap can't be picked, though the dial rounds the cap up to it`() {
+        // 99 lb reads 45 KG on the dial, but 45 kg is 99.2 lb
+        val cap99 = WeightLimits.fromDaemon(5.0, 99.0, 100.0)
+        assertEquals(45.0, cap99.maxDisplay("KG"))
+        assertEquals(
+            listOf(5 to true, 10 to true, 15 to true, 25 to true, 35 to true, 45 to false),
+            enabled("KG", cap99)
+        )
+        // Just over 45 kg, it fits
+        assertTrue(enabled("KG", WeightLimits.fromDaemon(5.0, 99.3, 100.0)).all { it.second })
+        // The low end too: 11.1 lb reads 5 KG, but 5 kg is 11.0 lb
+        assertFalse(RoutineStepKeypad.isWeightPresetEnabled(5.0, "KG", WeightLimits(11.1, 100.0)))
+    }
+
+    @Test
+    fun `each machine's own limit leaves all six of its quick weights usable`() {
+        val limits = mapOf(
+            "tonal1" to WeightLimits.fromDaemon(5.0, 100.0, 100.0),
+            "tonal2" to WeightLimits.fromDaemon(5.0, 125.0, 125.0)
+        )
+        limits.forEach { (model, range) ->
+            listOf("LB", "KG").forEach { unit ->
+                val choices = enabled(unit, range, model)
+                assertEquals(6, choices.size)
+                assertTrue(choices.all { it.second }, "$model $unit: $choices")
+            }
+        }
+        // A lower configured cap still greys out what is above it
+        assertEquals(
+            listOf(10 to true, 25 to true, 50 to true, 75 to false, 100 to false, 125 to false),
+            enabled("LB", cap60, "tonal2")
+        )
     }
 
     @Test
@@ -255,9 +290,19 @@ class RoutineStepKeypadTest {
 
     @Test
     fun `quick choices are the main keypad's weights and fixed counts`() {
-        assertEquals(listOf(20, 45, 65, 95, 135, 185), KeypadPresets.weights("LB"))
-        assertEquals(listOf(20, 45, 65, 95, 135, 185), KeypadPresets.weights("lb"))
-        assertEquals(listOf(10, 20, 30, 45, 60, 80), KeypadPresets.weights("KG"))
+        // Tonal 1's unless the daemon says "tonal2": also with no model (an older daemon) or an unknown one
+        listOf("tonal1", null, "", "tonal9").forEach { model ->
+            assertEquals(listOf(10, 25, 35, 50, 75, 100), KeypadPresets.weights("LB", model))
+            assertEquals(listOf(10, 25, 35, 50, 75, 100), KeypadPresets.weights("lb", model))
+            assertEquals(listOf(5, 10, 15, 25, 35, 45), KeypadPresets.weights("KG", model))
+        }
+        assertEquals(listOf(10, 25, 50, 75, 100, 125), KeypadPresets.weights("LB", "tonal2"))
+        assertEquals(listOf(5, 10, 20, 30, 45, 55), KeypadPresets.weights("kg", "tonal2"))
+        // A Smart Bar move's are totals: the same loads per arm
+        assertEquals(listOf(20, 50, 70, 100, 150, 200), KeypadPresets.weights("LB", "tonal1", barTotal = true))
+        assertEquals(listOf(10, 20, 30, 50, 70, 90), KeypadPresets.weights("KG", "tonal1", barTotal = true))
+        assertEquals(listOf(20, 50, 100, 150, 200, 250), KeypadPresets.weights("LB", "tonal2", barTotal = true))
+        assertEquals(listOf(10, 20, 40, 60, 90, 110), KeypadPresets.weights("KG", "tonal2", barTotal = true))
         assertEquals(listOf(1, 2, 3, 4, 5, 6, 8, 10), RoutineStepKeypad.SETS_PRESETS)
         assertEquals(listOf(5, 6, 8, 10, 12, 15, 20, 25), RoutineStepKeypad.REPS_PRESETS)
         // Every count choice is one the keypad saves as is

@@ -2,6 +2,8 @@
 
 This repository (`swonal-ui`) is an offline-first, open-source control stack for rooted **Tonal V1** motorized resistance hardware (up to **200 lb** digital weight). All AI coding agents (Codex, Claude Code, Copilot, Cursor, Windsurf, Gemini/Antigravity, Aider, etc.) must follow these rules.
 
+For deep repository architecture, target-device/Termux quirks, Firefox 68 ESR rules, and wireless ADB playbooks, see [`agent.md`](./agent.md).
+
 ---
 
 ## 1. Architecture Principles
@@ -20,6 +22,8 @@ When changing shared models (exercises, profiles, routines, sessions, sets, sync
 - Update **both** engines and keep REST/sync payloads backward-compatible.
 - Add idempotent migrations for existing SQLite databases (`SwonalDatabase` on Kiosk, `schemaUpgrade.ts` + Prisma schema on `server-app`), including any new columns and indexes.
 - Update relevant documentation (`README.md`, `docs/`, API/catalog docs) in the same PR.
+
+When changing the workout screen, keep its two copies in step: the machine's (`activity_kiosk.xml`) and the web kiosk's (`KioskView.tsx`, the page the machine also serves on the LAN). Same groups, order, labels and button order; make the change in both, or say in the PR what is left for a follow-up.
 
 ---
 
@@ -119,7 +123,7 @@ Run the checks for every package you touched:
   ```
 - **Tonal Daemon:**
   ```bash
-  cd packages/tonal-daemon && ruff check src tests && pytest -q
+  cd packages/tonal-daemon && ruff check --target-version py38 --select E9,F63,F7,F82 src tests && pytest -q
   ```
 - **Server App:**
   ```bash

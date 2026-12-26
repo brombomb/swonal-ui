@@ -197,7 +197,7 @@ export const MODE_PROGRAMMING_RULES: string[] = [
   'For eccentric, chains and smart_flex always set modifierPct (for example 20-25): the default 0 adds no weight. For standard, spotter and burnout send 0; it is ignored. ' +
     'A combined mode reads modifierPct like its weight mode (chains+burnout like chains); the assistive mode adds no weight.',
   'modifierPct is a percentage of targetWeightLb, not pounds. Effective range: eccentric and smart_flex 0-60 (higher is capped to 60), chains 0-100.',
-  'targetWeightLb is the base weight, the one number on the Tonal weight dial (not per arm, not doubled). For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
+  'targetWeightLb is the base weight per arm: the weight each cable (arm) pulls, as the Tonal motor takes it. On Smart Bar moves (accessory BAR, both sides together, done on the Tonal) the kiosk and web app show twice this number as the bar total ("40 lb total" = 20 here); always send the per-arm number. A move done off the Tonal (place off-tonal) takes the weight picked up as it is, never halved. For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
   'The weight is per cable. The Tonal caps it at 100 lb per cable on a Tonal 1 (125 lb on a Tonal 2), at least 5 lb, and the owner may set a lower maximum. The server stores 5-200 lb. When the set loads, the Tonal app lowers a weight above the cap to the cap, and if the mode\'s heaviest point would pass it, keeps targetWeightLb and trims the mode\'s modifierPct (down to 0 if need be) so the peak fits, as the stock Tonal app does; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
   'Near the cap the mode\'s extra is what gives: on a Tonal 1 (100 lb per cable) 100 lb in eccentric at 60 loads 100 lb with no extra, 80 lb loads with 25%, 70 lb with 42%. To keep the full modifierPct, program a lower targetWeightLb.',
   'Weights are read in the tool call\'s unit. When unit is left out, the lifter\'s own weight unit setting is used, so a KG lifter\'s targetWeightLb: 40 is stored as 40 kg (88 lb). Send unit "LB" whenever the weights are in pounds.',
@@ -224,7 +224,7 @@ export const MODIFIER_PCT_DESCRIPTION =
 
 /** Description of WorkoutItem.targetWeightLb. */
 export const TARGET_WEIGHT_DESCRIPTION =
-  'Base weight per set: the one number on the Tonal weight dial, not per arm and not doubled. ' +
+  'Base weight per set, per arm: the weight each cable (arm) pulls, as the Tonal motor takes it. On Smart Bar moves (accessory BAR, both sides together, done on the Tonal) the kiosk and web app show twice this number as the bar total ("40 lb total" = 20 here); always send the per-arm number. A move done off the Tonal (place off-tonal) takes the weight picked up as it is, never halved. ' +
   'Despite the name, read in the tool call\'s unit: LB or KG, and when unit is left out the lifter\'s own weight unit setting (KG for a KG lifter). Send unit "LB" when giving pounds. Stored in pounds, clamped to 5-200 lb; the weight is per cable, and when the set loads the Tonal app lowers it to the Tonal\'s cap (100 lb per cable on a Tonal 1, 125 on a Tonal 2). ' +
   'eccentric, chains and smart_flex add modifierPct % on top of it.';
 
@@ -247,11 +247,23 @@ export const WEIGHT_UNIT_DESCRIPTION =
  */
 export const STORED_WEIGHT_UNIT: WeightUnit = 'LB';
 
+/**
+ * Weights read back are per arm, like the ones the workout tools take. Said on every tool and resource that returns
+ * weights: a lifter now quotes Smart Bar weights as the bar total the apps show, and an agent pairing that total with
+ * a per-arm number read here could program the total per arm (twice the load).
+ */
+export const PER_ARM_READ_NOTE =
+  'Every weight returned is per arm: what each cable (arm) pulls, the number the workout tools take. ' +
+  'On Smart Bar moves (accessory BAR with both sides together, done on the Tonal; history and records mark them barMove: true) the kiosk and web app show twice it as the bar total ("40 lb total" = 20 here), ' +
+  'so a bar weight the lifter quotes is a total: halve it before comparing it with these numbers or sending it to a workout tool. ' +
+  'A move done off the Tonal (place off-tonal) is the exception: its weight is the one picked up, never halved or doubled.';
+
 /** Appended to the tools and resources that return routine blocks, so a round trip keeps the weights. */
 export const RETURNED_WEIGHTS_NOTE =
   'Every targetWeightLb in the returned blocks is in pounds (unit "LB"), whatever the lifter\'s own unit; ' +
   'send unit "LB" with them to update_workout_template or create_custom_workout, ' +
-  'else a KG lifter\'s weights are read as kilograms.';
+  'else a KG lifter\'s weights are read as kilograms. ' +
+  PER_ARM_READ_NOTE;
 
 /** The `swonal://modes` resource body. */
 export function resistanceModesDocument() {

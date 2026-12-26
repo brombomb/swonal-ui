@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui
 
 import com.swonal.kiosk.model.WorkoutCard
+import com.swonal.kiosk.ui.views.WorkoutColumnLayout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -45,7 +46,8 @@ class WorkoutScreenLayoutXmlTest {
     @Test
     fun `the main column is a plain non-scrolling column`() {
         val main = byId("mainColumn") ?: error("no mainColumn")
-        assertEquals("LinearLayout", main.tagName)
+        // A LinearLayout that also folds optional rows when the dial would get too small
+        assertEquals(WorkoutColumnLayout::class.java.name, main.tagName)
         assertEquals("vertical", main.getAttribute("android:orientation"))
         // Nothing between the root and the dial scrolls
         var node: org.w3c.dom.Node? = byId("loadDialView")!!.parentNode
@@ -57,6 +59,12 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the attachments read bar, handles, rope, straps`() {
+        val row = byId("btnAccBar")!!.parentNode as Element
+        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps"), row.children().map { it.id() })
+    }
+
+    @Test
     fun `only the load stage takes up spare height`() {
         val main = byId("mainColumn")!!
         val weighted = main.children().filter { it.getAttribute("android:layout_weight").isNotEmpty() }
@@ -64,6 +72,125 @@ class WorkoutScreenLayoutXmlTest {
         val stage = weighted.single()
         assertEquals("0dp", stage.getAttribute("android:layout_height"))
         assertEquals("1", stage.getAttribute("android:layout_weight"))
+    }
+
+    private fun Element.descendantIds(): Set<String> = getElementsByTagName("*").let { nodes ->
+        (0 until nodes.length).map { (nodes.item(it) as Element).id() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    @Test
+    fun `the screen reads exercise, setup, reps, telemetry, weight, then the footer`() {
+        val order = byId("mainColumn")!!.children().map { it.id() }
+        assertEquals(
+            listOf(
+                "queuedWorkoutBanner", "programStrip", "exerciseSetupStage", "setControlDeck", "telemetrySlot",
+                "centerLoadStage", "footerRow", "musicDock"
+            ),
+            order.dropWhile { it != "queuedWorkoutBanner" }
+        )
+        val cards = byId("exerciseSetupStage")!!.children().first()
+        assertEquals(listOf("exerciseHeaderCard", "setupCard"), cards.children().map { it.id() })
+        fun assertHolds(card: String, vararg ids: String) {
+            val inside = byId(card)!!.descendantIds()
+            ids.forEach { assertTrue(it in inside, "$card does not hold $it") }
+        }
+        assertHolds("exerciseHeaderCard", "tvExerciseTitle", "upNextCard", "btnPrevExercise", "btnWorkoutLibrary", "btnNextExercise", "formDemoCard", "btnRestoreFormDemo")
+        assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
+            "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout", "modifierControlRow")
+        assertHolds("setControlDeck", "btnRepMinus", "tvCompletedReps", "btnRepPlus", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
+    }
+
+    @Test
+    fun `the modifier row and the form demo open inside fixed heights`() {
+        // Showing either must not move the load dial below them.
+        listOf("modifierControlRow" to "@dimen/kiosk_setup_height", "formDemoCard" to "@dimen/kiosk_form_demo_height").forEach { (id, height) ->
+            val fixed = generateSequence(byId(id)!!.parentNode as? Element) { it.parentNode as? Element }
+                .any { it.getAttribute("android:layout_height") == height }
+            assertTrue(fixed, "$id is not inside a $height tall view")
+        }
+    }
+
+    @Test
+    fun `a short load stage shrinks the dial, not the weight buttons`() {
+        val rows = byId("centerLoadStage")!!.children()
+        val weighted = rows.filter { it.getAttribute("android:layout_weight").isNotEmpty() }
+        assertTrue("loadDialView" in weighted.single().descendantIds())
+        assertTrue("btnStepMinusLarge" !in weighted.single().descendantIds())
+    }
+
+    @Test
+    fun `the rest timer takes the telemetry strip's place, never the dial's`() {
+        val slot = byId("telemetrySlot")!!
+        assertEquals("FrameLayout", slot.tagName)
+        assertEquals(listOf("telemetryStrip", "restTimerOverlay"), slot.children().map { it.id() })
+        assertTrue("restTimerOverlay" !in byId("centerLoadStage")!!.descendantIds(), "the timer is over the load stage")
+        // The slot always keeps the timer's height, so a rest never moves the dial, strip or no strip
+        assertEquals("@dimen/kiosk_rest_timer_height", slot.getAttribute("android:minHeight"))
+        val timer = byId("restTimerOverlay")!!
+        assertEquals("horizontal", timer.getAttribute("android:orientation"))
+        fun Element.dp(attr: String): Float = getAttribute("android:$attr").removeSuffix("dp").toFloatOrNull() ?: 0f
+        listOf("tvRestCountdown", "btnRestAdd15", "btnRestSkip").forEach {
+            assertEquals(48f, byId(it)!!.dp("layout_height"), "$it is a 48dp target")
+        }
+        val dimens = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/values/dimens.xml"))
+            .getElementsByTagName("dimen").let { nodes -> (0 until nodes.length).map { nodes.item(it) as Element } }
+        val height = dimens.first { it.getAttribute("name") == "kiosk_rest_timer_height" }.textContent.removeSuffix("dp").toFloat()
+        assertTrue(48f + 2 * timer.dp("paddingVertical") <= height, "the timer's row does not fit in $height dp")
+    }
+
+    @Test
+    fun `warnings float over the exercise and setup cards, never the reps or the dial`() {
+        val stage = byId("exerciseSetupStage")!!
+        assertEquals("FrameLayout", stage.tagName)
+        // Last, so it is drawn on top. The stage wraps both, so the warnings can't stick out over the rows below.
+        val stack = stage.children().last()
+        assertEquals("warningStack", stack.id())
+        listOf(stage, stack).forEach { assertEquals("wrap_content", it.getAttribute("android:layout_height")) }
+        assertEquals("true", stack.getAttribute("android:clickable"), "a tap on a warning would reach a button under it")
+        assertEquals(
+            listOf("safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner"),
+            stack.children().map { it.id() }
+        )
+        // Their fills are see-through, so each one needs the opaque surface behind it
+        val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        stack.children().forEach {
+            assertTrue("binding.${it.id()}.background = overCards(" in activity, "the cards show through ${it.id()}")
+        }
+        // Every other banner is a row of its own, and only a queued workout is one
+        assertEquals(listOf("queuedWorkoutBanner"), byId("mainColumn")!!.children().map { it.id() }.filter { "Banner" in it })
+        val under = stage.descendantIds()
+        listOf("setControlDeck", "centerLoadStage", "loadDialView", "restTimerOverlay").forEach {
+            assertTrue(it !in under, "a warning could cover $it")
+        }
+    }
+
+    @Test
+    fun `only optional rows fold to make room for the dial`() {
+        val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
+        val folding = Regex("""YIELDING_ROWS = intArrayOf\(([^)]*)\)""").find(source)!!.groupValues[1]
+            .split(",").map { it.trim().removePrefix("R.id.") }
+        val rows = byId("mainColumn")!!.children().map { it.id() }
+        folding.forEach { id ->
+            assertTrue(id in rows, "$id is not a row of the main column, so it can't fold")
+            assertTrue("Banner" !in id, "$id is a warning")
+            // The telemetry slot keeps a running rest timer's height when it folds (foldedHeight)
+            val kept = if (id == "telemetrySlot") setOf("restTimerOverlay") else emptySet()
+            val spine = (byId(id)!!.descendantIds() + id - kept).filter { it in WorkoutCard.SAFETY_SPINE_VIEWS }
+            assertTrue(spine.isEmpty(), "folding $id would hide $spine")
+        }
+    }
+
+    @Test
+    fun `the dial is measured again before the first pass, never read from a cached size`() {
+        // Android may answer the load stage's height from its measure cache and leave the dial's size from an
+        // earlier pass: the program strip then flickered in and out, over a squeezed dial, as the cables moved.
+        val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
+        val onMeasure = source.substringAfter("override fun onMeasure(").substringBefore("\n    }")
+        val forced = onMeasure.indexOf("forceDialMeasure()")
+        assertTrue(forced in 0 until onMeasure.indexOf("super.onMeasure("), "the dial isn't forced to measure again")
+        val force = source.substringAfter("private fun forceDialMeasure()").substringBefore("\n    }")
+        assertTrue("var view = dial" in force && "view !== this" in force && "view.forceLayout()" in force,
+            "every view from the dial up to the column must be measured again")
     }
 
     @Test

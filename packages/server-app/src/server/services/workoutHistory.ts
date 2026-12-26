@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { prisma } from '../db';
-import { effectiveSides } from '../utils/exerciseFields';
+import { effectiveSides, isBarMove } from '../utils/exerciseFields';
+import { PER_ARM_READ_NOTE } from '../mcp/resistanceModes';
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
@@ -90,7 +91,8 @@ export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
   'target reps/weight from the routine), new personal records set in that workout (old vs new), the app\'s ' +
   'simple next-weight rule per exercise, extra reps on the last set (the lifter does extra reps when a weight ' +
   'is too easy), and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate ' +
-  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default).';
+  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default). ' +
+  PER_ARM_READ_NOTE;
 
 const NOTES = {
   effort:
@@ -121,6 +123,7 @@ const NOTES = {
     'target (1.8x or more) likely covers both sides in one step: it carries likelyBothSides: true, its ' +
     'lastSetSignal.reading says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and ' +
     'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
+  weights: PER_ARM_READ_NOTE,
   lighterReps:
     'reps are full-weight reps. assistedReps (only when above 0; counted within the set\'s 500-rep cap, as volume ' +
     'counts them) are more reps in that set that Spotter or Burnout lightened; records, extra reps and reps vs ' +
@@ -388,7 +391,7 @@ export async function getWorkoutHistory(params: {
       template: true,
       setLogs: {
         where: { deletedAtMs: null },
-        include: { exercise: { select: { name: true, sides: true, unilateral: true } } },
+        include: { exercise: { select: { name: true, accessory: true, sides: true, unilateral: true, place: true } } },
       },
     },
   });
@@ -427,6 +430,7 @@ export async function getWorkoutHistory(params: {
     const setIds = new Set(sets.map((s) => s.id));
     const nameOf = new Map(session.setLogs.map((l) => [l.exerciseId, l.exercise.name]));
     const sidesOf = new Map(session.setLogs.map((l) => [l.exerciseId, effectiveSides(l.exercise)]));
+    const barMoves = new Set(session.setLogs.filter((l) => isBarMove(l.exercise)).map((l) => l.exerciseId));
 
     // ---- Plan ----
     let routinePlanSource: PlanSource = 'none';
@@ -584,6 +588,8 @@ export async function getWorkoutHistory(params: {
         name,
         exerciseId,
         ...(sides && sides !== 'together' ? { sides } : {}),
+        // Per-arm weights, shown by the apps as twice them (the bar total): PER_ARM_READ_NOTE.
+        ...(barMoves.has(exerciseId) ? { barMove: true } : {}),
         setsDone: rows.length,
         ...(plannedForExercise ? { setsPlanned: plannedForExercise } : {}),
         sets: mine.map((p) => p.out),

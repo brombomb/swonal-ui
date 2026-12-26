@@ -4,9 +4,8 @@ paths:
   - "packages/android-kiosk/**/*.kt"
 ---
 
-Target device is a Tonal V1 tablet running **Android 6.0 Marshmallow (`minSdk = 23`)** with R8 minification enabled.
+Follow all Android Kiosk safety, API 23, and R8 rules in `AGENTS.md`. Path-specific reminders:
 
-- **API 23 compatibility:** Flag any API 24+ calls (`java.time.*`, `java.util.Base64`, `List.of`, `Map.of`, `Collection.removeIf`, `String.repeat`, etc.); prefer `IsoTime` and `Base64Compat`.
-- **R8 / ProGuard safety:** Verify `kotlinx.serialization` `@Serializable` models remain in `com.swonal.kiosk.*` packages covered by `proguard-rules.pro`.
-- **Workout safety invariants:** Always disengage resistance before switching exercises, workouts, or attachments; keep `BAR` tilt-cutout and emergency `WEIGHT OFF` intact (including during `authRequired` lockouts). Check `repo.isWeightCurrentlyEngaged()` across both telemetry streams, override `BaseSwonalDialog.cancelableOnOutside` (not just `isCancelable`), and unwind parent full-screen dialogs when safety-dismissing a child modal.
-- **Data-model parity:** Check API/schema parity with `packages/server-app` when shared payloads or SQLite schemas change.
+- **API 23 (`minSdk = 23`):** Flag API 24+ calls (`java.time.*`, `java.util.Base64`, `List.of`, `Map.of`, `removeIf`, `repeat`); prefer `IsoTime` and `Base64Compat`.
+- **Safety & dialogs:** Check `repo.isWeightCurrentlyEngaged()` across both telemetry streams, override `BaseSwonalDialog.cancelableOnOutside`, unwind parent full-screen dialogs on safety-dismiss, and keep emergency `WEIGHT OFF` available even under `authRequired`.
+- **R8 & parity:** Keep `@Serializable` models in `com.swonal.kiosk.*` covered by `proguard-rules.pro` and keep REST/SQLite changes in sync with `packages/server-app`.
