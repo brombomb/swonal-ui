@@ -86,7 +86,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -qE "$1"
           }
 
-          if has_match '^(packages/server-app/|packages/catalog/|docker-compose(\.server)?\.yml$|version\.properties$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/server-app/|packages/catalog/|packages/theme-packs/|docs/THEMES\.md$|docs/themes-screen-map\.svg$|README\.md$|docker-compose(\.server)?\.yml$|version\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "server_app=true" >> "$GITHUB_OUTPUT"
           else
             echo "server_app=false" >> "$GITHUB_OUTPUT"
@@ -98,7 +98,7 @@ jobs:
             echo "tonal_daemon=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if has_match '^(packages/android-kiosk/|packages/catalog/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|version\.properties$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/android-kiosk/|packages/catalog/|packages/theme-packs/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|version\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "android_kiosk=true" >> "$GITHUB_OUTPUT"
           else
             echo "android_kiosk=false" >> "$GITHUB_OUTPUT"

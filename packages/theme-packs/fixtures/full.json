@@ -1,0 +1,22 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "slate-studio",
+  "name": "Slate Studio",
+  "version": 3,
+  "author": "kudy",
+  "dark": {
+    "canvas": "#06090E",
+    "surfaceSolid": "#F00C121E",
+    "textMuted": "#9AA8BD"
+  },
+  "light": {
+    "textPrimary": "#0B1220"
+  },
+  "typography": {
+    "family": "atkinson-hyperlegible-next"
+  },
+  "shape": {
+    "corners": "round"
+  }
+}

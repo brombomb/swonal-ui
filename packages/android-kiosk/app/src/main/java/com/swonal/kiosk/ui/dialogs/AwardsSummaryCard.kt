@@ -120,7 +120,7 @@ internal object AwardsSummaryCard {
         card.addView(v.heading(AWARDS_CARD_HEADER, p.textMuted, R.drawable.ic_award_medal))
         var popped = 0
         sections.forEach { section ->
-            section.name?.let { card.addView(v.text(it, NAME_SP, SwonalFonts.interExtraBold(ctx), p.textPrimary), v.matchWidth(NAME_GAP_DP)) }
+            section.name?.let { card.addView(v.text(it, NAME_SP, SwonalFonts.sansExtraBold(ctx), p.textPrimary), v.matchWidth(NAME_GAP_DP)) }
             // Titles may wrap to two lines inside a chip; the points always show in full.
             val chips = section.awards.map { award -> v.awardChip(award.title, award.points, award.spoken).also { motion.pop(it, popped++) } }
             card.addView(v.grid(chips, CHIP_COLUMNS, CHIP_GAP_DP), v.matchWidth(CHIPS_GAP_DP))

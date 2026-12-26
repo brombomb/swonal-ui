@@ -34,10 +34,12 @@ enum class ThemeColorKey(val jsonKey: String) {
 }
 
 /**
- * A theme pack: colors for the dark variant and, optionally, the light one. A variant sets any
- * subset of [ThemeColorKey]; every color it leaves out is Classic's for that mode. The profile's
- * light/dark/system mode picks the variant, and a pack without a light variant shows Classic light
- * in light mode. The profile's accent swatch applies on top of either.
+ * A theme pack: colors for the dark variant and, optionally, the light one, plus a UI font family and
+ * a corner style for both. A variant sets any subset of [ThemeColorKey]; every color it leaves out is
+ * Classic's for that mode. The profile's light/dark/system mode picks the variant, and a pack without
+ * a light variant shows Classic light in light mode. The profile's accent swatch applies on top of
+ * either. The load dial, the safety banners and the WEIGHT OFF controls keep the built-in fonts and
+ * the warning / critical drawables keep their corners whatever the pack says.
  */
 data class ThemePack(
     val id: String,
@@ -45,8 +47,23 @@ data class ThemePack(
     val version: Int = 1,
     val author: String = "",
     val dark: Map<ThemeColorKey, Int> = emptyMap(),
-    val light: Map<ThemeColorKey, Int>? = null
+    val light: Map<ThemeColorKey, Int>? = null,
+    val fontFamily: ThemeFontFamily = ThemeFontFamily.DEFAULT,
+    val corners: ThemeCorners = ThemeCorners.DEFAULT
 ) {
+    /**
+     * A `typography.family` / `shape.corners` value from the file that this app doesn't know (a pack
+     * from a newer app): [fontFamily] / [corners] fell back to the default, and `ThemePackCodec.serialize`
+     * writes the value back, so a parsed pack round-trips unchanged. Only the codec sets them, on the
+     * pack it parsed. They aren't constructor properties on purpose: `copy()` (any edit, such as
+     * choosing a font or corners) drops them, so an edited pack can never write an unknown value back
+     * over a choice; they're not part of equals either.
+     */
+    var unknownFontFamilyId: String? = null
+        internal set
+    var unknownCornersId: String? = null
+        internal set
+
     val hasLight: Boolean
         get() = light != null
 
@@ -110,19 +127,27 @@ object ThemePacks {
         ThemeColorKey.DIAL_IDLE_EDGE to c(0xFFE2E8F0)
     )
 
+    /** Today's look: Classic colors, Inter, standard corners. */
     val CLASSIC = ThemePack(
         id = CLASSIC_ID,
         name = "Classic",
         author = "swonal",
         dark = emptyMap(),
-        light = emptyMap()
+        light = emptyMap(),
+        fontFamily = ThemeFontFamily.INTER,
+        corners = ThemeCorners.STANDARD
     )
 
-    /** Warm graphite: brown-black surfaces with warm white text; a warm paper look in light mode. */
+    /**
+     * Warm graphite: brown-black surfaces with warm white text; a warm paper look in light mode.
+     * Round corners suit its soft, warm look; Inter stays.
+     */
     val GRAPHITE = ThemePack(
         id = "graphite",
         name = "Graphite",
         author = "swonal",
+        fontFamily = ThemeFontFamily.INTER,
+        corners = ThemeCorners.ROUND,
         dark = mapOf(
             ThemeColorKey.CANVAS to c(0xFF0F0E0C),
             ThemeColorKey.CANVAS_CENTER to c(0xFF1B1915),
@@ -165,11 +190,16 @@ object ThemePacks {
         )
     )
 
-    /** Deep navy: blue-black surfaces with cool white text; a soft blue-grey in light mode. */
+    /**
+     * Deep navy: blue-black surfaces with cool white text; a soft blue-grey in light mode. Barlow (a
+     * road-sign grotesk) and sharp corners give it a crisp, instrument-panel look.
+     */
     val MIDNIGHT = ThemePack(
         id = "midnight",
         name = "Midnight",
         author = "swonal",
+        fontFamily = ThemeFontFamily.BARLOW,
+        corners = ThemeCorners.SHARP,
         dark = mapOf(
             ThemeColorKey.CANVAS to c(0xFF050C22),
             ThemeColorKey.CANVAS_CENTER to c(0xFF0A193E),
@@ -212,11 +242,16 @@ object ThemePacks {
         )
     )
 
-    /** High contrast: opaque pure black (or white) surfaces, full-strength text and strong borders. */
+    /**
+     * High contrast: opaque pure black (or white) surfaces, full-strength text and strong borders, in
+     * Atkinson Hyperlegible Next (letterforms drawn to tell apart for low vision) with standard corners.
+     */
     val HIGH_CONTRAST = ThemePack(
         id = "high-contrast",
         name = "High Contrast",
         author = "swonal",
+        fontFamily = ThemeFontFamily.ATKINSON_HYPERLEGIBLE_NEXT,
+        corners = ThemeCorners.STANDARD,
         dark = mapOf(
             ThemeColorKey.CANVAS to c(0xFF000000),
             ThemeColorKey.CANVAS_CENTER to c(0xFF000000),

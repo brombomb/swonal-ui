@@ -1,0 +1,51 @@
+{
+    "format": "swonal-theme",
+    "schemaVersion": 1,
+    "id": "high-contrast",
+    "name": "High Contrast",
+    "version": 1,
+    "author": "swonal",
+    "dark": {
+        "canvas": "#000000",
+        "canvasCenter": "#000000",
+        "surfaceTop": "#0B0B0B",
+        "surfaceBottom": "#0B0B0B",
+        "surfaceSolid": "#0B0B0B",
+        "elevated": "#1C1C1C",
+        "secondaryBar": "#121212",
+        "dialog": "#060606",
+        "textPrimary": "#FFFFFF",
+        "textMuted": "#D0D0D0",
+        "borderSubtle": "#73FFFFFF",
+        "borderTopHighlight": "#A6FFFFFF",
+        "borderBottomFade": "#59FFFFFF",
+        "gridLine": "#14FFFFFF",
+        "notchTick": "#99FFFFFF",
+        "dialIdleCenter": "#1A1A1A",
+        "dialIdleMid": "#0B0B0B",
+        "dialIdleEdge": "#000000"
+    },
+    "light": {
+        "canvas": "#FFFFFF",
+        "canvasCenter": "#FFFFFF",
+        "surfaceTop": "#FFFFFF",
+        "surfaceBottom": "#FFFFFF",
+        "surfaceSolid": "#FFFFFF",
+        "elevated": "#EBEBEB",
+        "secondaryBar": "#F4F4F4",
+        "dialog": "#FFFFFF",
+        "textPrimary": "#000000",
+        "textMuted": "#333333",
+        "borderSubtle": "#8C000000",
+        "borderTopHighlight": "#A6000000",
+        "borderBottomFade": "#73000000",
+        "gridLine": "#12000000",
+        "notchTick": "#99000000",
+        "dialIdleCenter": "#FFFFFF",
+        "dialIdleMid": "#F4F4F4",
+        "dialIdleEdge": "#E4E4E4"
+    },
+    "typography": {
+        "family": "atkinson-hyperlegible-next"
+    }
+}

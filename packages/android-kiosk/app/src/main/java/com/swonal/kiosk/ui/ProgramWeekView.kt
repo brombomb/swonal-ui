@@ -53,7 +53,7 @@ internal class ProgramWeekView(
     private fun label(value: String, size: Int, color: Int) = TextView(context).apply {
         text = value
         textSize = size.toFloat()
-        typeface = SwonalFonts.interExtraBold(context)
+        typeface = SwonalFonts.sansExtraBold(context)
         setTextColor(color)
         gravity = Gravity.CENTER_VERTICAL
         maxLines = 1

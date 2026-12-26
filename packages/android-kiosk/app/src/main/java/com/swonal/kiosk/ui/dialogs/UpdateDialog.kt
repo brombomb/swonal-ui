@@ -160,7 +160,7 @@ class UpdateDialog : BaseSwonalDialog() {
             line.addView(TextView(requireContext()).apply {
                 text = "•"
                 textSize = 13f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.accentInk)
                 layoutParams = LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT)
             })

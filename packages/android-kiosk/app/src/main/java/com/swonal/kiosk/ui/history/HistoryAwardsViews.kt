@@ -81,7 +81,7 @@ internal fun awardBarRow(
  */
 internal fun tappableCard(view: View, p: SwonalPalette, density: Float, radiusDp: Float, base: () -> Drawable, onClick: () -> Unit) {
     val ring = GradientDrawable().apply {
-        cornerRadius = radiusDp * density
+        cornerRadius = p.cornerRadiusPx(radiusDp, density)
         setStroke((FOCUS_RING_DP * density).toInt().coerceAtLeast(1), p.textPrimary)
     }
     view.background = StateListDrawable().apply {

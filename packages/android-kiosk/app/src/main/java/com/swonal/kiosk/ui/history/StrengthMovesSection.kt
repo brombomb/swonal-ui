@@ -66,7 +66,7 @@ internal object StrengthMovesSection {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(text(host, line.name, NAME_TEXT_SP, host.palette.textPrimary).apply {
-                    typeface = SwonalFonts.interBold(host.context)
+                    typeface = SwonalFonts.sansBold(host.context)
                 }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(text(host, line.points, NAME_TEXT_SP, host.palette.textPrimary).apply {
                     typeface = SwonalFonts.monoBold(host.context)
@@ -80,7 +80,7 @@ internal object StrengthMovesSection {
     private fun notScoredRow(host: HistoryHost, line: StrengthMovesModel.NotScoredLine): View =
         row(host, line.description).apply {
             addView(text(host, line.name, NAME_TEXT_SP, host.palette.textPrimary).apply {
-                typeface = SwonalFonts.interBold(host.context)
+                typeface = SwonalFonts.sansBold(host.context)
             })
             addView(text(host, line.reason, DETAIL_TEXT_SP, host.palette.textMuted))
         }
@@ -105,14 +105,14 @@ internal object StrengthMovesSection {
 
     private fun heading(host: HistoryHost, value: String): TextView =
         text(host, value, HEADING_TEXT_SP, host.palette.textPrimary, oneLine = false).apply {
-            typeface = SwonalFonts.interBlack(host.context)
+            typeface = SwonalFonts.sansBlack(host.context)
             setPadding(host.dp(4), host.dp(16), 0, host.dp(8))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
 
     private fun cardTitle(host: HistoryHost, value: String): TextView =
         text(host, value, CARD_TITLE_TEXT_SP, host.palette.textPrimary).apply {
-            typeface = SwonalFonts.interBlack(host.context)
+            typeface = SwonalFonts.sansBlack(host.context)
             setPadding(0, 0, 0, host.dp(4))
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }

@@ -284,7 +284,7 @@ internal class PeriodSummaryPanel(
         nav.addView(TextView(ctx).apply {
             text = periodLabel(period, now)
             textSize = 17f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             gravity = Gravity.CENTER
             maxLines = 2
@@ -337,11 +337,11 @@ internal class PeriodSummaryPanel(
         orientation = LinearLayout.VERTICAL
         background = p.surfaceCardDrawable(density, 16f)
         setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(14))
-        addView(mutedText(t.label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.interBold(ctx) })
+        addView(mutedText(t.label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.sansBold(ctx) })
         addView(TextView(ctx).apply {
             text = t.value
             textSize = 26f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(4), 0, host.dp(2))
         })
@@ -351,7 +351,7 @@ internal class PeriodSummaryPanel(
     private fun changeText(pct: Int?): TextView = TextView(ctx).apply {
         text = SummaryRules.formatChange(pct)
         textSize = 13f
-        typeface = SwonalFonts.interBold(ctx)
+        typeface = SwonalFonts.sansBold(ctx)
         setTextColor(if (pct != null && pct > 0) p.successText else p.textMuted)
     }
 
@@ -360,7 +360,7 @@ internal class PeriodSummaryPanel(
         background = p.surfaceCardDrawable(density, 16f)
         setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(8))
         addView(mutedText("SETS PER MUSCLE GROUP", 11f).apply {
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             setPadding(0, 0, 0, host.dp(6))
         })
         // The body map shows the period's muscles above the bars, which keep the numbers and the change.
@@ -384,7 +384,7 @@ internal class PeriodSummaryPanel(
                 addView(TextView(ctx).apply {
                     text = g
                     textSize = 15f
-                    typeface = SwonalFonts.interSemiBold(ctx)
+                    typeface = SwonalFonts.sansSemiBold(ctx)
                     setTextColor(p.textPrimary)
                 }, LinearLayout.LayoutParams(host.dp(140), ViewGroup.LayoutParams.WRAP_CONTENT))
                 // Proportional bar: a filled part weighted by this group's sets, the rest empty.
@@ -412,7 +412,7 @@ internal class PeriodSummaryPanel(
         textSize = 16f
         gravity = Gravity.CENTER
         includeFontPadding = false
-        typeface = SwonalFonts.interBold(ctx)
+        typeface = SwonalFonts.sansBold(ctx)
         setTextColor(if (active) p.accentTextColor else p.textPrimary)
         background = if (active) p.accentPillDrawable(density, 10f) else p.elevatedPillDrawable(density, 10f)
         isClickable = true

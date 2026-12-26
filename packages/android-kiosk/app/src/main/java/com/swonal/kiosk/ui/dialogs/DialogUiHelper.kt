@@ -28,6 +28,8 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeStyleGate
+import com.swonal.kiosk.theme.withStyle
 import com.swonal.kiosk.ui.InAppWebLauncher
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.ui.SilentModeNotice
@@ -57,7 +59,9 @@ abstract class BaseSwonalDialog : DialogFragment() {
         get() = app.repository
 
     protected val palette: SwonalPalette
+        // The pack's font and corners as the main screen shows them (held back while the weight may be on).
         get() = repo.uiStateFlow.value.palette(SwonalThemeTokens.isSystemNight(requireContext()))
+            .withStyle(ThemeStyleGate.shown)
 
     protected open val dismissKeyboardOnOutsideTap = false
 
@@ -209,7 +213,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
                 val backBtn = TextView(requireContext()).apply {
                     text = "← Kiosk"
                     textSize = 14f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                     gravity = Gravity.CENTER
                     background = p.elevatedPillDrawable(d, 12f)
@@ -230,7 +234,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
                     addView(TextView(requireContext()).apply {
                         text = titleText
                         textSize = 22f
-                        typeface = SwonalFonts.interBlack(requireContext())
+                        typeface = SwonalFonts.sansBlack(requireContext())
                         setTextColor(p.textPrimary)
                     })
                     if (!subtitleText.isNullOrBlank()) {
@@ -301,7 +305,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
             addView(TextView(requireContext()).apply {
                 text = title
                 textSize = 19f
-                typeface = SwonalFonts.interBlack(requireContext())
+                typeface = SwonalFonts.sansBlack(requireContext())
                 setTextColor(p.textPrimary)
             })
             if (!subtitle.isNullOrBlank()) {
@@ -340,7 +344,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
             addView(TextView(requireContext()).apply {
                 text = titleText
                 textSize = 18f
-                typeface = SwonalFonts.interBlack(requireContext())
+                typeface = SwonalFonts.sansBlack(requireContext())
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -368,7 +372,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
             text = label.uppercase()
             textSize = 11f
             letterSpacing = 0.08f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(palette.textMuted)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -387,7 +391,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
             textSize = 13.5f
             gravity = Gravity.CENTER
             includeFontPadding = false
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(p.accentTextColor)
             background = p.accentPillDrawable(resources.displayMetrics.density, 12f)
             setPadding(dp(14), dp(6), dp(14), dp(6))
@@ -410,7 +414,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
             textSize = 12.5f
             gravity = Gravity.CENTER
             includeFontPadding = false
-            typeface = if (mono) SwonalFonts.monoBold(requireContext()) else SwonalFonts.interBold(requireContext())
+            typeface = if (mono) SwonalFonts.monoBold(requireContext()) else SwonalFonts.sansBold(requireContext())
             if (mono) fontFeatureSettings = "tnum"
             setTextColor(if (active) p.accentTextColor else p.textPrimary)
             background = if (active) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
@@ -427,7 +431,7 @@ abstract class BaseSwonalDialog : DialogFragment() {
         return EditText(requireContext()).apply {
             hint = hintText
             setText(initialValue)
-            typeface = SwonalFonts.interRegular(requireContext())
+            typeface = SwonalFonts.sansRegular(requireContext())
             setTextColor(p.textPrimary)
             setHintTextColor(p.textMuted)
             textSize = 14f

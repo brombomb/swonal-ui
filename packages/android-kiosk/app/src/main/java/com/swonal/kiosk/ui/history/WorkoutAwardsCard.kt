@@ -138,7 +138,7 @@ internal class WorkoutAwardsCard {
         fun label(value: String, sp: Float, color: Int, bold: Boolean, topDp: Int): TextView = TextView(ctx).apply {
             text = value
             textSize = sp
-            typeface = if (bold) SwonalFonts.interExtraBold(ctx) else SwonalFonts.interSemiBold(ctx)
+            typeface = if (bold) SwonalFonts.sansExtraBold(ctx) else SwonalFonts.sansSemiBold(ctx)
             includeFontPadding = false
             setTextColor(color)
             maxLines = 1

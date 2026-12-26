@@ -134,7 +134,7 @@ class SpotifyPairDialog : BaseSwonalDialog() {
         step1Label = TextView(requireContext()).apply {
             text = "1. Scan the QR code with your phone (or open Swonal Companion on your phone) and sign into Spotify."
             textSize = 13f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -173,7 +173,7 @@ class SpotifyPairDialog : BaseSwonalDialog() {
         statusLabel = TextView(requireContext()).apply {
             text = "Waiting for Spotify authorization..."
             textSize = 12f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textMuted)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(

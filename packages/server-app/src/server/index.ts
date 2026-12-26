@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
@@ -43,6 +44,8 @@ import { createSpotifyRouter } from './routes/spotify';
 import { createAuthRouter } from './routes/authRoutes';
 import { createFriendsRouter } from './routes/friendsRoutes';
 import { createSyncRouter } from './routes/syncRoutes';
+import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
+import { ThemeLibrary } from './themes/themeLibrary';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
@@ -1207,6 +1210,15 @@ export async function createSwonalServer(
     next();
   });
 
+  // The household theme library: every change tells browsers (the Companion) and kiosks, which
+  // fetch GET /api/themes when the revision differs from theirs.
+  // One library for REST and the MCP theme tools, so their writes queue together.
+  const themeLibrary = new ThemeLibrary(prisma, (revision) => {
+    broadcastToClients({ type: 'themes_updated', revision });
+    broadcastToSyncClients({ type: 'themes_updated', revision });
+  });
+  app.use('/api/themes', createThemeRouter(themeLibrary));
+  app.use('/api/themes', themeBodyErrorHandler);
   app.use(
     '/api/sync',
     createSyncRouter({
@@ -1216,6 +1228,83 @@ export async function createSwonalServer(
       disableResistance,
     })
   );
+
+  // Exercise form media manifest & upload for Server -> Kiosk offline media sync
+  const ALLOWED_MEDIA_EXTS = new Set(['.mp4', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp', '.svg']);
+  const MAX_MEDIA_FILE_BYTES = 50 * 1024 * 1024;
+  const SAFE_MEDIA_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
+
+  const mediaManifestLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  const mediaUploadLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.get('/api/media/manifest', mediaManifestLimiter, (_req, res) => {
+    try {
+      const entries = fs.existsSync(resolvedMediaDir) ? fs.readdirSync(resolvedMediaDir) : [];
+      const files: Array<{ path: string; sha256: string; sizeBytes: number; updatedAtMs: number }> = [];
+      for (const name of entries) {
+        if (!SAFE_MEDIA_FILENAME.test(name) || name.startsWith('.')) continue;
+        const ext = path.extname(name).toLowerCase();
+        if (!ALLOWED_MEDIA_EXTS.has(ext)) continue;
+        const full = path.join(resolvedMediaDir, name);
+        const stat = fs.lstatSync(full);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_MEDIA_FILE_BYTES) continue;
+        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        files.push({
+          path: `media/${name}`,
+          sha256: hash,
+          sizeBytes: stat.size,
+          updatedAtMs: Math.floor(stat.mtimeMs),
+        });
+      }
+      res.json({ files });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list media manifest' });
+    }
+  });
+
+  app.post('/api/media/upload', mediaUploadLimiter, express.json({ limit: '25mb' }), (req, res) => {
+    try {
+      const rawName = typeof req.body?.filename === 'string' ? path.basename(req.body.filename.trim()) : '';
+      const rawB64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64.trim() : '';
+      if (!rawName || !SAFE_MEDIA_FILENAME.test(rawName) || rawName.startsWith('.') || rawName.includes('..')) {
+        res.status(400).json({ error: 'Invalid media filename' });
+        return;
+      }
+      const ext = path.extname(rawName).toLowerCase();
+      if (!ALLOWED_MEDIA_EXTS.has(ext)) {
+        res.status(400).json({ error: `Unsupported media type (${ext || 'none'})` });
+        return;
+      }
+      if (!rawB64) {
+        res.status(400).json({ error: 'Missing contentBase64' });
+        return;
+      }
+      const data = Buffer.from(rawB64, 'base64');
+      if (data.length === 0 || data.length > 20 * 1024 * 1024) {
+        res.status(400).json({ error: 'Media payload must be between 1 byte and 20 MB' });
+        return;
+      }
+      const dest = path.join(resolvedMediaDir, rawName);
+      const tmp = path.join(resolvedMediaDir, `.upload-${Date.now()}-${rawName}.tmp`);
+      fs.writeFileSync(tmp, data);
+      fs.renameSync(tmp, dest);
+      broadcastToSyncClients({ type: 'sync_poke' });
+      res.status(201).json({ ok: true, mediaUrl: `/media/${rawName}`, sizeBytes: data.length });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Media upload failed' });
+    }
+  });
   app.use(
     '/api',
     createApiRouter(
@@ -1237,7 +1326,11 @@ export async function createSwonalServer(
   app.use('/api/friends', createFriendsRouter());
 
   // A tool that adds or changes an exercise refreshes web clients and pokes the Tonal to sync, as REST does.
-  const mcpOptions = { onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }) };
+  // MCP theme tools save through the same library as /api/themes, so a save broadcasts themes_updated.
+  const mcpOptions = {
+    onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }),
+    themeLibrary,
+  };
 
   // Built-in MCP SSE Transport
   const sseTransports = new Map<

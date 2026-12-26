@@ -63,7 +63,7 @@ object KioskPopups {
                 text = "SETTINGS"
                 textSize = 10.5f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(context)
+                typeface = SwonalFonts.sansExtraBold(context)
                 setTextColor(palette.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -103,7 +103,7 @@ object KioskPopups {
                 addView(TextView(context).apply {
                     text = label
                     textSize = 12.5f
-                    typeface = SwonalFonts.interBold(context)
+                    typeface = SwonalFonts.sansBold(context)
                     setTextColor(palette.textPrimary)
                 })
             }.also { PressFeedback.attachSingle(it) }
@@ -154,7 +154,7 @@ object KioskPopups {
             addView(TextView(context).apply {
                 text = "Brightness"
                 textSize = 11.5f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -245,7 +245,7 @@ object KioskPopups {
         val hint = TextView(context).apply {
             text = "Tap again to confirm"
             textSize = 10.5f
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             setTextColor(palette.criticalText)
             visibility = View.INVISIBLE
         }
@@ -260,7 +260,7 @@ object KioskPopups {
                 text = "POWER"
                 textSize = 10.5f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(context)
+                typeface = SwonalFonts.sansExtraBold(context)
                 setTextColor(palette.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -276,7 +276,7 @@ object KioskPopups {
         val retractWarning = TextView(context).apply {
             text = com.swonal.kiosk.util.DevicePower.RETRACT_WARNING
             textSize = 10.5f
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             setTextColor(palette.textMuted)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -328,7 +328,7 @@ object KioskPopups {
             }
             val labelView = TextView(context).apply {
                 textSize = 11f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 gravity = Gravity.CENTER
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -414,7 +414,7 @@ object KioskPopups {
                 text = "ARM POSITION & SENSORS (LIVE)"
                 textSize = 10.5f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(context)
+                typeface = SwonalFonts.sansExtraBold(context)
                 setTextColor(palette.accentInk)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -480,7 +480,7 @@ object KioskPopups {
             text = label
             textSize = 12f
             gravity = Gravity.CENTER
-            typeface = if (mono) SwonalFonts.monoBold(context) else SwonalFonts.interBold(context)
+            typeface = if (mono) SwonalFonts.monoBold(context) else SwonalFonts.sansBold(context)
             setTextColor(palette.textPrimary)
             background = palette.elevatedPillDrawable(d, 10f)
             setOnClickListener { onClick() }
@@ -513,7 +513,7 @@ object KioskPopups {
             addView(TextView(context).apply {
                 text = title
                 textSize = 12f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -579,14 +579,14 @@ object KioskPopups {
                 text = "ACTIVE SPEAKER"
                 textSize = 10.5f
                 letterSpacing = 0.08f
-                typeface = SwonalFonts.interExtraBold(context)
+                typeface = SwonalFonts.sansExtraBold(context)
                 setTextColor(palette.textMuted)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             addView(TextView(context).apply {
                 text = "Refresh"
                 textSize = 11f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.accentInk)
                 setPadding(dp(8), dp(3), dp(8), dp(3))
                 setOnClickListener {
@@ -664,7 +664,7 @@ object KioskPopups {
                         cleanDevName
                     }
                     textSize = 12.5f
-                    typeface = SwonalFonts.interBold(context)
+                    typeface = SwonalFonts.sansBold(context)
                     setTextColor(if (isActive) palette.accentInk else palette.textPrimary)
                 })
                 info.addView(TextView(context).apply {

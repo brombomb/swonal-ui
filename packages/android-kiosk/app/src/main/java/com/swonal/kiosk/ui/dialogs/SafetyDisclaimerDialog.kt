@@ -70,7 +70,7 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
             contentBox.addView(TextView(requireContext()).apply {
                 text = heading
                 textSize = 14f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(if (idx == 1) p.criticalText else p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,

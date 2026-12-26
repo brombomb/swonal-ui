@@ -67,7 +67,7 @@ class CalendarTab : HistoryPage {
         val root = FrameLayout(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
-        private val monthTitle = text("", 22f, SwonalFonts.interBlack(ctx), p.textPrimary)
+        private val monthTitle = text("", 22f, SwonalFonts.sansBlack(ctx), p.textPrimary)
         private val prevBtn = button("‹") { step(-1) }
         private val nextBtn = button("›") { step(1) }
         private val todayBtn = button("Today") { monthAnchorMs = null; load() }
@@ -169,10 +169,10 @@ class CalendarTab : HistoryPage {
             val names = DateFormatSymbols.getInstance(Locale.getDefault()).shortWeekdays
             for (i in 0 until 7) {
                 val dow = (weekStart - 1 + i) % 7 + 1
-                addView(text(names[dow], 13f, SwonalFonts.interBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
+                addView(text(names[dow], 13f, SwonalFonts.sansBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }
-            addView(text("Week", 13f, SwonalFonts.interBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
+            addView(text("Week", 13f, SwonalFonts.sansBold(ctx), p.textMuted).apply { gravity = Gravity.CENTER },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, CalendarGrid.WEEK_COLUMN_WEIGHT))
         }
 
@@ -203,11 +203,11 @@ class CalendarTab : HistoryPage {
             val isFuture = dayKey > todayKey
             val level = day?.level ?: 0
             val label = text((dayKey % 100).toString(), 18f,
-                if (isToday || level > 0) SwonalFonts.interExtraBold(ctx) else SwonalFonts.interBold(ctx),
+                if (isToday || level > 0) SwonalFonts.sansExtraBold(ctx) else SwonalFonts.sansBold(ctx),
                 if (level > 0) p.historyLoadLevelText else p.textPrimary)
             label.gravity = Gravity.CENTER
             label.background = GradientDrawable().apply {
-                cornerRadius = 12f * density
+                cornerRadius = p.cornerRadiusPx(12f, density)
                 setColor(if (level > 0) p.historyLoadLevel(level) else p.bgElevated)
                 if (isToday) setStroke((3f * density).toInt(), p.accentPrimary)
             }
@@ -246,11 +246,11 @@ class CalendarTab : HistoryPage {
             val weekOf = weekOfFormat.format(Date(HistoryCalendar.startOfDayKey(week.startDayKey, tz)))
             cell.contentDescription = CalendarGrid.weekDescription(weekOf, week.workouts, week.volumeLb, unit)
             if (shown == CalendarGrid.WeekCellContent.NONE) {
-                cell.addView(cellLine(text("—", 18f, SwonalFonts.interBold(ctx), p.textMuted)))
+                cell.addView(cellLine(text("—", 18f, SwonalFonts.sansBold(ctx), p.textMuted)))
                 return cell
             }
-            cell.addView(cellLine(text(week.workouts.toString(), 20f, SwonalFonts.interExtraBold(ctx), p.textPrimary)))
-            cell.addView(cellLine(text(CalendarGrid.weekVolumeLabel(week.volumeLb, unit), 12f, SwonalFonts.interBold(ctx), p.textMuted)))
+            cell.addView(cellLine(text(week.workouts.toString(), 20f, SwonalFonts.sansExtraBold(ctx), p.textPrimary)))
+            cell.addView(cellLine(text(CalendarGrid.weekVolumeLabel(week.volumeLb, unit), 12f, SwonalFonts.sansBold(ctx), p.textMuted)))
             return cell
         }
 
@@ -275,7 +275,7 @@ class CalendarTab : HistoryPage {
             }
             val dateLabel = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault())
                 .apply { timeZone = tz }.format(Date(day.workouts[0].startMs))
-            panel.addView(text("$dateLabel · ${day.workouts.size} workouts", 18f, SwonalFonts.interBlack(ctx), p.textPrimary))
+            panel.addView(text("$dateLabel · ${day.workouts.size} workouts", 18f, SwonalFonts.sansBlack(ctx), p.textPrimary))
             val rows = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             day.workouts.forEach { w ->
                 rows.addView(workoutRow(w), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -332,7 +332,7 @@ class CalendarTab : HistoryPage {
                     closeOverlay()
                     host.navigator.openWorkout(w.sessionId)
                 }
-                addView(text("$time · ${w.routineName ?: "Free Lift"}", 16f, SwonalFonts.interBold(ctx), p.textPrimary))
+                addView(text("$time · ${w.routineName ?: "Free Lift"}", 16f, SwonalFonts.sansBold(ctx), p.textPrimary))
                 addView(text("${w.sets} sets · $volume $unitLabel", 13f, null, p.textMuted))
             }
         }
@@ -352,7 +352,7 @@ class CalendarTab : HistoryPage {
         private fun button(label: String, onClick: () -> Unit) = TextView(ctx).apply {
             text = label
             textSize = 18f
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             gravity = Gravity.CENTER
             setTextColor(p.textPrimary)
             setPadding(host.dp(18), 0, host.dp(18), 0)
