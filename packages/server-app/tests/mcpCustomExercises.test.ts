@@ -83,9 +83,17 @@ describe('custom exercises over MCP', () => {
     const props = (create.inputSchema as JsonSchema).properties!;
     expect(props.place.enum).toEqual(['tonal', 'off-tonal']);
     expect(props.tracking.enum).toEqual(['reps', 'time']);
-    // An agent is told what an off-Tonal step still does on the Tonal, and to program it light.
-    expect(props.place.description).toMatch(/targetWeightLb is still set on the motor/);
-    expect(props.place.description).toMatch(/5 lb minimum/);
+    // An agent is told to program an off-Tonal step at the weight to pick up (as TARGET_WEIGHT_DESCRIPTION says),
+    // the 5 lb minimum only when there is none, and that changing place changes what saved weights mean.
+    for (const tool of [create, update]) {
+      const place = (tool.inputSchema as JsonSchema).properties!.place.description;
+      expect(place).toMatch(/motor stays at its lowest weight/);
+      expect(place).toMatch(/program off-tonal items at the weight to pick up, as it is/);
+      expect(place).toMatch(/only a move with no weight to pick up at the 5 lb minimum/);
+      expect(place).toMatch(/set accessory to HANDLES \(dumbbells, kettlebells\) or BAR \(a barbell\)/);
+      expect(place).toMatch(/changes how their saved weights are read/);
+      expect(place).not.toMatch(/still set on the motor/);
+    }
     expect(props.tracking.description).toMatch(/no set timer yet/);
     expect((update.inputSchema as JsonSchema).properties!.exerciseId).toBeDefined();
 

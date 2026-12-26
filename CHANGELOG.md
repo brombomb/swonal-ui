@@ -2,6 +2,33 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.53.0](https://github.com/brombomb/swonal-ui/compare/v2.52.2...v2.53.0) (2026-12-26)
+
+
+### New Features
+
+* **server-app:** group the web kiosk like the machine's workout screen ([#446](https://github.com/brombomb/swonal-ui/issues/446)) ([f6de6a6](https://github.com/brombomb/swonal-ui/commit/f6de6a612bb8d6ea3e77875e2d79ceb5e49c6dad))
+
+
+### Bug Fixes
+
+* **daemon,kiosk,server-app:** off-Tonal follow-up: hold a press mid-engage and inside the debounce window ([#435](https://github.com/brombomb/swonal-ui/issues/435)) ([6d01128](https://github.com/brombomb/swonal-ui/commit/6d011289be9bb2923f97b5c5ea3689dec70bb7cf))
+* **kiosk:** stop the program strip flickering and squeezing the dial as the cables move ([#447](https://github.com/brombomb/swonal-ui/issues/447)) ([98c0620](https://github.com/brombomb/swonal-ui/commit/98c0620e5663a5a9cba951ea13dd0a8d79163037))
+
+## [2.52.2](https://github.com/brombomb/swonal-ui/compare/v2.52.1...v2.52.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** don't show an off-Tonal barbell move at twice its weight ([#437](https://github.com/brombomb/swonal-ui/issues/437)) ([41b5106](https://github.com/brombomb/swonal-ui/commit/41b51063e114651ff45ecfc03500926be4cab562))
+
+## [2.52.1](https://github.com/brombomb/swonal-ui/compare/v2.52.0...v2.52.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **kiosk:** retry HR notification-enable on Android 6 (Garmin Venu status 14) ([#440](https://github.com/brombomb/swonal-ui/issues/440)) ([044ce81](https://github.com/brombomb/swonal-ui/commit/044ce81c82a3fea26184110fe5ac341aa9893a8a))
+
 ## [2.52.0](https://github.com/brombomb/swonal-ui/compare/v2.51.0...v2.52.0) (2026-12-23)
 
 

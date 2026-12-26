@@ -508,6 +508,92 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
+    fun `a weight the server refuses after it was sent isn't kept for the next set`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-refused-carry-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        repo.useLegacyWeightRangeForTest()
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        val messages = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        Thread.sleep(500) // startup's own sends are done
+        assertTrue(repo.setKeepWeightChanges(true, "u-alex"))
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-refused", userId = "u-alex", name = "Refused",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem("ex-bench", sets = 3, targetReps = 10, targetWeightLb = 50.0))))
+            )
+        )
+        waitUntil("set 1 at 50 lb") { repo.uiStateFlow.value.routineSteps.size == 3 && fake.weightLb.get() == 50.0 }
+
+        // 45 lb is taken, then 60 lb is refused: the motor keeps 45 lb, and so does set 2.
+        assertTrue(repo.enterWeight(45.0))
+        waitUntil("45 lb shown by a frame") { fake.weightLb.get() == 45.0 && repo.latestTelemetryFrame().targetWeightLb == 45.0 }
+        fake.refuseUnflaggedWeight.set(true)
+        assertTrue(repo.enterWeight(60.0))
+        waitUntil("the lifter told") { SERVER_ENGAGED_MESSAGE in messages }
+        // The refusal's own work under the lock is done once it is free
+        repo.withTelemetryLockForTest { }
+        fake.refuseUnflaggedWeight.set(false)
+        fake.received.clear()
+        repo.stepRoutine(1)
+        waitUntil("set 2 shown") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        waitUntil("set 2 at 45 lb") { repo.latestTelemetryFrame().targetWeightLb == 45.0 }
+        assertTrue(fake.loads("set_weight").all { it["weight_lb"]!!.jsonPrimitive.content.toDouble() == 45.0 }, "${fake.received}")
+    }
+
+    @Test
     fun `the server's own refusal of an unflagged weight starts no backoff and owes nothing`() {
         val fake = FakeServer()
         // No local daemon link: the lifter's weight goes through the server only.

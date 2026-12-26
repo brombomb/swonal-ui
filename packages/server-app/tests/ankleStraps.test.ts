@@ -102,7 +102,7 @@ describe('Ankle straps are a supported accessory', () => {
   });
 
   it('labels ANKLE_STRAPS for display and offers it as an attachment button', () => {
-    expect(ATTACHMENT_BUTTONS).toEqual(['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS']);
+    expect(ATTACHMENT_BUTTONS).toEqual(['BAR', 'HANDLES', 'ROPE', 'ANKLE_STRAPS']);
     expect(accessoryLabel('ANKLE_STRAPS')).toBe('ANKLE STRAPS');
     expect(accessoryLabel('ANKLE_STRAPS', { short: true })).toBe('STRAPS');
     expect(accessoryLabel('HANDLES')).toBe('HANDLES');

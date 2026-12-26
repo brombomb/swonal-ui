@@ -43,6 +43,8 @@ import { createSpotifyRouter } from './routes/spotify';
 import { createAuthRouter } from './routes/authRoutes';
 import { createFriendsRouter } from './routes/friendsRoutes';
 import { createSyncRouter } from './routes/syncRoutes';
+import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
+import { ThemeLibrary } from './themes/themeLibrary';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
@@ -1207,6 +1209,15 @@ export async function createSwonalServer(
     next();
   });
 
+  // The household theme library: every change tells browsers (the Companion) and kiosks, which
+  // fetch GET /api/themes when the revision differs from theirs.
+  // One library for REST and the MCP theme tools, so their writes queue together.
+  const themeLibrary = new ThemeLibrary(prisma, (revision) => {
+    broadcastToClients({ type: 'themes_updated', revision });
+    broadcastToSyncClients({ type: 'themes_updated', revision });
+  });
+  app.use('/api/themes', createThemeRouter(themeLibrary));
+  app.use('/api/themes', themeBodyErrorHandler);
   app.use(
     '/api/sync',
     createSyncRouter({
@@ -1237,7 +1248,11 @@ export async function createSwonalServer(
   app.use('/api/friends', createFriendsRouter());
 
   // A tool that adds or changes an exercise refreshes web clients and pokes the Tonal to sync, as REST does.
-  const mcpOptions = { onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }) };
+  // MCP theme tools save through the same library as /api/themes, so a save broadcasts themes_updated.
+  const mcpOptions = {
+    onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }),
+    themeLibrary,
+  };
 
   // Built-in MCP SSE Transport
   const sseTransports = new Map<

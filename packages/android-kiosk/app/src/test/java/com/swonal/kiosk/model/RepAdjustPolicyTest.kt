@@ -59,6 +59,17 @@ class RepAdjustPolicyTest {
     }
 
     @Test
+    fun `on a move done off the Tonal the buttons work with the weight off and nothing held`() {
+        fun offTonal(setReps: Int, locked: Boolean = false, releaseLogPending: Boolean = false) = RepAdjustPolicy.buttons(
+            locked = locked, weightOn = false, setReps = setReps, held = false, releaseLogPending = releaseLogPending, offTonal = true
+        )
+        assertEquals(Buttons(minus = false, plus = true), offTonal(setReps = 0))
+        assertEquals(Buttons(minus = true, plus = true), offTonal(setReps = 3))
+        assertEquals(Buttons(minus = false, plus = false), offTonal(setReps = 3, locked = true))
+        assertEquals(Buttons(minus = false, plus = false), offTonal(setReps = 3, releaseLogPending = true))
+    }
+
+    @Test
     fun `the label names a correction`() {
         assertEquals("COMPLETED REPS", RepAdjustPolicy.label(0))
         assertEquals("COMPLETED REPS · 2 ADDED", RepAdjustPolicy.label(2))

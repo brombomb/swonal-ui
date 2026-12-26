@@ -188,7 +188,7 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         box.addView(TextView(ctx).apply {
             text = h.name ?: "Unknown exercise"
             textSize = 26f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
         })
         box.addView(TextView(ctx).apply {
@@ -217,7 +217,7 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                         text = label
                         textSize = 11f
                         letterSpacing = 0.08f
-                        typeface = SwonalFonts.interExtraBold(ctx)
+                        typeface = SwonalFonts.sansExtraBold(ctx)
                         setTextColor(p.textMuted)
                     })
                     addView(TextView(ctx).apply {
@@ -247,7 +247,7 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         this.text = text.uppercase()
         textSize = 12f
         letterSpacing = 0.08f
-        typeface = SwonalFonts.interExtraBold(host.context)
+        typeface = SwonalFonts.sansExtraBold(host.context)
         setTextColor(host.palette.textMuted)
         setPadding(0, host.dp(20), 0, host.dp(10))
     }

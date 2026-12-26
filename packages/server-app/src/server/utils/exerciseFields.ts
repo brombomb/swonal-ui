@@ -90,13 +90,14 @@ export function effectiveSides(row: Pick<StoredExerciseFields, 'sides' | 'unilat
 }
 
 /**
- * Whether the move is a Smart Bar move: its own accessory is the BAR and both arms pull together. The kiosk and web
+ * Whether the move is a Smart Bar move: its own accessory is the BAR and both arms pull together, and it isn't done off
+ * the Tonal (that weight is the barbell's as picked up and logged, never one arm's). The kiosk and web
  * app show its weights as the bar total (twice the per-arm weight stored); stock Tonal decides it the same way. Same
  * rule as the kiosk's `model/BarWeight.kt` and the web client's `utils/barWeight.ts`.
  */
-export function isBarMove(row: { accessory?: string | null } & Pick<StoredExerciseFields, 'sides' | 'unilateral'>): boolean {
+export function isBarMove(row: { accessory?: string | null } & Pick<StoredExerciseFields, 'sides' | 'unilateral' | 'place'>): boolean {
   const accessory = typeof row.accessory === 'string' ? row.accessory.trim().toUpperCase() : '';
-  return accessory === 'BAR' && effectiveSides(row) === 'together';
+  return accessory === 'BAR' && effectiveSides(row) === 'together' && effectivePlace(row) !== 'off-tonal';
 }
 
 export function effectiveTracking(row: Pick<StoredExerciseFields, 'tracking'>): Tracking {

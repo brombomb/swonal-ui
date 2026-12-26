@@ -170,7 +170,7 @@ class MediaBrowserDialog : BaseSwonalDialog() {
         }
         tvBreadcrumb = TextView(requireContext()).apply {
             textSize = 13f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textMuted)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -218,7 +218,7 @@ class MediaBrowserDialog : BaseSwonalDialog() {
         }
         tvNowPlayingTitle = TextView(requireContext()).apply {
             textSize = 13f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textPrimary)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -478,7 +478,7 @@ class MediaBrowserDialog : BaseSwonalDialog() {
             textCol.addView(TextView(requireContext()).apply {
                 text = item.title
                 textSize = 14f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END

@@ -624,7 +624,7 @@ internal object ExerciseChartSection {
         }
         val caption = TextView(ctx).apply {
             textSize = 15f
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(12), 0, host.dp(4))
         }

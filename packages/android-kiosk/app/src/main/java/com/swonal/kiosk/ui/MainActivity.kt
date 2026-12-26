@@ -90,10 +90,15 @@ import com.swonal.kiosk.net.MISSING_EXERCISE_TITLE
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
 import com.swonal.kiosk.server.TrainerCameraPreview
+import com.swonal.kiosk.theme.FontRole
 import com.swonal.kiosk.ui.views.FloatingTrainerCamera
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeFontFamily
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
+import com.swonal.kiosk.theme.withStyle
 import com.swonal.kiosk.ui.dialogs.AppDrawerDialog
 import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
@@ -151,6 +156,8 @@ class MainActivity : AppCompatActivity() {
      */
     private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
+    /** The font family [applyUiFonts] last set on the main screen's views. */
+    private var appliedFontFamily: ThemeFontFamily? = null
     private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -196,8 +203,16 @@ class MainActivity : AppCompatActivity() {
     private var lastArmGuideExercise: Exercise? = null
     private var lastArmGuideArms: ArmPositions? = null
     private val armGuideVisibility = ArmGuideVisibility()
-    /** Weight on by any telemetry at the last [renderArmGuides]; [onWeightObserved] renders again when it changes. */
+    /** Weight on by any telemetry, or asked for and not yet answered, at the last [renderArmGuides]; [onWeightObserved] renders again when it changes. */
     private var armGuideWeightOn = false
+
+    /**
+     * Renders the arm guides again while a Weight On request is unanswered: if it is refused, the frames
+     * don't change, so no telemetry would bring the guides back.
+     */
+    private val armGuideRecheck = Runnable {
+        if (!isFinishing && !isDestroyed) renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
+    }
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
@@ -340,7 +355,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
-        binding.btnCalendar.typeface = SwonalFonts.interBold(this)
         binding.btnCalendar.setOnClickListener { showProgram(null, null) }
         observeStateFlows()
         renderBootMotorNotice()
@@ -881,37 +895,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTypographyAndClipping() {
-        val interBold = SwonalFonts.interBold(this)
-        val interExtraBold = SwonalFonts.interExtraBold(this)
-        val interBlack = SwonalFonts.interBlack(this)
+        applyUiFonts(ThemeStyleGate.shown.fontFamily)
         val monoBold = SwonalFonts.monoBold(this)
         val monoExtraBold = SwonalFonts.monoExtraBold(this)
-
-        // Display & label Inter weights
-        binding.tvExerciseTitle.typeface = interBlack
-        binding.tvRoutinePill.typeface = interExtraBold
-        binding.tvMuscleGroup.typeface = interBold
-        binding.tvSidesTag.typeface = interExtraBold
-        binding.tvExerciseSubtitle.typeface = interBold
-        binding.tvLastTime.typeface = interBold
-        binding.btnCompleteSet.typeface = interBlack
-        binding.btnFinishWorkout.typeface = interBold
-        binding.tvUpNextTitle.typeface = interExtraBold
-        binding.tvTrackTitle.typeface = interExtraBold
-        binding.tvActiveSpeaker.typeface = interBold
-        binding.tvSymmetryHeader.typeface = interBlack
-        binding.tvVelocityHeader.typeface = interBlack
-        listOf(
-            binding.btnModeStandard,
-            binding.btnModeEccentric,
-            binding.btnModeChains,
-            binding.btnModeSpotter,
-            binding.btnModeBurnout,
-            binding.btnModeSmartFlex
-        ).forEach { it.typeface = interExtraBold }
-        binding.tvModeHeader.typeface = interBold
-        binding.tvAttachmentHeader.typeface = interBold
-        binding.tvAssistHeader.typeface = interBold
 
         // JetBrains Mono + tabular-nums (`tnum`) across all live numeric readouts & steppers
         listOf(
@@ -963,6 +949,92 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         applyRoundedClip(binding.albumArtFrame, 10f * d)
         applyRoundedClip(binding.formDemoMediaFrame, 10f * d)
+    }
+
+    /**
+     * The palette for [ui]: mode, accent and theme pack colors at once; the pack's font and corners
+     * only as [ThemeStyleGate] allows (while `themeStyleMayChange()` holds: weight confirmed off, no
+     * engage request unresolved), since they can
+     * relayout the screen around the dial. Everything is re-applied in place (no recreate). Called
+     * on every UI state and, while a style is held back, on telemetry frames that may confirm off.
+     */
+    private fun renderThemePalette(ui: KioskUiState) {
+        val style = ThemeStyleGate.update(ThemeStyle.of(ui.activeThemePack), app.repository.themeStyleMayChange())
+        val sysNight = SwonalThemeTokens.isSystemNight(this)
+        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackKey}|$style"
+        if (paletteKey == lastPaletteKey) return
+        lastPaletteKey = paletteKey
+        currentPalette = ui.palette(sysNight).withStyle(style)
+        resetHotPathCaches()
+        applyPaletteToAllViews(currentPalette)
+        // Profile pills rebuild on the next discrete render (applyPaletteToAllViews cleared their key)
+        // with currentPalette's font.
+        if (currentPalette.fontFamily != appliedFontFamily) applyUiFonts(currentPalette.fontFamily)
+    }
+
+    /**
+     * On a telemetry frame: applies a held-back pack font / corner style once the weight may change
+     * it, through a full discrete render so every keyed drawable (profile pills, the Work-In toggle,
+     * ...) picks up the new corners with this frame, not the next UI state.
+     */
+    private fun applyHeldThemeStyle() {
+        val ui = app.repository.uiStateFlow.value
+        // Runs on every frame reading the weight off: compares without building a ThemeStyle.
+        if (ThemeStyleGate.isShowing(ui.activeThemePack)) return
+        if (!app.repository.themeStyleMayChange()) return
+        renderDiscreteUiState(ui, app.repository.telemetryFlow.value)
+    }
+
+    /** Rebuilds the profile pills when the lifters, the active one or the palette (which clears the key) changed. */
+    private fun renderProfilePillsIfChanged(ui: KioskUiState) {
+        val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
+            "::active=${ui.activeUser?.id}::dark=${currentPalette.isDark}"
+        if (usersKey != lastUsersKey) {
+            lastUsersKey = usersKey
+            rebuildProfilePills(ui)
+            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
+            StrengthBadge.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
+        }
+    }
+
+    /**
+     * The main screen's UI-text typefaces in the theme pack's [family]. Re-run in place when the
+     * family changes (see renderDiscreteUiState): it only sets typefaces, never visibility, enabled
+     * state or layout params. The load dial and the safety banners aren't here: the dial draws its
+     * labels in fixed Inter, and the banners keep the system font they've always had.
+     */
+    private fun applyUiFonts(family: ThemeFontFamily) {
+        appliedFontFamily = family
+        val sansBold = SwonalFonts.sans(this, family, FontRole.BOLD)
+        val sansExtraBold = SwonalFonts.sans(this, family, FontRole.EXTRABOLD)
+        val sansBlack = SwonalFonts.sans(this, family, FontRole.BLACK)
+
+        // Display & label weights
+        binding.btnCalendar.typeface = sansBold
+        binding.tvExerciseTitle.typeface = sansBlack
+        binding.tvRoutinePill.typeface = sansExtraBold
+        binding.tvMuscleGroup.typeface = sansBold
+        binding.tvSidesTag.typeface = sansExtraBold
+        binding.tvExerciseSubtitle.typeface = sansBold
+        binding.tvLastTime.typeface = sansBold
+        binding.btnCompleteSet.typeface = sansBlack
+        binding.btnFinishWorkout.typeface = sansBold
+        binding.tvUpNextTitle.typeface = sansExtraBold
+        binding.tvTrackTitle.typeface = sansExtraBold
+        binding.tvActiveSpeaker.typeface = sansBold
+        binding.tvSymmetryHeader.typeface = sansBlack
+        binding.tvVelocityHeader.typeface = sansBlack
+        listOf(
+            binding.btnModeStandard,
+            binding.btnModeEccentric,
+            binding.btnModeChains,
+            binding.btnModeSpotter,
+            binding.btnModeBurnout,
+            binding.btnModeSmartFlex
+        ).forEach { it.typeface = sansExtraBold }
+        binding.tvModeHeader.typeface = sansBold
+        binding.tvAttachmentHeader.typeface = sansBold
+        binding.tvAssistHeader.typeface = sansBold
     }
 
     private fun applyRoundedClip(view: View, radiusPx: Float) {
@@ -1131,7 +1203,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnRestoreFormDemo.setOnClickListener { repo.setShowDemoPip(true) }
 
         // Load Dial Interactions
-        binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
+        binding.loadDialView.onToggleWeight = {
+            repo.toggleWeight()
+            // A Weight On request hides the arm guides now, not with the next frame.
+            renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
+        }
         // The dial shows no motor status (the motor software isn't answering): a tap is WEIGHT OFF.
         binding.loadDialView.onWeightOff = { repo.disableWeight(reportIfUnanswered = true) }
         binding.loadDialView.onEditWeightClick = {
@@ -1743,6 +1819,9 @@ class MainActivity : AppCompatActivity() {
                 // 1b'''. A weight-off auto-log in flight for the set shown: −1 / +1 disabled until it ends.
                 launch { repo.setRepReleaseLogPendingFlow.collect { renderRepAdjust() } }
 
+                // 1b-off. A move done off the Tonal keeps −1 / +1 usable; with no motor no frame redraws them.
+                launch { repo.uiStateFlow.map { repo.offTonalShown(it) }.distinctUntilChanged().collect { renderRepAdjust() } }
+
                 // 1c. "Last time" line under the exercise: looked up off the main thread when the
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
                 launch {
@@ -2102,7 +2181,8 @@ class MainActivity : AppCompatActivity() {
             weightOn = weightOn,
             setReps = repo.setRepCountFlow.value,
             held = repo.setRepHeldFlow.value,
-            releaseLogPending = repo.setRepReleaseLogPendingFlow.value
+            releaseLogPending = repo.setRepReleaseLogPendingFlow.value,
+            offTonal = repo.offTonalShown(ui)
         )
         if (buttons == lastRepAdjustButtons) return
         lastRepAdjustButtons = buttons
@@ -2236,7 +2316,8 @@ class MainActivity : AppCompatActivity() {
         val base = p.accentPillDrawable(d, radiusDp, interactive = false)
         val overlay = GradientDrawable().apply {
             setColor(0x59000000)
-            cornerRadius = radiusDp * d
+            // The pack's corners, as the accent pill under it.
+            cornerRadius = p.cornerRadiusPx(radiusDp, d)
         }
         // Drains from the right as the countdown runs.
         val drain = ClipDrawable(overlay, Gravity.RIGHT, ClipDrawable.HORIZONTAL)
@@ -2368,14 +2449,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // 2. Theme, Accent & Theme Pack Palette (honors "dark" | "light" | "system")
-        val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight|${ui.activeThemePackId}"
-        if (paletteKey != lastPaletteKey) {
-            lastPaletteKey = paletteKey
-            currentPalette = ui.palette(sysNight)
-            resetHotPathCaches()
-            applyPaletteToAllViews(currentPalette)
-        }
+        renderThemePalette(ui)
         val p = currentPalette
         val d = resources.displayMetrics.density
 
@@ -2383,14 +2457,7 @@ class MainActivity : AppCompatActivity() {
         syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())
 
         // 3. Household Profile Pills
-        val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
-            "::active=${ui.activeUser?.id}::dark=${p.isDark}"
-        if (usersKey != lastUsersKey) {
-            lastUsersKey = usersKey
-            rebuildProfilePills(ui)
-            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
-            StrengthBadge.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
-        }
+        renderProfilePillsIfChanged(ui)
 
         // 4. Partner Work-In Toggle (diffed to avoid per-second drawable reallocations)
         val todayScheduled = findTodayScheduledRoutine(ui)
@@ -2632,9 +2699,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onWeightObserved(engagedNow: Boolean) {
         // The local daemon's frames can report the weight before (or without) one on telemetryFlow.
-        if (engagedNow != armGuideWeightOn) {
+        if ((engagedNow || app.repository.loadBlockedNow()) != armGuideWeightOn) {
             renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
         }
+        // A theme pack font / corner style held back while the weight was on (gated on its own signal).
+        if (!engagedNow) applyHeldThemeStyle()
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
         if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
@@ -2825,7 +2894,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * The arm guides beside the cable bars ([ArmGuideVisibility]), the ticks once an arm is set, and the chime.
-     * Never up while the weight is on by any telemetry, or while the arm readings may be stale. Shows only: it
+     * Never up while the weight is on by any telemetry, while a Weight On request is unanswered
+     * ([com.swonal.kiosk.net.SwonalRepository.loadBlockedNow]), or while the arm readings may be stale. Shows only: it
      * sends the motor nothing.
      */
     private fun renderArmGuides(frame: TelemetryFrame, ui: KioskUiState) {
@@ -2861,7 +2931,11 @@ class MainActivity : AppCompatActivity() {
             lastArmGuide = ex?.let { ArmGuide.build(frame, it, lastArmGuide) }
         }
         val guide = lastArmGuide
-        armGuideWeightOn = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+        armGuideWeightOn = frame.weightEnabled || repo.loadBlockedNow()
+        binding.root.removeCallbacks(armGuideRecheck)
+        if (armGuideWeightOn && !frame.weightEnabled && !repo.isWeightCurrentlyEngaged()) {
+            binding.root.postDelayed(armGuideRecheck, ARM_GUIDE_RECHECK_MS)
+        }
         val phase = armGuideVisibility.update(
             exerciseKey = ex?.id,
             allMatched = guide?.allMatched == true,
@@ -3076,7 +3150,7 @@ class MainActivity : AppCompatActivity() {
                 text = user.name.take(1).uppercase(Locale.US)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                typeface = SwonalFonts.interBlack(this@MainActivity)
+                typeface = SwonalFonts.sans(this@MainActivity, p.fontFamily, FontRole.BLACK)
                 setTextColor(ColorMath.getContrastTextColor(userAccent))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
@@ -3088,7 +3162,7 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 text = if (isTrigger && !isActive) "Select profile ▾" else if (isTrigger) "${user.name} ▾" else user.name
                 textSize = 13f
-                typeface = SwonalFonts.interBold(this@MainActivity)
+                typeface = SwonalFonts.sans(this@MainActivity, p.fontFamily, FontRole.BOLD)
                 setTextColor(p.textPrimary)
             })
         }.also { PressFeedback.attachSingle(it) }
@@ -3130,6 +3204,15 @@ class MainActivity : AppCompatActivity() {
         popup.showAsDropDown(anchor)
     }
 
+    /** The start-point banner's icon and texts, found by place (they have no ids, see activity_kiosk.xml). Colors only. */
+    private fun tintStartPointBanner(p: SwonalPalette) {
+        (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
+        (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
+            (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
+            (textCol.getChildAt(1) as? TextView)?.setTextColor(p.textPrimary)
+        }
+    }
+
     private fun applyPaletteToAllViews(p: SwonalPalette) {
         val d = resources.displayMetrics.density
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
@@ -3150,7 +3233,7 @@ class MainActivity : AppCompatActivity() {
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
-        val cameraBold = SwonalFonts.interBold(this)
+        val cameraBold = SwonalFonts.sansBold(this)
         listOf(
             binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
             binding.trainerCameraLive, binding.trainerCameraJoint, binding.trainerCameraCue
@@ -3160,7 +3243,7 @@ class MainActivity : AppCompatActivity() {
         binding.trainerCameraMetrics.background = p.elevatedPillDrawable(d, 14f, interactive = false)
         binding.trainerCameraVideo.background = GradientDrawable().apply {
             setColor(p.bgCanvas)
-            cornerRadius = 13f * d
+            cornerRadius = p.cornerRadiusPx(13f, d)
         }
         listOf(
             binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
@@ -3200,14 +3283,15 @@ class MainActivity : AppCompatActivity() {
             binding.musicDock
         ).forEach { ViewCompat.setElevation(it, 0f) }
 
-        // Banners
-        binding.queuedWorkoutBanner.background = p.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
+        // Banners: today's corner radii in every pack (the safety spine), like their system font.
+        val banner = p.standardCorners()
+        binding.queuedWorkoutBanner.background = banner.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
         binding.ivQueuedIcon.setColorFilter(p.accentInk)
         binding.tvQueuedSubtitle.setTextColor(p.accentInk)
         binding.tvQueuedTitle.setTextColor(p.textPrimary)
-        binding.btnDismissQueued.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnDismissQueued.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissQueued.setTextColor(p.textPrimary)
-        binding.btnStartQueued.background = p.accentPillDrawable(d, 10f)
+        binding.btnStartQueued.background = banner.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
 
         // The warnings float over the cards and their fills are see-through: an opaque surface goes behind
@@ -3234,15 +3318,11 @@ class MainActivity : AppCompatActivity() {
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
-        binding.btnDismissBootMotorNotice.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnDismissBootMotorNotice.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
 
-        binding.startPointBanner.background = overCards(p.accentMutedDrawable(d, 14f, 1f, interactive = false))
-        (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
-        (binding.startPointBanner.getChildAt(1) as? LinearLayout)?.let { textCol ->
-            (textCol.getChildAt(0) as? TextView)?.setTextColor(p.accentInk)
-            (textCol.getChildAt(1) as? TextView)?.setTextColor(p.textPrimary)
-        }
+        binding.startPointBanner.background = overCards(banner.accentMutedDrawable(d, 14f, 1f, interactive = false))
+        tintStartPointBanner(p)
 
         // Top Bar Icon Pills
         binding.btnCompanionQr.background = p.elevatedPillDrawable(d, 12f)
@@ -4021,13 +4101,14 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
-        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}"
+        // The corners too: a held style can change them with the colors unchanged.
+        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}_${p.corners}"
         if (binding.btnHeartRatePill.tag != tagKey) {
             binding.btnHeartRatePill.tag = tagKey
             if (accentHex != null) {
                 val zoneColor = android.graphics.Color.parseColor(accentHex)
                 val bg = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = 12f * d
+                    cornerRadius = p.cornerRadiusPx(12f, d)
                     setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(zoneColor, 36))
                     setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
                 }
@@ -4055,6 +4136,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        /** How often the arm guides look again while a Weight On request is unanswered. */
+        private const val ARM_GUIDE_RECHECK_MS = 250L
+
         const val SUMMARY_TAG = "summary"
         /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
         const val MIN_TOUCH_TARGET_DP = 48f

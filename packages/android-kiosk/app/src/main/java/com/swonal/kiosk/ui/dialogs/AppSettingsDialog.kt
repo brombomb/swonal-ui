@@ -34,11 +34,17 @@ import com.swonal.kiosk.net.BugReportSender
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SyncMode
 import com.swonal.kiosk.net.UpdateCheckResult
+import com.swonal.kiosk.theme.FontRole
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.theme.ThemeColorKey
 import com.swonal.kiosk.theme.ThemeContrast
+import com.swonal.kiosk.theme.ThemeCorners
+import com.swonal.kiosk.theme.ThemeChoice
+import com.swonal.kiosk.theme.ThemeChoices
 import com.swonal.kiosk.theme.ThemePackValidator
+import com.swonal.kiosk.theme.ThemeStyle
+import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
@@ -161,8 +167,33 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         return rootView
     }
 
+    /** The pack font and corners shown ([ThemeStyleGate]) that the header and page were drawn with. */
+    private var chromeStyle: ThemeStyle? = null
+
     private fun refreshChromeAndBody() {
         if (!isAdded) return
+        refreshChrome()
+        // A theme pack, theme or accent tap redraws the page: keep a half-typed new lifter.
+        renderBodyKeepingDrafts()
+    }
+
+    /**
+     * Redraws for a pack font / corners just released, which can come while the lifter is typing. Only
+     * Profiles, where a pack is picked, redraws its page, with what was typed put back. The other pages
+     * hold inputs and picks not saved yet (an API key, a server address, a bug report) that a redraw would
+     * empty: they take the style the next time they are drawn, and only the header and tabs change now.
+     */
+    private fun redrawForReleasedStyle() {
+        if (!isAdded) return
+        refreshChrome()
+        if (activeTab != 0) return
+        val hexDraft = accentHexInput?.text?.toString()
+        renderBodyKeepingDrafts()
+        hexDraft?.let { accentHexInput?.setText(it) }
+    }
+
+    private fun refreshChrome() {
+        chromeStyle = ThemeStyleGate.shown
         val p = palette
         val d = resources.displayMetrics.density
         dialog?.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.bgCanvas))
@@ -186,8 +217,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         tabBar.setBackgroundColor(p.bgDialog)
         tabDivider.setBackgroundColor(p.borderSubtle)
         renderTabs()
-        // A theme pack, theme or accent tap redraws the page: keep a half-typed new lifter.
-        renderBodyKeepingDrafts()
     }
 
     /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
@@ -236,6 +265,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     /** The Add Household Lifter inputs on screen, so a redraw can keep what was typed. */
     private var addNameInput: android.widget.EditText? = null
     private var addColorInput: android.widget.EditText? = null
+    /** The custom accent color input on screen, for [redrawForReleasedStyle]. */
+    private var accentHexInput: android.widget.EditText? = null
 
     /** [renderBody], with the Add Household Lifter name and color typed so far put back in the new inputs. */
     private fun renderBodyKeepingDrafts() {
@@ -275,6 +306,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 launch {
                     combine(app.localHttpsConnection, app.localLanIp, app.localHttpsFailed) { _, _, _ -> Unit }
                         .collect { updateNetworkTlsStatus() }
+                }
+                // A telemetry frame can release a held pack font / corners while Settings is open
+                // (after a Theme Pack tap's own redraw, say): redraw the header and page with it.
+                launch {
+                    ThemeStyleGate.shownFlow.collect { style -> if (style != chromeStyle) redrawForReleasedStyle() }
                 }
                 launch {
                     repo.uiStateFlow.collect { st ->
@@ -379,6 +415,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         weekStartRow = null
         addNameInput = null
         addColorInput = null
+        accentHexInput = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
@@ -625,6 +662,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
         syncFirstSetOnlyRow(ui.autoAdjustWeights)
 
+        // Keep Weight Changes (per profile, kiosk-only, Off by default)
+        val (keepRow, keepValTv) = makeLargeToggleRow(
+            "Keep Weight Changes",
+            autoAdjustLabel(repo.isKeepWeightChanges(cardUserId))
+        )
+        keepRow.setOnClickListener {
+            // Saved for the profile this card shows; refused while locked or once another lifter is active
+            val enabled = !repo.isKeepWeightChanges(cardUserId)
+            if (!repo.setKeepWeightChanges(enabled, cardUserId)) {
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing Keep Weight Changes"
+                    now.activeUser == null -> "Not saved: no lifter is selected"
+                    else -> "Not saved: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+            keepValTv.text = autoAdjustLabel(repo.isKeepWeightChanges(cardUserId))
+        }
+        prefsCard.addView(keepRow)
+        prefsCard.addView(makeRowNote(
+            "On: in a routine, a weight you set with +/- or the keypad stays for that exercise's other sets planned at the same weight, the other side included, until the workout ends. Sets planned at another weight, and the saved routine, don't change. Auto weights follow Auto-Adjust instead."
+        ))
+
         // Silent Mode (per profile, kiosk-only, Off by default): holds the Tonal's device volume at 0.
         silentModeCardUserId = cardUserId
         val (silentRow, silentValTv) = makeLargeToggleRow("Silent Mode", SilentMode.label(silentModeShown(ui)))
@@ -662,72 +723,40 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         // that instead of marking packs (another pack wouldn't help).
         val accentPoorEverywhere = customAccent != null &&
             ThemePackValidator.accentFailuresInEveryPack(p.isDark, customAccent).isNotEmpty()
+        // Built-ins first, then the household library's themes (each re-validated on this kiosk).
+        val choices = ThemeChoices.pickerChoices(ui.themeLibrary)
         val lowContrastPackIds = if (customAccent == null || accentPoorEverywhere) {
             emptySet()
         } else {
-            ThemePacks.BUILT_IN.filter { ThemePackValidator.accentFailures(it, p.isDark, customAccent).isNotEmpty() }
+            choices.mapNotNull { it.pack }
+                .filter { ThemePackValidator.accentFailures(it, p.isDark, customAccent).isNotEmpty() }
                 .map { it.id }.toSet()
         }
-        val packRow = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        ThemePacks.BUILT_IN.forEach { pack ->
-            val isSelected = pack.id == activePackId
-            packRow.addView(LinearLayout(requireContext()).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                minimumHeight = dp(48)
-                background = if (isSelected) p.accentMutedDrawable(d, 14f, 1.5f) else p.elevatedPillDrawable(d, 14f)
-                setPadding(dp(8), dp(10), dp(8), dp(10))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(4)
-                    marginEnd = dp(4)
-                }
-                isClickable = true
-                isFocusable = true
-                contentDescription = "${pack.name} theme pack" + if (isSelected) ", selected" else ""
-                setOnClickListener {
-                    // Saved for the profile this card shows; refused while locked or once another lifter is active
-                    // (a stale card's tap goes on to the refusal and its note, even on that lifter's own pack)
-                    val now = repo.uiStateFlow.value
-                    if (!now.authRequired && now.activeUser?.id == cardUserId && pack.id == now.themePackIdFor(cardUserId)) return@setOnClickListener
-                    if (!repo.setThemePack(cardUserId, pack.id)) {
-                        val reason = when {
-                            now.authRequired -> "Unlock Swonal before changing the theme pack"
-                            now.activeUser == null -> "Not saved: no lifter is selected"
-                            else -> "Not saved: another lifter is active now"
-                        }
-                        Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+        // The profile's stored choice when it can't be shown (deleted, or rejected here): it stays
+        // stored, so a fixed upload with the same id comes back, and the profile shows Classic meanwhile.
+        val storedPackId = ui.activeUser?.id?.let { ui.themePackByUser[it] }
+        choices.chunked(4).forEach { rowChoices ->
+            val packRow = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            rowChoices.forEach { choice ->
+                packRow.addView(makeThemeChoiceTile(choice, cardUserId, activePackId, storedPackId, choice.id in lowContrastPackIds))
+            }
+            // Keep tiles the same width in a short last row.
+            repeat(4 - rowChoices.size) {
+                packRow.addView(View(requireContext()).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                        marginStart = dp(4)
+                        marginEnd = dp(4)
                     }
-                    bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
-                }
-                addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary))
-                addView(TextView(requireContext()).apply {
-                    text = pack.name
-                    textSize = 13f
-                    typeface = SwonalFonts.interBold(requireContext())
-                    gravity = Gravity.CENTER
-                    setTextColor(if (isSelected) p.accentInk else p.textPrimary)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(6) }
                 })
-                if (pack.id in lowContrastPackIds) {
-                    addView(TextView(requireContext()).apply {
-                        text = "Low contrast"
-                        textSize = 11f
-                        gravity = Gravity.CENTER
-                        setTextColor(p.textMuted)
-                    })
-                }
-            })
+            }
+            prefsCard.addView(packRow)
         }
-        prefsCard.addView(packRow)
         if (accentPoorEverywhere || activePackId in lowContrastPackIds) {
             prefsCard.addView(TextView(requireContext()).apply {
                 text = if (accentPoorEverywhere) {
@@ -736,7 +765,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Your custom accent is hard to read with this theme pack. Pick a swatch below, or another pack."
                 }
                 textSize = 12.5f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.warningText)
                 background = p.warningPillDrawable(d, 10f)
                 setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -747,7 +776,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             })
         }
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "Colors for this profile on this Tonal. Light/dark mode and the accent below still apply. Warning and safety colors and the dial's WEIGHT ON / WEIGHT OFF look stay the same in every pack."
+            text = "Colors, font and corners for this profile on this Tonal. Themes from the household library follow the built-ins. Light/dark mode and the accent below still apply. A new font and corners show once the Tonal reports the weight off. The dial's WEIGHT ON / WEIGHT OFF pill, the WEIGHT OFF buttons and the warning and safety colors look the same in every pack, and the dial, WEIGHT OFF buttons and safety banners keep their font and corners."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -807,6 +836,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 15f
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) }
         }
+        accentHexInput = hexInput
         hexRow.addView(hexInput)
         hexRow.addView(makePillButton("Apply Hex") {
             val raw = hexInput.text.toString().trim()
@@ -913,13 +943,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 addView(TextView(requireContext()).apply {
                     text = if (isActive) "${u.name}  •  Active" else u.name
                     textSize = 16.5f
-                    typeface = SwonalFonts.interExtraBold(requireContext())
+                    typeface = SwonalFonts.sansExtraBold(requireContext())
                     setTextColor(if (isActive) p.accentInk else p.textPrimary)
                 })
                 addView(TextView(requireContext()).apply {
                     // The pack is named only when it isn't Classic, so the default line reads as before.
-                    val packId = ui.themePackIdFor(u.id)
-                    val packName = if (packId == ThemePacks.CLASSIC_ID) "" else "${ThemePacks.byIdOrClassic(packId).name} "
+                    val pack = ui.themePackFor(u.id)
+                    val packName = if (pack.id == ThemePacks.CLASSIC_ID) "" else "${pack.name} "
                     text = "${u.weightUnit}  •  $packName${u.themeMode} theme  •  ${u.accentColor}"
                     textSize = 13f
                     setTextColor(p.textMuted)
@@ -1005,8 +1035,126 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
     }
 
-    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill. */
-    private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int): View {
+    /** Why a theme pack pick from the card drawn for [cardUserId] wasn't saved. */
+    private fun themePackNotSavedToast(cardUserId: String?) {
+        val now = repo.uiStateFlow.value
+        val reason = when {
+            now.authRequired -> "Unlock Swonal before changing the theme pack"
+            now.activeUser == null -> "Not saved: no lifter is selected"
+            now.activeUser?.id != cardUserId -> "Not saved: another lifter is active now"
+            else -> "Not saved: that theme can't be used here"
+        }
+        Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * One theme picker tile: the pack's preview, its name in its own font, its font and corners (and
+     * author for a library theme). A library theme this kiosk couldn't load shows why and can't be
+     * picked.
+     */
+    private fun makeThemeChoiceTile(choice: ThemeChoice, cardUserId: String?, activePackId: String, storedPackId: String?, lowContrast: Boolean): View {
+        val p = palette
+        val d = resources.displayMetrics.density
+        val pack = choice.pack
+        val isSelected = pack != null && choice.id == activePackId
+        return LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            background = if (isSelected) p.accentMutedDrawable(d, 14f, 1.5f) else p.elevatedPillDrawable(d, 14f)
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+            if (pack == null) {
+                alpha = 0.75f
+                contentDescription = "${choice.name} theme pack, couldn't load"
+                addView(TextView(requireContext()).apply {
+                    text = choice.name
+                    textSize = 13f
+                    typeface = SwonalFonts.sansBold(requireContext())
+                    gravity = Gravity.CENTER
+                    maxLines = 2
+                    setTextColor(p.textPrimary)
+                })
+                addView(TextView(requireContext()).apply {
+                    text = "Couldn't load: ${choice.error.orEmpty()}"
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    maxLines = 4
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(p.textMuted)
+                })
+                if (choice.id == storedPackId) {
+                    addView(TextView(requireContext()).apply {
+                        text = "Chosen: showing Classic"
+                        textSize = 11f
+                        gravity = Gravity.CENTER
+                        setTextColor(p.textMuted)
+                    })
+                }
+                return@apply
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "${choice.name} theme pack" + if (isSelected) ", selected" else ""
+            setOnClickListener {
+                val st = repo.uiStateFlow.value
+                // Against the stored choice of the profile this card shows: Classic must clear a deleted
+                // or rejected theme's choice. Only while that profile is still active and the kiosk
+                // unlocked: a stale card's tap goes on to the refusal and its note.
+                val cardIsCurrent = !st.authRequired && st.activeUser?.id == cardUserId
+                if (cardIsCurrent && ThemeChoices.isCurrentChoice(choice.id, cardUserId?.let { st.themePackByUser[it] })) return@setOnClickListener
+                // Saved for that profile; refused while locked or once another lifter is active.
+                if (!repo.setThemePack(cardUserId, choice.id)) themePackNotSavedToast(cardUserId)
+                bodyContainer.postDelayed({ if (isAdded) refreshChromeAndBody() }, 150L)
+            }
+            addView(makeThemePackPreview(pack.colorsFor(p.isDark), p.accentPrimary, pack.corners))
+            // The pack's name in its own font, then what it uses: "Barlow · Sharp corners".
+            addView(TextView(requireContext()).apply {
+                text = choice.name
+                textSize = 13f
+                typeface = SwonalFonts.sans(requireContext(), pack.fontFamily, FontRole.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(if (isSelected) p.accentInk else p.textPrimary)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            })
+            addView(TextView(requireContext()).apply {
+                text = "${pack.fontFamily.displayName} · ${pack.corners.displayName}"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setTextColor(p.textMuted)
+            })
+            if (!choice.builtIn && choice.author.isNotBlank()) {
+                addView(TextView(requireContext()).apply {
+                    text = "by ${choice.author}"
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(p.textMuted)
+                })
+            }
+            if (lowContrast) {
+                addView(TextView(requireContext()).apply {
+                    text = "Low contrast"
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    setTextColor(p.textMuted)
+                })
+            }
+        }
+    }
+
+    /** A small picture of a theme pack variant: its canvas with a card, two text lines and an [accent] pill, in its [corners]. */
+    private fun makeThemePackPreview(colors: Map<ThemeColorKey, Int>, accent: Int, corners: ThemeCorners): View {
         val d = resources.displayMetrics.density
         val canvas = colors.getValue(ThemeColorKey.CANVAS)
         fun bar(color: Int, widthDp: Int, heightDp: Int, topDp: Int) = View(requireContext()).apply {
@@ -1020,7 +1168,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(ThemeContrast.composite(colors.getValue(ThemeColorKey.SURFACE_SOLID), canvas))
-                cornerRadius = 5f * d
+                cornerRadius = corners.radiusDp(5f) * d
                 setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT))
             }
             setPadding(dp(5), dp(5), dp(5), dp(6))
@@ -1032,7 +1180,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(canvas)
-                cornerRadius = 8f * d
+                cornerRadius = corners.radiusDp(8f) * d
                 setStroke((1f * d).toInt().coerceAtLeast(1), colors.getValue(ThemeColorKey.BORDER_SUBTLE))
             }
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -1065,7 +1213,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             addView(TextView(requireContext()).apply {
                 text = label
                 textSize = 15.5f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -2072,7 +2220,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         brightnessHeader.addView(TextView(requireContext()).apply {
             text = "Screen brightness"
             textSize = 15f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -2262,7 +2410,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         warningBox.addView(TextView(requireContext()).apply {
             text = "EXPERIMENTAL — UNVERIFIED FIRMWARE MODES"
             textSize = 12f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
         })
         warningBox.addView(TextView(requireContext()).apply {
@@ -2718,7 +2866,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             Toast.makeText(requireContext(), "Weight OFF sent", Toast.LENGTH_SHORT).show()
         }.apply {
             textSize = 14f
+            typeface = SwonalFonts.interBold(requireContext())
             setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 10f, interactive = true)
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         })
         row1.addView(makePillButton("Reset Reps") {
@@ -3102,7 +3252,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     addView(TextView(requireContext()).apply {
                         text = ex.name
                         textSize = 15.5f
-                        typeface = SwonalFonts.interExtraBold(requireContext())
+                        typeface = SwonalFonts.sansExtraBold(requireContext())
                         setTextColor(p.textPrimary)
                     })
                     addView(TextView(requireContext()).apply {

@@ -49,14 +49,17 @@ object BarWeight {
     /** Float slack for the round-down: 9.0718474 kg x KG_TO_LB is 19.99999… lb and must count as 20. */
     private const val EPSILON = 1e-6
 
-    /** True for a move whose own [accessory] is the BAR and whose sides pull together. */
-    fun isBarMove(accessory: String?, sides: String?, unilateral: Boolean): Boolean =
+    /** True for fields naming the BAR with both sides together. Not the whole rule (it can't see the place): use [isBarMove]. */
+    internal fun isBarWithSidesTogether(accessory: String?, sides: String?, unilateral: Boolean): Boolean =
         AccessoryCatalog.normalizeOrNull(accessory) == Accessories.BAR &&
             ExerciseFields.effectiveSides(sides, unilateral) == ExerciseFields.SIDES_TOGETHER
 
-    /** [isBarMove] for [exercise]; null (no move, or one not in the library) is not a bar move. */
+    /**
+     * [isBarMove] for [exercise]; null (no move, or one not in the library) is not a bar move, nor is one done off the
+     * Tonal ([OffTonal.isOffTonal]): its weight is the barbell's as picked up and logged, never one arm's.
+     */
     fun isBarMove(exercise: Exercise?): Boolean =
-        exercise != null && isBarMove(exercise.accessory, exercise.sides, exercise.unilateral)
+        exercise != null && !OffTonal.isOffTonal(exercise) && isBarWithSidesTogether(exercise.accessory, exercise.sides, exercise.unilateral)
 
     /** [isBarMove] for the exercise with [exerciseId] in [exercises]; an unknown id is not a bar move. */
     fun isBarMove(exerciseId: String?, exercises: List<Exercise>): Boolean =

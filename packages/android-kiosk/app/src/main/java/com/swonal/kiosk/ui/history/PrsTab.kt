@@ -213,7 +213,7 @@ class PrsTab : HistoryPage {
     private fun monthHeader(host: HistoryHost, label: String): View = TextView(host.context).apply {
         text = label
         textSize = 15f
-        typeface = SwonalFonts.interExtraBold(host.context)
+        typeface = SwonalFonts.sansExtraBold(host.context)
         setTextColor(host.palette.textMuted)
         setPadding(host.dp(4), host.dp(16), 0, host.dp(8))
     }
@@ -238,14 +238,14 @@ class PrsTab : HistoryPage {
             addView(TextView(ctx).apply {
                 text = date
                 textSize = 15f
-                typeface = SwonalFonts.interBold(ctx)
+                typeface = SwonalFonts.sansBold(ctx)
                 setTextColor(p.textMuted)
                 layoutParams = LinearLayout.LayoutParams(host.dp(72), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
             addView(TextView(ctx).apply {
                 text = e.exerciseName ?: "Unknown exercise"
                 textSize = 17f
-                typeface = SwonalFonts.interBold(ctx)
+                typeface = SwonalFonts.sansBold(ctx)
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -254,7 +254,7 @@ class PrsTab : HistoryPage {
             addView(TextView(ctx).apply {
                 text = PrTimelineRules.recordText(e, unit, BarWeight.isBarMove(e.exerciseId, host.repo.uiStateFlow.value.exercises))
                 textSize = 17f
-                typeface = SwonalFonts.interExtraBold(ctx)
+                typeface = SwonalFonts.sansExtraBold(ctx)
                 setTextColor(p.textPrimary)
                 gravity = Gravity.END
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -270,7 +270,7 @@ class PrsTab : HistoryPage {
         return TextView(ctx).apply {
             text = label
             textSize = 12f
-            typeface = SwonalFonts.interExtraBold(ctx)
+            typeface = SwonalFonts.sansExtraBold(ctx)
             setTextColor(p.textMuted)
             background = p.elevatedPillDrawable(d, 999f)
             setPadding(host.dp(10), host.dp(4), host.dp(10), host.dp(4))
@@ -295,7 +295,7 @@ class PrsTab : HistoryPage {
         return TextView(ctx).apply {
             text = label
             textSize = 14f
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             gravity = Gravity.CENTER
             minHeight = host.dp(48)
             setPadding(host.dp(18), host.dp(9), host.dp(18), host.dp(9))

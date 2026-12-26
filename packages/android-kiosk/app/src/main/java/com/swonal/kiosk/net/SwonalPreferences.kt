@@ -496,6 +496,15 @@ class SwonalPreferences(context: Context) {
         prefs.edit().putBoolean("$KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX$userId", enabled).apply()
     }
 
+    // --- "Keep Weight Changes" (per profile, kiosk-only, Off by default) ---
+
+    fun isKeepWeightChanges(userId: String): Boolean =
+        prefs.getBoolean("$KEY_KEEP_WEIGHT_CHANGES_PREFIX$userId", false)
+
+    fun setKeepWeightChanges(userId: String, enabled: Boolean) {
+        prefs.edit().putBoolean("$KEY_KEEP_WEIGHT_CHANGES_PREFIX$userId", enabled).apply()
+    }
+
     // --- Smart Bar total notice (per profile, shown once: BarTotalNotice) ---
 
     fun isBarTotalNoticeSeen(userId: String): Boolean =
@@ -628,6 +637,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
         private const val KEY_HEART_RATE_DRAFT = "heart_rate_draft_json"
         private const val KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX = "auto_adjust_first_set_only:"
+        private const val KEY_KEEP_WEIGHT_CHANGES_PREFIX = "keep_weight_changes:"
         private const val KEY_BAR_TOTAL_NOTICE_SEEN_PREFIX = "bar_total_notice_seen:"
         private const val KEY_HR_MAX_PREFIX = "hr_max_"
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"

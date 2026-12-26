@@ -1105,6 +1105,13 @@ const PUBLIC_USER_SELECT = {
         }
         // A next step whose lookup failed gives way to the logged set, looked up only then.
         if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
+        // The same for the logged exercise: with its place unread, the lowest weight goes out rather than none, so an
+        // earlier load never stays on the motor under a move that may be done off the Tonal.
+        if (placeUnknown.has(loggedStep.exerciseId)) {
+          failedLookups.delete(loggedStep.exerciseId);
+          partnerMaxLbs.set(loggedStep.exerciseId, null);
+          offTonalExercises.add(loggedStep.exerciseId);
+        }
         // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
         // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
         // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous

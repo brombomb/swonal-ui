@@ -339,7 +339,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
                 addView(FrameLayout(context).apply {
                     addView(text(load.pill, 12f, load.pillText).apply {
                         gravity = Gravity.CENTER
-                        background = GradientDrawable().apply { cornerRadius = host.dp(16).toFloat(); setColor(load.color) }
+                        background = GradientDrawable().apply { cornerRadius = palette.cornerRadiusPx(16f, density); setColor(load.color) }
                         setPadding(host.dp(12), host.dp(4), host.dp(12), host.dp(4))
                     }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL))
                 }, LinearLayout.LayoutParams(host.dp(130), ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -353,7 +353,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0x55692999, 0x2D61235B, 0x33E10B65)
-        ).apply { cornerRadius = host.dp(16).toFloat(); setStroke(host.dp(1), 0x7A8859C4) }
+        ).apply { cornerRadius = palette.cornerRadiusPx(16f, density); setStroke(host.dp(1), 0x7A8859C4) }
         setPadding(host.dp(18), host.dp(14), host.dp(18), host.dp(14))
         addView(text("Training recommendation", 14f, palette.accentPrimary))
         addView(text(insight.title, 19f, palette.textPrimary).apply { setPadding(0, host.dp(6), 0, 0) })
@@ -362,7 +362,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
             addView(TextView(context).apply {
                 text = "Review muscle ›"
                 textSize = 14f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.accentTextColor)
                 gravity = Gravity.CENTER
                 background = palette.accentPillDrawable(density, 24f)
@@ -383,14 +383,14 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
         text = value
         textSize = size
         setTextColor(color)
-        typeface = if (bold) SwonalFonts.interBold(context) else SwonalFonts.interSemiBold(context)
+        typeface = if (bold) SwonalFonts.sansBold(context) else SwonalFonts.sansSemiBold(context)
     }
 
     private fun button(label: String, active: Boolean = false, onClick: () -> Unit) = TextView(context).apply {
         text = label
         textSize = 14f
         gravity = Gravity.CENTER
-        typeface = SwonalFonts.interSemiBold(context)
+        typeface = SwonalFonts.sansSemiBold(context)
         setTextColor(palette.textPrimary)
         isClickable = true
         isFocusable = true
@@ -403,7 +403,7 @@ internal class MuscleReadinessPane(private val host: HistoryHost, private val li
     /** The header's activity (pulse) glyph on a rounded tile. */
     private inner class PulseIcon : View(context) {
         private val tile = GradientDrawable().apply {
-            cornerRadius = 18f * density
+            cornerRadius = palette.cornerRadiusPx(18f, density)
             setColor(palette.bgDialog)
             setStroke(density.toInt().coerceAtLeast(1), palette.borderSubtle)
         }

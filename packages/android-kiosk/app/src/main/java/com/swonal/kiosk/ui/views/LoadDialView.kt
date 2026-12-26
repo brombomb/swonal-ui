@@ -137,6 +137,8 @@ class LoadDialView @JvmOverloads constructor(
     private val diskBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val diskGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
+    // The dial's text is fixed Inter / JetBrains Mono in every theme pack (SwonalFonts.inter*, never
+    // sans*): the weight, unit and WEIGHT ON / OFF pill read the same whatever font a pack picks.
     private val weightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = SwonalFonts.monoExtraBold(context)

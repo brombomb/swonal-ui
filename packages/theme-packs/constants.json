@@ -1,0 +1,301 @@
+{
+    "generatedBy": "packages/android-kiosk ThemePackSharedFilesTest (do not edit by hand)",
+    "format": "swonal-theme",
+    "schemaVersion": 1,
+    "maxBytes": 65536,
+    "maxNameLength": 40,
+    "maxAuthorLength": 60,
+    "strictJsonMaxDepth": 32,
+    "loneSurrogateReason": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)",
+    "warnings": {
+        "unknownFont": "typography.family is not a font this app has, so Inter is used",
+        "unknownCorners": "shape.corners is not a corner style this app has, so standard corners are used"
+    },
+    "colorKeys": [
+        "canvas",
+        "canvasCenter",
+        "surfaceTop",
+        "surfaceBottom",
+        "surfaceSolid",
+        "elevated",
+        "secondaryBar",
+        "dialog",
+        "textPrimary",
+        "textMuted",
+        "borderSubtle",
+        "borderTopHighlight",
+        "borderBottomFade",
+        "gridLine",
+        "notchTick",
+        "dialIdleCenter",
+        "dialIdleMid",
+        "dialIdleEdge"
+    ],
+    "fontFamilies": [
+        {
+            "id": "inter",
+            "displayName": "Inter"
+        },
+        {
+            "id": "atkinson-hyperlegible-next",
+            "displayName": "Atkinson Hyperlegible"
+        },
+        {
+            "id": "barlow",
+            "displayName": "Barlow"
+        }
+    ],
+    "defaultFontFamily": "inter",
+    "corners": [
+        {
+            "id": "sharp",
+            "displayName": "Sharp corners"
+        },
+        {
+            "id": "standard",
+            "displayName": "Standard corners"
+        },
+        {
+            "id": "round",
+            "displayName": "Round corners"
+        }
+    ],
+    "defaultCorners": "standard",
+    "builtInIds": [
+        "classic",
+        "graphite",
+        "midnight",
+        "high-contrast"
+    ],
+    "classic": {
+        "dark": {
+            "canvas": "#06090E",
+            "canvasCenter": "#0A101D",
+            "surfaceTop": "#E0101726",
+            "surfaceBottom": "#EB0A0F1A",
+            "surfaceSolid": "#F00C121E",
+            "elevated": "#B81A2438",
+            "secondaryBar": "#C7121A2A",
+            "dialog": "#F50A0F19",
+            "textPrimary": "#F8FAFC",
+            "textMuted": "#94A3B8",
+            "borderSubtle": "#12FFFFFF",
+            "borderTopHighlight": "#24FFFFFF",
+            "borderBottomFade": "#08FFFFFF",
+            "gridLine": "#0CFFFFFF",
+            "notchTick": "#40FFFFFF",
+            "dialIdleCenter": "#F21C273C",
+            "dialIdleMid": "#FA0C121E",
+            "dialIdleEdge": "#070A12"
+        },
+        "light": {
+            "canvas": "#E9EEF5",
+            "canvasCenter": "#FFFFFF",
+            "surfaceTop": "#F5FFFFFF",
+            "surfaceBottom": "#F0F7F9FC",
+            "surfaceSolid": "#F7FFFFFF",
+            "elevated": "#D9E2E8F0",
+            "secondaryBar": "#E0EEF2F8",
+            "dialog": "#F7FFFFFF",
+            "textPrimary": "#0F172A",
+            "textMuted": "#475569",
+            "borderSubtle": "#290F172A",
+            "borderTopHighlight": "#240F172A",
+            "borderBottomFade": "#380F172A",
+            "gridLine": "#090F172A",
+            "notchTick": "#400F172A",
+            "dialIdleCenter": "#FFFFFF",
+            "dialIdleMid": "#F1F5F9",
+            "dialIdleEdge": "#E2E8F0"
+        }
+    },
+    "contrast": {
+        "minText": 4.5,
+        "minLarge": 3.0,
+        "canvasLuminanceSplit": 0.18,
+        "classicShare": 0.9,
+        "gradientSteps": 8
+    },
+    "dial": {
+        "unitLabelAlpha": 0.800000011920929,
+        "idleMajorTickAlpha": 0.3400000035762787,
+        "pillPulseMinAlpha": 0.6399999856948853,
+        "spotlightIdleAlpha": 0.25,
+        "spotlightEngagedGain": 0.699999988079071,
+        "diskGlowMaxAlpha": 220.0
+    },
+    "fixed": {
+        "dark": {
+            "warningBg": "#26F59E0B",
+            "warningText": "#FBBF24",
+            "criticalBg": "#26EF4444",
+            "criticalText": "#FCA5A5",
+            "successBg": "#4010B981",
+            "successText": "#6EE7B7",
+            "dialPillIdleBg": "#B81A2438",
+            "dialPillIdleText": "#F8FAFC",
+            "awardGoldInk": "#FFC94D"
+        },
+        "light": {
+            "warningBg": "#2EF59E0B",
+            "warningText": "#78350F",
+            "criticalBg": "#24EF4444",
+            "criticalText": "#991B1B",
+            "successBg": "#3310B981",
+            "successText": "#065F46",
+            "dialPillIdleBg": "#D9E2E8F0",
+            "dialPillIdleText": "#0F172A",
+            "awardGoldInk": "#8C743C"
+        }
+    },
+    "swatches": [
+        {
+            "name": "Electric Cyan",
+            "hex": "#00F0FF",
+            "dark": {
+                "accentPrimary": "#00F0FF",
+                "accentGlow": "#5900F0FF",
+                "accentMuted": "#2600F0FF",
+                "accentInk": "#00F0FF",
+                "accentText": "#07090E"
+            },
+            "light": {
+                "accentPrimary": "#00F0FF",
+                "accentGlow": "#5900F0FF",
+                "accentMuted": "#2600F0FF",
+                "accentInk": "#078899",
+                "accentText": "#07090E"
+            }
+        },
+        {
+            "name": "Hyper Pink",
+            "hex": "#FF007A",
+            "dark": {
+                "accentPrimary": "#FF007A",
+                "accentGlow": "#59FF007A",
+                "accentMuted": "#26FF007A",
+                "accentInk": "#FF007A",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#FF007A",
+                "accentGlow": "#59FF007A",
+                "accentMuted": "#26FF007A",
+                "accentInk": "#8C0B54",
+                "accentText": "#FFFFFF"
+            }
+        },
+        {
+            "name": "Volt Lime",
+            "hex": "#CCFF00",
+            "dark": {
+                "accentPrimary": "#CCFF00",
+                "accentGlow": "#59CCFF00",
+                "accentMuted": "#26CCFF00",
+                "accentInk": "#CCFF00",
+                "accentText": "#07090E"
+            },
+            "light": {
+                "accentPrimary": "#CCFF00",
+                "accentGlow": "#59CCFF00",
+                "accentMuted": "#26CCFF00",
+                "accentInk": "#719014",
+                "accentText": "#07090E"
+            }
+        },
+        {
+            "name": "Blaze Orange",
+            "hex": "#FF5500",
+            "dark": {
+                "accentPrimary": "#FF5500",
+                "accentGlow": "#59FF5500",
+                "accentMuted": "#26FF5500",
+                "accentInk": "#FF5500",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#FF5500",
+                "accentGlow": "#59FF5500",
+                "accentMuted": "#26FF5500",
+                "accentInk": "#8C3714",
+                "accentText": "#FFFFFF"
+            }
+        },
+        {
+            "name": "Ultra Violet",
+            "hex": "#8B5CF6",
+            "dark": {
+                "accentPrimary": "#8B5CF6",
+                "accentGlow": "#598B5CF6",
+                "accentMuted": "#268B5CF6",
+                "accentInk": "#8B5CF6",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#8B5CF6",
+                "accentGlow": "#598B5CF6",
+                "accentMuted": "#268B5CF6",
+                "accentInk": "#4F3B94",
+                "accentText": "#FFFFFF"
+            }
+        },
+        {
+            "name": "Emerald Green",
+            "hex": "#10B981",
+            "dark": {
+                "accentPrimary": "#10B981",
+                "accentGlow": "#5910B981",
+                "accentMuted": "#2610B981",
+                "accentInk": "#10B981",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#10B981",
+                "accentGlow": "#5910B981",
+                "accentMuted": "#2610B981",
+                "accentInk": "#106B57",
+                "accentText": "#FFFFFF"
+            }
+        },
+        {
+            "name": "Crimson Red",
+            "hex": "#EF4444",
+            "dark": {
+                "accentPrimary": "#EF4444",
+                "accentGlow": "#59EF4444",
+                "accentMuted": "#26EF4444",
+                "accentInk": "#EF4444",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#EF4444",
+                "accentGlow": "#59EF4444",
+                "accentMuted": "#26EF4444",
+                "accentInk": "#832E38",
+                "accentText": "#FFFFFF"
+            }
+        },
+        {
+            "name": "Dark Blue",
+            "hex": "#1D4ED8",
+            "dark": {
+                "accentPrimary": "#1D4ED8",
+                "accentGlow": "#591D4ED8",
+                "accentMuted": "#261D4ED8",
+                "accentInk": "#1D4ED8",
+                "accentText": "#FFFFFF"
+            },
+            "light": {
+                "accentPrimary": "#1D4ED8",
+                "accentGlow": "#591D4ED8",
+                "accentMuted": "#261D4ED8",
+                "accentInk": "#163484",
+                "accentText": "#FFFFFF"
+            }
+        }
+    ],
+    "library": {
+        "maxThemes": 24,
+        "maxTombstones": 100
+    }
+}

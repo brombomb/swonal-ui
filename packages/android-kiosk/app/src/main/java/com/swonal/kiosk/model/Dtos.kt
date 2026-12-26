@@ -118,9 +118,9 @@ data class TelemetryFrame(
     @SerialName("motor_state") val motorState: String? = null,
     /**
      * Set by the daemon while [motorState] reads FAULT only because a refused handle / bar press is confirming
-     * its disengage (the board latched the press on by itself): the press's own `safety_event` follows within
-     * ~3 s either way, its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a
-     * cutout). Older daemons never send it.
+     * its disengage (the board latched the press on by itself), for at most ~3 s. The press's own `safety_event`
+     * follows: its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a cutout),
+     * which can come later than that if a disengage write is still going out. Older daemons never send it.
      */
     @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false,
     /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
@@ -830,7 +830,11 @@ const val LOAD_REFUSED_LINK_LOST = "LINK_LOST"
 sealed interface WsInboundMessage {
     data object Pong : WsInboundMessage
     data class DaemonStatus(val connected: Boolean) : WsInboundMessage
-    data class Telemetry(val frame: TelemetryFrame) : WsInboundMessage
+    /**
+     * [fromPairedKiosk]: the server relayed another kiosk's frame (`source: "kiosk"`), which it shows in place of
+     * its own daemon's while that kiosk streams. Older servers don't say.
+     */
+    data class Telemetry(val frame: TelemetryFrame, val fromPairedKiosk: Boolean = false) : WsInboundMessage
     data class SessionStateUpdate(val state: SharedSessionState) : WsInboundMessage
     data class WorkoutQueued(val workout: QueuedWorkoutPayload) : WsInboundMessage
     data class Safety(val event: SafetyEvent) : WsInboundMessage
@@ -880,7 +884,8 @@ object WsMessageParser {
                     connected = obj["connected"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
                 "telemetry" -> WsInboundMessage.Telemetry(
-                    frame = SwonalJson.decodeFromJsonElement<TelemetryFrame>(obj)
+                    frame = SwonalJson.decodeFromJsonElement<TelemetryFrame>(obj),
+                    fromPairedKiosk = (obj["source"] as? JsonPrimitive)?.contentOrNull == "kiosk"
                 )
                 "session_state" -> {
                     val stateEl = obj["state"] ?: return null

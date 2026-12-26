@@ -32,7 +32,35 @@ class ThemePacksTest {
             assertEquals(legacy.textPrimary, now.dialPillIdleText, where)
             // History's load scale (Calendar days, body map) is the one upstream ships for the mode.
             assertEquals(historyLoadScale(now.isDark), now.historyLoadLevels to now.historyLoadLevelText, where)
+            // And Inter with today's corner radii.
+            assertEquals(ThemeFontFamily.INTER, now.fontFamily, where)
+            assertEquals(ThemeCorners.STANDARD, now.corners, where)
         }
+    }
+
+    @Test
+    fun `Classic is Inter with standard corners, and a pack file with neither section is too`() {
+        assertEquals(ThemeFontFamily.INTER, ThemePacks.CLASSIC.fontFamily)
+        assertEquals(ThemeCorners.STANDARD, ThemePacks.CLASSIC.corners)
+        assertEquals(ThemePacks.CLASSIC.fontFamily, ThemePack(id = "x", name = "X").fontFamily)
+        assertEquals(ThemePacks.CLASSIC.corners, ThemePack(id = "x", name = "X").corners)
+        val classic = ThemePacks.CLASSIC.copy(id = "my-classic")
+        val text = ThemePackCodec.serialize(classic)!!
+        assertFalse(text.contains("typography") || text.contains("shape"))
+        assertEquals(ThemePackParseResult.Ok(classic), ThemePackCodec.parse(text))
+    }
+
+    @Test
+    fun `the built-in packs' fonts and corners`() {
+        assertEquals(
+            listOf(
+                Triple("classic", ThemeFontFamily.INTER, ThemeCorners.STANDARD),
+                Triple("graphite", ThemeFontFamily.INTER, ThemeCorners.ROUND),
+                Triple("midnight", ThemeFontFamily.BARLOW, ThemeCorners.SHARP),
+                Triple("high-contrast", ThemeFontFamily.ATKINSON_HYPERLEGIBLE_NEXT, ThemeCorners.STANDARD)
+            ),
+            ThemePacks.BUILT_IN.map { Triple(it.id, it.fontFamily, it.corners) }
+        )
     }
 
     @Test
@@ -98,13 +126,16 @@ class ThemePacksTest {
     @Test
     fun `a pack without a light variant shows Classic light in light mode`() {
         val darkOnly = ThemePacks.GRAPHITE.copy(id = "graphite-dark-only", light = null)
+        // Font and corners are the pack's in both modes; only the colors fall back to Classic light.
+        fun classicLight(mode: String, accent: String) =
+            SwonalThemeTokens.resolve(mode, accent, false).copy(fontFamily = darkOnly.fontFamily, corners = darkOnly.corners)
         for (accent in swatches) {
             assertEquals(
-                SwonalThemeTokens.resolve("light", accent, false),
+                classicLight("light", accent),
                 SwonalThemeTokens.resolve("light", accent, false, darkOnly)
             )
             assertEquals(
-                SwonalThemeTokens.resolve("system", accent, false),
+                classicLight("system", accent),
                 SwonalThemeTokens.resolve("system", accent, false, darkOnly)
             )
             assertEquals(

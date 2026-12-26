@@ -7,6 +7,10 @@ import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.markAllLocalDataDirtyForInitialPush
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.markPushedClean
+import com.swonal.kiosk.db.replaceThemeLibrary
+import com.swonal.kiosk.db.themeLibrarySnapshot
+import com.swonal.kiosk.db.themeLibrarySyncState
+import com.swonal.kiosk.theme.LibraryThemeRecord
 import com.swonal.kiosk.db.programTargetTemplateIds
 import com.swonal.kiosk.db.markProgramLinkedSessionsDirty
 import com.swonal.kiosk.db.history.noteServerHistoryEditSync
@@ -23,12 +27,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -37,6 +44,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,6 +57,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 
 data class ServerRestoreResult(val includesProgramState: Boolean)
 
@@ -68,7 +78,13 @@ class CloudSyncManager(
     private val onDataPulled: suspend () -> Unit = {},
     private val onWorkoutQueued: suspend (QueuedWorkoutPayload) -> Unit = {},
     private val catalogUnlocked: () -> Boolean = { true },
-    private val onProtocolWarning: (String) -> Unit = { msg -> runCatching { android.util.Log.w(TAG, msg) } }
+    private val onProtocolWarning: (String) -> Unit = { msg -> runCatching { android.util.Log.w(TAG, msg) } },
+    /** After the theme library was replaced with the home server's (its new [revision]). */
+    private val onThemeLibraryChanged: suspend (revision: Long) -> Unit = {},
+    /** A monotonic clock in ms, for the wait after a server without the theme library (tests set it). */
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** How long a burst of themes_updated events is collected into one fetch. */
+    private val themeDebounceMs: Long = 1500L
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val client: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder().apply {
@@ -147,6 +163,14 @@ class CloudSyncManager(
 
     fun stop() {
         running.set(false)
+        themeDebounceJob?.cancel()
+        themeDebounceJob = null
+        synchronized(themeJobLock) {
+            themeJob?.cancel()
+            themeJob = null
+            themeAgain = false
+            themeAgainForce = false
+        }
         catalogJob?.cancel()
         debounceJob?.cancel()
         periodicJob?.cancel()
@@ -169,7 +193,14 @@ class CloudSyncManager(
         }
     }
 
-    suspend fun syncNow(): Result<Unit> = syncMutex.withLock {
+    /**
+     * Pushes and pulls under the sync lock, then (outside the lock, in its own job) checks the theme
+     * library: a conditional GET, a 304 until it changes, whose failures never fail the sync and whose
+     * wait never holds up the next sync, a queued workout or a restore.
+     */
+    suspend fun syncNow(): Result<Unit> = syncNowLocked().also { if (it.isSuccess) requestThemeLibrarySync() }
+
+    private suspend fun syncNowLocked(): Result<Unit> = syncMutex.withLock {
         if (!isEnabled()) {
             return Result.failure(IllegalStateException("Sync mode is Standalone"))
         }
@@ -225,6 +256,162 @@ class CloudSyncManager(
         return res
     }
 
+    private val themeJobLock = Any()
+    @Volatile
+    private var themeJob: Job? = null
+    @Volatile
+    private var themeDebounceJob: Job? = null
+    @Volatile
+    private var themeAgain = false
+    @Volatile
+    private var themeAgainForce = false
+
+    /**
+     * Runs [syncThemeLibrary] in its own job, one at a time: a request while one runs makes it run
+     * once more afterwards (not once per request).
+     */
+    fun requestThemeLibrarySync(force: Boolean = false) {
+        if (!isEnabled()) return
+        synchronized(themeJobLock) {
+            if (themeJob?.isActive == true) {
+                themeAgain = true
+                themeAgainForce = themeAgainForce || force
+                return
+            }
+            themeJob = scope.launch(Dispatchers.IO) {
+                var nextForce = force
+                while (true) {
+                    try {
+                        syncThemeLibrary(nextForce)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: Throwable) {
+                        // Failures are silent; the next sync asks again.
+                    }
+                    synchronized(themeJobLock) {
+                        if (!themeAgain) {
+                            themeJob = null
+                            return@launch
+                        }
+                        themeAgain = false
+                        nextForce = themeAgainForce
+                        themeAgainForce = false
+                    }
+                }
+            }
+        }
+    }
+
+    /** A themes_updated event: collected for [themeDebounceMs], so a burst (a bulk import) is one fetch. */
+    internal fun onThemesUpdatedEvent() {
+        if (!isEnabled()) return
+        themeDebounceJob?.cancel()
+        themeDebounceJob = scope.launch(Dispatchers.IO) {
+            delay(themeDebounceMs)
+            // Forced: the event shows this server has the library, even if it answered 404 lately.
+            requestThemeLibrarySync(force = true)
+        }
+    }
+
+    /** What [syncThemeLibrary] did. */
+    enum class ThemeSyncOutcome { SKIPPED, UNCHANGED, UPDATED, UNSUPPORTED, FAILED }
+
+    private val themesMutex = Mutex()
+
+    /** The server URL that answered 404 for /api/themes, and until when (elapsed ms) not to ask it again. */
+    @Volatile
+    private var themesUnsupported: Pair<String, Long>? = null
+
+    /**
+     * Mirrors the home server's theme library (one way: this kiosk never sends themes). Asks
+     * `GET /api/themes` with the ETag it last got from this server, so an unchanged library is a 304;
+     * on a 200 it replaces the local library with the server's, tombstones included, and calls
+     * [onThemeLibraryChanged]. The repository then re-validates every pack with this app's codec.
+     *
+     * A server without the endpoint (404, an older server-app) means no library to mirror: a copy of a
+     * server's library is cleared, themes made on this kiosk (standalone, so no source) are kept, no
+     * error is shown, and the server isn't asked again for [THEMES_UNSUPPORTED_RETRY_MS] unless [force]
+     * (a new sync socket, the server may have been updated; or a themes_updated event). Any other
+     * failure keeps the library. The first 200 from a server replaces whatever the kiosk had, its own
+     * themes included (the kiosk never uploads themes).
+     */
+    suspend fun syncThemeLibrary(force: Boolean = false): ThemeSyncOutcome = themesMutex.withLock {
+        if (!isEnabled()) return ThemeSyncOutcome.SKIPPED
+        val base = serverBaseUrl()
+        themesUnsupported?.let { (url, until) ->
+            if (url == base && elapsedMs() < until && !force) return ThemeSyncOutcome.SKIPPED
+        }
+        val (source, storedEtag, localWrites) = db.themeLibrarySyncState()
+        val req = buildAuthedRequest("$base/api/themes").get().apply {
+            if (source == base && storedEtag != null) header("If-None-Match", storedEtag)
+        }.build()
+        val call = client.newCall(req)
+        val outcome = runCatching {
+            // Cancellable: stop() (a switch to another server, say) closes the connection at once, so
+            // this job doesn't hold themesMutex until a hanging server answers or times out.
+            suspendCancellableCoroutine<ThemeFetch> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onResponse(call: Call, response: Response) {
+                        val fetch = runCatching {
+                            response.use { resp ->
+                                when {
+                                    resp.code == 304 -> ThemeFetch.NotModified
+                                    resp.code == 404 -> ThemeFetch.Missing
+                                    !resp.isSuccessful -> ThemeFetch.Failed
+                                    else -> parseThemeLibrary(resp.body?.string().orEmpty())
+                                        ?.let { ThemeFetch.Library(it.first, it.second, resp.header("ETag")) }
+                                        ?: ThemeFetch.Failed
+                                }
+                            }
+                        }.getOrElse { ThemeFetch.Failed }
+                        cont.resume(fetch)
+                    }
+
+                    override fun onFailure(call: Call, e: IOException) {
+                        cont.resume(ThemeFetch.Failed)
+                    }
+                })
+            }
+        }.getOrElse { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            ThemeFetch.Failed
+        }
+        // The answer is about [base] in server sync mode: if the kiosk switched to standalone or to
+        // another server while it was on its way, it no longer applies (and must not touch the ETag,
+        // the source or the library). replaceThemeLibrary also refuses if the library was written
+        // here meanwhile.
+        if (!isEnabled() || serverBaseUrl() != base) return ThemeSyncOutcome.SKIPPED
+        when (outcome) {
+            ThemeFetch.NotModified -> ThemeSyncOutcome.UNCHANGED
+            ThemeFetch.Failed -> ThemeSyncOutcome.FAILED
+            ThemeFetch.Missing -> {
+                themesUnsupported = base to (elapsedMs() + THEMES_UNSUPPORTED_RETRY_MS)
+                // A copy of a server's library goes (that server, or the one it came from, has none
+                // to offer now). Themes made on this kiosk (no source) stay: only a library this
+                // server actually sends (a 200) replaces them.
+                if (source != null) {
+                    val hadThemes = db.themeLibrarySnapshot().themes.isNotEmpty()
+                    if (!db.replaceThemeLibrary(emptyList(), base, null, ifLocalWrites = localWrites)) return ThemeSyncOutcome.SKIPPED
+                    if (hadThemes) onThemeLibraryChanged(0L)
+                }
+                ThemeSyncOutcome.UNSUPPORTED
+            }
+            is ThemeFetch.Library -> {
+                themesUnsupported = null
+                if (source == base && outcome.etag != null && outcome.etag == storedEtag) {
+                    ThemeSyncOutcome.UNCHANGED
+                } else {
+                    if (!db.replaceThemeLibrary(outcome.themes, base, outcome.etag, ifLocalWrites = localWrites)) {
+                        return ThemeSyncOutcome.SKIPPED
+                    }
+                    onThemeLibraryChanged(outcome.revision)
+                    ThemeSyncOutcome.UPDATED
+                }
+            }
+        }
+    }
+
     private fun scheduleCatalogSync(base: String, fingerprint: String?) {
         if (fingerprint == null || catalogJob?.isActive == true) return
         catalogJob = scope.launch(Dispatchers.IO) {
@@ -242,6 +429,13 @@ class CloudSyncManager(
                 onProtocolWarning("Program catalog sync failed. Retrying on the next sync.")
             }
         }
+    }
+
+    private sealed class ThemeFetch {
+        object NotModified : ThemeFetch()
+        object Missing : ThemeFetch()
+        object Failed : ThemeFetch()
+        class Library(val revision: Long, val themes: List<LibraryThemeRecord>, val etag: String?) : ThemeFetch()
     }
 
     /** Pushes dirty rows, retaining native templates until the peer can preserve their targets. */
@@ -491,6 +685,8 @@ class CloudSyncManager(
         syncWs = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 wsConnected = true
+                // A (re)connect may follow a server update or missed themes_updated events.
+                requestThemeLibrarySync(force = true)
                 scope.launch(Dispatchers.IO) {
                     val dirty = runCatching { db.countDirtySyncRows() }.getOrDefault(0)
                     onStatusUpdate(true, dirty, lastSyncedAtMs, null)
@@ -501,6 +697,8 @@ class CloudSyncManager(
                 val obj = runCatching { SwonalJson.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                 when (obj["type"]?.jsonPrimitive?.contentOrNull) {
                     "sync_poke" -> requestDebouncedSync()
+                    // The library changed on the server: fetch it (a 304 if this kiosk already has it).
+                    "themes_updated" -> onThemesUpdatedEvent()
                     "workout_queued" -> {
                         val wEl = obj["workout"] ?: return
                         val payload = runCatching {
@@ -534,6 +732,42 @@ class CloudSyncManager(
 
     companion object {
         private const val TAG = "CloudSyncManager"
+
+        /** How long a server that answered 404 for /api/themes isn't asked again (except on a new sync socket). */
+        const val THEMES_UNSUPPORTED_RETRY_MS = 10 * 60_000L
+
+        /** At most this many entries are taken from a server's library (it keeps 24 live and 100 deleted). */
+        const val MAX_THEME_ENTRIES = 200
+
+        /**
+         * `GET /api/themes`'s body as (revision, records), or null when it isn't that shape. An entry
+         * missing a field is skipped; the pack text is checked later, by the codec, before it's used.
+         */
+        internal fun parseThemeLibrary(body: String): Pair<Long, List<LibraryThemeRecord>>? {
+            val root = runCatching { SwonalJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+            val revision = (root["revision"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: return null
+            val themes = root["themes"] as? JsonArray ?: return null
+            val records = themes.take(MAX_THEME_ENTRIES).mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                fun str(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val id = str("id") ?: return@mapNotNull null
+                val version = (o["version"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return@mapNotNull null
+                val deleted = (o["deleted"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return@mapNotNull null
+                val json = str("json")
+                if (!deleted && json == null) return@mapNotNull null
+                LibraryThemeRecord(
+                    id = id,
+                    version = version,
+                    name = str("name") ?: id,
+                    author = str("author").orEmpty(),
+                    json = if (deleted) null else json,
+                    deleted = deleted,
+                    updatedAt = str("updatedAt").orEmpty(),
+                    revision = (o["revision"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull ?: 0L
+                )
+            }.distinctBy { it.id }
+            return revision to records
+        }
 
         /**
          * Monotonic sync wire protocol version shared with `packages/server-app` (`SYNC_PROTOCOL_VERSION`).

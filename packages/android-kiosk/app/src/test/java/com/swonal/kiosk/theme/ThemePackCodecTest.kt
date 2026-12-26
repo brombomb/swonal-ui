@@ -99,8 +99,9 @@ class ThemePackCodecTest {
 
     @Test
     fun `unknown keys are ignored at the top level and in a variant`() {
+        // (`typography` and `shape` are known keys since fonts and corners: ThemePackTypeShapeCodecTest.)
         val text = valid
-            .replace("\"author\": \"kudy\",", "\"author\": \"kudy\", \"shape\": {\"corners\": \"sharp\"}, \"density\": \"compact\", \"future\": [1, 2],")
+            .replace("\"author\": \"kudy\",", "\"author\": \"kudy\", \"motion\": {\"easing\": \"snappy\"}, \"density\": \"compact\", \"future\": [1, 2],")
             .replace("\"canvas\": \"#06090E\",", "\"canvas\": \"#06090E\", \"glow\": \"not even a color\", \"accent\": \"#FF0000\", \"warningText\": 12,")
         assertEquals(ok(valid), ok(text))
     }
