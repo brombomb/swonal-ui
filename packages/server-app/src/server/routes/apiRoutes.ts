@@ -9,7 +9,7 @@ import { importCatalog, programWorkouts } from '../services/programImport';
 import { enrollLibraryProgram, standaloneWorkout } from '../services/libraryEnrollment';
 import { editSchema, programShelf } from '../services/programShelf';
 import { readProgramLibrary } from '../services/programLibrary';
-import { changeProgram, createProgram, InvalidProgram, listPrograms, programInput, programClock } from '../services/programs';
+import { changeProgram, createProgram, deleteProgram, InvalidProgram, listPrograms, programInput, programClock } from '../services/programs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -795,6 +795,30 @@ const PUBLIC_USER_SELECT = {
       const program = req.body?.action ? await changeProgram(req.body) : req.body?.libraryId != null ? await enrollLibraryProgram(req.body) : await createProgram(req.body);
       bridge.broadcastToClients({ type: 'templates_updated' });
       res.status(201).json(program);
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
+  router.delete('/programs/:id', async (req, res, next) => {
+    try {
+      // A revision that is empty or not a number is refused, never read as "none given".
+      const raw = req.query.revision;
+      const revision = raw === undefined ? undefined : Number(raw);
+      if (raw !== undefined && (typeof raw !== 'string' || !/^\d+$/.test(raw) || !Number.isSafeInteger(revision))) {
+        res.status(400).json({ error: 'Invalid revision' });
+        return;
+      }
+      const deleted = await deleteProgram({
+        userId: req.query.userId, programId: req.params.id, revision,
+      });
+      if (!deleted) {
+        res.status(404).json({ error: 'Program not found' });
+        return;
+      }
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      res.json({ deleted: true });
     } catch (err) {
       if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
       else next(err);

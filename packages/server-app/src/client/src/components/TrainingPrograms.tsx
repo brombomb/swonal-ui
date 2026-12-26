@@ -81,6 +81,7 @@ function RunControls({
   plan,
   plans,
   change,
+  remove,
   templates,
   exercises,
   onStart,
@@ -90,6 +91,7 @@ function RunControls({
   plan: Plan;
   plans: Plan[];
   change: Change;
+  remove: () => void;
   templates: Map<string, WorkoutTemplate>;
   exercises: Exercise[];
   onStart: (t: WorkoutTemplate, extra: string) => void;
@@ -192,6 +194,11 @@ function RunControls({
           label={finished ? 'Repeat' : 'Restart'}
           question="Start a fresh run and keep previous progress?"
           onConfirm={() => change('repeat')}
+        />
+        <ConfirmProgramAction
+          label="Delete"
+          question={`Delete “${plan.name}”? This removes the program, its schedule and its progress, and can’t be undone. Logged workouts stay in History. Its routines are kept; library workouts are under Archived.`}
+          onConfirm={remove}
         />
       </div>
       {active && (
@@ -643,6 +650,22 @@ export function TrainingPrograms({
       refresh((n) => n + 1);
     } catch {
       setError('Could not update this run. Refresh and check your selection.');
+      setPending(false);
+    }
+  }
+  async function remove(p: Plan) {
+    if (pending || busy) return;
+    setPending(true);
+    setError('');
+    try {
+      const query = new URLSearchParams({ userId });
+      if (p.run) query.set('revision', String(p.run.revision));
+      const r = await fetch(`/api/programs/${encodeURIComponent(p.id)}?${query}`, { method: 'DELETE' });
+      if (!r.ok) throw new Error();
+      setPending(false);
+      refresh((n) => n + 1);
+    } catch {
+      setError('Could not delete this program. Refresh and try again.');
       setPending(false);
     }
   }
@@ -1104,6 +1127,7 @@ export function TrainingPrograms({
                   exercises={exercises}
                   disabled={busy || pending}
                   change={(a, f) => change(p, a, f)}
+                  remove={() => void remove(p)}
                   action={action}
                   onStart={(tpl, extra) => void startCurrent(p, tpl, extra)}
                 />

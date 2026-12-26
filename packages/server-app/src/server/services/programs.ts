@@ -63,6 +63,23 @@ export async function applyProgramDeletions(tx: Prisma.TransactionClient, deleti
   return changed;
 }
 
+/**
+ * Deletes one program for good, like the trainer's DELETE route. False when the lifter never had it;
+ * repeating a deletion is fine.
+ */
+export async function deleteProgram(input: { userId: unknown; programId: unknown; revision?: number }) {
+  const { userId, id } = programDeletionSchema.pick({ userId: true, id: true })
+    .parse({ userId: input.userId, id: input.programId });
+  return prisma.$transaction(async tx => {
+    const plan = (await listPrograms(userId, tx)).find(p => p.id === id);
+    if (!plan) return isProgramDeleted(tx, id, userId);
+    if (input.revision !== undefined && input.revision !== plan.run.revision)
+      throw new InvalidProgram('Program changed. Refresh and try again.');
+    await applyProgramDeletions(tx, [{ id, userId, deletedAtMs: Date.now() }]);
+    return true;
+  });
+}
+
 async function removeDeletedProgram(tx: Prisma.TransactionClient, { id, userId, deletedAtMs }: ProgramDeletion) {
   const rows = await tx.trainingProgram.findMany({ where: { userId }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
   // Preserve the other runs' effective windows, including separately started and tied runs.
