@@ -2,6 +2,17 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.54.0](https://github.com/brombomb/swonal-ui/compare/v2.53.0...v2.54.0) (2026-12-26)
+
+
+### New Features
+
+* **kiosk:** add App Settings icons, 3-column Exercise Catalog tab, Stock toggle rename, and Diagnostics cleanup ([#332](https://github.com/brombomb/swonal-ui/issues/332)) ([3634e5b](https://github.com/brombomb/swonal-ui/commit/3634e5b3a389aeb5e413ea3f07322ee2d7995b3d))
+* **kiosk:** Keep Weight Changes, carry a hand-set weight to an exercise's other sets and side ([#444](https://github.com/brombomb/swonal-ui/issues/444)) ([8c74ab0](https://github.com/brombomb/swonal-ui/commit/8c74ab0eb3d8d7e6ef054e3e107a84aab55fc037))
+* **media:** import standalone exercise video packs ([#397](https://github.com/brombomb/swonal-ui/issues/397)) ([59b106c](https://github.com/brombomb/swonal-ui/commit/59b106ccaf7ee63790f3410fd6b92060e3cf6cb3))
+* **server-app,kiosk:** sync exercise form media from Server to Kiosk ([#349](https://github.com/brombomb/swonal-ui/issues/349)) ([a23310e](https://github.com/brombomb/swonal-ui/commit/a23310e17e9cf08df34e220eb2600571d6b67205))
+* **server-app:** theme MCP tools for agents ([#370](https://github.com/brombomb/swonal-ui/issues/370)) ([13dc7ce](https://github.com/brombomb/swonal-ui/commit/13dc7cedf2d76012a8b7bede484076054d3ebc09))
+
 ## [2.53.0](https://github.com/brombomb/swonal-ui/compare/v2.52.2...v2.53.0) (2026-12-26)
 
 
