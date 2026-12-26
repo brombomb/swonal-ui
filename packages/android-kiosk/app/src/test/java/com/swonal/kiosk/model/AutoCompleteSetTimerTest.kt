@@ -741,10 +741,16 @@ class AutoCompleteSetTimerTest {
     @Test
     fun `a ✕ during the pause ends with the first rep after it`() {
         val sim = Sim(durationSec = 5)
+        sim.paused = true
         sim.rep()
         sim.weightOn = false
         sim.frame()
         sim.timer.cancel()
+        sim.weightOn = true
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(6_000)
+        assertNull(sim.timer.countdown, "still held off: nothing counted since")
         sim.weightOn = true
         sim.frame()
         sim.reps = 2

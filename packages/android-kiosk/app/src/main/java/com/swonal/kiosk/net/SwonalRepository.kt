@@ -8899,7 +8899,7 @@ class SwonalRepository(
         val releasedCountId: Long,
         val countId: Long,
         val reduced: ReducedProgramSet? = null,
-        /** The held count's reps from before a pause ([SetRepTracker.pausedReps]). */
+        /** The held count's full-weight reps from before a pause ([pausedFullRepsLocked]). */
         val pausedReps: Int = 0
     ) {
         /** This snapshot with no released lift: a kiosk log passes the lift it logged itself ([rememberLoggedLocked]). */
@@ -8928,8 +8928,12 @@ class SwonalRepository(
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
         LiftAtLog(
             liftSeq.get(), telemetry.weightEnabled, lastReleasedLift, accessory, ui.activeUser?.id, ui.activeExercise?.id,
-            lastReleasedLiftCountId, setRepTracker.countId, reducedLift, setRepTracker.pausedReps
+            lastReleasedLiftCountId, setRepTracker.countId, reducedLift, pausedFullRepsLocked()
         )
+
+    /** Under [telemetryLock]: the held count's full-weight reps from before a pause ([RememberedLift.pausedReps]). */
+    private fun pausedFullRepsLocked(): Int =
+        (setRepTracker.pausedReps - assistedRepTracker.pausedLighterReps).coerceAtLeast(0)
 
     /**
      * Under [telemetryLock], for a kiosk set log ([logCompletedSetInternal]): the lift whose reps the set
@@ -9093,7 +9097,7 @@ class SwonalRepository(
             liftId = liftId,
             logged = false,
             adjustReps = fullReps,
-            pausedReps = setRepTracker.pausedReps
+            pausedReps = pausedFullRepsLocked()
         )
         lastReleasedLift = rememberLocked(withAutoFieldsLocked(lift, ui.currentStep, ui))
         lastReleasedLiftCountId = setRepTracker.countId

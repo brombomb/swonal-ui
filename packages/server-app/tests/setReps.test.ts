@@ -496,6 +496,16 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       expect(t.onFrame(1, KEY, true, 8, heavier)).toBe(1);
     });
 
+    it('never adds the reps of a late frame that reads the weight off', () => {
+      const t = new SetRepTracker();
+      engagement(t, 5, 8);
+      for (let i = 0; i < 3; i++) {
+        expect(t.onFrame(5, KEY, false, 8, LOAD)).toBe(5);
+        expect(t.onFrame(0, KEY, false, 8, LOAD)).toBe(5);
+      }
+      expect(engagement(t, 2, 8)).toBe(7);
+    });
+
     it('never goes on for another set', () => {
       const t = new SetRepTracker();
       engagement(t, 3, 8);

@@ -379,6 +379,11 @@ class AssistedRepTrackerTest {
         assertEquals(7, s.reps.setReps)
         assertEquals(3, s.lighter)
         assertEquals(200.0, s.volume, 1e-9)
+        assertEquals(5 to 2, s.reps.pausedReps to s.assisted.pausedLighterReps)
+        // The next set has none from before a pause.
+        s.reps.reset()
+        s.rep(base = 100.0)
+        assertEquals(0 to 0, s.reps.pausedReps to s.assisted.pausedLighterReps)
     }
 
     @Test

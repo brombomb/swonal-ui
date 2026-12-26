@@ -175,7 +175,8 @@ class SetRepTracker {
         if (counted > 0) {
             // A board that keeps its count at weight off may start the next one without a 0 between them
             if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
-                val continues = heldAcrossRelease && !loggedInPart &&
+                // With the weight on only: a late frame that reads it off never adds its reps to the held ones
+                val continues = weightOn && heldAcrossRelease && !loggedInPart &&
                     continueBelow != null && setReps > 0 && setReps < continueBelow &&
                     targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
                 if (continues) {

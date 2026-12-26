@@ -325,7 +325,9 @@ export class SetRepTracker {
       // A board that keeps its count at weight off may start the next one without a 0 between them.
       if (this.lastCounted <= 0 || (this.released !== null && weightOn && counted < this.lastCounted)) {
         // This engagement's first counted rep: it goes on from a set paused before its target, else replaces it.
+        // With the weight on only: a late frame that reads it off never adds its reps to the held ones.
         const continues =
+          weightOn &&
           this.released !== null &&
           continueBelow !== null &&
           this.held < continueBelow &&

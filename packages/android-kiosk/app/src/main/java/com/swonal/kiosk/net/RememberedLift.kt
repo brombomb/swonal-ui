@@ -24,7 +24,7 @@ import com.swonal.kiosk.model.Units
  * @param safetyCutout a safety cutout counted for this lift ([CutoutAttribution]): never adjusted.
  * @param adjustReps the full-weight reps among [reps] (the reps an assist made lighter left out), which alone count toward the
  *   rep goal for Auto-Adjust, never saving more than all of [reps] would (a goal met exactly skips the per-cable top); null = all.
- * @param pausedReps the reps among [reps] from before the weight was turned off and on again mid-set (0: one go). They help
+ * @param pausedReps the full-weight reps among [reps] from before the weight was turned off and on again mid-set (0: one go). They help
  *   meet the rep goal, but only the reps after the pause can beat it: a rest mid-set never earns a heavier weight.
  */
 data class RememberedLift(

@@ -310,6 +310,17 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a late frame with the weight off never adds its reps to the held count`() {
+        val tracker = SetRepTracker()
+        tracker.engagement(5, 8)
+        repeat(3) {
+            assertEquals(5, tracker.onFrame(5, KEY, false, 8, 40.0, "standard", 0))
+            assertEquals(5, tracker.onFrame(0, KEY, false, 8, 40.0, "standard", 0))
+        }
+        assertEquals(7, tracker.engagement(2, 8), "the set still goes on once the weight is on")
+    }
+
+    @Test
     fun `a correction goes on with the paused set, and a set taken back to 0 starts again`() {
         val tracker = SetRepTracker()
         tracker.engagement(3, 8)

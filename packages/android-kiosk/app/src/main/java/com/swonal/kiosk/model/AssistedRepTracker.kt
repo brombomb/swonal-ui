@@ -28,6 +28,9 @@ class AssistedRepTracker {
     /** The assist that lightened the latest lighter rep ("spotter" / "burnout"), or null. */
     var lighterAssist: String? = null
         private set
+    /** The lighter reps held when a paused set's count went on (among [SetRepTracker.pausedReps]); 0 for a set counted in one go. */
+    var pausedLighterReps = 0
+        private set
     /** The assist part of the latest frame's mode, or null. */
     var frameAssist: String? = null
         private set
@@ -79,6 +82,7 @@ class AssistedRepTracker {
                 lighterVolumeLb = 0.0
                 lighterAssist = null
             }
+            pausedLighterReps = lighterReps
             lastCounted = if (continued) carriedReps else 0
         }
         val assist = ModeCombos.assistPart(mode)
