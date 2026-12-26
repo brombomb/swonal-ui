@@ -96,6 +96,15 @@ class ArmGuideTest {
     }
 
     @Test
+    fun `an alternating move guides both arms until both are set`() {
+        val ex = row.copy(unilateral = true, sides = ExerciseFields.SIDES_ALTERNATING)
+        val left = ArmGuide.build(frame(4 to 9, 4 to 1, 2 to 0), ex)
+        assertTrue(left.left.matched && left.right.used && !left.right.matched && !left.allMatched)
+        val both = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), ex)
+        assertTrue(both.left.used && both.right.used && both.allMatched)
+    }
+
+    @Test
     fun `between notches the pointer stays at the last notch and is never in the set`() {
         val set = ArmGuide.build(frame(5 to 5, 5 to 5, 2 to 2), row)
         val moving = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, set)

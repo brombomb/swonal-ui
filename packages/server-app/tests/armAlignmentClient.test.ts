@@ -35,6 +35,12 @@ describe('web arm alignment (sets + one-arm moves)', () => {
     expect(armsMatchExercise(single, arms([1, 1, 0], [1, 1, 0]))).toBe(false);
   });
 
+  it('alternating moves need both arms', () => {
+    const alternating = { ...base, unilateral: true, sides: 'alternating' } as Exercise;
+    expect(armsMatchExercise(alternating, arms([9, 4, 4], [1, 1, 0]))).toBe(false);
+    expect(armsMatchExercise(alternating, arms([9, 4, 4], [9, 5, 4]))).toBe(true);
+  });
+
   it('a folded arm (A0) never matches pointing down (A1)', () => {
     const low = { ...base, recommendedHeight: 1, recommendedAngle: 1 } as Exercise;
     expect(armsMatchExercise(low, arms([1, 4, 1], [1, 4, 1]))).toBe(true);

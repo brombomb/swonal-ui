@@ -69,7 +69,7 @@ object ArmGuide {
 
         // One-arm moves: the arm that matches (or is closer) is the working arm. On a tie, both are guided.
         val (leftUsed, rightUsed) = when {
-            !ex.unilateral || alignment.leftMatched == alignment.rightMatched && alignment.leftMatched -> true to true
+            !ArmAlignmentHelper.usesOneArm(ex) || alignment.leftMatched == alignment.rightMatched && alignment.leftMatched -> true to true
             alignment.leftMatched -> true to false
             alignment.rightMatched -> false to true
             else -> {

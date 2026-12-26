@@ -10,7 +10,7 @@ data class ArmAlignmentState(
     val status: ArmAlignmentStatus,
     val leftMatched: Boolean,
     val rightMatched: Boolean,
-    /** Both arms for two-arm exercises; either arm for unilateral ones. */
+    /** Both arms, or either one when the move uses one arm (see [ArmAlignmentHelper.usesOneArm]). */
     val armsMatched: Boolean,
     val accessoryMatched: Boolean,
     val leftUnlocked: Boolean,
@@ -110,6 +110,9 @@ object ArmPositionSets {
 
 object ArmAlignmentHelper {
 
+    /** All reps on one side. Alternating moves are unilateral too, but use both arms in turn. */
+    fun usesOneArm(ex: Exercise): Boolean = ex.unilateral && ex.sides != ExerciseFields.SIDES_ALTERNATING
+
     fun evaluate(frame: TelemetryFrame, ex: Exercise): ArmAlignmentState {
         val arms = frame.armPositions
         val leftUnlocked = arms.rotation.leftUnlocked || arms.height.leftUnlocked || arms.angle.leftUnlocked
@@ -122,7 +125,8 @@ object ArmAlignmentHelper {
 
         val leftMatched = armMatches(leftUnlocked, arms.height.left, arms.rotation.left, arms.angle.left)
         val rightMatched = armMatches(rightUnlocked, arms.height.right, arms.rotation.right, arms.angle.right)
-        val armsMatched = if (ex.unilateral) leftMatched || rightMatched else leftMatched && rightMatched
+        val oneArm = usesOneArm(ex)
+        val armsMatched = if (oneArm) leftMatched || rightMatched else leftMatched && rightMatched
 
         val accessoryMatched = frame.accessory.equals(ex.accessory, ignoreCase = true)
 
@@ -136,18 +140,18 @@ object ArmAlignmentHelper {
         } else {
             "L:$leftCoords R:$rightCoords"
         }
-        // Unilateral with one matching arm: report the working arm only.
+        // One-arm move with one matching arm: report the working arm only.
         val matchedCoords = when {
-            !ex.unilateral || (leftMatched && rightMatched) -> leftCoords
+            !oneArm || (leftMatched && rightMatched) -> leftCoords
             leftMatched -> "L:$leftCoords"
             else -> "R:$rightCoords"
         }
 
         val anyUnlocked = leftUnlocked || rightUnlocked
         val status = when {
-            ex.unilateral && armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
-            ex.unilateral && !armsMatched && anyUnlocked -> ArmAlignmentStatus.UNLOCKED
-            ex.unilateral -> ArmAlignmentStatus.ADJUST
+            oneArm && armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
+            oneArm && !armsMatched && anyUnlocked -> ArmAlignmentStatus.UNLOCKED
+            oneArm -> ArmAlignmentStatus.ADJUST
             anyUnlocked -> ArmAlignmentStatus.UNLOCKED
             armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
             else -> ArmAlignmentStatus.ADJUST

@@ -1,4 +1,5 @@
 import type { Exercise } from '../types';
+import { sidesOf } from './sidesLabel';
 
 /** Positions that count as aligned: the allowed set, or just the recommended value when it is empty. */
 export function acceptedPositions(allowed: number[] | undefined, recommended: number): number[] {
@@ -23,8 +24,8 @@ export function rotationTarget(ex: Pick<Exercise, 'allowedRotations' | 'recommen
 type SidePair = { left?: number; right?: number } | undefined;
 
 /**
- * Live arms vs. an exercise's accepted positions. Two-arm exercises need both arms in place;
- * one-arm (unilateral) exercises need only the working arm, either side.
+ * Live arms vs. an exercise's accepted positions. Two-arm and alternating exercises need both arms
+ * in place; one-side exercises need only the working arm, either side.
  */
 export function armsMatchExercise(
   ex: Exercise,
@@ -37,7 +38,8 @@ export function armsMatchExercise(
     okH.includes(Math.round(arms?.height?.[side] ?? -1)) &&
     okR.includes(Math.round(arms?.rotation?.[side] ?? -1)) &&
     okA.includes(Math.round(arms?.angle?.[side] ?? -1));
-  return ex.unilateral ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
+  const oneArm = ex.unilateral && sidesOf(ex) !== 'alternating';
+  return oneArm ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
 }
 
 /** Compact set label: [4, 5] -> "4–5", [4, 6] -> "4,6", [3, 4, 5, 7] -> "3–5,7". */
