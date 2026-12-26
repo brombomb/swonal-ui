@@ -1007,6 +1007,9 @@ class EmbeddedApiRouter(
         // as from an older client (the set's history and the memory never disagree on the rep goal).
         val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
             ?.takeIf { it.targetReps == plan.targetReps }
+        // How many of its reps came before a pause (missing or malformed = none, as from an older client)
+        val autoPausedReps = ((b["autoStep"] as? JsonObject)?.get("pausedReps") as? JsonPrimitive)
+            ?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 } ?: 0
         // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
         val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
@@ -1015,7 +1018,7 @@ class EmbeddedApiRouter(
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(
-            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep, autoPausedReps
         ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,

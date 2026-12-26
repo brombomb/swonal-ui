@@ -297,12 +297,27 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a board that keeps its count at weight off and shows no 0 between still starts a new engagement`() {
+        val tracker = SetRepTracker()
+        fun frame(reps: Int, on: Boolean, lb: Double = 40.0) = tracker.onFrame(reps, KEY, on, 8, lb, "standard", 0)
+        frame(3, true)
+        frame(3, false)
+        assertEquals(4, frame(1, true), "the paused set goes on")
+        frame(3, true)
+        frame(3, false)
+        assertEquals(1, frame(1, true, lb = 50.0), "another weight: a set of its own")
+        assertEquals(0, tracker.carriedReps)
+    }
+
+    @Test
     fun `a correction goes on with the paused set, and a set taken back to 0 starts again`() {
         val tracker = SetRepTracker()
         tracker.engagement(3, 8)
         assertTrue(tracker.adjust(+1))
         assertEquals(6, tracker.engagement(2, 8))
         assertEquals(1, tracker.adjustment)
+        assertEquals(3, tracker.carriedReps)
+        assertEquals(4, tracker.pausedReps, "the reps held at the pause, the correction included")
 
         val byHand = SetRepTracker()
         byHand.engagement(0, 8)

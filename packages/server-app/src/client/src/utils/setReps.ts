@@ -298,6 +298,11 @@ export class SetRepTracker {
     return this.gen;
   }
 
+  /** The reps of `setReps` from before a pause; 0 for a set counted in one go. */
+  get pausedReps(): number {
+    return this.carried;
+  }
+
   /**
    * Feed one telemetry frame; returns the current set's reps after it. `continueBelow` is the routine
    * step's target, null in Free Lift or once the step's set is logged.
@@ -317,7 +322,8 @@ export class SetRepTracker {
     this.lastBoardReps = reps;
     const counted = reps - this.baseline;
     if (counted > 0) {
-      if (this.lastCounted <= 0) {
+      // A board that keeps its count at weight off may start the next one without a 0 between them.
+      if (this.lastCounted <= 0 || (this.released !== null && weightOn && counted < this.lastCounted)) {
         // This engagement's first counted rep: it goes on from a set paused before its target, else replaces it.
         const continues =
           this.released !== null &&

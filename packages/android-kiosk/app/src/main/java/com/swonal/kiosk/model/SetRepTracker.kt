@@ -125,6 +125,13 @@ class SetRepTracker {
     var carriedReps: Int = 0
         private set
 
+    /**
+     * The reps held (the lifter's correction included) when the count went on after a pause; 0 for a set
+     * counted in one engagement. They count toward the rep goal, never past it (`RememberedLift.pausedReps`).
+     */
+    var pausedReps: Int = 0
+        private set
+
     /** The held count was logged but its set didn't end ([noteLogged]): a later engagement never adds to it. */
     private var loggedInPart = false
 
@@ -166,13 +173,15 @@ class SetRepTracker {
         lastBoardReps = reps
         val counted = reps - baseline
         if (counted > 0) {
-            if (lastCounted <= 0) {
+            // A board that keeps its count at weight off may start the next one without a 0 between them
+            if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
                 val continues = heldAcrossRelease && !loggedInPart &&
                     continueBelow != null && setReps > 0 && setReps < continueBelow &&
                     targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
                 if (continues) {
                     // A set paused before its target: count on from what it held, correction included.
                     carriedReps = countedReps
+                    pausedReps = setReps
                 } else {
                     // The first rep of a later engagement replaces the held count, and the correction
                     // made to it (also one made by hand alone, with no board count, before the weight
@@ -183,6 +192,7 @@ class SetRepTracker {
                         tapped = false
                     }
                     carriedReps = 0
+                    pausedReps = 0
                     loggedInPart = false
                 }
                 heldAcrossRelease = false
@@ -256,6 +266,7 @@ class SetRepTracker {
         tapped = false
         heldAcrossRelease = false
         carriedReps = 0
+        pausedReps = 0
         loggedInPart = false
         generation++
         countId++

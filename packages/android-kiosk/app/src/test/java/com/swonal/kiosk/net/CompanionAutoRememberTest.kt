@@ -186,6 +186,17 @@ class CompanionAutoRememberTest {
     }
 
     @Test
+    fun `goal 8, a Companion's paused set that passes the goal keeps the AUTO weight`() {
+        autoAdjust(true)
+        // 6 reps, a pause, 7 more: 13 on goal 8 would add 10 percent in one go; only the 7 after the pause could beat it
+        val sessionId = companionRowLifted(reps = 7)
+        assertEquals(201, postSet(sessionId, reps = 13, planReps = 8,
+            autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0,"pausedReps":6}"""))
+        awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 8 }
+        assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
+    }
+
+    @Test
     fun `a Companion's second log of the same lift doesn't adjust its AUTO weight again`() {
         autoAdjust(true)
         val sessionId = companionRowLifted(reps = 8)

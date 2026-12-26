@@ -450,7 +450,9 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
     it('goes on from its held count, also twice, and reaches the auto-log', () => {
       const t = new SetRepTracker();
       expect(engagement(t, 3, 8)).toBe(3);
+      expect(t.pausedReps).toBe(0);
       expect(engagement(t, 2, 8)).toBe(5);
+      expect(t.pausedReps).toBe(3);
       expect(engagement(t, 0, 8)).toBe(5);
       expect(engagement(t, 3, 8)).toBe(8);
       expect(autoLogReps(t.setReps, 8)).toBe(8);
@@ -479,6 +481,19 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       const t = new SetRepTracker();
       for (const r of [0, 1, 2, 3, 0, 1]) t.onFrame(r, KEY, true, 8, LOAD);
       expect(t.setReps).toBe(1);
+    });
+
+    it('sees a new engagement on a board that keeps its count at weight off and shows no 0 between', () => {
+      const t = new SetRepTracker();
+      const heavier = { ...LOAD, target_weight_lb: 50 };
+      t.onFrame(3, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, false, 8, LOAD);
+      expect(t.onFrame(1, KEY, true, 8, LOAD)).toBe(4);
+      t.onFrame(1, KEY, false, 8, LOAD);
+      t.onFrame(0, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, false, 8, LOAD);
+      expect(t.onFrame(1, KEY, true, 8, heavier)).toBe(1);
     });
 
     it('never goes on for another set', () => {

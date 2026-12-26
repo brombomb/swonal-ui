@@ -2661,6 +2661,8 @@ export function useSwonalState() {
 
       // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
       const countedReps = setRepTrackerRef.current.setReps;
+      // Read with it: how many of them came before a pause.
+      const pausedReps = setRepTrackerRef.current.pausedReps;
       const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps, isTimedOnly(currentStep));
       if (decision.kind === 'confirm') {
         // Nothing counted and no explicit count: never log a guessed rep count; ask instead. The
@@ -2727,7 +2729,7 @@ export function useSwonalState() {
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
           ...nextStepFieldForLog(currentStep ? routineSteps[currentStepIdx + 1] : null),
           // The AUTO step it was lifted on, for a kiosk's memory of the lifter's AUTO weight (none on a fixed step).
-          ...autoStepFieldForLog(currentStep, activeExercise.id),
+          ...autoStepFieldForLog(currentStep, activeExercise.id, pausedReps),
         }),
       });
 

@@ -35,8 +35,8 @@ class AutoCompleteSetTimerTest {
         /** The caller's set ([SetRepTracker.generation]). */
         var setGeneration = 0L
         var startPointMoved = false
-        /** Reps of [reps] from before a pause ([SetRepTracker.carriedReps]). */
-        var carriedReps = 0
+        /** The set is short of its step's target. */
+        var paused = false
 
         fun frame(leftVel: Double = 0.0, rightVel: Double = 0.0): Boolean {
             val f = TelemetryFrame(
@@ -48,8 +48,7 @@ class AutoCompleteSetTimerTest {
             )
             val result = timer.onFrame(
                 now, f, setKey, context, durationSec,
-                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration,
-                carriedReps = carriedReps
+                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration, paused = paused
             )
             if (result) fired++
             now += frameMs
@@ -700,6 +699,7 @@ class AutoCompleteSetTimerTest {
     @Test
     fun `a paused set that goes on learns its rest point again, so a hold at the old bottom isn't rest`() {
         val sim = Sim(durationSec = 5)
+        sim.paused = true
         sim.rep()
         sim.rep()
         sim.weightOn = false
@@ -711,9 +711,13 @@ class AutoCompleteSetTimerTest {
         sim.weightOn = true
         sim.frame()
         assertNull(sim.timer.countdown, "turning the weight on ends it")
-        sim.moveTo(80.0, 1_400)
+        // Bracing at the new bottom, or holding at the old one on the way up, before the first new rep.
+        sim.hold(10_000)
+        sim.moveTo(60.0, 1_000)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        sim.moveTo(80.0, 500)
         sim.moveTo(20.0, 1_400)
-        sim.carriedReps = 2
         sim.reps = 3
         sim.frame()
         sim.moveTo(80.0, 1_400)
@@ -721,7 +725,14 @@ class AutoCompleteSetTimerTest {
         sim.hold(10_000)
         assertNull(sim.timer.countdown)
         assertEquals(0, sim.fired)
-        // The weight off still starts it, for the whole count.
+        // The new bottom is learned: resting there under load starts it.
+        sim.moveTo(20.0, 1_000)
+        sim.reps = 4
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown)
+        // Lifting off again stops it, and the weight off starts it for the whole count.
+        sim.moveTo(60.0, 700)
+        assertNull(sim.timer.countdown)
         sim.weightOn = false
         sim.hold(5_500)
         assertEquals(1, sim.fired)
@@ -736,7 +747,6 @@ class AutoCompleteSetTimerTest {
         sim.timer.cancel()
         sim.weightOn = true
         sim.frame()
-        sim.carriedReps = 1
         sim.reps = 2
         sim.frame()
         sim.weightOn = false
