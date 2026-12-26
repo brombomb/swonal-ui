@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -130,4 +131,18 @@ class RefreshDaemonStatusTest {
         assertTrue(ran.get(), "the server's status did not land inside the refresh")
         assertFalse(repo.uiStateFlow.value.daemonConnected, "the refresh put back the daemon link as up")
     }
+
+    @Test
+    fun `exercise media refresh preserves a lock acquired after import`() = withRepo { repo ->
+        repo.refreshAppState()
+        val exerciseId = repo.uiStateFlow.value.exercises.first().id
+        repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+        repo.bootstrapAndConnect()
+        assertTrue(repo.uiStateFlow.value.authRequired)
+        repo.localDb.updateExercise(exerciseId, mediaUrl = "/media/test.mp4", updateMediaUrl = true)
+        repo.refreshExerciseMedia()
+        assertTrue(repo.uiStateFlow.value.authRequired)
+        assertEquals("/media/test.mp4", repo.uiStateFlow.value.exercises.first { it.id == exerciseId }.mediaUrl)
+    }
+
 }

@@ -85,6 +85,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var liveSyncStatusTv: TextView? = null
     private var latestVersionTv: TextView? = null
     private var liveOutdatedDaemonBanner: View? = null
+    private var liveSwitchToStockRow: View? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
@@ -210,7 +211,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         headerContainer.removeAllViews()
         headerContainer.addView(createFullScreenHeader(
             "Application Settings",
-            "Profiles, AI Coach, Network & TLS, Hardware Admin & System",
+            "Profiles, AI Coach, Network, Exercises & System",
             versionBadge
         ))
 
@@ -391,22 +392,49 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private fun renderTabs() {
         val p = palette
         val d = resources.displayMetrics.density
-        val labels = listOf("Profiles", "AI Coach", "Network & TLS", "Admin & System")
+        val tabs = listOf(
+            "Profiles" to com.swonal.kiosk.R.drawable.ic_users,
+            "AI Coach" to com.swonal.kiosk.R.drawable.ic_bot,
+            "Network" to com.swonal.kiosk.R.drawable.ic_wifi,
+            "Exercises" to com.swonal.kiosk.R.drawable.ic_dumbbell,
+            "Admin" to com.swonal.kiosk.R.drawable.ic_settings
+        )
         tabBar.removeAllViews()
-        labels.forEachIndexed { idx, label ->
+        tabs.forEachIndexed { idx, (label, iconRes) ->
             val isSel = activeTab == idx
-            tabBar.addView(makePillButton(label, active = isSel) {
-                activeTab = idx
-                renderTabs()
-                renderBody()
-            }.apply {
-                textSize = 14f
+            val fg = if (isSel) p.accentTextColor else p.textPrimary
+            val tabBtn = LinearLayout(requireContext()).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
                 background = if (isSel) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
-                setTextColor(if (isSel) p.accentTextColor else p.textPrimary)
+                setPadding(dp(10), 0, dp(10), 0)
                 layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
-                    if (idx < labels.lastIndex) marginEnd = dp(10)
+                    if (idx < tabs.lastIndex) marginEnd = dp(8)
                 }
-            })
+                setOnClickListener {
+                    activeTab = idx
+                    renderTabs()
+                    renderBody()
+                }
+                addView(android.widget.ImageView(requireContext()).apply {
+                    setImageResource(iconRes)
+                    setColorFilter(fg)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                        marginEnd = dp(6)
+                    }
+                })
+                addView(TextView(requireContext()).apply {
+                    text = label
+                    textSize = 13.5f
+                    typeface = SwonalFonts.interBold(requireContext())
+                    setTextColor(fg)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+            }
+            tabBar.addView(tabBtn)
         }
     }
 
@@ -421,6 +449,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         latestVersionTv = null
         localTlsStatus = null
         liveOutdatedDaemonBanner = null
+        liveSwitchToStockRow = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
         firstSetOnlyRow = null
@@ -434,6 +463,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             0 -> renderProfilesTab()
             1 -> renderAiCoachTab()
             2 -> renderNetworkTlsTab()
+            3 -> renderEmbeddedExerciseCatalogCard()
             else -> renderAdminSystemTab()
         }
     }
@@ -1850,7 +1880,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
         renderBackupsAndExportCard()
-        renderEmbeddedExerciseCatalogCard()
         renderEmbeddedBugReportCard()
         renderSafetyDisclaimerCard()
     }
@@ -2576,9 +2605,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             app.prefs.stockTonalDisabled
         )
         var stockBusy = false
-        fun stockLabel(disabled: Boolean) = if (disabled) "Disabled" else "Enabled"
+        fun stockLabel(disabled: Boolean) = if (disabled) "Blocked" else "Allowed"
         val (stockRow, stockValueTv) = makeLargeToggleRow(
-            "Disable Stock Tonal (System)",
+            "Stock Tonal System Apps",
             stockLabel(stockDisabled)
         )
         stockRow.setOnClickListener {
@@ -2606,8 +2635,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     val result = applied.command
                     if (!isAdded) return@launch
                     if (result == null || result.exitCode == com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN) {
-                        // Stopped waiting: the change may still land.
-                        stockValueTv.text = "Not confirmed"
+                        // Stopped waiting: the change may still land. Reconcile with the observed package state.
+                        val observed = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+                            requireContext(),
+                            app.prefs.stockTonalDisabled
+                        )
+                        stockDisabled = observed
+                        app.prefs.stockTonalDisabled = observed
+                        stockValueTv.text = "Not confirmed (${stockLabel(observed)})"
+                        liveSwitchToStockRow?.visibility = if (observed) View.GONE else View.VISIBLE
                         Toast.makeText(
                             requireContext(),
                             "Couldn't confirm the Stock Tonal change; it may still finish. Reopen Settings to see the current state.",
@@ -2617,6 +2653,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         stockDisabled = nextDisabled
                         app.prefs.stockTonalDisabled = nextDisabled
                         stockValueTv.text = stockLabel(nextDisabled)
+                        liveSwitchToStockRow?.visibility = if (stockDisabled) View.GONE else View.VISIBLE
                         Toast.makeText(
                             requireContext(),
                             if (nextDisabled) {
@@ -2629,7 +2666,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
-                        stockValueTv.text = stockLabel(stockDisabled)
+                        // Partial package commands can still change com.tonal.app before a later failure.
+                        val observed = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+                            requireContext(),
+                            app.prefs.stockTonalDisabled
+                        )
+                        stockDisabled = observed
+                        app.prefs.stockTonalDisabled = observed
+                        stockValueTv.text = stockLabel(observed)
+                        liveSwitchToStockRow?.visibility = if (observed) View.GONE else View.VISIBLE
                         val detail = result.stderr.ifBlank { result.stdout }.trim().take(120)
                         Toast.makeText(
                             requireContext(),
@@ -2651,14 +2696,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         card.addView(stockRow)
         addDescription(
-            "Disabled: immediately runs `pm disable` as root on Stock Tonal (machineclient2, com.tonal.app, launcher, " +
+            "Blocked: immediately runs `pm disable` as root on Stock Tonal (machineclient2, com.tonal.app, launcher, " +
                 "and the stock motor service mcb.service); this persists across reboots and hides the Stock Tonal UI " +
-                "shortcut. Enabled: runs `pm enable` on the Stock Tonal apps and launcher. If the Swonal daemon is " +
+                "shortcut. Allowed: runs `pm enable` on the Stock Tonal apps and launcher. If the Swonal daemon is " +
                 "installed (or root can't check), the stock motor service stays off so the daemon keeps the motor and its " +
                 "supervisor keeps restarting it; switching with Stock Tonal UI turns it on through the daemon (if the " +
                 "daemon isn't running, turn the Tonal off and on first). " +
                 "When the kiosk confirms no daemon is installed, it is re-enabled too. " +
-                "The daemon's boot scripts may disable Stock Tonal again at the next boot."
+                "The daemon's boot scripts may block Stock Tonal again at the next boot."
         )
 
         var takeOver = app.prefs.takeOverMotorOnBoot
@@ -2887,13 +2932,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         })
         card.addView(row1)
 
+        val stockDisabledNow = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+            requireContext(),
+            app.prefs.stockTonalDisabled
+        )
         val row2 = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
+            visibility = if (stockDisabledNow) View.GONE else View.VISIBLE
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
+        liveSwitchToStockRow = row2
         row2.addView(makePillButton("Switch to Stock Tonal UI (shows floating Return to Swonal button)") {
             viewLifecycleOwner.lifecycleScope.launch {
                 if (repo.stockHandoffBlockedByBoot()) return@launch
@@ -3125,8 +3176,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val d = resources.displayMetrics.density
         val card = createSurfaceCard()
         card.addView(makeCardHeading(
-            "Exercise Catalog & Form Media (${repo.uiStateFlow.value.exercises.size})",
-            "Tap any exercise to edit its Form Demo Video/Image URL, or create a custom exercise"
+            "Exercise Catalog (${repo.uiStateFlow.value.exercises.size})",
+            "Browse all movements or add a custom exercise (form media is configured via Manage Exercises & Form Media on the kiosk web Admin page)"
         ))
 
         // Collapsible + Add Custom Exercise form
@@ -3144,7 +3195,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             addFormBox.visibility = if (addFormBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }.apply {
             textSize = 14f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 bottomMargin = dp(12)
             }
         }
@@ -3152,36 +3203,28 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         val newNameIn = makeInput("Exercise Name (e.g. Cable Face Pull)").apply {
             textSize = 14.5f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 bottomMargin = dp(8)
             }
         }
         val newMuscleIn = makeInput("Muscle Group (Chest, Back, Shoulders, Legs, Arms, Core)", "Back").apply {
             textSize = 14.5f
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         }
         val newAccIn = makeInput("Accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS)", "ROPE").apply {
             textSize = 14.5f
-            layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }
         val metaRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(10)
             }
             addView(newMuscleIn)
             addView(newAccIn)
         }
-        val newMediaIn = makeInput("Form Media URL (/media/foo.svg or https://.../demo.mp4)", "").apply {
-            textSize = 14.5f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)).apply {
-                bottomMargin = dp(10)
-            }
-        }
         addFormBox.addView(newNameIn)
         addFormBox.addView(metaRow)
-        addFormBox.addView(newMediaIn)
 
         val filterRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3223,127 +3266,82 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     (q.isEmpty() || ex.name.lowercase().contains(q) || ex.muscleGroup.lowercase().contains(q) || ex.accessory.lowercase().contains(q))
             }
             listBox.removeAllViews()
-            filtered.forEach { ex ->
-                val isExpanded = expandedExerciseId == ex.id
-                val rowCard = LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = if (isExpanded) p.accentMutedDrawable(d, 14f, 1.5f) else p.elevatedPillDrawable(d, 14f)
-                    setPadding(dp(18), dp(14), dp(18), dp(14))
+            val cols = 3
+            filtered.chunked(cols).forEach { rowItems ->
+                val gridRow = LinearLayout(requireContext()).apply {
+                    orientation = LinearLayout.HORIZONTAL
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(8) }
                 }
-
-                val topRow = LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener {
-                        expandedExerciseId = if (isExpanded) null else ex.id
-                        renderCatalog()
-                    }
-                }
-                val mediaSummary = ex.mediaUrl?.takeIf { it.isNotBlank() }?.let { "Media: $it" } ?: "No form media — tap to configure"
-                topRow.addView(LinearLayout(requireContext()).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    addView(TextView(requireContext()).apply {
-                        text = ex.name
-                        textSize = 15.5f
-                        typeface = SwonalFonts.sansExtraBold(requireContext())
-                        setTextColor(p.textPrimary)
-                    })
-                    addView(TextView(requireContext()).apply {
-                        text = "${ex.muscleGroup}  •  ${ex.accessory}${if (ex.unilateral) "  •  Unilateral" else ""}"
-                        textSize = 13f
-                        setTextColor(p.textMuted)
-                    })
-                    addView(TextView(requireContext()).apply {
-                        text = mediaSummary
-                        textSize = 12f
-                        typeface = SwonalFonts.monoBold(requireContext())
-                        setTextColor(if (ex.mediaUrl.isNullOrBlank()) p.textMuted else p.accentInk)
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = dp(2) }
-                    })
-                })
-                topRow.addView(TextView(requireContext()).apply {
-                    text = ArmPositionSets.targetCoords(ex, sep = "  ")
-                    textSize = 14f
-                    typeface = SwonalFonts.monoBold(requireContext())
-                    setTextColor(p.accentInk)
-                    background = p.accentMutedDrawable(d, 10f, 1f, interactive = false)
-                    setPadding(dp(12), dp(6), dp(12), dp(6))
-                })
-                rowCard.addView(topRow)
-
-                if (isExpanded) {
-                    rowCard.addView(makeDivider())
-                    rowCard.addView(makeSectionLabel("Form Demo Media URL (/media/... or https://...)"))
-                    val mediaInput = makeInput("/media/chest-press.svg or https://.../demo.mp4", ex.mediaUrl.orEmpty()).apply {
-                        textSize = 14.5f
-                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
-                            bottomMargin = dp(10)
+                rowItems.forEachIndexed { colIdx, ex ->
+                    val tile = LinearLayout(requireContext()).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = p.elevatedPillDrawable(d, 12f)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        minimumHeight = dp(64)
+                        isClickable = true
+                        isFocusable = true
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                            if (colIdx < cols - 1) marginEnd = dp(8)
                         }
-                    }
-                    rowCard.addView(mediaInput)
-
-                    val btnRow = LinearLayout(requireContext()).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    }
-                    btnRow.addView(makeAccentButton("Save Media URL") {
-                        val nextUrl = mediaInput.text.toString().trim().ifEmpty { null }
-                        viewLifecycleOwner.lifecycleScope.launch {
-                            runCatching {
-                                repo.localEngine.updateExercise(
-                                    exerciseId = ex.id,
-                                    mediaUrl = nextUrl,
-                                    updateMediaUrl = true
-                                )
-                            }.onSuccess {
-                                repo.refreshAppState()
-                                repo.notifyDirtySync()
-                                Toast.makeText(requireContext(), "Updated media for ${ex.name}", Toast.LENGTH_SHORT).show()
-                                expandedExerciseId = null
-                                renderCatalog()
-                            }.onFailure { err ->
-                                Toast.makeText(requireContext(), err.message ?: "Invalid media URL", Toast.LENGTH_LONG).show()
+                        setOnClickListener {
+                            val ui = repo.uiStateFlow.value
+                            if (ui.authRequired) return@setOnClickListener
+                            val activeRoutine = ui.activeTemplateName
+                                ?: if (ui.routineSteps.isNotEmpty()) "your active routine" else null
+                            if (activeRoutine != null) {
+                                if (repo.isWeightCurrentlyEngaged()) {
+                                    Toast.makeText(
+                                        requireContext(),
+                                        "Disengage weight before switching exercises",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@setOnClickListener
+                                }
+                                android.app.AlertDialog.Builder(requireContext())
+                                    .setTitle("Leave active routine?")
+                                    .setMessage("Selecting ${ex.name} will replace \"$activeRoutine\" with a free lift.")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Switch") { _, _ ->
+                                        if (isAdded) repo.selectFreeExercise(ex)
+                                    }
+                                    .show()
+                            } else {
+                                repo.selectFreeExercise(ex)
                             }
                         }
-                    }.apply {
-                        textSize = 14f
-                        layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(8) }
-                    })
-                    btnRow.addView(makePillButton("Clear Media") {
-                        viewLifecycleOwner.lifecycleScope.launch {
-                            runCatching {
-                                repo.localEngine.updateExercise(
-                                    exerciseId = ex.id,
-                                    mediaUrl = null,
-                                    updateMediaUrl = true
-                                )
-                            }.onSuccess {
-                                repo.refreshAppState()
-                                repo.notifyDirtySync()
-                                Toast.makeText(requireContext(), "Cleared media for ${ex.name}", Toast.LENGTH_SHORT).show()
-                                expandedExerciseId = null
-                                renderCatalog()
-                            }
-                        }
-                    }.apply {
-                        textSize = 14f
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44))
-                    })
-                    rowCard.addView(btnRow)
+                        addView(TextView(requireContext()).apply {
+                            text = ex.name
+                            textSize = 13.5f
+                            typeface = SwonalFonts.interBold(requireContext())
+                            setTextColor(p.textPrimary)
+                            maxLines = 2
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                        })
+                        addView(TextView(requireContext()).apply {
+                            text = "${ex.muscleGroup} · ${AccessoryCatalog.label(ex.accessory, short = true)}"
+                            textSize = 11.5f
+                            setTextColor(p.textMuted)
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(3) }
+                        })
+                    }
+                    gridRow.addView(tile)
                 }
-
-                listBox.addView(rowCard)
+                for (emptyIdx in rowItems.size until cols) {
+                    gridRow.addView(View(requireContext()).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                            if (emptyIdx < cols - 1) marginEnd = dp(8)
+                        }
+                    })
+                }
+                listBox.addView(gridRow)
             }
         }
 
@@ -3352,7 +3350,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val muscle = newMuscleIn.text.toString().trim().ifEmpty { "Full Body" }
             val acc = AccessoryCatalog.normalizeOrNull(newAccIn.text.toString())
                 ?.takeIf { it in AccessoryCatalog.ATTACHMENT_BUTTONS } ?: "HANDLES"
-            val media = newMediaIn.text.toString().trim().ifEmpty { null }
             if (name.isEmpty()) {
                 Toast.makeText(requireContext(), "Enter an exercise name", Toast.LENGTH_SHORT).show()
                 return@makeAccentButton
@@ -3363,13 +3360,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         name = name,
                         muscleGroup = muscle,
                         accessory = acc,
-                        mediaUrl = media
+                        mediaUrl = null
                     )
                 }.onSuccess {
                     repo.refreshAppState()
                     repo.notifyDirtySync()
                     newNameIn.setText("")
-                    newMediaIn.setText("")
                     addFormBox.visibility = View.GONE
                     Toast.makeText(requireContext(), "Created exercise $name", Toast.LENGTH_SHORT).show()
                     renderCatalog()
@@ -3379,7 +3375,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             }
         }.apply {
             textSize = 14f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
         })
         card.addView(addFormBox)
 

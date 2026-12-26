@@ -206,9 +206,13 @@ export function fieldsForUpdate(
 }
 
 /** Prisma row -> API JSON: allowed* and muscleGroups as arrays, effective place/sides/tracking. */
-export function toApiExerciseRow<T extends StoredAllowedPositions & StoredExerciseFields>(row: T) {
+export function toApiExerciseRow<T extends StoredAllowedPositions & StoredExerciseFields & {
+  mediaUrl: string | null; videoPackMediaUrl?: string | null;
+}>(row: T) {
+  const { videoPackMediaUrl, ...api } = toApiExercise(row);
   return {
-    ...toApiExercise(row),
+    ...api,
+    mediaUrl: videoPackMediaUrl ?? row.mediaUrl,
     muscleGroups: effectiveMuscleGroups(row),
     place: effectivePlace(row),
     sides: effectiveSides(row),

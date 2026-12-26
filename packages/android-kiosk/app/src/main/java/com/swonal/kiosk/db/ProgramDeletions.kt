@@ -97,7 +97,23 @@ internal fun deleteProgramUnlocked(c: SQLiteConnection, deletion: ProgramDeletio
  */
 private fun keepRunsAsShown(c: SQLiteConnection, deletion: ProgramDeletion) {
     val plans = readPrograms(c, deletion.userId)
-    var runs = plans.zip(resolveRunWindows(plans)).filter { it.first.id != deletion.id }
+    val effective = resolveRunWindows(plans)
+    val deletedIndex = plans.indexOfFirst { it.id == deletion.id }
+    if (deletedIndex < 0) return
+    val deleted = effective[deletedIndex]
+    val windows = deleted.windows + if (deleted.status == "active") listOf(listOf(deleted.since, 8640000000000000L)) else emptyList()
+    var runs = plans.mapIndexedNotNull { i, plan ->
+        if (i == deletedIndex) return@mapIndexedNotNull null
+        val run = effective[i]
+        val exclusions = run.prior.flatMap { (start, end, closed) ->
+            (windows + deleted.prior.filter { it[2] < closed || (it[2] == closed && deletedIndex < i) })
+                .map { listOf(maxOf(start, it[0]), minOf(end, it[1]), closed) }.filter { it[0] < it[1] }
+        }
+        plan to run.copy(
+            activationDependency = run.activationDependency?.takeUnless { it.id == deletion.id },
+            priorExclusions = (run.priorExclusions + exclusions).distinct()
+        )
+    }
     // Storing one run as paused takes away the activation that kept another paused, so look again until
     // nothing changes. Runs the deletion doesn't touch keep their revision: raising it would beat an edit
     // made on another device.

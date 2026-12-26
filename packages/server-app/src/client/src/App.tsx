@@ -20,9 +20,34 @@ const RouteLoadingFallback = ({ label = 'Loading View...', hint }: { label?: str
       style={{ borderTopColor: 'var(--accent-primary)' }}
     />
     <p className="text-sm font-bold opacity-85">{label}</p>
+    <EmergencyWeightOff />
     {hint ? <p className="text-xs opacity-60 max-w-xs">{hint}</p> : null}
   </div>
 );
+
+// A locked browser has no session or telemetry. Only request disengagement
+// and never infer motor state from socket delivery.
+function EmergencyWeightOff() {
+  const [requested, setRequested] = useState(false);
+  const stop = () => {
+    setRequested(true);
+    // A local trainer can always disengage. Remote browsers need their existing session.
+    void fetch('/api/emergency/weight-off', {
+      method: 'POST',
+      headers: { 'X-Swonal-Emergency': 'disable_weight' },
+      credentials: 'same-origin',
+      redirect: 'error',
+    }).catch(() => { /* Keep the warning and retry control visible. */ });
+  };
+  return (
+    <div className="w-full max-w-sm">
+      <button type="button" className="w-full rounded-xl bg-red-700 py-4 font-black text-white" onClick={stop}>
+        WEIGHT OFF
+      </button>
+      {requested && <p role="alert">Weight off unconfirmed. Check the trainer and use its WEIGHT OFF control.</p>}
+    </div>
+  );
+}
 
 function BootstrapStatusScreen({
   swonal,
@@ -39,6 +64,7 @@ function BootstrapStatusScreen({
       className="swonal-canvas min-h-screen min-h-[100dvh] flex items-center justify-center p-6"
     >
       <div className="surface-card rounded-3xl p-7 max-w-sm w-full text-center space-y-4">
+        <EmergencyWeightOff />
         {isError ? (
           <>
             <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-amber-500/15 border border-amber-500/35 text-amber-400">
@@ -159,9 +185,11 @@ export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authCheckSlow, setAuthCheckSlow] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [retryStatus, setRetryStatus] = useState(false);
 
   const checkAuth = useCallback(async () => {
     const controller = new AbortController();
@@ -171,10 +199,15 @@ export function App() {
       const resp = await fetch('/api/auth/status', { signal: controller.signal });
       if (resp.ok) {
         const data = (await resp.json()) as { enabled?: boolean; authenticated?: boolean };
-        setAuthenticated(!data.enabled || Boolean(data.authenticated));
+        if (typeof data.authenticated !== 'boolean' && typeof data.enabled !== 'boolean') return null;
+        setNeedsSetup(data.enabled === false && data.authenticated === false);
+        const allowed = data.authenticated ?? !data.enabled;
+        setAuthenticated(allowed);
+        return allowed;
       }
+      return null;
     } catch {
-      // ignore network error or timeout during initial boot; bootstrap screen will surface retry if server is unreachable
+      return null;
     } finally {
       clearTimeout(slowTimer);
       clearTimeout(timeoutTimer);
@@ -188,22 +221,29 @@ export function App() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!passcode.trim()) return;
+    if (submitting || (!retryStatus && !passcode.trim())) return;
     setSubmitting(true);
     setLoginError(null);
     try {
-      const resp = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcode.trim() }),
-      });
-      if (resp.ok) {
-        setPasscode('');
-        setAuthenticated(true);
-      } else {
-        const err = (await resp.json().catch(() => ({}))) as { error?: string };
-        setLoginError(err.error || 'Invalid passcode');
+      if (!retryStatus) {
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: passcode.trim() }),
+        });
+        if (!resp.ok) {
+          const err = (await resp.json().catch(() => ({}))) as { error?: string };
+          setLoginError(err.error || 'Invalid passcode');
+          return;
+        }
       }
+      const allowed = await checkAuth();
+      setRetryStatus(allowed === null);
+      if (allowed === null) setLoginError('Signed in, but could not verify the session. Retry the status check.');
+      else if (!allowed) setLoginError('Session unavailable. Please sign in again.');
+      else setPasscode('');
+    } catch {
+      setLoginError('Could not reach the server. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -229,34 +269,42 @@ export function App() {
           onSubmit={handleLogin}
           className="surface-card rounded-3xl p-8 max-w-sm w-full space-y-5 text-center"
         >
-          <div className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center elevated-pill">
-            <Lock size={26} style={{ color: 'var(--accent-primary)' }} />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black tracking-tight">Swonal Gym Locked</h1>
-            <p className="text-xs opacity-70 mt-1">
-              Enter your gym passcode to control weights, workouts, and settings.
-            </p>
-          </div>
-          <input
-            type="password"
-            autoFocus
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder="Enter passcode"
-            className="w-full elevated-pill px-4 py-3 rounded-xl text-center text-base font-bold outline-none"
-          />
-          {loginError && (
-            <p className="text-xs font-bold text-red-400">{loginError}</p>
+          <EmergencyWeightOff />
+          {needsSetup ? (
+            <p>Remote access requires a Home Server passcode. Set SWONAL_AUTH_PASSCODE on the server and reload.</p>
+          ) : (
+            <>
+              <div className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center elevated-pill">
+                <Lock size={26} style={{ color: 'var(--accent-primary)' }} />
+              </div>
+              <div>
+                <h1 className="text-2xl font-black tracking-tight">Swonal Gym Locked</h1>
+                <p className="text-xs opacity-70 mt-1">
+                  Enter your gym passcode to control weights, workouts, and settings.
+                </p>
+              </div>
+              <input
+                type="password"
+                autoFocus
+                value={passcode}
+                disabled={submitting}
+                onChange={(e) => { setPasscode(e.target.value); setRetryStatus(false); setLoginError(null); }}
+                placeholder="Enter passcode"
+                className="w-full elevated-pill px-4 py-3 rounded-xl text-center text-base font-bold outline-none"
+              />
+              {loginError && (
+                <p className="text-xs font-bold text-red-400">{loginError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-3 rounded-xl font-black text-sm text-slate-950 disabled:opacity-50"
+                style={{ backgroundColor: 'var(--accent-primary)' }}
+              >
+                {submitting ? 'Unlocking...' : retryStatus ? 'Retry status check' : 'Unlock Swonal'}
+              </button>
+            </>
           )}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-3 rounded-xl font-black text-sm text-slate-950 disabled:opacity-50"
-            style={{ backgroundColor: 'var(--accent-primary)' }}
-          >
-            {submitting ? 'Unlocking...' : 'Unlock Swonal'}
-          </button>
         </form>
       </div>
     );

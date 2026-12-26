@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { ensureApiToken, isRequestAuthenticated } from '../src/server/services/authService';
+import { ensureApiToken, hashPasscode, isRequestAuthenticated } from '../src/server/services/authService';
 import { invalidateRuntimeSettingsCache, updateRuntimeSettings } from '../src/server/services/runtimeSettings';
 
 // SWONAL_API_TOKEN is the token kiosks and MCP clients are paired with. Logging in to the web dashboard (or
@@ -62,6 +62,24 @@ describe('API token with SWONAL_API_TOKEN set', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  it('requires an explicit bearer for network access without a passcode', () => {
+    delete process.env.SWONAL_AUTH_PASSCODE;
+    delete process.env.SWONAL_API_TOKEN;
+    updateRuntimeSettings({ authTrustLocalhost: true, apiToken: 'previously-public' });
+    for (const url of ['/api/programs', '/api/program-library/shelf', '/api/sync/pull', '/api/sync/push',
+      '/api/auth/token', '/api/auth/configure', '/mcp', '/ws/sync']) {
+      expect(isRequestAuthenticated(lanRequest({}, url))).toBe(false);
+    }
+    const local = { headers: {}, socket: { remoteAddress: '127.0.0.1' } } as IncomingMessage;
+    expect(isRequestAuthenticated(local)).toBe(true);
+    local.headers['x-forwarded-for'] = '192.168.0.123';
+    expect(isRequestAuthenticated(local)).toBe(false);
+    process.env.SWONAL_API_TOKEN = ENV_TOKEN;
+    expect(isRequestAuthenticated(lanRequest())).toBe(false);
+    expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer previously-public' }))).toBe(false);
+    expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer ' + ENV_TOKEN }))).toBe(true);
+  });
+
   it('hands out the environment token and saves nothing', () => {
     expect(ensureApiToken()).toBe(ENV_TOKEN);
     expect(ensureApiToken()).toBe(ENV_TOKEN);
@@ -74,12 +92,29 @@ describe('API token with SWONAL_API_TOKEN set', () => {
     expect(isRequestAuthenticated(lanRequest({ authorization: `Bearer ${ENV_TOKEN}` }))).toBe(true);
   });
 
-  it('accepts both the environment token and a token an older version saved', () => {
+  it('never reactivates an old unlocked token when a passcode is enabled', () => {
+    delete process.env.SWONAL_AUTH_PASSCODE;
     updateRuntimeSettings({ apiToken: 'saved-by-an-older-version' });
+    const old = lanRequest({ authorization: 'Bearer saved-by-an-older-version' });
+    expect(isRequestAuthenticated(old)).toBe(false);
+    process.env.SWONAL_AUTH_PASSCODE = PASSCODE;
+    invalidateRuntimeSettingsCache();
     expect(isRequestAuthenticated(lanRequest({ authorization: `Bearer ${ENV_TOKEN}` }))).toBe(true);
-    expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer saved-by-an-older-version' }))).toBe(true);
+    expect(isRequestAuthenticated(old)).toBe(false);
     // ensureApiToken still hands out the environment's token, the one kiosks are told to use.
     expect(ensureApiToken()).toBe(ENV_TOKEN);
+  });
+
+  it('replaces legacy runtime credentials even without an environment token', () => {
+    delete process.env.SWONAL_API_TOKEN;
+    updateRuntimeSettings({ apiToken: 'legacy' });
+    const old = lanRequest({ authorization: 'Bearer legacy' });
+    expect(isRequestAuthenticated(old)).toBe(false);
+    const fresh = ensureApiToken();
+    invalidateRuntimeSettingsCache();
+    expect(ensureApiToken()).toBe(fresh);
+    expect(isRequestAuthenticated(old)).toBe(false);
+    expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer ' + fresh }))).toBe(true);
   });
 
   it('refuses a wrong or missing token', () => {
@@ -100,7 +135,7 @@ describe('API token with SWONAL_API_TOKEN set', () => {
     expect(first).toMatch(/^[0-9a-f]{48}$/);
     invalidateRuntimeSettingsCache();
     expect(ensureApiToken()).toBe(first);
-    expect(savedSettings(settingsFile).apiToken).toBe(first);
+    expect(savedSettings(settingsFile).householdApiToken).toBe(first);
     expect(isRequestAuthenticated(lanRequest({ authorization: `Bearer ${first}` }))).toBe(true);
   });
 });
@@ -140,6 +175,41 @@ describe('logging in does not lock out kiosks paired with SWONAL_API_TOKEN', () 
     restore('SWONAL_AUTH_PASSCODE', prev.passcode);
     invalidateRuntimeSettingsCache();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('keeps the last remote credential until an environment token is configured', async () => {
+    delete process.env.SWONAL_AUTH_PASSCODE;
+    delete process.env.SWONAL_API_TOKEN;
+    try {
+      updateRuntimeSettings({ authTrustLocalhost: true });
+      const local = await fetch(baseUrl + '/api/auth/token');
+      expect(await local.json()).toMatchObject({ environmentToken: false, apiToken: expect.any(String) });
+      const untrust = () => fetch(baseUrl + '/api/auth/configure', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trustLocalhost: false }),
+      });
+      expect((await untrust()).status).toBe(409);
+      expect(savedSettings(settingsFile).authTrustLocalhost).toBe(true);
+      updateRuntimeSettings({ authPasscodeHash: hashPasscode(PASSCODE) });
+      expect((await untrust()).status).toBe(200);
+      const token = ensureApiToken();
+      const disable = (bearer: string) => fetch(baseUrl + '/api/auth/configure', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + bearer },
+        body: JSON.stringify({ enabled: false }),
+      });
+      expect((await disable(token)).status).toBe(409);
+      expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer ' + token }))).toBe(true);
+      process.env.SWONAL_API_TOKEN = ENV_TOKEN;
+      expect((await disable(ENV_TOKEN)).status).toBe(200);
+      const remote = await fetch(baseUrl + '/api/auth/token', { headers: { Authorization: 'Bearer ' + ENV_TOKEN } });
+      expect(await remote.json()).toMatchObject({ environmentToken: true, apiToken: ENV_TOKEN });
+      expect(isRequestAuthenticated(lanRequest({ authorization: 'Bearer ' + ENV_TOKEN }))).toBe(true);
+    } finally {
+      fs.writeFileSync(settingsFile, JSON.stringify({ authTrustLocalhost: false }), 'utf8');
+      invalidateRuntimeSettingsCache();
+      process.env.SWONAL_AUTH_PASSCODE = PASSCODE;
+      process.env.SWONAL_API_TOKEN = ENV_TOKEN;
+    }
   });
 
   it('login, then the Settings token request: the kiosk token still works and is the one shown', async () => {

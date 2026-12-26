@@ -46,7 +46,9 @@ export interface RuntimeSettingsData {
   publicUrlOverride?: string | null;
   authPasscodeHash?: string | null;
   authTrustLocalhost?: boolean;
+  /** Legacy tokens could be obtained anonymously. Never use for authentication. */
   apiToken?: string | null;
+  householdApiToken?: string | null;
   favoritePlaylistsByUser?: Record<string, string[]>;
   demoPipByUser?: Record<string, boolean>;
   lastRestoreAtMs?: number;

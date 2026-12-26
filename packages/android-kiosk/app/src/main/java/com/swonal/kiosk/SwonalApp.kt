@@ -2,6 +2,7 @@ package com.swonal.kiosk
 
 import android.app.Application
 import android.util.Log
+import com.swonal.kiosk.db.recoverExerciseVideoImports
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.server.LocalHttpsListener
 import com.swonal.kiosk.server.LocalTlsCertManager
@@ -224,6 +225,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
 
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { repository.localDb.recoverExerciseVideoImports(mediaDir) }
+                .onFailure { Log.w("SwonalApp", "Could not recover exercise video imports", it) }
+        }
         fun createServer(
             port: Int,
             caProvider: () -> String?,

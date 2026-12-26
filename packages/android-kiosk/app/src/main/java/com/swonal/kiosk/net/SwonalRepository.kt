@@ -5,6 +5,7 @@ import com.swonal.kiosk.db.shelf
 import com.swonal.kiosk.db.ShelfEdit
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
+import com.swonal.kiosk.db.BuiltInExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.DbThemeLibraryStore
 import com.swonal.kiosk.db.countDirtySyncRows
@@ -91,6 +92,7 @@ data class KioskUiState(
     val syncMode: SyncMode = SyncMode.STANDALONE,
     val syncServerUrl: String = "",
     val syncConnected: Boolean = false,
+    val syncEpoch: Long = 0,
     val pendingSyncCount: Int = 0,
     val lastSyncedAtMs: Long? = null,
     val syncError: String? = null,
@@ -2335,26 +2337,28 @@ class SwonalRepository(
         newApiToken: String? = null,
         clearToken: Boolean = false
     ) {
-        val oldSyncUrl = prefs.syncServerUrl
-        val normalizedSync = newSyncServerUrl.trim().let {
-            if (it.isEmpty()) "" else SwonalPreferences.normalizeBaseUrl(it, "")
-        }
-        val originChanged = !SwonalPreferences.sameOrigin(oldSyncUrl, normalizedSync)
+        synchronized(prefs) {
+            val oldSyncUrl = prefs.syncServerUrl
+            val normalizedSync = newSyncServerUrl.trim().let {
+                if (it.isEmpty()) "" else SwonalPreferences.normalizeBaseUrl(it, "")
+            }
+            val originChanged = !SwonalPreferences.sameOrigin(oldSyncUrl, normalizedSync)
 
-        if (originChanged) {
-            prefs.clearCredentials()
-            api.clearCookies()
-            prefs.lastKnownAuthEnabled = false
-        }
+            if (originChanged) {
+                prefs.clearCredentials()
+                api.clearCookies()
+                prefs.lastKnownAuthEnabled = false
+            }
 
-        prefs.syncMode = newSyncMode
-        prefs.syncServerUrl = normalizedSync
-        prefs.localDaemonUrl = SwonalPreferences.normalizeLoopbackDaemonUrl(newLocalDaemonUrl)
+            prefs.syncMode = newSyncMode
+            prefs.syncServerUrl = normalizedSync
+            prefs.localDaemonUrl = SwonalPreferences.normalizeLoopbackDaemonUrl(newLocalDaemonUrl)
 
-        if (clearToken) {
-            prefs.apiToken = null
-        } else if (!newApiToken.isNullOrBlank()) {
-            prefs.apiToken = newApiToken.trim()
+            if (clearToken) {
+                prefs.apiToken = null
+            } else if (!newApiToken.isNullOrBlank()) {
+                prefs.apiToken = newApiToken.trim()
+            }
         }
 
         _uiStateFlow.update {
@@ -2401,6 +2405,10 @@ class SwonalRepository(
             newApiToken = newApiToken,
             clearToken = clearToken
         )
+    }
+
+    internal fun builtInExerciseCatalog(): BuiltInExerciseCatalog? = exerciseCatalogJson?.let {
+        ExerciseCatalog.load(it, exerciseLegacySeedJson)
     }
 
     private suspend fun ensureLocalDatabaseReady() {
@@ -2472,6 +2480,8 @@ class SwonalRepository(
 
         // 2. Start or stop optional background Home / Cloud Server sync without blocking offline lifting
         cloudSyncManager.startOrReconfigure()
+        // Refresh any paired clip that was bound during the earlier hydration updates.
+        _uiStateFlow.update { it.copy(syncEpoch = cloudSyncManager.lifecycleEpoch) }
         if (usesServerControlSocket()) {
             startServerWsLoop()
         }
@@ -2519,6 +2529,15 @@ class SwonalRepository(
                         )
                     }
                 }
+        }
+    }
+
+    /** A local video import changes only the exercise list, including while the kiosk is locked. */
+    internal suspend fun refreshExerciseMedia() {
+        val exercises = localEngine.listExercises()
+        _uiStateFlow.update { it.copy(exercises = exercises, exercisesLoaded = true) }
+        runCatching {
+            if (exercises.isNotEmpty()) prefs.cachedExercisesJson = SwonalJson.encodeToString(exercises)
         }
     }
 

@@ -154,11 +154,11 @@ export interface PlanStep {
 interface RawItem {
   exerciseId?: unknown;
   sets?: unknown;
+  setTargets?: unknown;
   targetReps?: unknown;
   targetWeightLb?: unknown;
   autoWeight?: unknown;
   perSide?: unknown;
-  setTargets?: unknown;
   targetSeconds?: unknown;
   sourceSet?: unknown;
   programLoadPct?: unknown;
@@ -252,22 +252,22 @@ export function flattenPlanSteps(blocks: unknown, isOneSide: IsOneSide = () => f
     const blockRest = num(rawBlock.restSeconds);
     const step = (item: RawItem, sets: number, setNumber: number, side: 1 | 2 | null): PlanStep => {
       // A program's own target for this set, when it has one for each set (as the kiosk runs it).
-      const targets = Array.isArray(item.setTargets) && item.setTargets.length === sets ? item.setTargets : [];
-      const target = (targets[setNumber - 1] ?? {}) as { reps?: unknown; seconds?: unknown; restSeconds?: unknown };
-      const restSeconds = num(target.restSeconds) ?? blockRest;
+      const target = Array.isArray(item.setTargets) && item.setTargets.length === sets
+        ? item.setTargets[setNumber - 1] : undefined;
+      const restSeconds = num(target?.restSeconds) ?? blockRest;
       return {
-      stepIndex: steps.length,
-      blockIndex,
-      blockType,
-      exerciseId: String(item.exerciseId),
-      setNumber,
-      totalSetsInItem: sets,
-      side,
-      // A set by time alone counts as one rep, as the kiosk logs it.
-      targetReps: num(target.reps) ?? (num(target.seconds) !== null ? 1 : num(item.targetReps)),
-      targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
-      restSeconds: side === 1 && restSeconds !== null ? Math.min(restSeconds, SWITCH_SIDES_REST_SECONDS) : restSeconds,
-    };
+        stepIndex: steps.length,
+        blockIndex,
+        blockType,
+        exerciseId: String(item.exerciseId),
+        setNumber,
+        totalSetsInItem: sets,
+        side,
+        // A set by time alone counts as one rep, as the kiosk logs it.
+        targetReps: num(target?.reps) ?? (num(target?.seconds) ? 1 : num(item.targetReps)),
+        targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
+        restSeconds: side === 1 && restSeconds !== null ? Math.min(restSeconds, SWITCH_SIDES_REST_SECONDS) : restSeconds,
+      };
     };
     // Items with no sets add no steps; leaving them out keeps the work within the set count
     // (rounds x items stays small even if a stored block lists thousands of empty items).

@@ -1,9 +1,12 @@
 import fs from 'fs';
+import rules from '../../catalog/program-import.json';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'os';
 import path from 'path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '../src/server/db';
 import {
+  createRotatingSqliteBackup,
   newestBackupAgeMs,
   runBackupIfDue,
   startScheduledBackupLoop,
@@ -80,6 +83,74 @@ describe('Scheduled backups survive restarts', () => {
     const later = Date.now() + DAY + HOUR;
     const second = await runBackupIfDue(prisma, { backupDir: dir, nowMs: later });
     expect(second).not.toBeNull();
+  });
+
+  it('retains the optional catalog alongside the primary snapshot without affecting its age', async () => {
+    const source = path.join(dir, 'source-catalog.sqlite');
+    const catalog = new DatabaseSync(source);
+    catalog.exec("PRAGMA journal_mode=WAL; CREATE TABLE programs(id TEXT); INSERT INTO programs VALUES('p')");
+    vi.stubEnv('SWONAL_PROGRAM_LIBRARY_DB', source);
+    try {
+      const primary = await runBackupIfDue(prisma, { backupDir: dir });
+      expect(primary).not.toBeNull();
+      const snapshot = primary!.replace(/\.db$/, '.program-library.db');
+      const restored = new DatabaseSync(snapshot, { readOnly: true });
+      try { expect(restored.prepare('SELECT id FROM programs').all()).toEqual([{ id: 'p' }]); }
+      finally { restored.close(); }
+      fs.rmSync(primary!);
+      expect(newestBackupAgeMs(dir)).toBeNull();
+    } finally {
+      catalog.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['corrupt', 'publishing'])('keeps a primary-only snapshot when the catalog is %s', async state => {
+    const source = path.join(dir, 'source-catalog.sqlite');
+    vi.stubEnv('SWONAL_PROGRAM_LIBRARY_DB', source);
+    try {
+      if (state === 'corrupt') fs.writeFileSync(source, 'corrupt database');
+      else fs.writeFileSync(source + '.publication.json', '{}');
+      const primary = await runBackupIfDue(prisma, { backupDir: dir });
+      expect(primary).toMatch(/-primary-only\.db$/);
+      expect(fs.statSync(primary!).size).toBeGreaterThan(0);
+      expect(newestBackupAgeMs(dir)).not.toBeNull();
+      expect(fs.readdirSync(dir).filter(f => f.startsWith('swonal-backup-'))).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('protects the latest complete pair across repeated primary-only rotations', async () => {
+    const source = path.join(dir, 'catalog.sqlite');
+    const db = new DatabaseSync(source);
+    db.exec('PRAGMA user_version=3');
+    for (const sql of rules.schema) db.exec(sql);
+    db.exec(fs.readFileSync('../catalog/program-import-test.sql', 'utf8'));
+    db.close();
+    vi.stubEnv('SWONAL_PROGRAM_LIBRARY_DB', source);
+    try {
+      const paired = await createRotatingSqliteBackup(prisma, dir);
+      fs.utimesSync(paired, 1, 1);
+      const wrong = await createRotatingSqliteBackup(prisma, dir);
+      fs.utimesSync(wrong, 3, 3);
+      const wrongPath = wrong.replace(/\.db$/, '.program-library.db');
+      fs.rmSync(wrongPath);
+      const unrelated = new DatabaseSync(wrongPath);
+      unrelated.exec('CREATE TABLE unrelated (id TEXT)');
+      unrelated.close();
+      const damaged = await createRotatingSqliteBackup(prisma, dir);
+      fs.utimesSync(damaged, 2, 2);
+      fs.writeFileSync(damaged.replace(/\.db$/, '.program-library.db'), 'truncated');
+      fs.writeFileSync(source, 'broken');
+      for (let i = 0; i < 8; i++) await createRotatingSqliteBackup(prisma, dir);
+      expect(fs.existsSync(paired)).toBe(true);
+      expect(fs.existsSync(wrongPath)).toBe(false);
+      expect(fs.existsSync(paired.replace(/\.db$/, '.program-library.db'))).toBe(true);
+      expect(fs.readdirSync(dir).filter(f => f.endsWith('-primary-only.db'))).toHaveLength(7);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('checks soon after start-up and hourly, not only 24 h after start', async () => {

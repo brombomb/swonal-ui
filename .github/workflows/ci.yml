@@ -224,7 +224,10 @@ jobs:
 
       - name: Smoke Test Container Health & MCP Endpoints
         run: |
-          docker run -d --name swonal-server-ci -p 127.0.0.1:3000:3000 swonal-server:ci
+          export SWONAL_API_TOKEN
+          SWONAL_API_TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$SWONAL_API_TOKEN"
+          docker run -d --name swonal-server-ci -e SWONAL_API_TOKEN -p 127.0.0.1:3000:3000 swonal-server:ci
           trap 'docker logs swonal-server-ci || true; docker rm -f swonal-server-ci || true' EXIT
 
           CONTAINER_USER="$(docker exec swonal-server-ci whoami)"
@@ -243,9 +246,15 @@ jobs:
             sleep 1
           done
 
-          # Verify Streamable HTTP MCP endpoint (/mcp) responds to initialize handshake
+          # Docker forwards this request from outside the container's loopback interface.
+          ANON_STATUS=$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/mcp)
+          echo "Anonymous MCP HTTP status: $ANON_STATUS"
+          test "$ANON_STATUS" -eq 401
+
+          # Verify the authenticated Streamable HTTP MCP initialization handshake
           MCP_STATUS=$(curl -sS -o /tmp/mcp-init.json -w '%{http_code}' \
             -X POST http://127.0.0.1:3000/mcp \
+            -H "Authorization: Bearer $SWONAL_API_TOKEN" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
             -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0.0"}}}')

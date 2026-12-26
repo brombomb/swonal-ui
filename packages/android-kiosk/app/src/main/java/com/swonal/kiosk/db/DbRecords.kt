@@ -126,7 +126,9 @@ data class StoredExerciseSyncRecord(
     val muscleGroups: List<String>? = null,
     val place: String? = null,
     val sides: String? = null,
-    val tracking: String? = null
+    val tracking: String? = null,
+    /** Local backup only; ordinary sync pulls/pushes do not include this selection. */
+    val videoPackMediaUrl: String? = null
 ) {
     fun toPublicExercise(): Exercise = Exercise(
         id = id,
@@ -208,7 +210,8 @@ data class StoredSessionSyncRecord(
      * never changes an existing one's deletion mark (a missing field keeps the local value).
      */
     val revisionMs: Long? = null,
-    val heartRateSummaryJson: String? = null
+    val heartRateSummaryJson: String? = null,
+    val programClocks: Map<String, Long>? = null
 )
 
 @Serializable
@@ -332,13 +335,18 @@ data class SyncPushRequest(
 
 @Serializable
 data class SyncPushResponse(
+    val rejectedTemplates: List<kotlinx.serialization.json.JsonObject> = emptyList(),
+    val rejectedPrograms: List<String> = emptyList(),
+    val conflictingPrograms: List<String> = emptyList(),
     val ok: Boolean = true,
     val syncProtocolVersion: Int? = null,
     val serverTimeMs: Long = 0L,
     val exerciseIdRemap: Map<String, String> = emptyMap(),
     val acceptedCounts: Map<String, Int> = emptyMap(),
     /** The server stores history edits and deletion marks (PR 14b); an older server omits it. */
-    val historyEditSync: Boolean = false
+    val historyEditSync: Boolean = false,
+    val programClocksSync: Boolean = false,
+    val programClocksEpoch: String? = null
 )
 
 @Serializable
