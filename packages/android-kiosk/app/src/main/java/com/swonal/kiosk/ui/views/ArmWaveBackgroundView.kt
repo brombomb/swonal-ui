@@ -12,6 +12,10 @@ import com.swonal.kiosk.model.ArmGuide
 import com.swonal.kiosk.model.ArmGuideArm
 import com.swonal.kiosk.model.ArmGuideState
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.OffTonal
+import com.swonal.kiosk.model.RoutineStep
+import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import kotlin.math.abs
@@ -25,10 +29,17 @@ import kotlin.math.sin
  * Full-screen background layer rendering sleek, living vertical edge-hugging waves along the left
  * and right bezels behind all workout UI cards.
  *
- * - Vertical position along the edge = arm height (`1..railTop`, Tonal V1 `H1..H9`)
- * - Inward wave crest depth = arm rotation (`R2..R6`, kept shallow along the screen edges)
- * - Aggressive, strictly-monotonic crest tilt = arm angle (`A1` down .. `A3` level .. `A5` up)
- * - Muted blue = target position, muted amber = current position
+ * - Vertical position along the edge = arm height (`1..railTop`, Tonal V1 `H1..H9`). When an
+ *   exercise accepts a height range (e.g. `H3–6`), the target wave stretches into a glowing plateau
+ *   spanning the entire valid band with a highlight on the recommended notch.
+ * - Inward wave crest depth = arm rotation (`R2..R6`, kept shallow along the screen edges). When a
+ *   rotation range is allowed (e.g. `R3–5`), a soft inner/outer depth corridor is rendered.
+ * - Aggressive, strictly-monotonic crest tilt = arm angle (`A1` down .. `A3` level .. `A5` up).
+ * - Unilateral moves (`ONE SIDE AT A TIME`):
+ *   - When both arms are candidates, the left and right target waves gently alternate breath so
+ *     "either side" reads immediately.
+ *   - When another unilateral move exists in the same routine block with a different arm position,
+ *     the idle arm displays a softer indigo-blue pre-stage wave recommending that next position.
  * - When an arm matches target, its waves merge into glowing green, hold briefly, then fade out
  *   while sliding back off the side of the screen.
  * - Android 6.0 (API 23) / Mali-T860 safe:
@@ -49,6 +60,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
     private var guideState: ArmGuideState? = null
     private var lastExerciseKey: String? = null
     private var active: Boolean = false
+    private var unilateralBothCandidates: Boolean = false
     private var lastFrameMs: Long = 0L
     private var elapsedSec: Float = 0f
     private var animScheduled: Boolean = false
@@ -60,6 +72,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
     private val fillPath = Path()
     private val ridgePath = Path()
     private val subPath = Path()
+    private val corridorInnerPath = Path()
     private val scratchXY = FloatArray(2)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -127,8 +140,20 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
      * @param showLive True when telemetry is live, weight is disengaged, and guides are not manually hidden.
      * @param exerciseKey Active exercise identifier; changing exercises resets animation state so an
      *   already-aligned next exercise never plays a stale green merge transition.
+     * @param activeExercise Active exercise metadata (for recommended notch + unilateral flag).
+     * @param nextUnilateralExercise Optional next distinct unilateral exercise in the same routine
+     *   block to pre-stage on the idle arm.
+     * @param liveFrame Live telemetry frame (used to check whether the idle arm already matches
+     *   [nextUnilateralExercise]).
      */
-    fun update(state: ArmGuideState?, showLive: Boolean, exerciseKey: String? = null) {
+    fun update(
+        state: ArmGuideState?,
+        showLive: Boolean,
+        exerciseKey: String? = null,
+        activeExercise: Exercise? = null,
+        nextUnilateralExercise: Exercise? = null,
+        liveFrame: TelemetryFrame? = null
+    ) {
         if (exerciseKey != lastExerciseKey) {
             lastExerciseKey = exerciseKey
             leftAnim.resetHidden()
@@ -141,14 +166,32 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val wasDrawing = leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
             leftAnim.resetHidden()
             rightAnim.resetHidden()
+            unilateralBothCandidates = false
             stopLoop()
             if (wasDrawing) invalidate()
             return
         }
 
-        val railTop = state.railTop.coerceAtLeast(ArmGuide.RAIL_TOP_V1)
-        syncSideTargets(leftAnim, state.left, state, railTop)
-        syncSideTargets(rightAnim, state.right, state, railTop)
+        val railTop = computeRailTop(state, nextUnilateralExercise)
+        val isOneSide = activeExercise != null && isOneSideExercise(activeExercise)
+        unilateralBothCandidates = isOneSide &&
+            state.left.used && state.right.used &&
+            !state.left.matched && !state.right.matched
+
+        val leftPrestage = nextUnilateralExercise != null && isOneSide && !state.left.used
+        val rightPrestage = nextUnilateralExercise != null && isOneSide && !state.right.used
+
+        if (leftPrestage && liveFrame != null) {
+            syncPrestageSide(leftAnim, isLeft = true, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop)
+        } else {
+            syncSideTargets(leftAnim, state.left, state, activeExercise, railTop)
+        }
+
+        if (rightPrestage && liveFrame != null) {
+            syncPrestageSide(rightAnim, isLeft = false, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop)
+        } else {
+            syncSideTargets(rightAnim, state.right, state, activeExercise, railTop)
+        }
 
         val anyNeedsAnimation = leftAnim.wantsVisible || rightAnim.wantsVisible ||
             leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
@@ -167,6 +210,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         val wasDrawing = leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
         active = false
         guideState = null
+        lastExerciseKey = null
+        unilateralBothCandidates = false
         leftAnim.resetHidden()
         rightAnim.resetHidden()
         stopLoop()
@@ -216,14 +261,18 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         val isLight = !palette.isDark
         val alphaMult = if (isLight) 0.80f else 1.0f
 
+        // Option A: gentle alternating breath when both arms are candidates on a unilateral move
+        val leftBreath = alternatingBreathMultiplier(isLeft = true, active = unilateralBothCandidates, timeSec = elapsedSec)
+        val rightBreath = alternatingBreathMultiplier(isLeft = false, active = unilateralBothCandidates, timeSec = elapsedSec)
+
         if (leftPresent) {
-            drawSide(canvas, isLeft = true, anim = leftAnim, railTop = railTop, w = w, h = h, alphaMult = alphaMult)
+            drawSide(canvas, isLeft = true, anim = leftAnim, railTop = railTop, w = w, h = h, alphaMult = alphaMult * leftBreath)
         }
         if (rightPresent) {
-            drawSide(canvas, isLeft = false, anim = rightAnim, railTop = railTop, w = w, h = h, alphaMult = alphaMult)
+            drawSide(canvas, isLeft = false, anim = rightAnim, railTop = railTop, w = w, h = h, alphaMult = alphaMult * rightBreath)
         }
 
-        drawParticles(canvas, dt, railTop, w, h, alphaMult)
+        drawParticles(canvas, dt, railTop, w, h, alphaMult, leftBreath, rightBreath)
 
         if (leftAnim.wantsVisible || rightAnim.wantsVisible || leftPresent || rightPresent) {
             scheduleNextFrame()
@@ -248,23 +297,25 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         val maxSlidePx = w * (MAX_DEPTH_FRAC + 0.04f)
         val slideOffsetPx = (if (isLeft) -1f else 1f) * (1f - easedSlide) * maxSlidePx
 
-        val targetColor = lerpColor(COLOR_BLUE, COLOR_GREEN, anim.mergeT)
+        // Pre-stage waves on the idle arm use a softer indigo-blue + gentler opacity
+        val baseTargetColor = if (anim.isPrestage) COLOR_PRESTAGE_BLUE else COLOR_BLUE
+        val prestageAlpha = if (anim.isPrestage) 0.64f + 0.12f * sin(elapsedSec * 1.8f) else 1.0f
+
+        val targetColor = lerpColor(baseTargetColor, COLOR_GREEN, anim.mergeT)
         val currentColor = lerpColor(COLOR_AMBER, COLOR_GREEN, anim.mergeT)
         val phaseBase = if (isLeft) 0f else 2.1f
 
         canvas.save()
         canvas.translate(slideOffsetPx, 0f)
 
-        // Target wave (Muted Blue -> merges to Green)
-        drawSingleEdgeWave(
+        // Target wave (Muted Blue / Indigo Pre-stage -> merges to Green) with optional range plateau & rotation corridor
+        drawTargetEdgeWave(
             canvas = canvas,
             isLeft = isLeft,
-            heightVal = anim.tgtH,
-            rotVal = anim.tgtR,
-            angleVal = anim.tgtA,
+            anim = anim,
             railTop = railTop,
             color = targetColor,
-            opacity = vis * alphaMult,
+            opacity = vis * alphaMult * prestageAlpha,
             flash = anim.flash,
             phaseSeed = phaseBase,
             w = w,
@@ -272,12 +323,13 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         )
 
         // Current wave (Muted Amber -> blends into Target as mergeT -> 1)
-        val curVis = vis * (1f - anim.mergeT * 0.78f) * alphaMult
+        val curVis = vis * (1f - anim.mergeT * 0.78f) * alphaMult * (if (anim.isPrestage) 0.72f else 1.0f)
         if (curVis > 0.004f) {
             drawSingleEdgeWave(
                 canvas = canvas,
                 isLeft = isLeft,
-                heightVal = anim.curH,
+                heightMin = anim.curH,
+                heightMax = anim.curH,
                 rotVal = anim.curR,
                 angleVal = anim.curA,
                 railTop = railTop,
@@ -293,12 +345,10 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         canvas.restore()
     }
 
-    private fun drawSingleEdgeWave(
+    private fun drawTargetEdgeWave(
         canvas: Canvas,
         isLeft: Boolean,
-        heightVal: Float,
-        rotVal: Float,
-        angleVal: Float,
+        anim: SideAnim,
         railTop: Int,
         color: Int,
         opacity: Float,
@@ -307,7 +357,107 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         w: Float,
         h: Float
     ) {
-        val centerY = heightToY(heightVal, railTop, h)
+        val hasRotCorridor = (anim.tgtRMax - anim.tgtRMin) >= 0.45f
+        val outerRot = if (hasRotCorridor) anim.tgtRMax else anim.tgtR
+
+        // Primary outer ridge (with height plateau when tgtHMin < tgtHMax)
+        drawSingleEdgeWave(
+            canvas = canvas,
+            isLeft = isLeft,
+            heightMin = anim.tgtHMin,
+            heightMax = anim.tgtHMax,
+            rotVal = outerRot,
+            angleVal = anim.tgtA,
+            railTop = railTop,
+            color = color,
+            opacity = opacity,
+            flash = flash,
+            phaseSeed = phaseSeed,
+            w = w,
+            h = h,
+            angleRangeMin = anim.tgtAMin,
+            angleRangeMax = anim.tgtAMax
+        )
+
+        // Rotation corridor: soft inner bound filament at tgtRMin so valid depth band reads clearly
+        if (hasRotCorridor) {
+            val topY = heightToY(anim.tgtHMax, railTop, h)
+            val bottomY = heightToY(anim.tgtHMin, railTop, h)
+            corridorInnerPath.rewind()
+            for (i in 0..WAVE_SAMPLES) {
+                val s = (i.toFloat() / WAVE_SAMPLES) * h
+                computeRangeCrestPoint(
+                    s = s,
+                    topY = topY,
+                    bottomY = bottomY,
+                    viewWidth = w,
+                    viewHeight = h,
+                    rotation = anim.tgtRMin,
+                    angle = anim.tgtA,
+                    maxDepthFrac = MAX_DEPTH_FRAC,
+                    timeSec = elapsedSec * 1.03f,
+                    phaseOffset = phaseSeed + 0.7f,
+                    depthScale = 1.0f,
+                    outXY = scratchXY
+                )
+                val x = if (isLeft) scratchXY[0] else (w - scratchXY[0])
+                val y = scratchXY[1]
+                if (i == 0) corridorInnerPath.moveTo(x, y) else corridorInnerPath.lineTo(x, y)
+            }
+            subPaint.color = withAlpha(brightenColor(color, 45), 0.52f * opacity)
+            subPaint.strokeWidth = 1.6f * density
+            canvas.drawPath(corridorInnerPath, subPaint)
+        }
+
+        // Height plateau sweet-spot highlight at the recommended notch
+        if ((anim.tgtHMax - anim.tgtHMin) >= 0.45f) {
+            val recY = heightToY(anim.tgtHRec, railTop, h)
+            val topY = heightToY(anim.tgtHMax, railTop, h)
+            val bottomY = heightToY(anim.tgtHMin, railTop, h)
+            computeRangeCrestPoint(
+                s = recY,
+                topY = topY,
+                bottomY = bottomY,
+                viewWidth = w,
+                viewHeight = h,
+                rotation = outerRot,
+                angle = anim.tgtA,
+                maxDepthFrac = MAX_DEPTH_FRAC,
+                timeSec = elapsedSec,
+                phaseOffset = phaseSeed,
+                depthScale = 1.0f,
+                outXY = scratchXY
+            )
+            val rx = if (isLeft) scratchXY[0] else (w - scratchXY[0])
+            val ry = scratchXY[1]
+            val bright = brightenColor(color, 85)
+            glowPaint.color = withAlpha(color, 0.28f * opacity)
+            canvas.drawCircle(rx, ry, 13f * density, glowPaint)
+            glowPaint.color = withAlpha(bright, 0.85f * opacity)
+            canvas.drawCircle(rx, ry, 3.6f * density, glowPaint)
+        }
+    }
+
+    private fun drawSingleEdgeWave(
+        canvas: Canvas,
+        isLeft: Boolean,
+        heightMin: Float,
+        heightMax: Float,
+        rotVal: Float,
+        angleVal: Float,
+        railTop: Int,
+        color: Int,
+        opacity: Float,
+        flash: Float,
+        phaseSeed: Float,
+        w: Float,
+        h: Float,
+        angleRangeMin: Float = angleVal,
+        angleRangeMax: Float = angleVal
+    ) {
+        val topY = heightToY(heightMax, railTop, h)
+        val bottomY = heightToY(heightMin, railTop, h)
+        val midY = (topY + bottomY) * 0.5f
         val edgeX = if (isLeft) 0f else w
 
         fillPath.rewind()
@@ -317,9 +467,10 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         fillPath.moveTo(edgeX, 0f)
         for (i in 0..WAVE_SAMPLES) {
             val s = (i.toFloat() / WAVE_SAMPLES) * h
-            computeCrestPoint(
+            computeRangeCrestPoint(
                 s = s,
-                centerY = centerY,
+                topY = topY,
+                bottomY = bottomY,
                 viewWidth = w,
                 viewHeight = h,
                 rotation = rotVal,
@@ -336,9 +487,10 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             if (i == 0) ridgePath.moveTo(x, y) else ridgePath.lineTo(x, y)
 
             // Secondary living silk filament
-            computeCrestPoint(
+            computeRangeCrestPoint(
                 s = s,
-                centerY = centerY,
+                topY = topY,
+                bottomY = bottomY,
                 viewWidth = w,
                 viewHeight = h,
                 rotation = rotVal,
@@ -360,10 +512,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         fillPaint.color = withAlpha(color, (0.20f + flash * 0.16f) * opacity)
         canvas.drawPath(fillPath, fillPaint)
 
-        // 2. Ambient glow at the angled crest tip
-        computeCrestPoint(
-            s = centerY,
-            centerY = centerY,
+        // 2. Ambient glow at the crest center
+        computeRangeCrestPoint(
+            s = midY,
+            topY = topY,
+            bottomY = bottomY,
             viewWidth = w,
             viewHeight = h,
             rotation = rotVal,
@@ -390,7 +543,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         subPaint.strokeWidth = 1.8f * density
         canvas.drawPath(subPath, subPaint)
 
-        // 4. Primary glowing ridge (kept <= 9dp halo so Mali-T860 HWUI tessellates cleanly)
+        // 4. Primary glowing ridge (kept <= 9.5dp halo so Mali-T860 HWUI tessellates cleanly)
         haloPaint.color = withAlpha(color, (0.15f + flash * 0.14f) * opacity)
         haloPaint.strokeWidth = (9.5f + flash * 4.5f) * density
         canvas.drawPath(ridgePath, haloPaint)
@@ -404,18 +557,33 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         corePaint.strokeWidth = 1.8f * density
         canvas.drawPath(ridgePath, corePaint)
 
-        // 5. Directional energy wisp off the sharp crest tip
+        // 5. Directional energy wisp(s) off the crest tip (fans across min..max if angle range)
+        drawAngleWisp(canvas, isLeft, tipX, tipY, angleVal, brightColor, 0.48f * opacity)
+        if ((angleRangeMax - angleRangeMin) >= 0.45f) {
+            drawAngleWisp(canvas, isLeft, tipX, tipY, angleRangeMin, color, 0.30f * opacity)
+            drawAngleWisp(canvas, isLeft, tipX, tipY, angleRangeMax, color, 0.30f * opacity)
+        }
+    }
+
+    private fun drawAngleWisp(
+        canvas: Canvas,
+        isLeft: Boolean,
+        tipX: Float,
+        tipY: Float,
+        angleVal: Float,
+        color: Int,
+        alpha: Float
+    ) {
         val effectiveAngle = if (angleVal < 0.5f) 3f else angleVal
         val angleNorm = ((effectiveAngle - 3f) / 2f).coerceIn(-1f, 1f)
-        if (abs(angleNorm) > 0.12f) {
-            val dirX = if (isLeft) 1f else -1f
-            val len = 18f * density * abs(angleNorm)
-            val endX = tipX + dirX * (len * 0.45f)
-            val endY = tipY - angleNorm * len * 1.3f
-            midPaint.color = withAlpha(brightColor, 0.48f * opacity)
-            midPaint.strokeWidth = 2.0f * density
-            canvas.drawLine(tipX, tipY, endX, endY, midPaint)
-        }
+        if (abs(angleNorm) <= 0.12f) return
+        val dirX = if (isLeft) 1f else -1f
+        val len = 18f * density * abs(angleNorm)
+        val endX = tipX + dirX * (len * 0.45f)
+        val endY = tipY - angleNorm * len * 1.3f
+        midPaint.color = withAlpha(color, alpha)
+        midPaint.strokeWidth = 2.0f * density
+        canvas.drawLine(tipX, tipY, endX, endY, midPaint)
     }
 
     private fun drawParticles(
@@ -424,7 +592,9 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         railTop: Int,
         w: Float,
         h: Float,
-        alphaMult: Float
+        alphaMult: Float,
+        leftBreath: Float,
+        rightBreath: Float
     ) {
         val maxSlidePx = w * (MAX_DEPTH_FRAC + 0.04f)
         for (p in particles) {
@@ -432,8 +602,12 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val vis = anim.visibility
             if (vis <= 0.01f) continue
 
-            val heightVal = if (p.isTarget) anim.tgtH else anim.curH
-            val rotVal = if (p.isTarget) anim.tgtR else anim.curR
+            val breath = if (p.isLeft) leftBreath else rightBreath
+            val prestageScale = if (anim.isPrestage) 0.65f else 1.0f
+
+            val hMin = if (p.isTarget) anim.tgtHMin else anim.curH
+            val hMax = if (p.isTarget) anim.tgtHMax else anim.curH
+            val rotVal = if (p.isTarget) anim.tgtRMax else anim.curR
             val angleVal = if (p.isTarget) anim.tgtA else anim.curA
 
             val effectiveAngle = if (angleVal < 0.5f) 3f else angleVal
@@ -448,16 +622,19 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 p.yNorm = (p.yNorm + (p.vy + angleBias * 0.4f) * dt + 1f) % 1f
             }
 
-            val centerY = heightToY(heightVal, railTop, h)
+            val topY = heightToY(hMax, railTop, h)
+            val bottomY = heightToY(hMin, railTop, h)
+            val centerY = (topY + bottomY) * 0.5f
             val s = if (p.nearCrest) {
                 (centerY + p.crestRelY * h).coerceIn(12f, h - 12f)
             } else {
                 p.yNorm * h
             }
 
-            computeCrestPoint(
+            computeRangeCrestPoint(
                 s = s,
-                centerY = centerY,
+                topY = topY,
+                bottomY = bottomY,
                 viewWidth = w,
                 viewHeight = h,
                 rotation = rotVal,
@@ -481,8 +658,9 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val x = rawX + slideOffsetPx
             val y = scratchXY[1]
 
+            val baseTgtCol = if (anim.isPrestage) COLOR_PRESTAGE_BLUE else COLOR_BLUE
             val col = if (p.isTarget) {
-                lerpColor(COLOR_BLUE, COLOR_GREEN, anim.mergeT)
+                lerpColor(baseTgtCol, COLOR_GREEN, anim.mergeT)
             } else {
                 lerpColor(COLOR_AMBER, COLOR_GREEN, anim.mergeT)
             }
@@ -492,7 +670,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             } else {
                 sin((y / h) * Math.PI.toFloat()).coerceAtLeast(0f)
             }
-            val finalAlpha = p.baseAlpha * crestFade * vis * alphaMult * (0.85f + anim.flash * 0.45f)
+            val finalAlpha = p.baseAlpha * crestFade * vis * alphaMult * breath * prestageScale * (0.85f + anim.flash * 0.45f)
             if (finalAlpha <= 0.01f) continue
 
             val rPx = p.sizeDp * density * (1f + anim.flash * 0.5f)
@@ -519,6 +697,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         var initialized = false
         var aligned = false
         var wantsVisible = false
+        var isPrestage = false
         var slideProgress = 0f
         var visibility = 0f
         var mergeT = 0f
@@ -529,15 +708,29 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         var curR = 4f
         var curA = 3f
         var tgtH = 5f
+        var tgtHMin = 5f
+        var tgtHMax = 5f
+        var tgtHRec = 5f
         var tgtR = 4f
+        var tgtRMin = 4f
+        var tgtRMax = 4f
         var tgtA = 3f
+        var tgtAMin = 3f
+        var tgtAMax = 3f
 
         var goalCurH = 5f
         var goalCurR = 4f
         var goalCurA = 3f
         var goalTgtH = 5f
+        var goalTgtHMin = 5f
+        var goalTgtHMax = 5f
+        var goalTgtHRec = 5f
         var goalTgtR = 4f
+        var goalTgtRMin = 4f
+        var goalTgtRMax = 4f
         var goalTgtA = 3f
+        var goalTgtAMin = 3f
+        var goalTgtAMax = 3f
 
         val isVisuallyPresent: Boolean
             get() = visibility > 0.005f && slideProgress > 0.005f
@@ -546,6 +739,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             initialized = false
             aligned = false
             wantsVisible = false
+            isPrestage = false
             slideProgress = 0f
             visibility = 0f
             mergeT = 0f
@@ -581,17 +775,68 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         private const val FADE_OUT_SPEED = 1.35f
         private const val MERGE_HOLD_SEC = 0.65f
 
-        // Muted cerulean blue (target), muted warm amber (current), serene emerald green (merged)
+        // Muted cerulean blue (active target), soft indigo-blue (up-next unilateral pre-stage),
+        // muted warm amber (current), serene emerald green (merged)
         internal const val COLOR_BLUE = 0xFF5C98DA.toInt()
+        internal const val COLOR_PRESTAGE_BLUE = 0xFF7B8AD6.toInt()
         internal const val COLOR_AMBER = 0xFFDE9C4A.toInt()
         internal const val COLOR_GREEN = 0xFF4ACE8A.toInt()
+
+        /** True only for true single-arm ("one-side") moves; "alternating" moves use both arms. */
+        internal fun isOneSideExercise(ex: Exercise): Boolean =
+            ex.unilateral && ex.sides != com.swonal.kiosk.model.ExerciseFields.SIDES_ALTERNATING
+
+        /**
+         * Finds the next distinct one-side Tonal exercise in the same routine block (`blockIndex`)
+         * whose target arm position differs from [activeExercise], so the idle arm can pre-stage it.
+         */
+        internal fun nextOtherUnilateralInBlock(
+            activeExercise: Exercise?,
+            routineSteps: List<RoutineStep>,
+            currentStepIdx: Int,
+            exercises: List<Exercise>
+        ): Exercise? {
+            if (activeExercise == null || !isOneSideExercise(activeExercise)) return null
+            if (routineSteps.isEmpty() || currentStepIdx !in routineSteps.indices) return null
+            val currentBlock = routineSteps[currentStepIdx].blockIndex
+            val byId = exercises.associateBy { it.id }
+            val activeCoords = ArmPositionSets.targetCoords(activeExercise)
+
+            val n = routineSteps.size
+            for (offset in 1 until n) {
+                val idx = (currentStepIdx + offset) % n
+                val step = routineSteps[idx]
+                if (step.blockIndex != currentBlock) continue
+                if (step.exerciseId == activeExercise.id) continue
+                val candidate = byId[step.exerciseId] ?: continue
+                if (!isOneSideExercise(candidate) || OffTonal.isOffTonal(candidate)) continue
+                if (ArmPositionSets.targetCoords(candidate) == activeCoords) continue
+                return candidate
+            }
+            return null
+        }
+
+        internal fun computeRailTop(state: ArmGuideState, nextUnilateral: Exercise?): Int {
+            val nextMaxH = nextUnilateral?.let { ArmPositionSets.heightSet(it).maxOrNull() } ?: 0
+            return max(state.railTop, max(ArmGuide.RAIL_TOP_V1, nextMaxH))
+                .coerceAtMost(ArmPositionSets.HEIGHT_RANGE.last)
+        }
+
+        internal fun alternatingBreathMultiplier(isLeft: Boolean, active: Boolean, timeSec: Float): Float {
+            if (!active) return 1f
+            val wave = sin(timeSec * 2.4f)
+            val phase = if (isLeft) (0.5f + 0.5f * wave) else (0.5f - 0.5f * wave)
+            return 0.46f + 0.54f * phase
+        }
 
         internal fun syncSideTargets(
             anim: SideAnim,
             arm: ArmGuideArm,
             state: ArmGuideState,
-            railTop: Int
+            activeExercise: Exercise? = null,
+            railTop: Int = state.railTop
         ) {
+            anim.isPrestage = false
             if (!arm.used) {
                 anim.wantsVisible = false
                 anim.aligned = false
@@ -618,31 +863,140 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
 
             val tgtH = nearestTarget(arm.height, state.heights, arm.height)
                 .coerceIn(1, railTop).toFloat()
+            val tgtHMin = (state.heights.minOrNull() ?: arm.height).coerceIn(1, railTop).toFloat()
+            val tgtHMax = (state.heights.maxOrNull() ?: arm.height).coerceIn(1, railTop).toFloat()
+            val tgtHRec = (activeExercise?.recommendedHeight?.takeIf { it in state.heights } ?: tgtH.roundToInt())
+                .coerceIn(1, railTop).toFloat()
+
             val tgtR = nearestTarget(arm.rotation, state.rotations, ArmPositionSets.ROTATION_LOCKS.first)
                 .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last)
                 .toFloat()
+            val tgtRMin = (state.rotations.minOrNull() ?: tgtR.roundToInt())
+                .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last)
+                .toFloat()
+            val tgtRMax = (state.rotations.maxOrNull() ?: tgtR.roundToInt())
+                .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last)
+                .toFloat()
+
             val tgtA = nearestTarget(arm.angle, state.angles, 3)
                 .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last)
                 .toFloat()
+            val tgtAMin = (state.angles.minOrNull() ?: tgtA.roundToInt())
+                .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last)
+                .toFloat()
+            val tgtAMax = (state.angles.maxOrNull() ?: tgtA.roundToInt())
+                .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last)
+                .toFloat()
 
+            applyTargetsToAnim(
+                anim = anim,
+                liveH = liveH, liveR = liveR, liveA = liveA,
+                tgtH = tgtH, tgtHMin = tgtHMin, tgtHMax = tgtHMax, tgtHRec = tgtHRec,
+                tgtR = tgtR, tgtRMin = tgtRMin, tgtRMax = tgtRMax,
+                tgtA = tgtA, tgtAMin = tgtAMin, tgtAMax = tgtAMax,
+                matched = arm.matched
+            )
+        }
+
+        internal fun syncPrestageSide(
+            anim: SideAnim,
+            isLeft: Boolean,
+            nextEx: Exercise,
+            frame: TelemetryFrame,
+            railTop: Int
+        ) {
+            anim.isPrestage = true
+            val arms = frame.armPositions
+            val rawH = if (isLeft) arms.height.left else arms.height.right
+            val rawR = if (isLeft) arms.rotation.left else arms.rotation.right
+            val rawA = if (isLeft) arms.angle.left else arms.angle.right
+            val unlocked = if (isLeft) {
+                arms.height.leftUnlocked || arms.rotation.leftUnlocked || arms.angle.leftUnlocked
+            } else {
+                arms.height.rightUnlocked || arms.rotation.rightUnlocked || arms.angle.rightUnlocked
+            }
+
+            val heights = ArmPositionSets.heightSet(nextEx)
+            val rotations = ArmPositionSets.rotationSet(nextEx)
+            val angles = ArmPositionSets.angleSet(nextEx)
+
+            val matched = !unlocked &&
+                ArmPositionSets.heightMatches(nextEx, rawH) &&
+                ArmPositionSets.rotationMatches(nextEx, rawR) &&
+                ArmPositionSets.angleMatches(nextEx, rawA)
+
+            val liveH = (if (rawH > 0) rawH else anim.curH.roundToInt()).coerceIn(1, railTop).toFloat()
+            val liveR = when {
+                rawR in ArmPositionSets.ROTATION_LOCKS -> rawR.toFloat()
+                rawR == 1 -> 1.5f
+                else -> anim.curR
+            }
+            val liveA = if (rawA == ArmPositionSets.ANGLE_FOLDED) {
+                3f
+            } else {
+                rawA.coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
+            }
+
+            val tgtH = nearestTarget(liveH.roundToInt(), heights, nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
+            val tgtHMin = (heights.minOrNull() ?: nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
+            val tgtHMax = (heights.maxOrNull() ?: nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
+            val tgtHRec = (nextEx.recommendedHeight.takeIf { it in heights } ?: tgtH.roundToInt()).coerceIn(1, railTop).toFloat()
+
+            val tgtR = nearestTarget(liveR.roundToInt(), rotations, ArmPositionSets.ROTATION_LOCKS.first)
+                .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last).toFloat()
+            val tgtRMin = (rotations.minOrNull() ?: tgtR.roundToInt())
+                .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last).toFloat()
+            val tgtRMax = (rotations.maxOrNull() ?: tgtR.roundToInt())
+                .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last).toFloat()
+
+            val tgtA = nearestTarget(liveA.roundToInt(), angles, 3)
+                .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
+            val tgtAMin = (angles.minOrNull() ?: tgtA.roundToInt())
+                .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
+            val tgtAMax = (angles.maxOrNull() ?: tgtA.roundToInt())
+                .coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
+
+            applyTargetsToAnim(
+                anim = anim,
+                liveH = liveH, liveR = liveR, liveA = liveA,
+                tgtH = tgtH, tgtHMin = tgtHMin, tgtHMax = tgtHMax, tgtHRec = tgtHRec,
+                tgtR = tgtR, tgtRMin = tgtRMin, tgtRMax = tgtRMax,
+                tgtA = tgtA, tgtAMin = tgtAMin, tgtAMax = tgtAMax,
+                matched = matched
+            )
+        }
+
+        private fun applyTargetsToAnim(
+            anim: SideAnim,
+            liveH: Float, liveR: Float, liveA: Float,
+            tgtH: Float, tgtHMin: Float, tgtHMax: Float, tgtHRec: Float,
+            tgtR: Float, tgtRMin: Float, tgtRMax: Float,
+            tgtA: Float, tgtAMin: Float, tgtAMax: Float,
+            matched: Boolean
+        ) {
             anim.goalCurH = liveH
             anim.goalCurR = liveR
             anim.goalCurA = liveA
             anim.goalTgtH = tgtH
+            anim.goalTgtHMin = tgtHMin
+            anim.goalTgtHMax = tgtHMax
+            anim.goalTgtHRec = tgtHRec
             anim.goalTgtR = tgtR
+            anim.goalTgtRMin = tgtRMin
+            anim.goalTgtRMax = tgtRMax
             anim.goalTgtA = tgtA
+            anim.goalTgtAMin = tgtAMin
+            anim.goalTgtAMax = tgtAMax
 
             if (!anim.initialized) {
-                anim.curH = liveH
-                anim.curR = liveR
-                anim.curA = liveA
-                anim.tgtH = tgtH
-                anim.tgtR = tgtR
-                anim.tgtA = tgtA
+                anim.curH = liveH; anim.curR = liveR; anim.curA = liveA
+                anim.tgtH = tgtH; anim.tgtHMin = tgtHMin; anim.tgtHMax = tgtHMax; anim.tgtHRec = tgtHRec
+                anim.tgtR = tgtR; anim.tgtRMin = tgtRMin; anim.tgtRMax = tgtRMax
+                anim.tgtA = tgtA; anim.tgtAMin = tgtAMin; anim.tgtAMax = tgtAMax
                 anim.initialized = true
-                anim.aligned = arm.matched
-                anim.wantsVisible = !arm.matched
-                if (arm.matched) {
+                anim.aligned = matched
+                anim.wantsVisible = !matched
+                if (matched) {
                     anim.slideProgress = 0f
                     anim.visibility = 0f
                     anim.mergeT = 1f
@@ -650,7 +1004,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 return
             }
 
-            if (arm.matched) {
+            if (matched) {
                 if (!anim.aligned) {
                     anim.aligned = true
                     if (anim.slideProgress > 0.05f || anim.visibility > 0.05f) {
@@ -674,8 +1028,15 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             anim.curR = lerp(anim.curR, anim.goalCurR, posLerp)
             anim.curA = lerp(anim.curA, anim.goalCurA, posLerp)
             anim.tgtH = lerp(anim.tgtH, anim.goalTgtH, posLerp)
+            anim.tgtHMin = lerp(anim.tgtHMin, anim.goalTgtHMin, posLerp)
+            anim.tgtHMax = lerp(anim.tgtHMax, anim.goalTgtHMax, posLerp)
+            anim.tgtHRec = lerp(anim.tgtHRec, anim.goalTgtHRec, posLerp)
             anim.tgtR = lerp(anim.tgtR, anim.goalTgtR, posLerp)
+            anim.tgtRMin = lerp(anim.tgtRMin, anim.goalTgtRMin, posLerp)
+            anim.tgtRMax = lerp(anim.tgtRMax, anim.goalTgtRMax, posLerp)
             anim.tgtA = lerp(anim.tgtA, anim.goalTgtA, posLerp)
+            anim.tgtAMin = lerp(anim.tgtAMin, anim.goalTgtAMin, posLerp)
+            anim.tgtAMax = lerp(anim.tgtAMax, anim.goalTgtAMax, posLerp)
 
             if (anim.wantsVisible) {
                 anim.slideProgress = min(1f, anim.slideProgress + dt * EMERGE_SPEED)
@@ -718,14 +1079,43 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             return lerp(viewHeight * 0.85f, viewHeight * 0.15f, norm)
         }
 
-        /**
-         * Strictly-monotonic vertical edge wave point `{ depthPx, yPx }` at rail sample `s in [0..viewHeight]`.
-         * Combines a tight asymmetric skewed Gaussian waist with a bounded parametric Y deflection so
-         * `A1..A5` angles read sharply while guaranteeing `y(s)` never folds back on itself (HWUI safe).
-         */
+        /** Single-point convenience overload delegating to [computeRangeCrestPoint]. */
         internal fun computeCrestPoint(
             s: Float,
             centerY: Float,
+            viewWidth: Float,
+            viewHeight: Float,
+            rotation: Float,
+            angle: Float,
+            maxDepthFrac: Float,
+            timeSec: Float,
+            phaseOffset: Float,
+            depthScale: Float,
+            outXY: FloatArray
+        ) = computeRangeCrestPoint(
+            s = s,
+            topY = centerY,
+            bottomY = centerY,
+            viewWidth = viewWidth,
+            viewHeight = viewHeight,
+            rotation = rotation,
+            angle = angle,
+            maxDepthFrac = maxDepthFrac,
+            timeSec = timeSec,
+            phaseOffset = phaseOffset,
+            depthScale = depthScale,
+            outXY = outXY
+        )
+
+        /**
+         * Strictly-monotonic vertical edge wave point `{ depthPx, yPx }` at rail sample `s in [0..viewHeight]`.
+         * When `topY < bottomY` (an acceptable height range like `H3–6`), forms a smooth flat-topped
+         * plateau across `[topY, bottomY]` with angled slopes outside the band.
+         */
+        internal fun computeRangeCrestPoint(
+            s: Float,
+            topY: Float,
+            bottomY: Float,
             viewWidth: Float,
             viewHeight: Float,
             rotation: Float,
@@ -745,9 +1135,15 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val effectiveAngle = if (angle < 0.5f) 3f else angle
             val angleNorm = ((effectiveAngle - 3f) / 2f).coerceIn(-1f, 1f)
 
-            val dy = s - centerY
+            val loY = min(topY, bottomY)
+            val hiY = max(topY, bottomY)
+            val dy = when {
+                s < loY -> s - loY
+                s > hiY -> s - hiY
+                else -> 0f
+            }
+
             val baseSpread = max(16f, viewHeight * 0.038f)
-            // Skewed waist: steeper leading slope in the target angle direction, longer trailing sweep
             val upperSpread = baseSpread * (1f - angleNorm * 0.42f)
             val lowerSpread = baseSpread * (1f + angleNorm * 0.42f)
             val activeSpread = max(12f, if (dy < 0f) upperSpread else lowerSpread)

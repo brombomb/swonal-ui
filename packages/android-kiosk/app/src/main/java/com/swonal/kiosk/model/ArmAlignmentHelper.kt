@@ -120,9 +120,10 @@ object ArmAlignmentHelper {
             ArmPositionSets.rotationMatches(ex, r) &&
             ArmPositionSets.angleMatches(ex, a)
 
+        val oneSide = ex.unilateral && ex.sides != ExerciseFields.SIDES_ALTERNATING
         val leftMatched = armMatches(leftUnlocked, arms.height.left, arms.rotation.left, arms.angle.left)
         val rightMatched = armMatches(rightUnlocked, arms.height.right, arms.rotation.right, arms.angle.right)
-        val armsMatched = if (ex.unilateral) leftMatched || rightMatched else leftMatched && rightMatched
+        val armsMatched = if (oneSide) leftMatched || rightMatched else leftMatched && rightMatched
 
         val accessoryMatched = frame.accessory.equals(ex.accessory, ignoreCase = true)
 
@@ -136,18 +137,18 @@ object ArmAlignmentHelper {
         } else {
             "L:$leftCoords R:$rightCoords"
         }
-        // Unilateral with one matching arm: report the working arm only.
+        // Unilateral (one-side) with one matching arm: report the working arm only.
         val matchedCoords = when {
-            !ex.unilateral || (leftMatched && rightMatched) -> leftCoords
+            !oneSide || (leftMatched && rightMatched) -> leftCoords
             leftMatched -> "L:$leftCoords"
             else -> "R:$rightCoords"
         }
 
         val anyUnlocked = leftUnlocked || rightUnlocked
         val status = when {
-            ex.unilateral && armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
-            ex.unilateral && !armsMatched && anyUnlocked -> ArmAlignmentStatus.UNLOCKED
-            ex.unilateral -> ArmAlignmentStatus.ADJUST
+            oneSide && armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
+            oneSide && !armsMatched && anyUnlocked -> ArmAlignmentStatus.UNLOCKED
+            oneSide -> ArmAlignmentStatus.ADJUST
             anyUnlocked -> ArmAlignmentStatus.UNLOCKED
             armsMatched && accessoryMatched -> ArmAlignmentStatus.ALIGNED
             else -> ArmAlignmentStatus.ADJUST

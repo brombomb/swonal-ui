@@ -101,8 +101,8 @@ class ArmWaveBackgroundGeometryTest {
             railTop = 9,
             allMatched = false
         )
-        ArmWaveBackgroundView.syncSideTargets(leftAnim, bothOff.left, bothOff, 9)
-        ArmWaveBackgroundView.syncSideTargets(rightAnim, bothOff.right, bothOff, 9)
+        ArmWaveBackgroundView.syncSideTargets(leftAnim, bothOff.left, bothOff, railTop = 9)
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, bothOff.right, bothOff, railTop = 9)
         repeat(40) {
             ArmWaveBackgroundView.stepSideAnim(leftAnim, 0.033f)
             ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f)
@@ -111,8 +111,8 @@ class ArmWaveBackgroundGeometryTest {
 
         // Now only left arm matches; right arm is still misaligned
         val leftOnly = bothOff.copy(left = makeArm(5, matched = true))
-        ArmWaveBackgroundView.syncSideTargets(leftAnim, leftOnly.left, leftOnly, 9)
-        ArmWaveBackgroundView.syncSideTargets(rightAnim, leftOnly.right, leftOnly, 9)
+        ArmWaveBackgroundView.syncSideTargets(leftAnim, leftOnly.left, leftOnly, railTop = 9)
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, leftOnly.right, leftOnly, railTop = 9)
         repeat(80) {
             ArmWaveBackgroundView.stepSideAnim(leftAnim, 0.033f)
             ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f)
@@ -137,19 +137,124 @@ class ArmWaveBackgroundGeometryTest {
             heights = listOf(5), rotations = listOf(4), angles = listOf(3),
             left = initialArm, right = initialArm, railTop = 9, allMatched = false
         )
-        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateBoth.right, stateBoth, 9)
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateBoth.right, stateBoth, railTop = 9)
         repeat(40) { ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f) }
         assertTrue(rightAnim.isVisuallyPresent)
 
         // Left arm became the working arm; right arm becomes unused (matched == false)
         val unusedRight = initialArm.copy(used = false, matched = false)
         val stateUnused = stateBoth.copy(right = unusedRight)
-        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateUnused.right, stateUnused, 9)
+        ArmWaveBackgroundView.syncSideTargets(rightAnim, stateUnused.right, stateUnused, railTop = 9)
         repeat(80) { ArmWaveBackgroundView.stepSideAnim(rightAnim, 0.033f) }
 
         assertTrue(!rightAnim.aligned, "Unused arm must not be marked aligned")
         assertEquals(0f, rightAnim.mergeT, "Unused arm must exit without green merge")
         assertTrue(!rightAnim.isVisuallyPresent, "Unused arm should have exited off screen")
+    }
+
+    @Test
+    fun `height range plateau holds full crest depth across H3-6 and stays 1px monotonic`() {
+        val w = 1080f
+        val h = 1920f
+        val topY = ArmWaveBackgroundView.heightToY(6f, railTop = 9, viewHeight = h)
+        val bottomY = ArmWaveBackgroundView.heightToY(3f, railTop = 9, viewHeight = h)
+        val out = FloatArray(2)
+
+        // Every point inside the H3..H6 plateau gets full crest amplitude
+        val atH4 = FloatArray(2)
+        val atH5 = FloatArray(2)
+        ArmWaveBackgroundView.computeRangeCrestPoint(
+            s = ArmWaveBackgroundView.heightToY(4f, 9, h), topY = topY, bottomY = bottomY,
+            viewWidth = w, viewHeight = h, rotation = 5f, angle = 3f,
+            maxDepthFrac = ArmWaveBackgroundView.MAX_DEPTH_FRAC,
+            timeSec = 0f, phaseOffset = 0f, depthScale = 1f, outXY = atH4
+        )
+        ArmWaveBackgroundView.computeRangeCrestPoint(
+            s = ArmWaveBackgroundView.heightToY(5f, 9, h), topY = topY, bottomY = bottomY,
+            viewWidth = w, viewHeight = h, rotation = 5f, angle = 3f,
+            maxDepthFrac = ArmWaveBackgroundView.MAX_DEPTH_FRAC,
+            timeSec = 0f, phaseOffset = 0f, depthScale = 1f, outXY = atH5
+        )
+        assertTrue(atH4[0] > w * 0.14f && atH5[0] > w * 0.14f, "Plateau should hold full crest depth across H4..H5")
+
+        // 1px monotonicity across the entire height for steep A1 & A5 angles on a plateau
+        for (ang in listOf(1f, 5f)) {
+            var prevY = -1f
+            for (sInt in 0..1920) {
+                ArmWaveBackgroundView.computeRangeCrestPoint(
+                    s = sInt.toFloat(), topY = topY, bottomY = bottomY,
+                    viewWidth = w, viewHeight = h, rotation = 6f, angle = ang,
+                    maxDepthFrac = ArmWaveBackgroundView.MAX_DEPTH_FRAC,
+                    timeSec = 0.5f, phaseOffset = 0f, depthScale = 1f, outXY = out
+                )
+                assertTrue(out[1] >= prevY, "Plateau non-monotonic at ang=$ang s=$sInt: ${out[1]} < $prevY")
+                prevY = out[1]
+            }
+        }
+    }
+
+    @Test
+    fun `alternating breath oscillates out of phase when active and returns 1 when inactive`() {
+        assertEquals(1f, ArmWaveBackgroundView.alternatingBreathMultiplier(isLeft = true, active = false, timeSec = 0.6f))
+        assertEquals(1f, ArmWaveBackgroundView.alternatingBreathMultiplier(isLeft = false, active = false, timeSec = 0.6f))
+        val l = ArmWaveBackgroundView.alternatingBreathMultiplier(isLeft = true, active = true, timeSec = 0.65f)
+        val r = ArmWaveBackgroundView.alternatingBreathMultiplier(isLeft = false, active = true, timeSec = 0.65f)
+        assertTrue(l > 0.9f && r < 0.6f, "Expected opposite breathing phases: l=$l r=$r")
+    }
+
+    @Test
+    fun `nextOtherUnilateralInBlock picks next distinct one-side move in same block only`() {
+        val pallof = com.swonal.kiosk.model.Exercise(
+            id = "pallof", name = "Half Kneeling Pallof Press", muscleGroup = "Core",
+            recommendedHeight = 4, recommendedRotation = 4, recommendedAngle = 3,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ONE_SIDE
+        )
+        val deadBug = com.swonal.kiosk.model.Exercise(
+            id = "deadbug", name = "Resisted Dead Bug", muscleGroup = "Core",
+            recommendedHeight = 1, recommendedRotation = 4, recommendedAngle = 1,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ALTERNATING
+        )
+        val singleArmRow = com.swonal.kiosk.model.Exercise(
+            id = "row1", name = "Single-Arm Row", muscleGroup = "Back",
+            recommendedHeight = 1, recommendedRotation = 2, recommendedAngle = 1,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ONE_SIDE
+        )
+        fun step(block: Int, exId: String) = com.swonal.kiosk.model.RoutineStep(
+            blockIndex = block, blockType = "CIRCUIT", itemIndex = 0, exerciseId = exId,
+            setNumber = 1, totalSetsInItem = 3, targetReps = 10, targetWeightLb = 20.0,
+            mode = "standard", modifierPct = 0, restSeconds = 30
+        )
+        val steps = listOf(step(0, "pallof"), step(0, "deadbug"), step(0, "row1"))
+        val next = ArmWaveBackgroundView.nextOtherUnilateralInBlock(
+            activeExercise = pallof,
+            routineSteps = steps,
+            currentStepIdx = 0,
+            exercises = listOf(pallof, deadBug, singleArmRow)
+        )
+        assertEquals("row1", next?.id, "Should skip alternating deadBug and pick one-side row1 in same block")
+    }
+
+    @Test
+    fun `alternating exercises require both arms even though unilateral flag is true`() {
+        val deadBug = com.swonal.kiosk.model.Exercise(
+            id = "deadbug", name = "Resisted Dead Bug", muscleGroup = "Core",
+            recommendedHeight = 1, recommendedRotation = 4, recommendedAngle = 1,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ALTERNATING
+        )
+        val frame = com.swonal.kiosk.model.TelemetryFrame(
+            armPositions = com.swonal.kiosk.model.ArmPositions(
+                height = com.swonal.kiosk.model.ArmAxis(left = 5, right = 1),
+                rotation = com.swonal.kiosk.model.ArmAxis(left = 4, right = 4),
+                angle = com.swonal.kiosk.model.ArmAxis(left = 3, right = 1)
+            )
+        )
+        val alignment = com.swonal.kiosk.model.ArmAlignmentHelper.evaluate(frame, deadBug)
+        assertTrue(alignment.rightMatched && !alignment.leftMatched)
+        assertTrue(!alignment.armsMatched, "Alternating move must not be aligned with only one arm matched")
+
+        val guide = com.swonal.kiosk.model.ArmGuide.build(frame, deadBug)
+        assertTrue(guide.left.used && !guide.left.matched, "Unmatched left arm must remain guided on alternating move")
+        assertTrue(guide.right.used && guide.right.matched)
     }
 
     @Test

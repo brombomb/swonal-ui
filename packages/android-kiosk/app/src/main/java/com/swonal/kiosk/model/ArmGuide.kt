@@ -67,9 +67,11 @@ object ArmGuide {
             ArmPositionSets.angleMatches(ex, a)
         ).count { it }
 
-        // One-arm moves: the arm that matches (or is closer) is the working arm. On a tie, both are guided.
+        // One-arm (one-side) moves: the arm that matches (or is closer) is the working arm. On a tie, both are guided.
+        // Alternating moves (e.g. Resisted Dead Bug) have unilateral=true but sides="alternating" and need BOTH arms.
+        val oneSide = ex.unilateral && ex.sides != ExerciseFields.SIDES_ALTERNATING
         val (leftUsed, rightUsed) = when {
-            !ex.unilateral || alignment.leftMatched == alignment.rightMatched && alignment.leftMatched -> true to true
+            !oneSide || alignment.leftMatched == alignment.rightMatched && alignment.leftMatched -> true to true
             alignment.leftMatched -> true to false
             alignment.rightMatched -> false to true
             else -> {
@@ -179,6 +181,10 @@ class ArmGuideVisibility {
         }
         return phase
     }
+
+    /** True when the lifter manually tapped a cable bar to hide the guides for this exercise. */
+    val isManuallyHidden: Boolean
+        get() = choice == false
 
     /** The lifter tapped a cable bar: hide the guides if they are up, else show them. */
     fun toggle() {

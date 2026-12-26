@@ -2951,10 +2951,21 @@ class MainActivity : AppCompatActivity() {
         if (useWaveStyle) {
             binding.leftArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
             binding.rightArmGuide.show(ArmGuideVisibility.Phase.HIDDEN)
+            val nextUnilateral = com.swonal.kiosk.ui.views.ArmWaveBackgroundView.nextOtherUnilateralInBlock(
+                activeExercise = ex,
+                routineSteps = ui.routineSteps,
+                currentStepIdx = ui.currentStepIdx,
+                exercises = ui.exercises
+            )
+            val waveAllowed = liveReady && !armGuideVisibility.isManuallyHidden &&
+                (phase != ArmGuideVisibility.Phase.HIDDEN || nextUnilateral != null)
             armWaveBackground.update(
                 state = guide,
-                showLive = liveReady && phase != ArmGuideVisibility.Phase.HIDDEN,
-                exerciseKey = ex?.id
+                showLive = waveAllowed,
+                exerciseKey = ex?.id,
+                activeExercise = ex,
+                nextUnilateralExercise = nextUnilateral,
+                liveFrame = frame
             )
         } else {
             armWaveBackground.hideImmediately()
