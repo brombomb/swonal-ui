@@ -1188,7 +1188,7 @@ class MainActivity : AppCompatActivity() {
                 val shownNow = if (app.prefs.armGuideStyle == com.swonal.kiosk.net.ArmGuideStyle.WAVE) {
                     armWaveBackground.hasVisibleWaves
                 } else {
-                    armGuideVisibility.phase == ArmGuideVisibility.Phase.SHOWN
+                    binding.leftArmGuide.visibility == View.VISIBLE || binding.rightArmGuide.visibility == View.VISIBLE
                 }
                 armGuideVisibility.toggle(currentlyShown = shownNow)
                 renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
@@ -2970,7 +2970,8 @@ class MainActivity : AppCompatActivity() {
                 exerciseKey = ex?.id,
                 activeExercise = ex,
                 nextUnilateralExercise = nextUnilateral,
-                liveFrame = frame
+                liveFrame = frame,
+                forceShow = armGuideVisibility.isManuallyShown
             )
         } else {
             armWaveBackground.hideImmediately()

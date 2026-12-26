@@ -186,6 +186,10 @@ class ArmGuideVisibility {
     val isManuallyHidden: Boolean
         get() = choice == false
 
+    /** True when the lifter manually tapped a cable bar to show the guides (even if already aligned). */
+    val isManuallyShown: Boolean
+        get() = choice == true
+
     /** The lifter tapped a cable bar: hide the guides if they are up, else show them. */
     fun toggle(currentlyShown: Boolean = phase == Phase.SHOWN) {
         if (live) choice = !currentlyShown

@@ -292,6 +292,37 @@ class ArmWaveBackgroundGeometryTest {
     }
 
     @Test
+    fun `forceShow reveals already-aligned arms in green and R1-A0 stay distinct from R2-A3`() {
+        val anim = ArmWaveBackgroundView.SideAnim()
+        val matchedArm = com.swonal.kiosk.model.ArmGuideArm(
+            height = 5, rotation = 4, angle = 3,
+            heightStatus = com.swonal.kiosk.model.ArmPartStatus.IN_SET,
+            rotationStatus = com.swonal.kiosk.model.ArmPartStatus.IN_SET,
+            angleStatus = com.swonal.kiosk.model.ArmPartStatus.IN_SET,
+            unlocked = false, used = true, matched = true
+        )
+        val state = com.swonal.kiosk.model.ArmGuideState(
+            heights = listOf(5), rotations = listOf(4), angles = listOf(3),
+            left = matchedArm, right = matchedArm, railTop = 9, allMatched = true
+        )
+        ArmWaveBackgroundView.syncSideTargets(anim, state.left, state, railTop = 9, forceShow = true)
+        repeat(30) { ArmWaveBackgroundView.stepSideAnim(anim, 0.033f) }
+        assertTrue(anim.wantsVisible && anim.isVisuallyPresent, "forceShow should reveal aligned wave")
+        assertTrue(anim.mergeT > 0.9f, "Manually shown aligned wave should render green")
+
+        // Stored R1 is shallower than R2, and folded A0 angles differently from level A3
+        val w = 1080f
+        val h = 1920f
+        val cy = ArmWaveBackgroundView.heightToY(5f, 9, h)
+        val r1a0 = FloatArray(2)
+        val r2a3 = FloatArray(2)
+        ArmWaveBackgroundView.computeCrestPoint(cy, cy, w, h, 1f, 0f, ArmWaveBackgroundView.MAX_DEPTH_FRAC, 0f, 0f, 1f, r1a0)
+        ArmWaveBackgroundView.computeCrestPoint(cy, cy, w, h, 2f, 3f, ArmWaveBackgroundView.MAX_DEPTH_FRAC, 0f, 0f, 1f, r2a3)
+        assertTrue(r1a0[0] < r2a3[0] * 0.6f, "Stored R1 (${r1a0[0]}) should be visibly shallower than R2 (${r2a3[0]})")
+        assertTrue(r1a0[1] > r2a3[1] + 25f, "Folded A0 (${r1a0[1]}) should deflect downward vs level A3 (${r2a3[1]})")
+    }
+
+    @Test
     fun `higher rotation yields deeper crest`() {
         val w = 1080f
         val h = 1920f

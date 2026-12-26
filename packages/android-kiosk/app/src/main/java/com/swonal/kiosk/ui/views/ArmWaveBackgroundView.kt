@@ -158,7 +158,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         exerciseKey: String? = null,
         activeExercise: Exercise? = null,
         nextUnilateralExercise: Exercise? = null,
-        liveFrame: TelemetryFrame? = null
+        liveFrame: TelemetryFrame? = null,
+        forceShow: Boolean = false
     ) {
         if (exerciseKey != lastExerciseKey) {
             val wasDrawingBeforeReset = leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
@@ -192,15 +193,15 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         val rightPrestage = nextUnilateralExercise != null && isOneSide && !state.right.used
 
         if (leftPrestage && liveFrame != null) {
-            syncPrestageSide(leftAnim, isLeft = true, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop)
+            syncPrestageSide(leftAnim, isLeft = true, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop, forceShow = forceShow)
         } else {
-            syncSideTargets(leftAnim, state.left, state, activeExercise, railTop)
+            syncSideTargets(leftAnim, state.left, state, activeExercise, railTop, forceShow = forceShow)
         }
 
         if (rightPrestage && liveFrame != null) {
-            syncPrestageSide(rightAnim, isLeft = false, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop)
+            syncPrestageSide(rightAnim, isLeft = false, nextEx = nextUnilateralExercise!!, frame = liveFrame, railTop = railTop, forceShow = forceShow)
         } else {
-            syncSideTargets(rightAnim, state.right, state, activeExercise, railTop)
+            syncSideTargets(rightAnim, state.right, state, activeExercise, railTop, forceShow = forceShow)
         }
 
         val anyNeedsAnimation = leftAnim.wantsVisible || rightAnim.wantsVisible ||
@@ -263,7 +264,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         val leftPresent = leftAnim.isVisuallyPresent
         val rightPresent = rightAnim.isVisuallyPresent
         if (!leftPresent && !rightPresent) {
-            stopLoop()
+            if (leftAnim.wantsVisible || rightAnim.wantsVisible) {
+                scheduleNextFrame()
+            } else {
+                stopLoop()
+            }
             return
         }
 
@@ -859,7 +864,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             arm: ArmGuideArm,
             state: ArmGuideState,
             activeExercise: Exercise? = null,
-            railTop: Int = state.railTop
+            railTop: Int = state.railTop,
+            forceShow: Boolean = false
         ) {
             anim.isPrestage = false
             if (!arm.used) {
@@ -870,7 +876,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
 
             val liveH = arm.height.coerceIn(1, railTop).toFloat()
             val liveR = if (arm.stored) {
-                1.5f
+                1.0f
             } else {
                 arm.rotation.coerceIn(
                     ArmPositionSets.ROTATION_LOCKS.first,
@@ -878,7 +884,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 ).toFloat()
             }
             val liveA = if (arm.angle == ArmPositionSets.ANGLE_FOLDED) {
-                3f
+                0f
             } else {
                 arm.angle.coerceIn(
                     ArmPositionSets.ANGLE_RANGE.first,
@@ -920,7 +926,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 tgtH = tgtH, tgtHMin = tgtHMin, tgtHMax = tgtHMax, tgtHRec = tgtHRec,
                 tgtR = tgtR, tgtRMin = tgtRMin, tgtRMax = tgtRMax,
                 tgtA = tgtA, tgtAMin = tgtAMin, tgtAMax = tgtAMax,
-                matched = arm.matched
+                matched = arm.matched,
+                forceShow = forceShow
             )
         }
 
@@ -929,7 +936,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             isLeft: Boolean,
             nextEx: Exercise,
             frame: TelemetryFrame,
-            railTop: Int
+            railTop: Int,
+            forceShow: Boolean = false
         ) {
             anim.isPrestage = true
             val arms = frame.armPositions
@@ -954,11 +962,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val liveH = (if (rawH > 0) rawH else anim.curH.roundToInt()).coerceIn(1, railTop).toFloat()
             val liveR = when {
                 rawR in ArmPositionSets.ROTATION_LOCKS -> rawR.toFloat()
-                rawR == 1 -> 1.5f
+                rawR == 1 -> 1.0f
                 else -> anim.curR
             }
             val liveA = if (rawA == ArmPositionSets.ANGLE_FOLDED) {
-                3f
+                0f
             } else {
                 rawA.coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
             }
@@ -991,7 +999,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 tgtH = tgtH, tgtHMin = tgtHMin, tgtHMax = tgtHMax, tgtHRec = tgtHRec,
                 tgtR = tgtR, tgtRMin = tgtRMin, tgtRMax = tgtRMax,
                 tgtA = tgtA, tgtAMin = tgtAMin, tgtAMax = tgtAMax,
-                matched = matched
+                matched = matched,
+                forceShow = forceShow
             )
         }
 
@@ -1001,7 +1010,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             tgtH: Float, tgtHMin: Float, tgtHMax: Float, tgtHRec: Float,
             tgtR: Float, tgtRMin: Float, tgtRMax: Float,
             tgtA: Float, tgtAMin: Float, tgtAMax: Float,
-            matched: Boolean
+            matched: Boolean,
+            forceShow: Boolean = false
         ) {
             anim.goalCurH = liveH
             anim.goalCurR = liveR
@@ -1024,8 +1034,8 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 anim.tgtA = tgtA; anim.tgtAMin = tgtAMin; anim.tgtAMax = tgtAMax
                 anim.initialized = true
                 anim.aligned = matched
-                anim.wantsVisible = !matched
-                if (matched) {
+                anim.wantsVisible = !matched || forceShow
+                if (matched && !forceShow) {
                     anim.slideProgress = 0f
                     anim.visibility = 0f
                     anim.mergeT = 1f
@@ -1041,7 +1051,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                         anim.holdSec = 0f
                     }
                 }
-                anim.wantsVisible = false
+                anim.wantsVisible = forceShow
             } else {
                 anim.aligned = false
                 anim.holdSec = 0f
@@ -1070,7 +1080,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             if (anim.wantsVisible) {
                 anim.slideProgress = min(1f, anim.slideProgress + dt * EMERGE_SPEED)
                 anim.visibility = min(1f, anim.visibility + dt * FADE_IN_SPEED)
-                anim.mergeT = max(0f, anim.mergeT - dt * 4.5f)
+                if (anim.aligned) {
+                    anim.mergeT = min(1f, anim.mergeT + dt * 4.2f)
+                } else {
+                    anim.mergeT = max(0f, anim.mergeT - dt * 4.5f)
+                }
                 anim.flash = max(0f, anim.flash - dt * 3.0f)
             } else if (anim.aligned && anim.isVisuallyPresent) {
                 anim.mergeT = min(1f, anim.mergeT + dt * 4.2f)
@@ -1158,11 +1172,21 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val maxDepth = viewWidth * maxDepthFrac
             val baseDepth = viewWidth * 0.020f
 
-            val rotNorm = ((rotation - 2f) / 4f).coerceIn(0f, 1f)
-            val crestAmp = lerp(maxDepth * 0.44f, maxDepth, rotNorm) * depthScale
+            // Stored rotation (R1, < 2) renders visibly shallower than R2 so R1 never overlaps an R2 target.
+            val crestAmp = if (rotation < 2f) {
+                val storedFrac = ((rotation - 1f).coerceIn(0f, 1f))
+                lerp(maxDepth * 0.16f, maxDepth * 0.44f, storedFrac) * depthScale
+            } else {
+                val rotNorm = ((rotation - 2f) / 4f).coerceIn(0f, 1f)
+                lerp(maxDepth * 0.44f, maxDepth, rotNorm) * depthScale
+            }
 
-            val effectiveAngle = if (angle < 0.5f) 3f else angle
-            val angleNorm = ((effectiveAngle - 3f) / 2f).coerceIn(-1f, 1f)
+            // Folded angle (A0, < 0.5) sweeps downward (like folded away) so it stays distinct from level A3.
+            val angleNorm = if (angle < 0.5f) {
+                -1f
+            } else {
+                ((angle - 3f) / 2f).coerceIn(-1f, 1f)
+            }
 
             val loY = min(topY, bottomY)
             val hiY = max(topY, bottomY)
