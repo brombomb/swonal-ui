@@ -1185,7 +1185,12 @@ class MainActivity : AppCompatActivity() {
         listOf(binding.leftCableBar, binding.rightCableBar).forEach { bar ->
             bar.contentDescription = "${bar.label} cable: show or hide the arm guides"
             bar.setOnClickListener {
-                armGuideVisibility.toggle()
+                val shownNow = if (app.prefs.armGuideStyle == com.swonal.kiosk.net.ArmGuideStyle.WAVE) {
+                    armWaveBackground.hasVisibleWaves
+                } else {
+                    armGuideVisibility.phase == ArmGuideVisibility.Phase.SHOWN
+                }
+                armGuideVisibility.toggle(currentlyShown = shownNow)
                 renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
             }
         }

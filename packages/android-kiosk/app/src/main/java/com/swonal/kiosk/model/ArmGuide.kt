@@ -187,7 +187,7 @@ class ArmGuideVisibility {
         get() = choice == false
 
     /** The lifter tapped a cable bar: hide the guides if they are up, else show them. */
-    fun toggle() {
-        if (live) choice = phase != Phase.SHOWN
+    fun toggle(currentlyShown: Boolean = phase == Phase.SHOWN) {
+        if (live) choice = !currentlyShown
     }
 }

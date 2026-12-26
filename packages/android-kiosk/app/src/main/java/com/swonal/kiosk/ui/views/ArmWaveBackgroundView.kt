@@ -59,8 +59,14 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
 
     private var guideState: ArmGuideState? = null
     private var lastExerciseKey: String? = null
+    private var effectiveRailTop: Int = ArmGuide.RAIL_TOP_V1
     private var active: Boolean = false
     private var unilateralBothCandidates: Boolean = false
+
+    /** True while either side is visible or actively emerging (including pre-stage waves). */
+    val hasVisibleWaves: Boolean
+        get() = leftAnim.wantsVisible || rightAnim.wantsVisible ||
+            leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
     private var lastFrameMs: Long = 0L
     private var elapsedSec: Float = 0f
     private var animScheduled: Boolean = false
@@ -155,9 +161,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         liveFrame: TelemetryFrame? = null
     ) {
         if (exerciseKey != lastExerciseKey) {
+            val wasDrawingBeforeReset = leftAnim.isVisuallyPresent || rightAnim.isVisuallyPresent
             lastExerciseKey = exerciseKey
             leftAnim.resetHidden()
             rightAnim.resetHidden()
+            if (wasDrawingBeforeReset) invalidate()
         }
         guideState = state
         active = showLive && state != null
@@ -167,12 +175,14 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             leftAnim.resetHidden()
             rightAnim.resetHidden()
             unilateralBothCandidates = false
+            effectiveRailTop = ArmGuide.RAIL_TOP_V1
             stopLoop()
             if (wasDrawing) invalidate()
             return
         }
 
         val railTop = computeRailTop(state, nextUnilateralExercise)
+        effectiveRailTop = railTop
         val isOneSide = activeExercise != null && isOneSideExercise(activeExercise)
         unilateralBothCandidates = isOneSide &&
             state.left.used && state.right.used &&
@@ -245,8 +255,7 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
         lastFrameMs = now
         elapsedSec += dt
 
-        val state = guideState
-        val railTop = (state?.railTop ?: ArmGuide.RAIL_TOP_V1).coerceAtLeast(ArmGuide.RAIL_TOP_V1)
+        val railTop = effectiveRailTop.coerceAtLeast(ArmGuide.RAIL_TOP_V1)
 
         stepSideAnim(leftAnim, dt)
         stepSideAnim(rightAnim, dt)
@@ -802,11 +811,11 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
             val byId = exercises.associateBy { it.id }
             val activeCoords = ArmPositionSets.targetCoords(activeExercise)
 
-            val n = routineSteps.size
-            for (offset in 1 until n) {
-                val idx = (currentStepIdx + offset) % n
+            // Routine rounds are already expanded into individual steps: search strictly forward
+            // so completed steps in the same block are never suggested again.
+            for (idx in (currentStepIdx + 1) until routineSteps.size) {
                 val step = routineSteps[idx]
-                if (step.blockIndex != currentBlock) continue
+                if (step.blockIndex != currentBlock) break
                 if (step.exerciseId == activeExercise.id) continue
                 val candidate = byId[step.exerciseId] ?: continue
                 if (!isOneSideExercise(candidate) || OffTonal.isOffTonal(candidate)) continue
@@ -814,6 +823,22 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 return candidate
             }
             return null
+        }
+
+        /**
+         * Returns the contiguous run `[min, max]` in [allowed] that contains [target].
+         * Prevents drawing a height plateau across unaccepted gaps (e.g. `[4, 6]` won't cover `5`).
+         */
+        internal fun contiguousRunBounds(target: Int, allowed: List<Int>): Pair<Int, Int> {
+            if (allowed.isEmpty()) return target to target
+            val sorted = allowed.distinct().sorted()
+            val idx = sorted.indexOf(target)
+            if (idx < 0) return target to target
+            var lo = idx
+            var hi = idx
+            while (lo > 0 && sorted[lo - 1] == sorted[lo] - 1) lo--
+            while (hi + 1 < sorted.size && sorted[hi + 1] == sorted[hi] + 1) hi++
+            return sorted[lo] to sorted[hi]
         }
 
         internal fun computeRailTop(state: ArmGuideState, nextUnilateral: Exercise?): Int {
@@ -861,11 +886,12 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 ).toFloat()
             }
 
-            val tgtH = nearestTarget(arm.height, state.heights, arm.height)
-                .coerceIn(1, railTop).toFloat()
-            val tgtHMin = (state.heights.minOrNull() ?: arm.height).coerceIn(1, railTop).toFloat()
-            val tgtHMax = (state.heights.maxOrNull() ?: arm.height).coerceIn(1, railTop).toFloat()
-            val tgtHRec = (activeExercise?.recommendedHeight?.takeIf { it in state.heights } ?: tgtH.roundToInt())
+            val tgtHInt = nearestTarget(arm.height, state.heights, arm.height).coerceIn(1, railTop)
+            val (runMinH, runMaxH) = contiguousRunBounds(tgtHInt, state.heights)
+            val tgtH = tgtHInt.toFloat()
+            val tgtHMin = runMinH.coerceIn(1, railTop).toFloat()
+            val tgtHMax = runMaxH.coerceIn(1, railTop).toFloat()
+            val tgtHRec = (activeExercise?.recommendedHeight?.takeIf { it in runMinH..runMaxH } ?: tgtHInt)
                 .coerceIn(1, railTop).toFloat()
 
             val tgtR = nearestTarget(arm.rotation, state.rotations, ArmPositionSets.ROTATION_LOCKS.first)
@@ -937,10 +963,13 @@ class ArmWaveBackgroundView @JvmOverloads constructor(
                 rawA.coerceIn(ArmPositionSets.ANGLE_RANGE.first, ArmPositionSets.ANGLE_RANGE.last).toFloat()
             }
 
-            val tgtH = nearestTarget(liveH.roundToInt(), heights, nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
-            val tgtHMin = (heights.minOrNull() ?: nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
-            val tgtHMax = (heights.maxOrNull() ?: nextEx.recommendedHeight).coerceIn(1, railTop).toFloat()
-            val tgtHRec = (nextEx.recommendedHeight.takeIf { it in heights } ?: tgtH.roundToInt()).coerceIn(1, railTop).toFloat()
+            val tgtHInt = nearestTarget(liveH.roundToInt(), heights, nextEx.recommendedHeight).coerceIn(1, railTop)
+            val (runMinH, runMaxH) = contiguousRunBounds(tgtHInt, heights)
+            val tgtH = tgtHInt.toFloat()
+            val tgtHMin = runMinH.coerceIn(1, railTop).toFloat()
+            val tgtHMax = runMaxH.coerceIn(1, railTop).toFloat()
+            val tgtHRec = (nextEx.recommendedHeight.takeIf { it in runMinH..runMaxH } ?: tgtHInt)
+                .coerceIn(1, railTop).toFloat()
 
             val tgtR = nearestTarget(liveR.roundToInt(), rotations, ArmPositionSets.ROTATION_LOCKS.first)
                 .coerceIn(ArmPositionSets.ROTATION_LOCKS.first, ArmPositionSets.ROTATION_LOCKS.last).toFloat()

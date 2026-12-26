@@ -37,7 +37,8 @@ export function armsMatchExercise(
     okH.includes(Math.round(arms?.height?.[side] ?? -1)) &&
     okR.includes(Math.round(arms?.rotation?.[side] ?? -1)) &&
     okA.includes(Math.round(arms?.angle?.[side] ?? -1));
-  return ex.unilateral ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
+  const oneSide = Boolean(ex.unilateral) && ex.sides !== 'alternating';
+  return oneSide ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
 }
 
 /** Compact set label: [4, 5] -> "4–5", [4, 6] -> "4,6", [3, 4, 5, 7] -> "3–5,7". */

@@ -258,6 +258,40 @@ class ArmWaveBackgroundGeometryTest {
     }
 
     @Test
+    fun `contiguousRunBounds does not bridge gaps in accepted heights`() {
+        assertEquals(3 to 6, ArmWaveBackgroundView.contiguousRunBounds(4, listOf(3, 4, 5, 6)))
+        assertEquals(4 to 4, ArmWaveBackgroundView.contiguousRunBounds(4, listOf(4, 6)))
+        assertEquals(6 to 6, ArmWaveBackgroundView.contiguousRunBounds(6, listOf(4, 6)))
+    }
+
+    @Test
+    fun `nextOtherUnilateralInBlock does not wrap back into completed steps`() {
+        val pallof = com.swonal.kiosk.model.Exercise(
+            id = "pallof", name = "Half Kneeling Pallof Press", muscleGroup = "Core",
+            recommendedHeight = 4, recommendedRotation = 4, recommendedAngle = 3,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ONE_SIDE
+        )
+        val row1 = com.swonal.kiosk.model.Exercise(
+            id = "row1", name = "Single-Arm Row", muscleGroup = "Back",
+            recommendedHeight = 1, recommendedRotation = 2, recommendedAngle = 1,
+            unilateral = true, sides = com.swonal.kiosk.model.ExerciseFields.SIDES_ONE_SIDE
+        )
+        fun step(block: Int, exId: String) = com.swonal.kiosk.model.RoutineStep(
+            blockIndex = block, blockType = "CIRCUIT", itemIndex = 0, exerciseId = exId,
+            setNumber = 1, totalSetsInItem = 3, targetReps = 10, targetWeightLb = 20.0,
+            mode = "standard", modifierPct = 0, restSeconds = 30
+        )
+        val steps = listOf(step(0, "pallof"), step(0, "row1"))
+        val next = ArmWaveBackgroundView.nextOtherUnilateralInBlock(
+            activeExercise = row1,
+            routineSteps = steps,
+            currentStepIdx = 1,
+            exercises = listOf(pallof, row1)
+        )
+        assertEquals(null, next, "Last step in block must not wrap back to completed step 0")
+    }
+
+    @Test
     fun `higher rotation yields deeper crest`() {
         val w = 1080f
         val h = 1920f
