@@ -31,6 +31,8 @@ from src.start_point import (
     CLEARED as START_POINT_CLEARED,
     JUMPED as START_POINT_JUMPED,
     MOVED as START_POINT_MOVED,
+    SPRING_BAND,
+    SPRING_SEC,
     StartPointWatch,
 )
 
@@ -2234,6 +2236,8 @@ class MotorBridge:
         self._start_point: Optional[StartPointWatch] = StartPointWatch()
         # What a start-point jump added to _smoothed_cable_vel, fading with it.
         self._start_point_spike: tuple[float, float] = (0.0, 0.0)
+        # Until when the hands springing out after a jump is no activity to the inactivity cutoff.
+        self._start_point_spring_until = 0.0
         # Whether the last frame's velocities are the board's own speeds, not derived from positions.
         self._board_speeds: tuple[bool, bool] = (False, False)
         # The board sample the last frame was built from (the reader thread replaces the newest one
@@ -6495,6 +6499,11 @@ class MotorBridge:
             self._last_cable_activity_ts = now
             return False
 
+        if self._start_point_springing(now, left_pos, right_pos):
+            # The reference follows the new zero; the clock keeps running, and can still fire below.
+            self._last_activity_cable_pos = (left_pos, right_pos)
+            left_vel = right_vel = 0.0
+
         moved = (
             abs(left_pos - self._last_activity_cable_pos[0]) >= 2.0
             or abs(right_pos - self._last_activity_cable_pos[1]) >= 2.0
@@ -7483,10 +7492,11 @@ class MotorBridge:
 
     def _note_start_point(self, frame: TelemetryFrame) -> None:
         """Report a start point the board moved by itself (see start_point.py): sets the frame's
-        start_point_moved and emits a motor_notice when that changes. Runs after the safety checks,
-        which saw the frame as measured, and only changes what clients are told: it never sends
-        anything to the motor or touches the load, the latch or the state. An error in it ends the
-        notice, not the telemetry tick (failing ticks end in FAULT)."""
+        start_point_moved and emits a motor_notice when that changes. It never sends anything to the
+        motor or touches the load, the latch or the state. Runs just before the inactivity cutoff,
+        which must not take the jump for movement (see _start_point_springing()). An error in here
+        ends the notice, not the telemetry tick (failing ticks end in FAULT); the cutoff then counts
+        a jump as movement again."""
         watch = self._start_point
         if watch is None:
             return
@@ -7503,6 +7513,8 @@ class MotorBridge:
                 frame.rep_count,
             )
             self._remove_start_point_spike(frame, jumped=change == START_POINT_JUMPED)
+            if change == START_POINT_JUMPED:
+                self._start_point_spring_until = time.monotonic() + SPRING_SEC
             frame.start_point_moved = watch.moved
             if change not in (START_POINT_MOVED, START_POINT_CLEARED):
                 return
@@ -7516,6 +7528,7 @@ class MotorBridge:
             self._emit_start_point_notice(watch.moved)
         except Exception:
             self._start_point = None
+            self._start_point_spring_until = 0.0
             logger.exception("Start point notice failed: off until the daemon restarts")
 
     def _emit_start_point_notice(self, active: bool) -> None:
@@ -7532,16 +7545,33 @@ class MotorBridge:
     def _forget_start_point(self) -> None:
         """No live telemetry (the link is lost, or the loop starts): nothing seen before counts."""
         self._start_point_spike = (0.0, 0.0)
+        self._start_point_spring_until = 0.0
         if self._start_point is not None and self._start_point.reset() == START_POINT_CLEARED:
             self._emit_start_point_notice(False)
 
+    def _start_point_springing(self, now: float, left_pos: float, right_pos: float) -> bool:
+        """The jump itself, or the hands springing out as the pull goes: no movement to the
+        inactivity cutoff. Anything further than SPRING_BAND from the new zero ends it at once, and
+        is movement however slowly it got there (the cutoff's reference followed it this far)."""
+        if now >= self._start_point_spring_until:
+            return False
+        board = (
+            left_pos + self.cable_zero_offsets["left"],
+            right_pos + self.cable_zero_offsets["right"],
+        )
+        if any(abs(p) > SPRING_BAND for p in board):
+            self._start_point_spring_until = 0.0
+            self._last_cable_activity_ts = now
+            return False
+        return True
+
     def _remove_start_point_spike(self, frame: TelemetryFrame, jumped: bool) -> None:
-        """Take a start-point jump out of the velocity clients see. The cables didn't move, but
+        """Take a start-point jump out of the frame's velocity. The cables didn't move, but
         _build_frame_from_swolectl() derives velocity from the position change, so the jump reads
-        as ~420, fading over ~1.3 s, and would stand as the set's peak velocity. Its smoothing is
-        linear, so what the jump added can be subtracted, and real movement meanwhile stays. A speed
-        the board measured itself has no jump in it and is left alone. The inactivity cutoff still
-        sees the velocity it always did (it runs before this).
+        as ~420, fading over ~1.3 s: it would stand as the set's peak velocity and restart the
+        inactivity cutoff. Its smoothing is linear, so what the jump added can be subtracted, and
+        real movement meanwhile stays. A speed the board measured itself has no jump in it and is
+        left alone.
 
         Still reads as 0.1 meanwhile, not 0: at 0 the kiosk's VbtTracker derives a velocity of its
         own from the same position jump."""
@@ -7591,13 +7621,13 @@ class MotorBridge:
                 await self._check_bar_tilt_safety(
                     frame.left_cable.position, frame.right_cable.position
                 )
+                self._note_start_point(frame)
                 await self._check_inactivity_safety(
                     frame.left_cable.position,
                     frame.right_cable.position,
                     frame.left_cable.velocity,
                     frame.right_cable.velocity,
                 )
-                self._note_start_point(frame)
                 self._emit_event(frame.model_dump())
                 # A good frame ends the frame-error streak only; failed loop stops are counted
                 # apart (_loop_stop_failures).
