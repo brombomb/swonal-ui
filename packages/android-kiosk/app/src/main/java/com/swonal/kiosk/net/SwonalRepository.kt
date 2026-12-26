@@ -3419,8 +3419,11 @@ class SwonalRepository(
             val generationBefore = setRepTracker.generation
             // A routine set paused before its target goes on from its held count at the same load; no target
             // (Free Lift, or a step already logged), and a later engagement's count replaces it.
+            val continueBelow = repCueTarget(ui)
+            // Before this frame's reps: the one that turns the weight on can bring the rep that reaches the target.
+            val paused = continueBelow != null && repsBefore in 1 until continueBelow
             val setReps = if (live) setRepTracker.onFrame(
-                frame.repCount, setKeyOf(ui), frame.weightEnabled, repCueTarget(ui),
+                frame.repCount, setKeyOf(ui), frame.weightEnabled, continueBelow,
                 frame.targetWeightLb, frame.profileMode, frame.modifierPct
             ) else setRepTracker.setReps
             if (live) {
@@ -3506,7 +3509,7 @@ class SwonalRepository(
                     val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
-                autoCompleteFire = updateAutoCompleteTimer(frame)
+                autoCompleteFire = updateAutoCompleteTimer(frame, paused)
             }
 
             if (live) {
@@ -3756,9 +3759,10 @@ class SwonalRepository(
      * turning the weight off with a count held only by hand ([SetRepTracker.setReps] > 0) starts the
      * weight-off countdown as a counted set's would ([AutoCompleteSetTimer.onFrame]'s `heldReps`).
      * And a set taken back to 0 by hand runs no countdown until a +1 brings a rep back.
-     * The log the countdown makes stores the corrected count.
+     * The log the countdown makes stores the corrected count. [paused]: before this frame the set was
+     * short of its step's target, so turning the weight on goes on with it.
      */
-    private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame, paused: Boolean): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
@@ -3779,7 +3783,7 @@ class SwonalRepository(
             repCount = setRepTracker.countedReps,
             heldReps = setRepTracker.setReps,
             setGeneration = setRepTracker.generation,
-            paused = repCueTarget(ui)?.let { setRepTracker.setReps in 1 until it } == true
+            paused = paused
         )
         val countdown = autoCompleteTimer.countdown
 

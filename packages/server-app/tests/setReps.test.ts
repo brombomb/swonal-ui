@@ -504,6 +504,9 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
         expect(t.onFrame(0, KEY, false, 8, LOAD)).toBe(5);
       }
       expect(engagement(t, 2, 8)).toBe(7);
+      // Nor does it drop the reps from before the pause.
+      expect(t.onFrame(2, KEY, false, 8, LOAD)).toBe(7);
+      expect(engagement(t, 1, 8)).toBe(8);
     });
 
     it('never goes on for another set', () => {

@@ -143,6 +143,7 @@ class SetRepTracker {
     private var lastBoardReps = 0
     /** The board's count for this set on the previous frame: 0 between engagements. */
     private var lastCounted = 0
+    private var lastWeightOn = false
     private var setKey: String? = null
 
     /**
@@ -171,12 +172,14 @@ class SetRepTracker {
         onSetKey(setKey)
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
-        val counted = reps - baseline
+        // Off on the frame before too, with a released count held: a late frame's reps are no new engagement's.
+        val late = !weightOn && !lastWeightOn && heldAcrossRelease && lastCounted <= 0
+        lastWeightOn = weightOn
+        val counted = if (late) 0 else reps - baseline
         if (counted > 0) {
             // A board that keeps its count at weight off may start the next one without a 0 between them
             if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
-                // With the weight on only: a late frame that reads it off never adds its reps to the held ones
-                val continues = weightOn && heldAcrossRelease && !loggedInPart &&
+                val continues = heldAcrossRelease && !loggedInPart &&
                     continueBelow != null && setReps > 0 && setReps < continueBelow &&
                     targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
                 if (continues) {

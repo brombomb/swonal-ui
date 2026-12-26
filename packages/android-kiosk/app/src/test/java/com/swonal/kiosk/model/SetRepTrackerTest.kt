@@ -318,6 +318,10 @@ class SetRepTrackerTest {
             assertEquals(5, tracker.onFrame(0, KEY, false, 8, 40.0, "standard", 0))
         }
         assertEquals(7, tracker.engagement(2, 8), "the set still goes on once the weight is on")
+        // Nor does it drop the reps from before the pause.
+        assertEquals(7, tracker.onFrame(2, KEY, false, 8, 40.0, "standard", 0))
+        assertEquals(5, tracker.carriedReps)
+        assertEquals(8, tracker.engagement(1, 8))
     }
 
     @Test

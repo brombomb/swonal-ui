@@ -739,6 +739,28 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `a pause that ends with the rep that reaches the target still forgets the old rest point`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.paused = true
+        sim.weightOn = false
+        sim.frame()
+        // The first frame with the weight on already brings the last rep; the reps now run from 20 to 80.
+        sim.left = 20.0
+        sim.right = 20.0
+        sim.weightOn = true
+        sim.reps = 3
+        sim.frame()
+        sim.paused = false
+        sim.moveTo(80.0, 1_400)
+        sim.moveTo(60.0, 500)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
     fun `a ✕ during the pause ends with the first rep after it`() {
         val sim = Sim(durationSec = 5)
         sim.paused = true

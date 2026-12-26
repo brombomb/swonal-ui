@@ -278,6 +278,7 @@ export class SetRepTracker {
   private carried = 0;
   /** What this engagement counted on the previous frame: 0 between engagements. */
   private lastCounted = 0;
+  private lastWeightOn = false;
   /** The load the held count was released at; null while nothing held has been released. */
   private released: SetLoad | null = null;
   private baseline = 0;
@@ -320,14 +321,15 @@ export class SetRepTracker {
     if (previousKey !== null && previousKey !== setKey) this.reset();
     if (reps < this.baseline) this.baseline = 0; // the board restarted its count
     this.lastBoardReps = reps;
-    const counted = reps - this.baseline;
+    // Off on the frame before too, with a released count held: a late frame's reps are no new engagement's.
+    const late = !weightOn && !this.lastWeightOn && this.released !== null && this.lastCounted <= 0;
+    this.lastWeightOn = weightOn;
+    const counted = late ? 0 : reps - this.baseline;
     if (counted > 0) {
       // A board that keeps its count at weight off may start the next one without a 0 between them.
       if (this.lastCounted <= 0 || (this.released !== null && weightOn && counted < this.lastCounted)) {
         // This engagement's first counted rep: it goes on from a set paused before its target, else replaces it.
-        // With the weight on only: a late frame that reads it off never adds its reps to the held ones.
         const continues =
-          weightOn &&
           this.released !== null &&
           continueBelow !== null &&
           this.held < continueBelow &&

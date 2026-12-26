@@ -2737,8 +2737,11 @@ export function useSwonalState() {
       // Logged (counted, entered or auto-logged): the next set starts at 0, unless it already did (the server's
       // set_logged broadcast came first, or the step, exercise or lifter changed): the count is then the next set's.
       // Also record the logged set key so the logged step's target no longer applies to reps counted before advance.
-      resetRepsIfSameSet(isSameCount, resetSetReps);
-      loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
+      // Not when the count is already another set's (Next, then back, while this saved): that one isn't logged, and
+      // the server's own broadcast marks the set it resets.
+      if (resetRepsIfSameSet(isSameCount, resetSetReps)) {
+        loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
+      }
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
