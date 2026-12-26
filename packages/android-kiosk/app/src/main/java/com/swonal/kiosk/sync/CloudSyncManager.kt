@@ -43,6 +43,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -74,6 +75,7 @@ class CloudSyncManager(
     private val scope: CoroutineScope,
     tlsConfig: SwonalTlsConfig? = null,
     httpClientOverride: OkHttpClient? = null,
+    private val mediaRootDir: java.io.File? = null,
     private val onStatusUpdate: (connected: Boolean, pendingCount: Int, lastSyncedAtMs: Long?, error: String?) -> Unit = { _, _, _, _ -> },
     private val onDataPulled: suspend () -> Unit = {},
     private val onWorkoutQueued: suspend (QueuedWorkoutPayload) -> Unit = {},
@@ -240,6 +242,9 @@ class CloudSyncManager(
 
             if (pull.pendingQueuedWorkout != null) {
                 deliverAndAckQueuedWorkout(base, pull.pendingQueuedWorkout)
+            }
+            mediaRootDir?.let { dir ->
+                runCatching { syncMediaFromServer(base, dir) }
             }
             onDataPulled()
             scheduleCatalogSync(base, pull.programCatalogSha256)
@@ -730,8 +735,88 @@ class CloudSyncManager(
         })
     }
 
+    /**
+     * Fetches `/api/media/manifest` from the paired sync server and caches any missing or changed
+     * exercise form media assets into `<rootDir>/media/<filename>` atomically on [Dispatchers.IO].
+     */
+    internal suspend fun syncMediaFromServer(base: String, rootDir: java.io.File): Int = withContext(Dispatchers.IO) {
+        val manifestReq = buildAuthedRequest("$base/api/media/manifest").get().build()
+        val manifestBody = client.newCall(manifestReq).execute().use { resp ->
+            if (resp.code == 404) return@withContext 0 // older server without media manifest
+            if (!resp.isSuccessful) return@withContext 0
+            resp.body?.string().orEmpty()
+        }
+        val rootObj = runCatching { SwonalJson.parseToJsonElement(manifestBody).jsonObject }.getOrNull()
+            ?: return@withContext 0
+        val filesArr = rootObj["files"] as? kotlinx.serialization.json.JsonArray ?: return@withContext 0
+        val mediaDir = java.io.File(rootDir, "media").apply { mkdirs() }
+        var downloaded = 0
+
+        for (el in filesArr) {
+            val obj = el as? kotlinx.serialization.json.JsonObject ?: continue
+            val relPath = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val expectedSha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            val sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
+            if (!SAFE_MEDIA_REL_PATH.matches(relPath) || relPath.contains("..")) continue
+            if (sizeBytes <= 0L || sizeBytes > MAX_SYNC_MEDIA_BYTES) continue
+            val fileName = relPath.removePrefix("media/")
+            val dest = java.io.File(mediaDir, fileName)
+            if (dest.isFile && expectedSha.isNotEmpty() && sha256Hex(dest) == expectedSha) {
+                continue
+            }
+            val dlReq = buildAuthedRequest("$base/$relPath").get().build()
+            val tmp = java.io.File(mediaDir, ".sync-${System.nanoTime()}-$fileName.tmp")
+            try {
+                val ok = client.newCall(dlReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val bodyStream = resp.body?.byteStream() ?: return@use false
+                    java.io.FileOutputStream(tmp).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = bodyStream.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_SYNC_MEDIA_BYTES) return@use false
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                    }
+                    true
+                }
+                if (ok && (expectedSha.isEmpty() || sha256Hex(tmp) == expectedSha)) {
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        runCatching { tmp.delete() }
+                    }
+                    downloaded++
+                } else {
+                    runCatching { tmp.delete() }
+                }
+            } catch (_: Exception) {
+                runCatching { tmp.delete() }
+            }
+        }
+        downloaded
+    }
+
+    private fun sha256Hex(file: java.io.File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        java.io.FileInputStream(file).use { fis ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = fis.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     companion object {
         private const val TAG = "CloudSyncManager"
+        private val SAFE_MEDIA_REL_PATH = Regex("^media/[A-Za-z0-9._-]{1,128}$")
+        private const val MAX_SYNC_MEDIA_BYTES = 50L * 1024L * 1024L
 
         /** How long a server that answered 404 for /api/themes isn't asked again (except on a new sync socket). */
         const val THEMES_UNSUPPORTED_RETRY_MS = 10 * 60_000L
