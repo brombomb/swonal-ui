@@ -207,7 +207,8 @@ class SetLifterDbTest {
         val f = fixture(SwonalDatabase(":memory:"))
         try {
             val partner = f.logSet(f.taylor, 40.0).setLog
-            // A pulled set with no lifter is inferred (Alex); it doesn't pull Alex's profile into the push.
+            // Isolate the inferred set from the session owner's independent profile dependency.
+            f.db.exec("UPDATE workout_sessions SET dirty_sync = 0")
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-inferred", null))))
             f.db.exec("UPDATE users SET dirty_sync = 0")
             f.db.exec("UPDATE set_logs SET dirty_sync = 1 WHERE id = 'pulled-inferred'")
@@ -217,6 +218,8 @@ class SetLifterDbTest {
             // Taylor's profile is clean, but the server needs it to store Taylor as the set's lifter. It
             // goes as a lifter profile (create-only on the server), not as a changed user.
             assertEquals(listOf(f.taylor), push.lifterProfiles.map { it.id })
+            val withParent = f.db.collectSyncPushRequest(includeLogParents = true)
+            assertEquals(setOf(f.alex, f.taylor), withParent.lifterProfiles.map { it.id }.toSet())
             assertEquals(emptyList<String>(), push.users.map { it.id })
         } finally {
             f.db.close()

@@ -75,7 +75,7 @@ internal fun ensureProgramTables(c: SQLiteConnection) {
         }
         if (legacy) {
             c.prepare("SELECT plan_json, dirty_sync FROM old_training_programs").useStmt { s ->
-                while (s.step()) insertProgram(c, SwonalJson.decodeFromString<TrainingProgram>(s.getText(0)), s.getInt(1) == 1)
+                while (s.step()) insertProgram(c, SwonalJson.decodeFromString<TrainingProgram>(s.getText(0)), s.getInt(1) == 1, activate = false)
             }
             c.execSQL("DROP TABLE old_training_programs")
             c.execSQL("COMMIT")
@@ -107,18 +107,29 @@ internal fun requireProgramTemplateOwners(c: SQLiteConnection, plan: TrainingPro
     }
 }
 
-internal fun insertProgram(c: SQLiteConnection, plan: TrainingProgram, dirty: Boolean) {
+internal fun insertProgram(c: SQLiteConnection, plan: TrainingProgram, dirty: Boolean, activate: Boolean = dirty) {
     plan.validate()
     if (programDeletedUnlocked(c, plan.id, plan.userId)) {
         resendProgramDeletion(c, plan.id, plan.userId)
         return
     }
     require(UUID.fromString(plan.id).toString() == plan.id && plan.createdAtMs > 0)
-    requireProgramTemplateOwners(c, plan)
-    c.prepare("SELECT user_id FROM training_programs WHERE id=?").useStmt { stmt ->
+    var storedPrior = emptyList<List<Long>>()
+    var storedExclusions = emptyList<List<Long>>()
+    val storedRevision = c.prepare("SELECT user_id, run_revision, run_json FROM training_programs WHERE id=?").useStmt { stmt ->
         stmt.bindText(1, plan.id)
-        require(!stmt.step() || stmt.getText(0) == plan.userId) { "Program owner does not match." }
+        if (stmt.step()) {
+            require(stmt.getText(0) == plan.userId) { "Program owner does not match." }
+            if (!stmt.isNull(2)) {
+                val stored = SwonalJson.decodeFromString<ProgramRun>(stmt.getText(2))
+                storedPrior = stored.prior
+                storedExclusions = stored.priorExclusions
+            }
+            stmt.getLong(1)
+        } else null
     }
+    if (!dirty && storedRevision != null && (plan.run?.revision ?: 0L) <= storedRevision) return
+    requireProgramTemplateOwners(c, plan)
     c.prepare("""
         INSERT INTO training_programs(id,user_id,name,description,level,created_at_ms,dirty_sync,cadence)
         VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING id
@@ -132,12 +143,16 @@ internal fun insertProgram(c: SQLiteConnection, plan: TrainingProgram, dirty: Bo
         s.bindInt(7, if (dirty) 1 else 0)
         s.bindText(8, plan.cadence.joinToString(","))
         if (!s.step()) {
-            if (!dirty && plan.run != null) saveRun(c,plan,plan.run,false)
+            if (!dirty && plan.run != null) {
+                val prior = (storedPrior + plan.run.prior).distinct()
+                saveRun(c, plan, plan.run.copy(prior = prior, priorExclusions = (storedExclusions + plan.run.priorExclusions).distinct()), false)
+            }
             return
         }
     }
-    if (dirty) pauseOthers(c,plan.userId,plan.createdAtMs,plan.id)
-    if (dirty || plan.run != null) saveRun(c,plan,plan.state,dirty)
+    // Until its days are inserted the new row is absent from readPrograms.
+    val run = if (activate) transitionProgram(c, plan, System.currentTimeMillis(), "active") else plan.state
+    if (dirty || plan.run != null) saveRun(c, plan, run, dirty)
     c.prepare("INSERT INTO training_program_days(program_id,week,day,template_id) VALUES(?,?,?,?)").useStmt { s ->
         plan.weeks.forEachIndexed { i, week ->
             week.forEachIndexed { j, id ->
@@ -191,8 +206,9 @@ suspend fun SwonalDatabase.createProgram(input: TrainingProgram, authorized: () 
     val ids = listTemplatesUnlocked(c, plan.userId).map { it.id }.toSet()
     require(plan.weeks.flatten().all { it in ids }) { "Choose saved workouts belonging to this lifter." }
     insertProgram(c, plan, true)
+    val created = listProgramsUnlocked(c, input.userId).single { it.id == id }
     requireProgramWrite(authorized)
-    plan
+    created
 }
 
 suspend fun SwonalDatabase.listPrograms(userId: String): List<TrainingProgram> = withDb { c ->
@@ -229,17 +245,19 @@ internal fun listProgramsUnlocked(c: SQLiteConnection, userId: String): List<Tra
     c.prepare("""
         SELECT ws.template_id, ws.started_at, ws.completed_at, ws.id, e.name, CASE WHEN e.accessory='BODYWEIGHT' THEN 0 ELSE sl.volume_lb END,
             CASE WHEN e.accessory='BODYWEIGHT' THEN 0 ELSE sl.weight_lb END, ws.user_id,
-            EXISTS(SELECT 1 FROM pr_events pe WHERE pe.set_log_id=sl.id AND pe.kind='pr')
+            EXISTS(SELECT 1 FROM pr_events pe WHERE pe.set_log_id=sl.id AND pe.kind='pr'), ws.program_clocks
         FROM workout_sessions ws
         JOIN set_logs sl ON sl.session_id = ws.id AND sl.deleted_at_ms IS NULL
 
         JOIN exercises e ON e.id = sl.exercise_id
         WHERE COALESCE(sl.user_id,ws.user_id) = ? AND ws.completed_at IS NOT NULL AND ws.deleted_at_ms IS NULL
-          AND ws.template_id IS NOT NULL AND ws.started_at >= ?
+          AND ws.template_id IS NOT NULL AND (ws.started_at >= ? OR ws.program_clocks IS NOT NULL)
         ORDER BY ws.completed_at, ws.id, sl.timestamp, sl.id
     """.trimIndent()).useStmt { s ->
         s.bindText(1, userId)
-        s.bindText(2, IsoTime.formatUtc(plans.minOf { it.createdAtMs }))
+        val earliest = runs.minOf { run -> minOf(run.since, run.windows.minOfOrNull { it[0] } ?: run.since,
+            run.prior.minOfOrNull { it[0] } ?: run.since) }
+        s.bindText(2, IsoTime.formatUtc(minOf(earliest, plans.minOf { it.createdAtMs })))
         var session = ""
         var matching = emptyList<Int>()
         val names = linkedSetOf<String>()
@@ -265,12 +283,13 @@ internal fun listProgramsUnlocked(c: SQLiteConnection, userId: String): List<Tra
                 timestamp = IsoTime.parseUtcMs(s.getText(2))
                 val started = IsoTime.parseUtcMs(s.getText(1))
                 seconds = maxOf(0L,(timestamp-started)/1000)
+                val index = sessionProgramIndex(plans, runs, started, if (s.isNull(9)) null else s.getText(9))
                 matching = plans.indices.filter { i ->
                     val slot = history[i].size
                     val owner = s.getText(7)
                     val run = runs[i]
-                    // Work In uses the session owner's deterministic library slot IDs.
-                    run.activeAt(started) && if (owner == userId) days[i].getOrNull(slot) == s.getText(0)
+                    // Work In recognizes the owner's original and replacement library slot IDs.
+                    index == i && if (owner == userId) days[i].getOrNull(slot) == s.getText(0)
                         else slot < days[i].size && run.libraryId != null && slot !in run.overrides &&
                             s.getText(0) in librarySlotIds(c, libraryPlanId(owner,run.libraryId), slot + 1)
                 }

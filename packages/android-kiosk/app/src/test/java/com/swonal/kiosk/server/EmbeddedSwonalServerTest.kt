@@ -510,10 +510,12 @@ class EmbeddedSwonalServerTest {
         val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         val disableCalls = AtomicInteger(0)
+        val emergencyReceived = CountDownLatch(1)
         val mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
                 if (session.uri == "/api/motor/disable") {
                     disableCalls.incrementAndGet()
+                    emergencyReceived.countDown()
                 }
                 return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true,"status":"ok","mock_mode":true}""")
             }
@@ -578,6 +580,7 @@ class EmbeddedSwonalServerTest {
                 assertEquals(200, r.code)
                 val body = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
                 assertEquals("ok", body["status"]?.jsonPrimitive?.contentOrNull)
+                assertTrue("sessionState" !in body)
                 assertEquals(
                     com.swonal.kiosk.sync.CloudSyncManager.SYNC_PROTOCOL_VERSION,
                     body["syncProtocolVersion"]?.jsonPrimitive?.int
@@ -1097,6 +1100,31 @@ class EmbeddedSwonalServerTest {
             ).execute().use { r ->
                 assertEquals(200, r.code)
             }
+            // Same request as the locked browser. The loopback daemon must receive the command,
+            // while the phone remains unable to read household data or issue other commands.
+            fun emergency(command: String, origin: String = baseUrl, remote: Boolean = false, cookie: String? = null): Int {
+                val request = Request.Builder().url("$baseUrl/api/emergency/weight-off")
+                    .apply {
+                        if (remote) header("x-swonal-test-remote-ip", "192.168.1.42")
+                        if (cookie != null) header("Cookie", cookie)
+                    }
+                    .header("Origin", origin)
+                    .header("X-Swonal-Emergency", command)
+                    .post("".toRequestBody(null))
+                    .build()
+                return http.newCall(request).execute().use { response ->
+                    assertNull(response.header("Set-Cookie"))
+                    if (response.code == 202) assertTrue(response.body?.string().isNullOrEmpty())
+                    response.code
+                }
+            }
+            assertEquals(403, emergency("disable_weight", "https://evil.example"))
+            assertEquals(400, emergency("enable_weight"))
+            assertEquals(401, emergency("disable_weight", remote = true))
+            assertEquals(0, disableCalls.get())
+            assertEquals(202, emergency("disable_weight"))
+            assertTrue(emergencyReceived.await(5, TimeUnit.SECONDS), "Daemon did not receive WEIGHT OFF")
+            assertEquals(1, disableCalls.get())
             for (path in listOf("users", "readiness/$createdUserId")) {
                 http.newCall(
                     Request.Builder().url("$baseUrl/api/$path")
@@ -1118,6 +1146,15 @@ class EmbeddedSwonalServerTest {
                 val setCookie = r.header("Set-Cookie")
                 assertNotNull(setCookie)
                 sessionCookie = setCookie!!.substringBefore(';')
+            }
+            assertEquals(202, emergency("disable_weight", remote = true, cookie = sessionCookie))
+            File(mediaDir, "program-test.mp4").writeBytes(byteArrayOf(1))
+            val clipRequest = Request.Builder().url("$baseUrl/media/program-test.mp4")
+                .header("x-swonal-test-remote-ip", "192.168.1.42")
+            http.newCall(clipRequest.build()).execute().use { assertEquals(401, it.code) }
+            http.newCall(clipRequest.header("Cookie", sessionCookie).build()).execute().use {
+                assertEquals(200, it.code)
+                assertEquals("private, no-store", it.header("Cache-Control"))
             }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/users")

@@ -190,6 +190,18 @@ class EmbeddedSwonalServer(
         val response = try {
             val rawPath = session.uri ?: "/"
             when {
+                // One fixed, write-only action. Never grant a session, open a socket or dispatch a payload.
+                rawPath == "/api/emergency/weight-off" && session.method == Method.POST -> {
+                    val result = if (session.headers["x-swonal-emergency"] != "disable_weight") {
+                        jsonError(Response.Status.BAD_REQUEST, "Expected emergency weight off")
+                    } else if (!isLoopbackClient(session) && !runBlocking { checkRequestAuth(session) }.hasValidCredentials) {
+                        jsonError(Response.Status.UNAUTHORIZED, "Authentication required")
+                    } else {
+                        repo.disableWeight()
+                        newFixedLengthResponse(Response.Status.ACCEPTED, MIME_PLAINTEXT, "")
+                    }
+                    result.apply { closeConnection(true) } // No request body is consumed.
+                }
                 rawPath == "/api/trainer-camera" -> handleTrainerCamera(session)
                 rawPath == "/api" || rawPath.startsWith("/api/") -> {
                     // Mutating requests are user actions; GET polling from idle phones must not keep the screen on.
@@ -198,7 +210,7 @@ class EmbeddedSwonalServer(
                     }
                     handleApi(session, rawPath)
                 }
-                rawPath.startsWith("/media/") -> handleMediaRequest(rawPath)
+                rawPath.startsWith("/media/") -> handleMediaRequest(rawPath, session)
                 rawPath == "/agent-setup" -> handleAgentSetupPage()
                 else -> handleStaticWebRequest(rawPath)
             }
@@ -303,7 +315,7 @@ class EmbeddedSwonalServer(
         }
     }
 
-    private fun handleMediaRequest(rawPath: String): Response {
+    private fun handleMediaRequest(rawPath: String, session: IHTTPSession): Response {
         val relEncoded = rawPath.removePrefix("/media/")
         val rel = runCatching { URLDecoder.decode(relEncoded, "UTF-8") }.getOrNull()
             ?: return textResponse(Response.Status.BAD_REQUEST, "Malformed media path")
@@ -317,10 +329,18 @@ class EmbeddedSwonalServer(
         if (!targetFile.path.startsWith(expectedPrefix)) {
             return textResponse(Response.Status.FORBIDDEN, "Path traversal rejected")
         }
+        val catalogClip = targetFile.name.startsWith("program-", ignoreCase = true) &&
+            targetFile.name.endsWith(".mp4", ignoreCase = true)
+        if (catalogClip) {
+            val auth = runBlocking { checkRequestAuth(session) }
+            if (!auth.hasValidCredentials && !(auth.isLoopback && auth.authenticated)) {
+                return jsonError(Response.Status.UNAUTHORIZED, "Authentication required")
+            }
+        }
         if (targetFile.exists() && targetFile.isFile) {
             val stream = FileInputStream(targetFile)
             return newChunkedResponse(Response.Status.OK, guessMimeType(rel), stream).apply {
-                addHeader("Cache-Control", "public, max-age=3600")
+                addHeader("Cache-Control", if (catalogClip) "private, no-store" else "public, max-age=3600")
             }
         }
 

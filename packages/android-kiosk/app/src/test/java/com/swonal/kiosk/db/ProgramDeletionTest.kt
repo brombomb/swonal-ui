@@ -251,13 +251,56 @@ class ProgramDeletionTest {
     }
 
     @Test
+    fun `deleting a replacement releases only the switch that depends on it`() = withDb { db ->
+        val user = db.createUser("Switch")
+        val routine = db.routine(user.id)
+        val first = db.program(user.id, "First", routine)
+        val second = db.program(user.id, "Second", routine)
+        val third = db.program(user.id, "Third", routine)
+        val before = db.collectSyncPushRequest()
+        val original = before.programs.single { it.id == first.id }
+        assertEquals(second.id, original.state.activationDependency?.id)
+        db.markPushedClean(before)
+        db.delete(third)
+        val released = db.collectSyncPushRequest().programs.single()
+        assertEquals(second.id, released.id)
+        assertEquals("paused", released.state.status)
+        assertEquals(null, released.state.activationDependency)
+        assertEquals(original.state, db.listPrograms(user.id).single { it.id == first.id }.state)
+    }
+
+    @Test
+    fun `deleted activation excludes legacy ownership from surviving prior history on later replay`() = withDb { db ->
+        val user = db.createUser("Legacy owner")
+        val routine = db.routine(user.id)
+        val a = UUID.randomUUID().toString()
+        val b = UUID.randomUUID().toString()
+        val active = TrainingProgram(user.id, "Deleted", listOf(listOf(routine.id)), id = a, createdAtMs = 100,
+            run = ProgramRun(a, 220, since = 220))
+        val survivor = TrainingProgram(user.id, "Survivor", listOf(listOf(routine.id)), id = b, createdAtMs = 100,
+            run = ProgramRun(b, 301, since = 100, status = "paused", windows = listOf(listOf(100, 200)),
+                prior = listOf(listOf(200, 301, 301))))
+        db.applyPulledSync(SyncPullResponse(programs = listOf(active, survivor)))
+        db.applyPulledSync(SyncPullResponse(programDeletions = listOf(ProgramDeletion(a, user.id, 400))))
+        db.applyPulledSync(SyncPullResponse(programs = listOf(survivor.copy(run = survivor.state.copy(revision = 500)))))
+        val remaining = db.listPrograms(user.id)
+        assertEquals(listOf(b), remaining.map { it.id })
+        val runs = resolveRunWindows(remaining)
+        assertEquals(0, sessionProgramIndex(remaining, runs, 210, null))
+        assertEquals(-1, sessionProgramIndex(remaining, runs, 250, null))
+        assertEquals(-1, sessionProgramIndex(remaining, runs, 260, null))
+    }
+
+    @Test
     fun `a run the deletion does not touch keeps its revision`() = withDb { db ->
         val user = db.createUser("Lifter")
         val deleted = db.program(user.id, "Deleted", db.routine(user.id))
         val at = deleted.createdAtMs
         fun elsewhere(name: String, start: Long, end: Long? = null): TrainingProgram {
             val id = UUID.randomUUID().toString()
-            val run = ProgramRun(id, start).let { if (end == null) it else it.close(end, "paused") }
+            val run = ProgramRun(id, start).let {
+                if (end == null) it else it.copy(revision = end, status = "paused", windows = listOf(listOf(start, end)))
+            }
             return deleted.copy(id = id, name = name, createdAtMs = start, run = run)
         }
         // Stored active, but paused by the run after it, which stays.
@@ -281,12 +324,16 @@ class ProgramDeletionTest {
         val user = db.createUser("Lifter")
         val first = db.program(user.id, "First", db.routine(user.id))
         val second = db.program(user.id, "Second", db.routine(user.id, "Lower"))
-        // Two programs made in the same millisecond overlap, so the kept run may get a new revision.
-        suspend fun shown() = db.listPrograms(user.id).single { it.id == first.id }.let { it.copy(run = it.state.copy(revision = 1)) }
+        suspend fun shown() = db.listPrograms(user.id).single { it.id == first.id }
         val before = shown()
         assertEquals("paused", before.state.status)
+        assertEquals(second.id, before.state.activationDependency?.id)
         db.delete(second)
-        assertEquals(before, shown())
+        val after = shown()
+        assertTrue(after.state.revision > before.state.revision)
+        assertEquals(before.copy(run = before.state.copy(
+            revision = after.state.revision, activationDependency = null
+        )), after)
         assertEquals(1, db.listPrograms(user.id).size)
     }
 

@@ -23,6 +23,13 @@ vi.mock('../src/server/services/historyEdits', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/server/services/historyEdits')>();
   return {
     ...actual,
+    liveRecords: async (...args: Parameters<typeof actual.liveRecords>) => {
+      // The preceding PR calculation reads the logging lifter's history with an excluded set.
+      if (args[1] === DEFAULT_USERS.USER_TWO_ID && args[3] == null && args[2]?.some(id => failingLookups.has(id))) {
+        throw new Error('program history lookup failed');
+      }
+      return actual.liveRecords(...args);
+    },
     workingMaxWeightLb: async (...args: Parameters<typeof actual.workingMaxWeightLb>) => {
       const hook = lookupHooks.shift();
       if (failingLookups.has(args[2])) throw new Error('lookup failed');
@@ -376,6 +383,30 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
   });
 
+  it("keeps the next exercise's light load even when its source label is too long", async () => {
+    const { status } = await logSet({
+      weightLb: 80,
+      nextStep: { exerciseId: freshExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 5, sourceSet: 'x'.repeat(161) },
+    });
+    expect(status).toBe(201);
+    expect(rotationWeights()).toEqual([
+      { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+    ]);
+    expect(rotatedBroadcast()?.exerciseId).toBe(freshExerciseId);
+  });
+
+  it.each([0, 101, '50'])('refuses invalid program load %s before writing or rotating', async programLoadPct => {
+    const { status, sessionId } = await logSet({
+      weightLb: 80,
+      nextStep: { exerciseId: freshExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 5, programLoadPct },
+    });
+    expect(status).toBe(400);
+    expect(await prisma.setLog.count({ where: { sessionId } })).toBe(0);
+    expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_ONE_ID);
+    expect(rotatedBroadcast()).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
   it("ignores a malformed next step (an older or broken client's): the set is saved and the logged step's load sized", async () => {
     const { status, body } = await logSet({
       mode: 'eccentric',
@@ -503,6 +534,23 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
   const setLogged = () => broadcasts.find((m) => m.type === 'set_logged');
   // A function: the exercise ids are only known once beforeAll has run.
   const standardNextStep = () => ({ exerciseId: nextExerciseId, mode: 'standard', modifierPct: 0, targetWeightLb: 40, targetReps: 8 });
+
+  it('keeps the prescribed exercise at 5 lb if its partner history lookup fails', async () => {
+    failingLookups.add(nextExerciseId);
+    try {
+      const { status, body, sessionId } = await logSet({ weightLb: 80,
+        nextStep: { ...standardNextStep(), programLoadPct: 20, targetReps: 10 } });
+      expect(status).toBe(201);
+      expect(await prisma.setLog.count({ where: { sessionId } })).toBe(1);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(nextExerciseId);
+    } finally {
+      failingLookups.clear();
+    }
+  });
 
   it("logs the set and loads the logged set's load when a standard next step's lookup fails", async () => {
     failingLookups.add(nextExerciseId);

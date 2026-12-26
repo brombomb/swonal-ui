@@ -43,6 +43,7 @@ import {
   HomeAssistantMediaPlayer,
   MusicProviderConfigs,
 } from '../types';
+import { remoteMcpConfig } from '../utils/remoteMcpConfig';
 import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
 import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
@@ -183,7 +184,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [trustLocalhost, setTrustLocalhost] = useState(true);
   const [envLocked, setEnvLocked] = useState(false);
   const [passcodeDraft, setPasscodeDraft] = useState('');
-  const [apiToken, setApiToken] = useState<string | null>(null);
+  const [storedToken, setApiToken] = useState<string | null>(null);
+  const [environmentToken, setEnvironmentToken] = useState(false);
+  const apiToken = authEnabled || environmentToken ? storedToken : null;
   const [authMsg, setAuthMsg] = useState<string | null>(null);
 
   // Network & Base URL Override
@@ -199,6 +202,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     if (typeof window === 'undefined') return '';
     return window.localStorage.getItem('swonal_base_url_override') ?? '';
   });
+  const [confirmedTunnel, setConfirmedTunnel] = useState<string | null>(null);
   const [baseUrlDraft, setBaseUrlDraft] = useState<string>(baseUrlOverride);
   const [baseUrlSavedMsg, setBaseUrlSavedMsg] = useState<string | null>(null);
 
@@ -333,8 +337,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
     void fetch('/api/auth/token')
       .then((r) => (r.ok ? r.json() : null))
-      .then((tk: { apiToken?: string } | null) => {
-        if (tk?.apiToken) setApiToken(tk.apiToken);
+      .then((tk: { apiToken?: string; environmentToken?: boolean } | null) => {
+        if (tk?.apiToken) {
+          setEnvironmentToken(Boolean(tk.environmentToken));
+          setApiToken(tk.apiToken);
+        }
       })
       .catch(() => {});
 
@@ -877,24 +884,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
   const isEmbeddedKioskServer = networkInfo !== null && !networkInfo.mcpStdioPath;
   const mcpHttpUrl = `${effectiveMcpBaseUrl}/mcp`;
-  const mcpHttpJson = JSON.stringify(
-    {
-      mcpServers: {
-        'swonal-ui': {
-          url: mcpHttpUrl,
-          ...(authEnabled
-            ? {
-                headers: {
-                  Authorization: `Bearer ${apiToken || '<YOUR_SWONAL_API_TOKEN>'}`,
-                },
-              }
-            : {}),
-        },
-      },
-    },
-    null,
-    2
+  const { config, canConfirmTunnel } = remoteMcpConfig(
+    mcpHttpUrl, apiToken, authEnabled, Boolean(baseUrlOverride || networkInfo?.publicUrl), confirmedTunnel
   );
+  const mcpHttpJson = JSON.stringify(config, null, 2);
   const mcpStdioJson = JSON.stringify(
     {
       mcpServers: {
@@ -2069,10 +2062,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                   </div>
                 </div>
                 <p className="font-mono text-xs break-all">{mcpHttpUrl}</p>
-                {authEnabled && (
+                {!(authEnabled || apiToken) && (
+                  <p className="text-[11px] opacity-70">Set a passcode or configure SWONAL_API_TOKEN to enable remote MCP access.</p>
+                )}
+                {(authEnabled || apiToken) && (config.mcpServers['swonal-ui'].headers ? (
+                  <p className="text-[11px] opacity-70">The JSON config includes the Authorization header.</p>
+                ) : (
                   <p className="text-[11px] opacity-70">
-                    Pass your API token via the <span className="font-mono">Authorization: Bearer &lt;token&gt;</span> HTTP header (included in the JSON config below).
+                    Token omitted. Set an HTTPS public URL or Base URL Override in Network settings for remote MCP access.
                   </p>
+                ))}
+                {canConfirmTunnel && (
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={confirmedTunnel === mcpHttpUrl}
+                      onChange={e => setConfirmedTunnel(e.target.checked ? mcpHttpUrl : null)}
+                    />
+                    This endpoint uses an encrypted tunnel from my MCP client. Include the bearer header.
+                  </label>
                 )}
               </div>
 
@@ -2532,6 +2540,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       setAuthEnabled(false);
                       setAuthMsg('Passcode lock disabled.');
                       setTimeout(() => setAuthMsg(null), 3000);
+                    } else {
+                      const data = await resp.json().catch(() => null);
+                      setAuthMsg(data?.error || 'Could not disable the passcode lock.');
                     }
                   }}
                   className="elevated-pill px-4 py-2.5 rounded-xl text-xs font-bold text-red-400"
@@ -2548,12 +2559,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               checked={trustLocalhost}
               onChange={async (e) => {
                 const next = e.target.checked;
-                setTrustLocalhost(next);
-                await fetch('/api/auth/configure', {
+                const resp = await fetch('/api/auth/configure', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ trustLocalhost: next }),
-                });
+                }).catch(() => null);
+                if (resp?.ok) {
+                  setTrustLocalhost(next);
+                  setAuthMsg(null);
+                } else {
+                  const data = await resp?.json().catch(() => null);
+                  setAuthMsg(data?.error || 'Could not change localhost access.');
+                }
               }}
               className="w-4 h-4 accent-current"
               style={{ color: 'var(--accent-primary)' }}
@@ -2563,7 +2580,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </span>
           </label>
 
-          {authEnabled && apiToken && (
+          {apiToken && (
             <div className="elevated-pill rounded-2xl p-4 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold uppercase opacity-70">MCP / API Bearer Token</span>
@@ -2576,7 +2593,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     {copiedKey === 'api-token' ? <Check size={12} /> : <Copy size={12} />}
                     <span>{copiedKey === 'api-token' ? 'Copied' : 'Copy Token'}</span>
                   </button>
-                  <button
+                  {authEnabled && <button
                     type="button"
                     onClick={async () => {
                       await fetch('/api/auth/logout', { method: 'POST' });
@@ -2585,7 +2602,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     className="surface-card px-2.5 py-1 rounded-lg font-bold text-amber-300"
                   >
                     Lock Now
-                  </button>
+                  </button>}
                 </div>
               </div>
               <p className="font-mono text-[11px] opacity-80 break-all">{apiToken}</p>

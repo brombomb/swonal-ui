@@ -1,5 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { newRun, runSchema } from '../services/programRun';
+import { shelfSchema, syncShelf, unpackShelf } from '../services/programShelf';
+import { exportCatalog, programCatalogFingerprint, programIds, receiveCatalog, recoverCatalogForSync } from '../services/catalogSync';
+import { applyProgramDeletions, InvalidProgram, insertProgram, isProgramDeleted, programDeletionSchema, programRecord, retainPrior, unpackProgram, withDays } from '../services/programs';
+import { Router, type Request } from 'express';
 import { requiresProgramTargets, requiresProgramTargetsJson } from '../../routineCompatibility';
-import { Router } from 'express';
 import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import { z } from 'zod';
 import { prisma } from '../db';
@@ -103,7 +109,7 @@ const SyncExerciseSchema = z.object({
   tracking: z.enum(TRACKING).nullish().catch(undefined),
   // Built-in catalog bookkeeping (optional: older peers omit it; absent = keep the stored value).
   // Invalid values are treated as absent rather than failing the push.
-  catalogKey: z.string().min(1).max(120).nullish().catch(undefined),
+  catalogKey: z.string().min(1).max(265).nullish().catch(undefined),
   catalogRev: z.number().int().min(1).nullish().catch(undefined),
   /** managedHash of the content the catalog last wrote to this row; null = none (keeps the stored one). */
   catalogHash: z.string().regex(/^[0-9a-f]{64}$/).nullish().catch(undefined),
@@ -216,6 +222,7 @@ const SyncSessionSchema = z.object({
   totalVolume: z.number().default(0),
   updatedAtMs: z.number().nonnegative().default(0),
   ...historyEditFields,
+  programClocks: z.record(z.string().uuid(), z.number().int().positive().max(8640000000000000)).nullish(),
   heartRateSummaryJson: z.string().max(4096).nullable().optional(),
 });
 
@@ -273,6 +280,10 @@ const SyncPushSchema = z.object({
   // Unchanged profiles of lifters the pushed sets record: created when missing, never merged.
   lifterProfiles: z.array(SyncUserSchema).default([]),
   exercises: z.array(SyncExerciseSchema).default([]),
+  programShelves: z.array(shelfSchema).default([]),
+  programDeletions: z.array(programDeletionSchema).default([]),
+  // Validate identifiable programs separately so one malformed run cannot block unrelated history.
+  programs: z.array(z.object({ id: z.string().min(1).max(128) }).passthrough()).default([]),
   templates: z.array(SyncTemplateSchema).default([]),
   sessions: z.array(SyncSessionSchema).default([]),
   setLogs: z.array(SyncSetLogSchema).default([]),
@@ -364,6 +375,7 @@ export interface ApplySyncBundleOptions {
   mode?: 'sync' | 'restore';
   /** Whether the sending client supports native program targets (defaults to true for server restores). */
   supportsProgramTargets?: boolean;
+  staleProgramEpoch?: boolean;
   broadcastToClients?: BroadcastFn;
   notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   disableResistance?: () => Promise<boolean>;
@@ -374,12 +386,17 @@ export interface ApplySyncBundleResult {
   acceptedCounts: {
     users: number;
     exercises: number;
+    programs: number;
+    programShelves: number;
+    programDeletions: number;
     templates: number;
     sessions: number;
     setLogs: number;
     personalRecords: number;
     friends: number;
   };
+  rejectedPrograms: string[];
+  conflictingPrograms: string[];
   rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }>;
 }
 
@@ -394,12 +411,18 @@ export async function applySyncBundle(
   const acceptedCounts = {
     users: 0,
     exercises: 0,
+    programShelves: 0,
+    programDeletions: 0,
+    programs: 0,
     templates: 0,
     sessions: 0,
     setLogs: 0,
     personalRecords: 0,
     friends: 0,
   };
+  let programsChanged = false;
+  const rejectedPrograms: string[] = [];
+  const conflictingPrograms: string[] = [];
   const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
   const pendingDemoPip: Array<[string, boolean]> = [];
   const deletedUserIds = new Set<string>();
@@ -407,6 +430,8 @@ export async function applySyncBundle(
     isRestore ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
   const referencedUserIds = isRestore
     ? new Set<string>([
+        ...bundle.programShelves.map((p) => p.userId),
+        ...bundle.programs.map((p) => p.userId).filter((id): id is string => typeof id === 'string'),
         ...bundle.templates.map((t) => t.userId),
         ...bundle.sessions.map((s) => s.userId),
         ...bundle.setLogs.map((l) => l.userId).filter((id): id is string => Boolean(id)),
@@ -599,8 +624,13 @@ export async function applySyncBundle(
       for (const [tplIdx, tpl] of bundle.templates.entries()) {
         const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
         const cleanBlocks = rewriteBlocksExerciseIds(resolveTemplateBlocks(tpl), exerciseIdRemap);
-        if (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
-            (existing && requiresProgramTargetsJson(existing.blocksJson)))) continue;
+        // Template ownership is immutable, including for override and extra workouts.
+        if ((existing && existing.userId !== tpl.userId) ||
+            (!supportsProgramTargets && (requiresProgramTargetsJson(cleanBlocks) ||
+              (existing && requiresProgramTargetsJson(existing.blocksJson))))) {
+          rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
+          continue;
+        }
         const scheduleStr = JSON.stringify(tpl.scheduleDays);
         const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
         const archivedAt =
@@ -640,7 +670,6 @@ export async function applySyncBundle(
             where: { id: tpl.id },
             data: {
               ...restoreUpdatedAt(tpl.updatedAtMs),
-              userId: tpl.userId,
               name: tpl.name,
               description: tpl.description ?? null,
               blocksJson: cleanBlocks,
@@ -650,6 +679,99 @@ export async function applySyncBundle(
             },
           });
           acceptedCounts.templates += 1;
+        }
+      }
+
+      // A deletion is final, even when this POST also contains an older copy of the program.
+      if (await applyProgramDeletions(tx, bundle.programDeletions)) programsChanged = true;
+      acceptedCounts.programDeletions = bundle.programDeletions.length;
+      for (const shelf of bundle.programShelves) {
+        await syncShelf(tx, shelf);
+        acceptedCounts.programShelves++;
+      }
+      const rejectedParents = new Set(rejectedTemplates.map((row) => row.id));
+      // Older peers can send both halves of a switch in either order.
+      // A failed activation must not retire the previous run for that lifter.
+      const blockedClosures = new Set<string>();
+      // Older kiosks omit this precondition. A stale kiosk keeps closures dirty and
+      // replays the replacement first using the epoch returned by this response.
+      const staleEpoch = options.staleProgramEpoch;
+      const plans = bundle.programs.map(candidate => ({ candidate, parsed: programRecord.safeParse(candidate) }));
+      for (const { candidate, parsed } of plans) {
+        if (!parsed.success && typeof candidate.userId === 'string') blockedClosures.add(candidate.userId);
+      }
+      const closing = ({ parsed }: typeof plans[number]) =>
+        parsed.success && parsed.data.run && parsed.data.run.status !== 'active' ? 1 : 0;
+      for (const { candidate, parsed } of plans.sort((a, b) => closing(a) - closing(b))) {
+        if (!parsed.success) {
+          rejectedPrograms.push(candidate.id);
+          continue;
+        }
+        const plan = parsed.data;
+        if (await isProgramDeleted(tx, plan.id, plan.userId)) {
+          // A stale writer may have advanced its pull cursor past the original deletion.
+          // Republish the mark so that it can reconcile on its next incremental pull.
+          await tx.programDeletion.update({
+            where: { id_userId: { id: plan.id, userId: plan.userId } },
+            data: { receivedAt: new Date() },
+          });
+          rejectedPrograms.push(plan.id);
+          conflictingPrograms.push(plan.id);
+          if (!plan.run || plan.run.status === 'active') blockedClosures.add(plan.userId);
+          programsChanged = true;
+          continue;
+        }
+        const activation = !plan.run || plan.run.status === 'active';
+        const reject = () => {
+          rejectedPrograms.push(plan.id);
+          if (activation) blockedClosures.add(plan.userId);
+        };
+        const dependency = plan.run?.activationDependency;
+        if (!activation && dependency) {
+          const replacement = await tx.trainingProgram.findFirst({ where: { id: dependency.id, userId: plan.userId } });
+          const run = replacement?.runJson ? runSchema.parse(JSON.parse(replacement.runJson)) : null;
+          if (!replacement || await isProgramDeleted(tx, dependency.id, plan.userId) || !run ||
+              run.revision < dependency.revision || (run.status !== 'active' && !run.windows.length)) {
+            conflictingPrograms.push(plan.id);
+            reject();
+            continue;
+          }
+        }
+        if (!activation && (staleEpoch || blockedClosures.has(plan.userId))) {
+          reject();
+          continue;
+        }
+        const parents = [...plan.weeks.flat(), ...Object.values(plan.run?.overrides ?? {}),
+          ...Object.values(plan.run?.extraTemplates ?? {})];
+        if (parents.some((id) => rejectedParents.has(id))) {
+          reject();
+          continue;
+        }
+        try {
+          if (await insertProgram(tx, plan, true)) {
+            programsChanged = true;
+          } else if (plan.run) {
+            // Only an identical replay is safe to acknowledge. A stale edit needs reconciliation.
+            const row = await tx.trainingProgram.findUniqueOrThrow({
+              where: { id: plan.id }, select: { runJson: true, createdAt: true },
+            });
+            const stored = row.runJson
+              ? runSchema.parse(JSON.parse(row.runJson))
+              : newRun(plan.id, row.createdAt.getTime());
+            if (stored.revision > plan.run.revision || !isDeepStrictEqual(
+              { ...stored, libraryId: stored.libraryId ?? null },
+              { ...plan.run, prior: retainPrior(stored.prior, plan.run.prior), priorExclusions: retainPrior(stored.priorExclusions, plan.run.priorExclusions), libraryId: plan.run.libraryId ?? null },
+            )) {
+              conflictingPrograms.push(plan.id);
+              reject();
+              continue;
+            }
+          }
+          acceptedCounts.programs++;
+        } catch (error) {
+          // Validation runs before any program write. Storage failures must still roll back.
+          if (!(error instanceof InvalidProgram)) throw error;
+          reject();
         }
       }
 
@@ -676,6 +798,7 @@ export async function applySyncBundle(
               totalVolume: s.totalVolume,
               deletedAtMs: editAware ? (s.deletedAtMs ?? null) : null,
               revisionMs: editAware ? s.revisionMs : null,
+              programClocks: JSON.stringify(s.programClocks ?? null),
               heartRateSummaryJson: s.heartRateSummaryJson ?? null,
             },
           });
@@ -685,6 +808,11 @@ export async function applySyncBundle(
           await tx.workoutSession.update({
             where: { id: s.id },
             data: {
+              // Backfill a legacy copy once. An explicit empty map is a recorded standalone workout.
+              ...(existing.userId === s.userId && s.programClocks != null &&
+                (existing.programClocks == null || existing.programClocks === 'null') &&
+                (!existing.templateId || !s.templateId || existing.templateId === s.templateId)
+                ? { programClocks: JSON.stringify(s.programClocks) } : {}),
               // A legacy server could previously have stored this session without its native routine.
               ...(existing.templateId === null && existing.userId === s.userId && validTemplate
                 ? { templateId: validTemplate.id } : {}),
@@ -950,34 +1078,17 @@ export async function applySyncBundle(
     await sessionCoordinator.selectFallbackIfMissing(prisma);
   }
 
+  const anyRestored = programsChanged || acceptedCounts.programShelves + acceptedCounts.users +
+    acceptedCounts.exercises + acceptedCounts.templates + acceptedCounts.sessions +
+    acceptedCounts.setLogs + acceptedCounts.personalRecords + acceptedCounts.friends > 0;
   const notifyRestored = () => {
     if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
     if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
-    if (acceptedCounts.templates > 0) options.broadcastToClients?.({ type: 'templates_updated' });
-    if (
-      acceptedCounts.users +
-        acceptedCounts.exercises +
-        acceptedCounts.templates +
-        acceptedCounts.sessions +
-        acceptedCounts.setLogs +
-        acceptedCounts.personalRecords +
-        acceptedCounts.friends >
-      0
-    ) {
-      options.notifyTonalSyncPoke?.(bundle.deviceId);
-    }
+    if (acceptedCounts.templates > 0 || programsChanged) options.broadcastToClients?.({ type: 'templates_updated' });
+    if (anyRestored) options.notifyTonalSyncPoke?.(bundle.deviceId);
   };
 
   if (isRestore) {
-    const anyRestored =
-      acceptedCounts.users +
-        acceptedCounts.exercises +
-        acceptedCounts.templates +
-        acceptedCounts.sessions +
-        acceptedCounts.setLogs +
-        acceptedCounts.personalRecords +
-        acceptedCounts.friends >
-      0;
     try {
       commitRestoreRuntimeSettings(pendingDemoPip, anyRestored ? Date.now() : null);
     } finally {
@@ -990,6 +1101,8 @@ export async function applySyncBundle(
   return {
     exerciseIdRemap,
     acceptedCounts,
+    rejectedPrograms,
+    conflictingPrograms,
     rejectedTemplates,
   };
 }
@@ -1011,9 +1124,15 @@ export async function buildPullPayload(
   // never breaks when historical sessions/logs reference soft-deleted users, exercises, or routines.
   const includeDeleted = includeParentTombstones || effectiveSinceMs === 0;
 
-  const [[users, exercises, templates, sessions, setLogs, prs, friends], pendingQueuedWorkout] =
+  const [[programShelves, programs, programDeletions, users, exercises, templates, sessions, setLogs, prs, friends], pendingQueuedWorkout] =
     await Promise.all([
       prisma.$transaction([
+        prisma.programShelf.findMany({ where: sinceDate ? { receivedAt: { gte: sinceDate } } : {} }),
+        prisma.trainingProgram.findMany({
+          include: withDays,
+          where: sinceDate ? { receivedAt: { gte: sinceDate } } : {},
+        }),
+        prisma.programDeletion.findMany({ where: sinceDate ? { receivedAt: { gte: sinceDate } } : {} }),
         prisma.user.findMany({
           where: {
             ...(includeDeleted ? {} : { deletedAt: null }),
@@ -1072,6 +1191,8 @@ export async function buildPullPayload(
       [
         ...setLogs.map((l) => l.userId),
         ...templates.map((t) => t.userId),
+        ...programShelves.map((p) => p.userId),
+        ...programs.map((p) => p.userId),
         ...sessions.map((s) => s.userId),
       ].filter((id): id is string => !!id && !pulledUserIds.has(id))
     ),
@@ -1081,6 +1202,8 @@ export async function buildPullPayload(
     : [];
   const referencedSeedUserIds = includeReferencedSeedUsers
     ? new Set<string>([
+        ...programShelves.map((p) => p.userId),
+        ...programs.map((p) => p.userId),
         ...templates.map((t) => t.userId),
         ...sessions.map((s) => s.userId),
         ...setLogs.map((l) => l.userId).filter((id): id is string => Boolean(id)),
@@ -1138,10 +1261,12 @@ export async function buildPullPayload(
       updatedAtMs: e.updatedAt.getTime(),
       deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
     })),
+    programShelves: programShelves.map(unpackShelf),
+    programs: programs.map(unpackProgram),
+    programDeletions: programDeletions.map(({ id, userId, deletedAtMs }) => ({ id, userId, deletedAtMs })),
     templates: templates.map((t) => {
       const incompatible = !supportsProgramTargets && requiresProgramTargetsJson(t.blocksJson);
-      // A portable JSON backup can carry native targets without exposing them to older readers.
-      // A legacy sync pull still hides the template with a tombstone for history foreign keys.
+      // Legacy sync needs a tombstone. Portable backups retain native targets separately.
       return {
         id: t.id,
         userId: t.userId,
@@ -1167,6 +1292,7 @@ export async function buildPullPayload(
       updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
       deletedAtMs: s.deletedAtMs == null ? null : wireMs(s.deletedAtMs),
       revisionMs: wireMs(sessionRevisionMs(s)),
+      programClocks: JSON.parse(s.programClocks ?? "null"),
       heartRateSummaryJson: s.heartRateSummaryJson ?? null,
     })),
     setLogs: setLogs.map((l) => ({
@@ -1231,6 +1357,13 @@ export async function buildRestoreBundle(supportsProgramTargets = true, portable
 
 export function createSyncRouter(deps: SyncRouterDeps): Router {
   const router = Router();
+  // Restoring an older database requires restarting the server, even at the same URL.
+  const programClocksEpoch = randomUUID();
+
+  router.get('/program-catalog', (_req, res) => { res.json(programIds()); });
+  const notifyCatalogExercises = () => deps.broadcastToClients({ type: 'exercises_updated' });
+  router.post('/program-catalog', (req, res) => receiveCatalog(req, res, notifyCatalogExercises));
+  router.post('/program-catalog/export', exportCatalog);
 
   router.get('/status', async (_req, res, next) => {
     try {
@@ -1249,8 +1382,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
   router.post('/push', async (req, res, next) => {
     try {
-      const { exerciseIdRemap, acceptedCounts, rejectedTemplates } = await applySyncBundle(req.body, {
+      const expectedEpoch = req.get('X-Swonal-Program-Epoch');
+      const { exerciseIdRemap, acceptedCounts, rejectedTemplates, rejectedPrograms, conflictingPrograms } = await applySyncBundle(req.body, {
         mode: 'sync',
+        staleProgramEpoch: expectedEpoch !== undefined && expectedEpoch !== programClocksEpoch,
         supportsProgramTargets: req.get('X-Swonal-Program-Targets') === '1',
         broadcastToClients: deps.broadcastToClients,
         notifyTonalSyncPoke: deps.notifyTonalSyncPoke,
@@ -1262,23 +1397,28 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         syncProtocolVersion: SYNC_PROTOCOL_VERSION,
         serverTimeMs: Date.now(),
         exerciseIdRemap,
-        acceptedCounts,
+        // Older kiosks acknowledge every program when the collection key is present.
+        acceptedCounts: rejectedPrograms.length ? { ...acceptedCounts, programs: undefined } : acceptedCounts,
+        rejectedPrograms,
+        conflictingPrograms,
         rejectedTemplates,
         // Tells an edit-aware kiosk that this server stores edits and deletion marks (PR 14b).
         historyEditSync: true,
+        programClocksSync: true,
+        programClocksEpoch,
       });
     } catch (err) {
       next(err);
     }
   });
 
-
   router.get('/pull', async (req, res, next) => {
     try {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+      await recoverCatalogForSync(notifyCatalogExercises);
       const payload = await buildPullPayload(sinceMs, sinceMs > 0, req.get('X-Swonal-Program-Targets') === '1');
-      res.json(payload);
+      res.json({ ...payload, programCatalogSha256: programCatalogFingerprint() });
     } catch (err) {
       next(err);
     }
@@ -1295,7 +1435,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     }
   });
 
-  const handleRestoreBundle = async (req: import('express').Request, res: { json: (v: unknown) => void }, next: (e: unknown) => void) => {
+  const handleRestoreBundle = async (req: Request, res: { json: (v: unknown) => void }, next: (e: unknown) => void) => {
     try {
       res.json(await buildRestoreBundle(req.get('X-Swonal-Program-Targets') === '1', req.method === 'GET'));
     } catch (err) {

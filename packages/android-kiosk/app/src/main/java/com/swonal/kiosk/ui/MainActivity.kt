@@ -162,6 +162,8 @@ class MainActivity : AppCompatActivity() {
     private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
+    private var lastMediaGeneration = -1L
+    private var lastMediaEpoch = -1L
     private var lastAlbumArtUrl: String? = null
     private var exoPlayer: ExoPlayer? = null
     private var seekingVolume: Boolean = false
@@ -284,9 +286,10 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        binding.trainerCameraLive.isSelected = true
+        val cameraPanel = binding.trainerCameraPanel
+        cameraPanel.trainerCameraLive.isSelected = true
         floatingTrainerCamera = FloatingTrainerCamera(
-            binding.rootContainer, binding.trainerCameraPanel, binding.trainerCameraDragHandle, binding.loadDialView
+            binding.rootContainer, cameraPanel.root, cameraPanel.trainerCameraDragHandle, binding.loadDialView
         ) { app.repository.workoutScreenMayChange() }
         audioPopup = AudioControlsPopup(
             dock = binding.musicDock,
@@ -509,7 +512,7 @@ class MainActivity : AppCompatActivity() {
         val ui = app.repository.uiStateFlow.value
         val mediaUrl = resolveMediaUrl(ui.serverUrl, ui.activeExercise?.mediaUrl)
         if (ui.showDemoPip && !mediaUrl.isNullOrBlank()) {
-            loadFormDemoMedia(mediaUrl)
+            loadFormDemoMedia(mediaUrl, ui.syncEpoch)
         }
     }
 
@@ -2296,25 +2299,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderTrainerCamera(frame: TrainerCameraPreview.Frame?) {
+        val cameraPanel = binding.trainerCameraPanel
         floatingTrainerCamera.setShowing(frame != null)
-        binding.trainerCameraImage.setImageBitmap(frame?.image)
+        cameraPanel.trainerCameraImage.setImageBitmap(frame?.image)
         val metrics = frame?.metrics
-        binding.trainerCameraMetrics.visibility = if (metrics == null) View.INVISIBLE else View.VISIBLE
+        cameraPanel.trainerCameraMetrics.visibility = if (metrics == null) View.INVISIBLE else View.VISIBLE
         if (metrics == null) return
         fun update(label: TextView, value: String) {
             if (!android.text.TextUtils.equals(label.text, value)) label.text = value
         }
-        update(binding.trainerCameraReps, metrics.reps)
-        update(binding.trainerCameraTiming, metrics.timing)
-        update(binding.trainerCameraJoint, metrics.joint)
-        update(binding.trainerCameraCue, metrics.cue)
+        update(cameraPanel.trainerCameraReps, metrics.reps)
+        update(cameraPanel.trainerCameraTiming, metrics.timing)
+        update(cameraPanel.trainerCameraJoint, metrics.joint)
+        update(cameraPanel.trainerCameraCue, metrics.cue)
         val showCue = metrics.cue.isNotBlank() && metrics.joint.isNotBlank()
         val cueVisibility = if (showCue) View.VISIBLE else View.INVISIBLE
-        binding.trainerCameraComparison.visibility = cueVisibility
-        binding.trainerCameraComparisonDivider.visibility = cueVisibility
+        cameraPanel.trainerCameraComparison.visibility = cueVisibility
+        cameraPanel.trainerCameraComparisonDivider.visibility = cueVisibility
         val similar = metrics.cue == "Similar"
-        if (binding.trainerCameraCue.isSelected != similar) {
-            binding.trainerCameraCue.isSelected = similar
+        if (cameraPanel.trainerCameraCue.isSelected != similar) {
+            cameraPanel.trainerCameraCue.isSelected = similar
         }
     }
 
@@ -2507,7 +2511,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvCenteredStepStatus.visibility = View.GONE
             binding.btnRestoreFormDemo.visibility = View.GONE
             binding.tvFormDemoName.text = ex.name
-            loadFormDemoMedia(mediaUrl)
+            loadFormDemoMedia(mediaUrl, ui.syncEpoch)
         } else {
             binding.formDemoCard.visibility = View.GONE
             releaseFormDemoVideo()
@@ -3194,34 +3198,35 @@ class MainActivity : AppCompatActivity() {
         binding.topStatusBar.background = p.surfaceCardDrawable(d, 18f)
         binding.exerciseHeaderCard.background = p.surfaceCardDrawable(d, 18f)
         binding.formDemoCard.background = p.surfaceCardDrawable(d, 14f)
+        val cameraPanel = binding.trainerCameraPanel
         val cameraBold = SwonalFonts.sansBold(this)
         listOf(
-            binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
-            binding.trainerCameraLive, binding.trainerCameraJoint, binding.trainerCameraCue
+            cameraPanel.trainerCameraDragHandle, cameraPanel.trainerCameraReps, cameraPanel.trainerCameraTiming,
+            cameraPanel.trainerCameraLive, cameraPanel.trainerCameraJoint, cameraPanel.trainerCameraCue
         ).forEach { it.typeface = cameraBold }
 
-        binding.trainerCameraPanel.background = p.solidSurfaceDrawable(d, 22f)
-        binding.trainerCameraMetrics.background = p.elevatedPillDrawable(d, 14f, interactive = false)
-        binding.trainerCameraVideo.background = GradientDrawable().apply {
+        cameraPanel.root.background = p.solidSurfaceDrawable(d, 22f)
+        cameraPanel.trainerCameraMetrics.background = p.elevatedPillDrawable(d, 14f, interactive = false)
+        cameraPanel.trainerCameraVideo.background = GradientDrawable().apply {
             setColor(p.bgCanvas)
             cornerRadius = p.cornerRadiusPx(13f, d)
         }
         listOf(
-            binding.trainerCameraDragHandle, binding.trainerCameraReps, binding.trainerCameraTiming,
-            binding.trainerCameraJoint
+            cameraPanel.trainerCameraDragHandle, cameraPanel.trainerCameraReps, cameraPanel.trainerCameraTiming,
+            cameraPanel.trainerCameraJoint
         ).forEach {
             it.setTextColor(p.textPrimary)
             it.compoundDrawableTintList = ColorStateList.valueOf(p.textMuted)
         }
-        binding.trainerCameraRepsLabel.setTextColor(p.textMuted)
-        binding.trainerCameraTimingLabel.setTextColor(p.textMuted)
-        listOf(binding.trainerCameraTimingDivider, binding.trainerCameraComparisonDivider)
+        cameraPanel.trainerCameraRepsLabel.setTextColor(p.textMuted)
+        cameraPanel.trainerCameraTimingLabel.setTextColor(p.textMuted)
+        listOf(cameraPanel.trainerCameraTimingDivider, cameraPanel.trainerCameraComparisonDivider)
             .forEach { it.setBackgroundColor(p.borderSubtle) }
 
         val selected = intArrayOf(android.R.attr.state_selected)
         val anyState = intArrayOf()
         val pillColors = ColorStateList(arrayOf(selected, anyState), intArrayOf(p.successText, p.textPrimary))
-        listOf(binding.trainerCameraLive, binding.trainerCameraCue).forEach {
+        listOf(cameraPanel.trainerCameraLive, cameraPanel.trainerCameraCue).forEach {
             it.background = StateListDrawable().apply {
                 addState(selected, p.successPillDrawable(d, 16f, interactive = false))
                 addState(anyState, p.elevatedPillDrawable(d, 16f, interactive = false))
@@ -3546,8 +3551,12 @@ class MainActivity : AppCompatActivity() {
         return "${serverUrl.trimEnd('/')}/$rel"
     }
 
-    private fun loadFormDemoMedia(fullUrl: String) {
-        if (fullUrl == lastMediaUrl) return
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun loadFormDemoMedia(fullUrl: String, epoch: Long) {
+        val generation = app.prefs.syncGeneration
+        if (fullUrl == lastMediaUrl && generation == lastMediaGeneration && epoch == lastMediaEpoch) return
+        lastMediaEpoch = epoch
+        lastMediaGeneration = generation
         lastMediaUrl = fullUrl
         val isVideo = fullUrl.matches(Regex(".*\\.(mp4|webm)(\\?.*)?$", RegexOption.IGNORE_CASE))
         if (isVideo) {
@@ -3559,7 +3568,16 @@ class MainActivity : AppCompatActivity() {
                 it.repeatMode = Player.REPEAT_MODE_ONE
                 it.volume = 0f
             }
-            player.setMediaItem(MediaItem.fromUri(fullUrl))
+            val item = MediaItem.fromUri(fullUrl)
+            val calls = app.repository.cloudSyncManager.catalogClipCalls(fullUrl)
+            if (calls == null) {
+                player.setMediaItem(item)
+            } else {
+                val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+                    .setDataSourceFactory(androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(calls))
+                    .createMediaSource(item)
+                player.setMediaSource(source)
+            }
             player.prepare()
             player.playWhenReady = true
         } else {

@@ -26,6 +26,8 @@ model User {
   deletedAt              DateTime?
   musicIntegrations      MusicIntegration[]
   templates              WorkoutTemplate[]
+  programs               TrainingProgram[]
+  programShelf           ProgramShelf?
   sessions               WorkoutSession[]
   personalRecords        PersonalRecord[]
   friends                Friend[]
@@ -114,6 +116,7 @@ model Exercise {
 }
 
 model WorkoutTemplate {
+  programDays  TrainingProgramDay[]
   id           String           @id @default(uuid())
   userId       String
   user         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -137,6 +140,7 @@ model WorkoutSession {
   startedAt            DateTime         @default(now())
   completedAt          DateTime?
   totalVolume          Float            @default(0.0)
+  programClocks        String?         // Active run revisions at session start (JSON)
   heartRateSummaryJson String?          // Optional JSON HeartRateSummary (avg/peak BPM, monitoredMs, 5-zone breakdown)
   updatedAt            DateTime         @default(now()) @updatedAt
   // History edits (PR 14b): when the workout was deleted (null = live), and the pushing kiosk's
@@ -200,6 +204,52 @@ model AppSetting {
   key       String   @id
   value     String
   updatedAt DateTime @updatedAt
+}
+
+model TrainingProgram {
+  id         String   @id
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  description String?
+  level      String?
+  cadence    String?
+  runJson    String?
+  days       TrainingProgramDay[]
+  createdAt  DateTime
+  receivedAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// Final, owner-scoped deletion marks must survive even before the matching program arrives.
+model ProgramDeletion {
+  id          String
+  userId      String
+  deletedAtMs Float
+  receivedAt  DateTime @default(now())
+
+  @@id([id, userId])
+  @@index([receivedAt])
+}
+
+model TrainingProgramDay {
+  programId  String
+  week       Int
+  day        Int
+  templateId String
+  program    TrainingProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+  template   WorkoutTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@id([programId, week, day])
+  @@index([templateId])
+}
+
+model ProgramShelf {
+  userId     String   @id
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data       String
+  receivedAt DateTime @default(now()) @updatedAt
 }
 
 // The household theme library: theme pack files (packages/theme-packs, the kiosk's ThemePackCodec)

@@ -289,16 +289,24 @@ internal suspend fun SwonalDatabase.standaloneWorkout(userId: String, workoutId:
     val blocks = libraryBlocks(programLibrary.sets(workout.id, exercises), exercises.associateBy { it.id })
     withTx { c ->
         requireProgramWrite(authorized)
-        liveTemplateUnlocked(c, id)?.let {
-            require(it.userId == userId)
-            return@withTx it
+        var replacement = 0
+        var slotId = id
+        while (true) {
+            liveTemplateUnlocked(c, slotId)?.let { if (it.userId == userId) return@withTx it }
+            val exists = c.prepare("SELECT 1 FROM workout_templates WHERE id = ?").useStmt { stmt ->
+                stmt.bindText(1, slotId)
+                stmt.step()
+            }
+            if (!exists) break
+            replacement++
+            slotId = UUID.nameUUIDFromBytes("$id:$replacement".toByteArray()).toString()
         }
         require(listUsersUnlocked(c).any { it.id == userId })
         requireKnownExercisesUnlocked(c, blocks)
         val now = System.currentTimeMillis()
-        insertTemplateUnlocked(c, id, userId, workout.title.take(120), workout.programs.take(2000),
+        insertTemplateUnlocked(c, slotId, userId, workout.title.take(120), workout.programs.take(2000),
             SwonalJson.encodeToString(blocks), "[]", now, com.swonal.kiosk.util.IsoTime.formatUtc(now), archived = true)
         requireProgramWrite(authorized)
-        requireNotNull(liveTemplateUnlocked(c, id))
+        requireNotNull(liveTemplateUnlocked(c, slotId))
     }
 }

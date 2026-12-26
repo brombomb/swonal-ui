@@ -13,14 +13,9 @@ function envApiToken(): string | undefined {
 }
 
 function getCookieSecret(): string {
-  const settings = getRuntimeSettings();
-  return (
-    process.env.SWONAL_SESSION_SECRET?.trim() ||
-    settings.apiToken ||
-    envApiToken() ||
-    process.env.SPOTIFY_CLIENT_SECRET?.trim() ||
-    EPHEMERAL_COOKIE_SECRET
-  );
+  // An old bearer may have been disclosed before the upgrade. Never use
+  // bearer credentials as cookie signing keys, even during migration.
+  return process.env.SWONAL_SESSION_SECRET?.trim() || EPHEMERAL_COOKIE_SECRET;
 }
 
 /**
@@ -28,13 +23,15 @@ function getCookieSecret(): string {
  * returned as is and nothing is generated or saved, so logging in or opening Settings can't replace the token
  * every paired kiosk already uses. Without it, a token saved in runtime settings, or a new one generated and saved.
  */
+export function configuredApiToken(): string | undefined {
+  return envApiToken() || getRuntimeSettings().householdApiToken?.trim() || undefined;
+}
+
 export function ensureApiToken(): string {
-  const env = envApiToken();
-  if (env) return env;
-  const settings = getRuntimeSettings();
-  if (settings.apiToken) return settings.apiToken;
+  const configured = configuredApiToken();
+  if (configured) return configured;
   const generated = crypto.randomBytes(24).toString('hex');
-  updateRuntimeSettings({ apiToken: generated });
+  updateRuntimeSettings({ apiToken: null, householdApiToken: generated });
   return generated;
 }
 
@@ -144,27 +141,24 @@ export function isRequestAuthenticated(
   req: IncomingMessage,
   options?: { allowQueryToken?: boolean }
 ): boolean {
-  if (!isAuthEnabled()) return true;
+  // Network reachability alone must not grant household access (including
+  // sync, MCP, token retrieval and passcode setup). A previously public
+  // runtime token or cookie cannot bootstrap access with the lock off.
+  const passcode = isAuthEnabled();
   if (isLocalhostTrusted() && isDirectLocalhost(req)) return true;
 
-  const settings = getRuntimeSettings();
-  // Both are accepted: the environment's token (what ensureApiToken hands out when it is set) and a token saved
-  // in runtime settings (older versions generated and saved one even with SWONAL_API_TOKEN set, and a kiosk may
-  // have been paired with it since).
-  const apiTokens = [envApiToken(), settings.apiToken].filter((t): t is string => Boolean(t));
-  const matchesApiToken = (provided: string): boolean => {
-    const a = Buffer.from(provided, 'utf8');
-    return apiTokens.some((token) => {
+  const token = passcode ? configuredApiToken() : envApiToken();
+  if (token) {
+    const matchesApiToken = (provided: string): boolean => {
+      const a = Buffer.from(provided, 'utf8');
       const b = Buffer.from(token, 'utf8');
       return a.length === b.length && crypto.timingSafeEqual(a, b);
-    });
-  };
-  if (apiTokens.length > 0) {
+    };
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
       if (matchesApiToken(authHeader.slice(7).trim())) return true;
     }
-    if (options?.allowQueryToken && req.url) {
+    if (passcode && options?.allowQueryToken && req.url) {
       try {
         const parsedUrl = new URL(req.url, 'http://localhost');
         const tokenParam = parsedUrl.searchParams.get('token') || '';
@@ -175,6 +169,7 @@ export function isRequestAuthenticated(
     }
   }
 
+  if (!passcode) return false;
   const cookies = parseCookies(req.headers.cookie);
   return verifySessionCookieValue(cookies[SESSION_COOKIE_NAME]);
 }

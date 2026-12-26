@@ -1,9 +1,52 @@
 import fs from 'fs';
+import { validateProgramCatalog } from './programImport';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import type { PrismaClient } from '@prisma/client';
+import { guardCatalogRead, openCatalog, programLibraryPath } from './programLibrary';
 
 const BACKUP_PREFIX = 'swonal-backup-';
 const MAX_BACKUPS = 7;
+const isPrimaryBackup = (name: string) => /^swonal-backup-\d{8}-\d{6}(?:-[a-f0-9]{8})?(?:-primary-only)?\.db$/.test(name);
+const catalogSnapshotPath = (primary: string) => primary.replace(/\.db$/, '.program-library.db');
+
+function readableSnapshot(file: string, catalog = false): boolean {
+  try {
+    const db = openCatalog(file, { readOnly: true });
+    try {
+      db.exec('PRAGMA trusted_schema=OFF');
+      if (db.prepare('PRAGMA integrity_check(1)').get()?.integrity_check !== 'ok') return false;
+      if (catalog) validateProgramCatalog(db);
+      else {
+        for (const table of ['User', 'Exercise', 'WorkoutSession']) {
+          db.prepare('SELECT id FROM "' + table + '" LIMIT 1').get();
+        }
+        if (db.prepare('PRAGMA foreign_key_check').get()) return false;
+      }
+      return true;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** Snapshot the optional catalog independently, including data in its SQLite WAL. */
+export function snapshotProgramLibrary(destination: string): boolean {
+  const source = programLibraryPath();
+  const check = guardCatalogRead(source);
+  if (!fs.existsSync(source)) return false;
+  const db = openCatalog(source, { readOnly: true });
+  try {
+    db.exec('PRAGMA trusted_schema=OFF');
+    db.prepare('VACUUM INTO ?').run(destination);
+    return true;
+  } finally {
+    db.close();
+    check();
+  }
+}
 
 export function getDefaultBackupDir(): string {
   const custom = process.env.SWONAL_BACKUP_DIR?.trim();
@@ -42,8 +85,9 @@ export async function createRotatingSqliteBackup(
   backupDir = getDefaultBackupDir()
 ): Promise<string> {
   fs.mkdirSync(backupDir, { recursive: true });
-  const stamp = formatUtcStamp();
-  const targetPath = path.join(backupDir, `${BACKUP_PREFIX}${stamp}.db`);
+  // New snapshots never overwrite a previous pair if two backups start in the same second.
+  const stamp = `${formatUtcStamp()}-${randomUUID().slice(0, 8)}`;
+  let targetPath = path.join(backupDir, `${BACKUP_PREFIX}${stamp}.db`);
   const tmpPath = path.join(
     backupDir,
     `${BACKUP_PREFIX}${stamp}.tmp.${process.pid}.${Date.now()}`
@@ -60,16 +104,39 @@ export async function createRotatingSqliteBackup(
     }
   }
 
+  const catalogPath = catalogSnapshotPath(targetPath);
+  const catalogTemp = tmpPath + '.catalog';
+  let catalogPublished = false;
   try {
+    // A journal, or a catalog replacement during VACUUM, prevents pairing two
+    // different revisions. The primary database remains independently recoverable.
+    let check: (() => void) | undefined;
+    try { check = guardCatalogRead(); } catch { /* primary only */ }
     await prisma.$executeRaw`VACUUM INTO ${tmpPath}`;
     const stat = fs.statSync(tmpPath);
     if (stat.size <= 0) {
       throw new Error('SQLite backup produced an empty file');
     }
+    try {
+      if (!check) throw new Error('Catalog unavailable');
+      const hasCatalog = snapshotProgramLibrary(catalogTemp);
+      check();
+      if (hasCatalog) {
+        fs.renameSync(catalogTemp, catalogPath);
+        catalogPublished = true;
+      }
+    } catch {
+      targetPath = targetPath.replace(/\.db$/, '-primary-only.db');
+      console.warn('[backup] Program catalog unavailable. Saving primary database only.');
+      try { fs.rmSync(catalogTemp, { force: true }); } catch { /* retry cleanup on next backup */ }
+    }
+    // Publish the primary last so scheduled age checks cannot count an incomplete pair.
     fs.renameSync(tmpPath, targetPath);
   } catch (err) {
     try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      fs.rmSync(tmpPath, { force: true });
+      fs.rmSync(catalogTemp, { force: true });
+      if (catalogPublished) fs.rmSync(catalogPath, { force: true });
     } catch {
       // ignore cleanup error
     }
@@ -78,7 +145,7 @@ export async function createRotatingSqliteBackup(
 
   const entries = fs
     .readdirSync(backupDir)
-    .filter((f) => f.startsWith(BACKUP_PREFIX) && f.endsWith('.db'))
+    .filter(isPrimaryBackup)
     .map((name) => {
       const fullPath = path.join(backupDir, name);
       const stat = fs.statSync(fullPath);
@@ -89,6 +156,7 @@ export async function createRotatingSqliteBackup(
       // Remove corrupted/0-byte snapshots without letting them count toward retention.
       try {
         fs.unlinkSync(entry.fullPath);
+        fs.rmSync(catalogSnapshotPath(entry.fullPath), { force: true });
       } catch {
         // ignore cleanup error
       }
@@ -96,9 +164,19 @@ export async function createRotatingSqliteBackup(
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
 
+  // Keep the latest complete pair even through a prolonged catalog outage.
+  const latestPair = entries.find(entry => {
+    const catalog = fs.statSync(catalogSnapshotPath(entry.fullPath), { throwIfNoEntry: false });
+    return catalog?.isFile() && catalog.size > 0 &&
+      readableSnapshot(catalogSnapshotPath(entry.fullPath), true) && readableSnapshot(entry.fullPath);
+  });
   for (const stale of entries.slice(MAX_BACKUPS)) {
+    // If SQLite inspection is unavailable, retain candidate pairs until
+    // a verified replacement exists. Continue rotating primary-only backups.
+    if (stale === latestPair || (!latestPair && fs.existsSync(catalogSnapshotPath(stale.fullPath)))) continue;
     try {
       fs.unlinkSync(stale.fullPath);
+      fs.rmSync(catalogSnapshotPath(stale.fullPath), { force: true });
     } catch {
       // ignore cleanup error
     }
@@ -125,7 +203,7 @@ export function newestBackupAgeMs(backupDir: string, nowMs = Date.now()): number
   }
   let newest: number | null = null;
   for (const name of names) {
-    if (!name.startsWith(BACKUP_PREFIX) || !name.endsWith('.db')) continue;
+    if (!isPrimaryBackup(name)) continue;
     try {
       const stat = fs.statSync(path.join(backupDir, name));
       if (stat.size <= 0) continue;

@@ -26,17 +26,13 @@ object RoutineStepKeypad {
     const val MIN_SETS = 1
 
     /** Most sets a step can have: the server's `WorkoutItemSchema.sets` maximum and the builder's save clamp. */
-    const val MAX_SETS = 20
+    const val MAX_SETS = 100
 
     /** Fewest target reps a step can have. */
     const val MIN_REPS = 1
 
-    /**
-     * Most target reps the keypad gives: the server's `WorkoutItemSchema.targetReps` maximum (its
-     * routine API and MCP tools accept no more). The kiosk's own save still allows up to 200, so a
-     * routine made elsewhere with more keeps them until its reps are typed here.
-     */
-    const val MAX_REPS = 100
+    /** Same limit as the routine API and the offline engine. */
+    const val MAX_REPS = 500
 
     /** Quick choices for sets. */
     val SETS_PRESETS: List<Int> = listOf(1, 2, 3, 4, 5, 6, 8, 10)

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.markAllLocalDataDirtyForInitialPush
+import com.swonal.kiosk.db.markProgramLinkedSessionsDirty
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.AutoAdjust
@@ -3997,7 +3999,10 @@ class StepChangeWeightOffTest {
             var pushedIds: List<String>? = null
             repo.afterWorkoutSessionCreatedForTest = {
                 repo.afterWorkoutSessionCreatedForTest = null
-                val push = repo.localEngine.db.collectSyncPushRequest()
+                // Template repair and a new peer can request a replay before admission.
+                repo.localEngine.db.markProgramLinkedSessionsDirty(setOf(tplId))
+                repo.localEngine.db.markAllLocalDataDirtyForInitialPush()
+                val push = repo.localEngine.db.collectSyncPushRequest(includeLogParents = true)
                 pushedIds = push.sessions.filter { it.userId == userId("Bea") }.map { it.id }
                 repo.localEngine.db.markPushedClean(push)
                 daemonReports(weightOn = true)

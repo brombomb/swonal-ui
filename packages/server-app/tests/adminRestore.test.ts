@@ -22,6 +22,7 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
     inferredSetLogId: string;
     prId: string;
     friendId: string;
+    deletedProgramId: string;
   };
 }> {
   const suffix = `${RUN_ID}-${opts.legacySchema ? 'legacy' : 'full'}`;
@@ -35,6 +36,7 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
     inferredSetLogId: `apk-set-inf-${suffix}`,
     prId: `apk-pr-${suffix}`,
     friendId: `apk-friend-${suffix}`,
+    deletedProgramId: crypto.randomUUID(),
   };
 
   const tmpPath = path.join(os.tmpdir(), `swonal-apk-fixture-${crypto.randomUUID()}.db`);
@@ -367,6 +369,18 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
         nowIso,
         nowMs
       );
+      const planId = crypto.randomUUID();
+      await client.$executeRawUnsafe('CREATE TABLE training_programs (id TEXT, user_id TEXT, name TEXT, created_at_ms INTEGER, cadence TEXT)');
+      await client.$executeRawUnsafe('CREATE TABLE training_program_days (program_id TEXT, week INTEGER, day INTEGER, template_id TEXT)');
+      await client.$executeRawUnsafe('CREATE TABLE program_shelves (user_id TEXT, data TEXT)');
+      await client.$executeRawUnsafe('CREATE TABLE program_deletions (id TEXT, user_id TEXT, deleted_at_ms INTEGER, dirty_sync INTEGER)');
+      await client.$executeRawUnsafe('INSERT INTO program_deletions VALUES (?, ?, ?, 0)', ids.deletedProgramId, ids.userId, nowMs);
+      await client.$executeRawUnsafe("INSERT INTO training_programs VALUES (?, ?, 'Plan', ?, '1,3')", planId, ids.userId, nowMs);
+      await client.$executeRawUnsafe('INSERT INTO training_program_days VALUES (?, 1, 1, ?)', planId, ids.templateId);
+      await client.$executeRawUnsafe('INSERT INTO program_shelves VALUES (?, ?)', ids.userId,
+        JSON.stringify({ userId: ids.userId, stars: ['favorite'], updatedAtMs: nowMs }));
+      await client.$executeRawUnsafe('ALTER TABLE workout_sessions ADD COLUMN program_clocks TEXT');
+      await client.$executeRawUnsafe('UPDATE workout_sessions SET program_clocks = ?', JSON.stringify({ [planId]: nowMs }));
       // Prepared (unadmitted) session — must be excluded just like exportRestoreBundle()
       await client.$executeRawUnsafe(
         `INSERT INTO workout_sessions (id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, prepared) VALUES (?, ?, ?, ?, NULL, 0, ?, 1)`,
@@ -450,6 +464,8 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
           where: { session: { userId: { in: createdUserIds } } },
         });
         await prisma.workoutSession.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.trainingProgram.deleteMany({ where: { userId: { in: createdUserIds } } });
+        await prisma.programDeletion.deleteMany({ where: { userId: { in: createdUserIds } } });
         await prisma.workoutTemplate.deleteMany({ where: { userId: { in: createdUserIds } } });
         await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
       }
@@ -793,6 +809,46 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     expect(body.restoredSetLogs).toBe(2);
     expect(body.restoredPersonalRecords).toBe(1);
     expect(body.restoredFriends).toBe(1);
+
+    // Restore the same data through both SQLite layouts, including the linked workout clock.
+    const where = { userId: ids.userId };
+    const plan = await prisma.trainingProgram.findFirstOrThrow({ where, include: { days: true } });
+    const deletionKey = { id_userId: { id: ids.deletedProgramId, userId: ids.userId } };
+    const deletion = await prisma.programDeletion.findUniqueOrThrow({ where: deletionKey });
+    const { id: deletedId, userId: deletedOwner, deletedAtMs } = deletion;
+    const json = await (await fetch(baseUrl + '/api/admin/restore/json')).json();
+    expect(json.programDeletions).toContainEqual({ id: deletedId, userId: deletedOwner, deletedAtMs });
+    await prisma.programDeletion.delete({ where: deletionKey });
+    const imported = await fetch(baseUrl + '/api/admin/restore/json', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ programDeletions: [{ id: deletedId, userId: deletedOwner, deletedAtMs }] }),
+    });
+    expect(await imported.json()).toMatchObject({ ok: true, acceptedCounts: { programDeletions: 1 } });
+
+    expect(plan.cadence).toBe('[1,3]');
+    expect(plan.days.map(day => day.templateId)).toEqual([ids.templateId]);
+    const verifyAttribution = async () => {
+      const shelf = await prisma.programShelf.findUniqueOrThrow({ where });
+      expect(JSON.parse(shelf.data).stars).toEqual(['favorite']);
+      const session = await prisma.workoutSession.findUniqueOrThrow({ where: { id: ids.sessionId } });
+      expect(JSON.parse(session.programClocks!)).toEqual({ [plan.id]: plan.createdAt.getTime() });
+    };
+    await verifyAttribution();
+    const snapshot = await fetch(baseUrl + '/api/admin/backup/db');
+    expect(snapshot.status).toBe(200);
+    const bytes = new Uint8Array(await snapshot.arrayBuffer());
+    await prisma.trainingProgram.delete({ where: { id: plan.id } });
+    await prisma.programDeletion.delete({ where: deletionKey });
+    await prisma.programShelf.delete({ where });
+    await prisma.workoutSession.update({ where: { id: ids.sessionId }, data: { programClocks: null } });
+    const restored = await fetch(baseUrl + '/api/admin/restore/db', {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes,
+    });
+    expect(await restored.json()).toMatchObject({ ok: true, rejectedPrograms: [], conflictingPrograms: [] });
+    expect(await prisma.trainingProgram.findUnique({ where: { id: plan.id }, include: { days: true } }))
+      .toMatchObject({ cadence: plan.cadence, days: plan.days, runJson: plan.runJson });
+    await verifyAttribution();
+    expect(await prisma.programDeletion.findUnique({ where: deletionKey })).toMatchObject({ deletedAtMs });
 
     // Prepared session must NOT be imported
     expect(await prisma.workoutSession.findUnique({ where: { id: ids.preparedSessionId } })).toBeNull();

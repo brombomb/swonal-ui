@@ -22,18 +22,18 @@ class RoutineStepKeypadTest {
         RoutineStepKeypad.chooseWeightDisplay(value, unit, limits)
 
     @Test
-    fun `sets below 1 or not finite keep the keypad open, more than 20 saves 20`() {
+    fun `sets below 1 or not finite keep the keypad open, more than 100 saves 100`() {
         assertEquals(
-            listOf(null, null, null, 1, 7, 20, 20, 20),
-            listOf(0.0, -1.0, Double.NaN, 1.0, 7.0, 20.0, 21.0, 999.0).map { sets(it) }
+            listOf(null, null, null, 1, 7, 20, 30, 100),
+            listOf(0.0, -1.0, Double.NaN, 1.0, 7.0, 20.0, 30.0, 999.0).map { sets(it) }
         )
     }
 
     @Test
-    fun `reps below 1 or not finite keep the keypad open, more than 100 saves 100`() {
+    fun `reps below 1 or not finite keep the keypad open, more than 500 saves 500`() {
         assertEquals(
-            listOf(null, null, 1, 9, 100, 100),
-            listOf(0.0, Double.POSITIVE_INFINITY, 1.0, 9.0, 100.0, 150.0).map { reps(it) }
+            listOf(null, null, 1, 9, 100, 250, 500),
+            listOf(0.0, Double.POSITIVE_INFINITY, 1.0, 9.0, 100.0, 250.0, 501.0).map { reps(it) }
         )
     }
 
@@ -257,8 +257,8 @@ class RoutineStepKeypadTest {
             "Valid range: 2.5 – 90.5 KG (0.5 KG steps)  •  other values use the nearest end",
             RoutineStepKeypad.rangeHint(RoutineStepField.WEIGHT, "KG", default)
         )
-        assertEquals("1 – 20 sets  •  more is saved as 20", RoutineStepKeypad.rangeHint(RoutineStepField.SETS, "LB", default))
-        assertEquals("1 – 100 reps  •  more is saved as 100", RoutineStepKeypad.rangeHint(RoutineStepField.REPS, "KG", default))
+        assertEquals("1 – 100 sets  •  more is saved as 100", RoutineStepKeypad.rangeHint(RoutineStepField.SETS, "LB", default))
+        assertEquals("1 – 500 reps  •  more is saved as 500", RoutineStepKeypad.rangeHint(RoutineStepField.REPS, "KG", default))
         assertEquals(
             "0 – 600 seconds  •  0 = no rest  •  more is saved as 600",
             RoutineStepKeypad.rangeHint(RoutineStepField.REST, "LB", default)

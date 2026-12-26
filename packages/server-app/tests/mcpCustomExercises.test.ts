@@ -372,6 +372,24 @@ describe('stdio MCP exercise refresh notification', () => {
       });
       expect(updatedRes.isError).toBeFalsy();
       await until('exercises_updated after stdio update', () => updatesSeen() > beforeUpdate);
+
+      const user = await prisma.user.create({ data: { name: 'Stdio program lifter' } });
+      try {
+        const template = await prisma.workoutTemplate.create({
+          data: { userId: user.id, name: 'Stdio workout', blocksJson: '[]' },
+        });
+        const beforeProgram = received.length;
+        const previousPokes = syncPokesSeen();
+        const program = await client.callTool({
+          name: 'create_training_program',
+          arguments: { userId: user.id, name: 'Stdio plan', weeks: [[template.id]] },
+        });
+        expect(program.isError).toBeFalsy();
+        await until('stdio templates_updated', () => received.slice(beforeProgram).some(m => m.type === 'templates_updated'));
+        await until('stdio program sync poke', () => syncPokesSeen() > previousPokes);
+      } finally {
+        await prisma.user.delete({ where: { id: user.id } });
+      }
     } finally {
       await client.close();
     }
@@ -405,10 +423,11 @@ describe('stdio MCP exercise refresh notification', () => {
       updateRuntimeSettings({
         authPasscodeHash: hashPasscode('2468'),
         authTrustLocalhost: false,
-        apiToken: 'stdio-notify-secret',
+        householdApiToken: 'stdio-notify-secret',
       });
       const unauthRes = await fetch(`${baseUrl}/api/exercises/notify-updated`, { method: 'POST' });
       expect(unauthRes.status).toBe(401);
+      expect((await fetch(`${baseUrl}/api/programs/notify-updated`, { method: 'POST' })).status).toBe(401);
 
       const beforeAuthedUpdate = updatesSeen();
       const updatedRes = await client.callTool({

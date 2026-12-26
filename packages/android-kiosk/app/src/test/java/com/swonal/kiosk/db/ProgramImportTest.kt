@@ -148,6 +148,11 @@ class ProgramImportTest {
             assertEquals(8, template.blocks.single().items.single().targetReps)
             assertTrue(db.listPrograms(user.id).isEmpty())
             assertEquals(template.id, db.standaloneWorkout(user.id, "w").id)
+            assertTrue(db.deleteTemplate(template.id))
+            val replacement = db.standaloneWorkout(user.id, "w")
+            assertNotEquals(template.id, replacement.id)
+            assertEquals(replacement.id, db.standaloneWorkout(user.id, "w").id)
+
             val plan = db.enrollLibraryProgram(user.id, "p")
             assertNotEquals(template.id, plan.nextActiveTemplateId())
             assertEquals(plan.nextActiveTemplateId(), db.standaloneWorkout(user.id, "w").id)

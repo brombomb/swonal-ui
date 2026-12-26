@@ -92,6 +92,7 @@ data class KioskUiState(
     val syncMode: SyncMode = SyncMode.STANDALONE,
     val syncServerUrl: String = "",
     val syncConnected: Boolean = false,
+    val syncEpoch: Long = 0,
     val pendingSyncCount: Int = 0,
     val lastSyncedAtMs: Long? = null,
     val syncError: String? = null,
@@ -2310,26 +2311,28 @@ class SwonalRepository(
         newApiToken: String? = null,
         clearToken: Boolean = false
     ) {
-        val oldSyncUrl = prefs.syncServerUrl
-        val normalizedSync = newSyncServerUrl.trim().let {
-            if (it.isEmpty()) "" else SwonalPreferences.normalizeBaseUrl(it, "")
-        }
-        val originChanged = !SwonalPreferences.sameOrigin(oldSyncUrl, normalizedSync)
+        synchronized(prefs) {
+            val oldSyncUrl = prefs.syncServerUrl
+            val normalizedSync = newSyncServerUrl.trim().let {
+                if (it.isEmpty()) "" else SwonalPreferences.normalizeBaseUrl(it, "")
+            }
+            val originChanged = !SwonalPreferences.sameOrigin(oldSyncUrl, normalizedSync)
 
-        if (originChanged) {
-            prefs.clearCredentials()
-            api.clearCookies()
-            prefs.lastKnownAuthEnabled = false
-        }
+            if (originChanged) {
+                prefs.clearCredentials()
+                api.clearCookies()
+                prefs.lastKnownAuthEnabled = false
+            }
 
-        prefs.syncMode = newSyncMode
-        prefs.syncServerUrl = normalizedSync
-        prefs.localDaemonUrl = SwonalPreferences.normalizeLoopbackDaemonUrl(newLocalDaemonUrl)
+            prefs.syncMode = newSyncMode
+            prefs.syncServerUrl = normalizedSync
+            prefs.localDaemonUrl = SwonalPreferences.normalizeLoopbackDaemonUrl(newLocalDaemonUrl)
 
-        if (clearToken) {
-            prefs.apiToken = null
-        } else if (!newApiToken.isNullOrBlank()) {
-            prefs.apiToken = newApiToken.trim()
+            if (clearToken) {
+                prefs.apiToken = null
+            } else if (!newApiToken.isNullOrBlank()) {
+                prefs.apiToken = newApiToken.trim()
+            }
         }
 
         _uiStateFlow.update {
@@ -2451,6 +2454,8 @@ class SwonalRepository(
 
         // 2. Start or stop optional background Home / Cloud Server sync without blocking offline lifting
         cloudSyncManager.startOrReconfigure()
+        // Refresh any paired clip that was bound during the earlier hydration updates.
+        _uiStateFlow.update { it.copy(syncEpoch = cloudSyncManager.lifecycleEpoch) }
         if (usesServerControlSocket()) {
             startServerWsLoop()
         }

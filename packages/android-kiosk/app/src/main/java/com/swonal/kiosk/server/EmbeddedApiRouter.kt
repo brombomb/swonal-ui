@@ -378,7 +378,6 @@ class EmbeddedApiRouter(
             put("standalone", true)
             put("syncProtocolVersion", CloudSyncManager.SYNC_PROTOCOL_VERSION)
             put("daemonConnected", ui.daemonConnected)
-            put("sessionState", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.SharedSessionState.serializer(), engine.getSessionState()))
             put("timestamp", IsoTime.nowIso())
         }
         return jsonOk(SwonalJson.encodeToString(payload))

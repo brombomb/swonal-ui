@@ -1,4 +1,10 @@
-import { requiresProgramTargets, requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
+import { createLibraryProgram, libraryProgramInput } from '../services/createLibraryProgram';
+import { changeSchema } from '../services/programRun';
+import { changeProgram } from '../services/programs';
+import { enrollLibraryProgram, libraryInput } from '../services/libraryEnrollment';
+import { readProgramLibrary } from '../services/programLibrary';
+import { createProgram, listPrograms, programInput } from '../services/programs';
+import { requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
@@ -37,7 +43,8 @@ import {
   TARGET_REPS_DESCRIPTION,
 } from './exerciseSides';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
-import { getRuntimeSettings, invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
+import { invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
+import { configuredApiToken } from '../services/authService';
 import { assertExercisesExist } from '../services/exerciseValidation';
 import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
 import {
@@ -56,10 +63,28 @@ import { COMPOSITE_MODES } from '../modeCombos';
 import { ThemeLibrary } from '../themes/themeLibrary';
 import { registerThemeTools } from './themeTools';
 
+const percentage = z.number().min(1).max(100).nullish();
+const setTarget = z.strictObject({
+  reps: z.number().int().min(1).max(500).nullish(),
+  seconds: z.number().int().min(1).max(3600).nullish(),
+  mode: z.enum([...RESISTANCE_MODES, ...COMPOSITE_MODES]).nullish(),
+  modifierPct: z.number().int().min(0).max(100).nullish(),
+  // Enrollment can combine several consecutive rest rows into one set target.
+  restSeconds: z.number().int().min(0).max(3600000).nullish(),
+  programLoadPct: percentage,
+  sourceSet: z.string().max(160).nullish(),
+  note: z.string().max(500).nullish(),
+});
+
 export const WorkoutItemSchema = z.object({
+  setTargets: z.array(setTarget).min(1).max(100).nullish().describe('One override per set, in order.'),
+  note: z.string().max(500).nullish(),
   exerciseId: z.string().uuid(),
-  sets: z.number().int().min(1).max(20),
-  targetReps: z.number().int().min(1).max(100).describe(TARGET_REPS_DESCRIPTION),
+  sets: z.number().int().min(1).max(100),
+  targetReps: z.number().int().min(1).max(500).describe(TARGET_REPS_DESCRIPTION),
+  targetSeconds: z.number().int().min(1).max(3600).nullish(),
+  sourceSet: z.string().max(160).nullish(),
+  programLoadPct: percentage,
   mode: z.enum([...RESISTANCE_MODES, ...COMPOSITE_MODES]).default('standard').describe(MODE_FIELD_DESCRIPTION),
   modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
   targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
@@ -74,11 +99,13 @@ export const WorkoutItemSchema = z.object({
     .describe(ITEM_ACCESSORY_DESCRIPTION),
   // Kiosk "AUTO" starting weight (Auto-Adjust Weights); kept so web edits don't turn AUTO steps into fixed weights.
   autoWeight: z.boolean().optional().catch(undefined),
-});
+}).refine(item => !item.setTargets || item.setTargets.length === item.sets, 'Provide exactly one target per set.')
+  .refine(item => item.autoWeight || (item.programLoadPct == null && !item.setTargets?.some(t => t.programLoadPct != null)),
+    'Program load percentages require AUTO weight.');
 
 export const WorkoutBlockSchema = z.object({
   blockType: z.enum(['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT']),
-  restSeconds: z.number().int().min(0).max(600).default(60),
+  restSeconds: z.number().int().min(0).max(3600000).default(60),
   items: z.array(WorkoutItemSchema).min(1),
 });
 
@@ -362,6 +389,26 @@ export async function createCustomWorkoutTemplate(params: {
   });
 }
 
+export class ProgramTargetsEditError extends Error {}
+
+// Older editors may round-trip blocks to rename a routine. Permit that only if the
+// normalized execution fields and the ordered prescription are exactly preserved.
+function sameProgramPrescription(previous: string, next: string): boolean {
+  const signature = (json: string) => (JSON.parse(json) as WorkoutBlockInput[]).map(block => [
+    block.blockType, block.restSeconds,
+    block.items.map(item => [
+      item.exerciseId, item.sets, item.targetReps, item.targetSeconds ?? null, item.mode, item.modifierPct,
+      item.targetWeightLb, item.accessory ?? null, item.autoWeight === true, item.programLoadPct ?? null,
+      item.sourceSet ?? null, item.note ?? null,
+      item.setTargets?.map(target => [target.reps ?? null, target.seconds ?? null, target.mode ?? null,
+        target.modifierPct ?? null, target.programLoadPct ?? null, target.restSeconds ?? null,
+        target.sourceSet ?? null, target.note ?? null]) ?? null,
+    ]),
+  ]);
+  try { return JSON.stringify(signature(previous)) === JSON.stringify(signature(next)); }
+  catch { return false; }
+}
+
 export async function updateCustomWorkoutTemplate(params: {
   templateId: string;
   name?: string;
@@ -369,33 +416,39 @@ export async function updateCustomWorkoutTemplate(params: {
   unit?: WeightUnit;
   blocks?: WorkoutBlockInput[];
   scheduleDays?: number[];
+  programTargets?: boolean;
 }) {
-  const existing = await prisma.workoutTemplate.findFirst({
-    where: { id: params.templateId, deletedAt: null },
-    include: { user: true },
-  });
-  if (!existing) throw new Error(`Workout template not found: ${params.templateId}`);
-  if (params.blocks) {
-    if (requiresProgramTargetsJson(existing.blocksJson)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
-    await assertExercisesExist(params.blocks);
-  }
+  return prisma.$transaction(async tx => {
+    const existing = await tx.workoutTemplate.findFirst({
+      where: { id: params.templateId, deletedAt: null },
+      include: { user: true },
+    });
+    if (!existing) throw new Error(`Workout template not found: ${params.templateId}`);
+    if (params.blocks) {
+      await assertExercisesExist(params.blocks, undefined, tx);
+    }
 
-  const effectiveUnit: WeightUnit =
-    params.unit ?? (existing.user.weightUnit === 'KG' ? 'KG' : 'LB');
+    const effectiveUnit: WeightUnit =
+      params.unit ?? (existing.user.weightUnit === 'KG' ? 'KG' : 'LB');
 
-  const blocksJson = params.blocks
-    ? JSON.stringify(normalizeBlocksToCanonicalLb(params.blocks, effectiveUnit))
-    : undefined;
-  const scheduleDaysJson = normalizeScheduleDays(params.scheduleDays);
+    const blocksJson = params.blocks
+      ? JSON.stringify(normalizeBlocksToCanonicalLb(params.blocks, effectiveUnit))
+      : undefined;
+    if (blocksJson && !params.programTargets && requiresProgramTargetsJson(existing.blocksJson) &&
+        !sameProgramPrescription(existing.blocksJson, blocksJson)) {
+      throw new ProgramTargetsEditError(PROGRAM_TARGETS_TRAINER_NOTICE);
+    }
+    const scheduleDaysJson = normalizeScheduleDays(params.scheduleDays);
 
-  return prisma.workoutTemplate.update({
-    where: { id: params.templateId },
-    data: {
-      ...(params.name !== undefined ? { name: params.name } : {}),
-      ...(params.description !== undefined ? { description: params.description } : {}),
-      ...(blocksJson !== undefined ? { blocksJson } : {}),
-      ...(scheduleDaysJson !== undefined ? { scheduleDays: scheduleDaysJson } : {}),
-    },
+    return tx.workoutTemplate.update({
+      where: { id: params.templateId },
+      data: {
+        ...(params.name !== undefined ? { name: params.name } : {}),
+        ...(params.description !== undefined ? { description: params.description } : {}),
+        ...(blocksJson !== undefined ? { blocksJson } : {}),
+        ...(scheduleDaysJson !== undefined ? { scheduleDays: scheduleDaysJson } : {}),
+      },
+    });
   });
 }
 
@@ -426,6 +479,18 @@ function withQueuedWorkoutLock<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+// Sync and shared routines do not necessarily pass through the REST editor.
+// Validate the load rule without normalizing or dropping stored prescription fields.
+const queuedLoads = z.array(z.object({
+  items: z.array(z.object({
+    autoWeight: z.unknown().optional(),
+    programLoadPct: percentage,
+    setTargets: z.array(z.object({ programLoadPct: percentage })).nullish(),
+  }).refine(item => item.autoWeight === true ||
+    (item.programLoadPct == null && !item.setTargets?.some(t => t.programLoadPct != null)),
+    'Program load percentages require AUTO weight.')),
+}));
+
 export async function queueWorkoutForSession(params: {
   userId: string;
   templateId: string;
@@ -439,7 +504,7 @@ export async function queueWorkoutForSession(params: {
     }
 
     const blocks = JSON.parse(template.blocksJson);
-    if (requiresProgramTargets(blocks)) throw new Error(PROGRAM_TARGETS_TRAINER_NOTICE);
+    queuedLoads.parse(blocks);
     // The template may predate validation, or one of its exercises was deleted since it was saved.
     // Refuse before it reaches the Tonal rather than leave a step with no exercise mid-workout.
     await assertExercisesExist(
@@ -482,13 +547,14 @@ export async function queueWorkoutForSession(params: {
 
 export async function getPendingQueuedWorkout(): Promise<QueuedWorkoutPayload | null> {
   const inMem = sessionCoordinator.getState().queuedWorkout;
-  if (inMem) return inMem;
+  if (inMem) return queuedLoads.safeParse(inMem.blocks).success ? inMem : null;
   const row = await prisma.appSetting.findUnique({
     where: { key: 'pending_queued_workout' },
   });
   if (!row) return null;
   try {
-    return JSON.parse(row.value) as QueuedWorkoutPayload;
+    const queued = JSON.parse(row.value) as QueuedWorkoutPayload;
+    return queuedLoads.safeParse(queued.blocks).success ? queued : null;
   } catch {
     return null;
   }
@@ -546,20 +612,20 @@ function resolveRunningServerUrl(): string | null {
 }
 
 /**
- * Best-effort notification to a co-located HTTP server after an exercise write when no
+ * Best-effort notification to a co-located HTTP server after a catalog or program write when no
  * in-process callback was supplied (e.g. the standalone stdio MCP entrypoint).
  */
-export async function notifyRunningServerExercisesUpdated(): Promise<void> {
+async function notifyRunningServer(resource: 'exercises' | 'programs'): Promise<void> {
   const baseUrl = resolveRunningServerUrl();
   if (!baseUrl) return;
 
   // Re-read settings so an apiToken generated by the HTTP server after stdio started is seen.
   invalidateRuntimeSettingsCache();
-  const apiToken = getRuntimeSettings().apiToken?.trim() || process.env.SWONAL_API_TOKEN?.trim() || '';
+  const apiToken = configuredApiToken();
   const headers: Record<string, string> = apiToken ? { Authorization: `Bearer ${apiToken}` } : {};
 
   try {
-    const res = await fetch(`${baseUrl}/api/exercises/notify-updated`, {
+    const res = await fetch(`${baseUrl}/api/${resource}/notify-updated`, {
       method: 'POST',
       headers,
       signal: AbortSignal.timeout(1500),
@@ -570,7 +636,10 @@ export async function notifyRunningServerExercisesUpdated(): Promise<void> {
   }
 }
 
+export const notifyRunningServerExercisesUpdated = () => notifyRunningServer('exercises');
+
 export interface SwonalMcpServerOptions {
+  onProgramsChanged?: () => void | Promise<void>;
   /** Called after a tool adds or changes an exercise (the HTTP server tells web clients and the Tonal to refresh). */
   onExercisesChanged?: () => void | Promise<void>;
   /** The household theme library the REST routes use (one instance, so writes queue together and broadcast). */
@@ -578,6 +647,7 @@ export interface SwonalMcpServerOptions {
 }
 
 export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): McpServer {
+  const notifyProgramsChanged = options.onProgramsChanged ?? (() => notifyRunningServer('programs'));
   const notifyExercisesChanged = options.onExercisesChanged ?? notifyRunningServerExercisesUpdated;
   const server = new McpServer({
     name: 'swonal-ui-mcp',
@@ -804,6 +874,77 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
     })
   );
 
+  registerZodTool(server, 'browse_program_library', {
+    title: 'Browse Program Library',
+    description: 'Search V1 programs, use id for days or workoutId for sets. maxMinutes limits the longest workout. Pass the program id to enroll_library_program.',
+    schema: z.object({
+      id: z.string().min(1).max(128).optional(), workoutId: z.string().min(1).max(128).optional(),
+      search: z.string().optional(), offset: z.number().int().min(0).default(0),
+      level: programInput.shape.level, weeks: z.number().int().positive().optional(),
+      daysPerWeek: z.number().int().min(1).max(7).optional(), maxMinutes: z.number().positive().optional(),
+      goal: z.string().optional(), trainingType: z.string().optional(), bodyArea: z.string().optional(),
+      excludeEquipment: z.enum(['StraightBar','Rope','Bench','Roller','AnkleStraps']).optional(),
+    }),
+  }, async ({ id, workoutId, search, offset, level, weeks, daysPerWeek, maxMinutes, goal, trainingType, bodyArea, excludeEquipment }) => {
+    const rows = await readProgramLibrary(id, workoutId);
+    const matches = id || workoutId ? rows : rows.filter(p =>
+      (!search || String(p.name).toLowerCase().includes(search.toLowerCase())) &&
+      (!level || p.level === level) && (!weeks || p.weeks === weeks) &&
+      (!daysPerWeek || p.workoutsPerWeek === daysPerWeek) &&
+      (!maxMinutes || (p.maxSeconds != null && Number(p.maxSeconds) <= maxMinutes * 60)) &&
+      (!goal || String(p.goals).split(',').includes(goal)) && (!trainingType || p.trainingType === trainingType) &&
+      (!bodyArea || String(p.regions).split(',').includes(bodyArea.toUpperCase())) &&
+      (!excludeEquipment || !String(p.equipment).split(',').includes(excludeEquipment)));
+    return { content: [{ type: 'text', text: JSON.stringify({ total: matches.length, results: matches.slice(offset, offset + 25) }) }] };
+  });
+
+  registerZodTool(server, 'enroll_library_program', {
+    title: 'Prepare a library program',
+    description: 'Prepare the imported program for a lifter, or resume an existing enrollment. Returns progress and saved template IDs. Queue the next template separately to start.',
+    schema: libraryInput,
+  }, async args => {
+    const program = await enrollLibraryProgram(args);
+    await notifyProgramsChanged();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'create_library_program', {
+    title: 'Create a shared V1 library program',
+    description: 'Publish a reusable program for all profiles without enrolling anyone or starting a workout. Define workouts with list_exercises IDs or V1 catalog keys. Each step takes reps or seconds, per side for one-side movements. Weeks can also reference workoutId values from browse_program_library. Never include personal loads or private notes. Returns libraryId.',
+    schema: libraryProgramInput,
+  }, async args => {
+    const result = await createLibraryProgram(args);
+    if (result.created) await notifyProgramsChanged();
+    if (result.movementsAdded) await notifyExercisesChanged();
+    return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  });
+
+  registerZodTool(server, 'create_training_program', {
+    title: 'Create Training Program',
+    description: 'Save a multi-week program for one lifter. Use list_workout_templates or create_custom_workout for IDs. Saving does not queue or start a workout.',
+    schema: programInput,
+  }, async args => {
+    const program = await createProgram(args);
+    await notifyProgramsChanged();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'manage_training_program', {
+    title: 'Manage a training program run',
+    description: 'Pause, resume, leave, repeat, skip next, move, schedule weekdays, add an extra routine, replace an exercise, toggle favorite or reminder. Use zero-based index and current revision from list_training_programs. Repeat preserves history. Never starts resistance.',
+    schema: changeSchema,
+  }, async args => {
+    const program = await changeProgram(args);
+    await notifyProgramsChanged();
+    return { content: [{ type: 'text', text: JSON.stringify(program) }] };
+  });
+
+  registerZodTool(server, 'list_training_programs', {
+    title: 'List Training Programs',
+    description: 'List plans and completed day counts. The next template is weeks.flat()[completed].',
+    schema: programInput.pick({ userId: true }),
+  }, async ({ userId }) => ({ content: [{ type: 'text', text: JSON.stringify(await listPrograms(userId)) }] }));
+
   // Tool 3: create_custom_workout
   registerZodTool(
     server,
@@ -854,21 +995,23 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
       title: 'Update Workout Template',
       description:
         'Update blocks, name, or description of an existing workout template. Blocks replace the whole routine. ' +
-        'Blocks read back from list_workout_templates, queue_workout_for_session or swonal://users/{userId}/workouts are in pounds: send unit "LB" with them. ' +
+        'Set programTargets to true only when intentionally replacing native per-set prescriptions with a complete set of blocks. Blocks read back from list_workout_templates, queue_workout_for_session or swonal://users/{userId}/workouts are in pounds: send unit "LB" with them. ' +
         WORKOUT_ITEM_TOOL_NOTE +
         ' ' +
         SIDES_TOOL_NOTE,
       schema: z.object({
         templateId: z.string().uuid(),
+        programTargets: z.boolean().optional().describe('Explicitly replace native program prescriptions.'),
         name: z.string().min(1).optional(),
         description: z.string().optional(),
         unit: z.enum(['LB', 'KG']).optional().describe(WEIGHT_UNIT_DESCRIPTION),
         blocks: z.array(WorkoutBlockSchema).min(1).optional(),
       }),
     },
-    async ({ templateId, name, description, unit, blocks }) => {
+    async ({ templateId, name, description, unit, blocks, programTargets }) => {
       const updated = await updateCustomWorkoutTemplate({
         templateId,
+        programTargets,
         name,
         description,
         unit,

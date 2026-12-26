@@ -405,7 +405,7 @@ suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
     total.toInt()
 }
 
-suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk"): SyncPushRequest = withDb { c ->
+suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk", includeLogParents: Boolean = false): SyncPushRequest = withDb { c ->
     fun readUsers(where: String): List<StoredUserSyncRecord> = c.prepare(
         "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users WHERE $where"
     ).useStmt { s ->
@@ -426,11 +426,17 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         out
     }
     val users = readUsers("dirty_sync = 1").filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
-    // The unchanged profile of every lifter a pushed set records: the server stores a lifter only if
-    // it has that profile (it may never have had it, e.g. after a restore). Sent apart from users, so
-    // the server only creates a missing profile from it and never merges it over one it has.
+    // Send clean owners create-only, including a session-only replay after
+    // rollback. Use the same predicate as the export so prepared starts stay local.
+    val includeSessions = if (includeLogParents) " OR id IN (SELECT session_id FROM set_logs WHERE dirty_sync=1)" else ""
+    val outgoingSessions = "prepared = 0 AND (dirty_sync = 1$includeSessions)"
     val lifterProfiles = readUsers(
-        "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL UNION SELECT user_id FROM program_shelves WHERE dirty_sync=1)"
+        """dirty_sync = 0 AND id IN (
+            SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL
+            UNION SELECT user_id FROM program_shelves WHERE dirty_sync=1
+            UNION SELECT user_id FROM workout_templates WHERE dirty_sync=1
+            UNION SELECT user_id FROM workout_sessions WHERE $outgoingSessions
+        )"""
     ).filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
@@ -474,7 +480,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val sessions = mutableListOf<StoredSessionSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json FROM workout_sessions WHERE dirty_sync = 1"
+        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE $outgoingSessions"
     ).useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
@@ -482,7 +488,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4),
                 totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
-                heartRateSummaryJson = getNullableText(s, 8)
+                heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
             )
         }
     }
@@ -548,7 +554,7 @@ internal suspend fun SwonalDatabase.programTargetTemplateIds(): Set<String> = wi
 }
 
 internal suspend fun SwonalDatabase.markProgramLinkedSessionsDirty(templateIds: Set<String>) = withTx { c ->
-    c.prepare("UPDATE workout_sessions SET dirty_sync=1 WHERE template_id=?").useStmt { stmt ->
+    c.prepare("UPDATE workout_sessions SET dirty_sync=1 WHERE template_id=? AND prepared=0").useStmt { stmt ->
         for (id in templateIds) {
             stmt.bindText(1, id)
             stmt.step()
@@ -557,10 +563,59 @@ internal suspend fun SwonalDatabase.markProgramLinkedSessionsDirty(templateIds: 
     }
 }
 
+// Queue old acknowledgements and record the peer together so an interrupted replay stays dirty.
+internal suspend fun SwonalDatabase.queueProgramClockReplay(base: String): Boolean = withTx { c ->
+    val snapshots = "prepared=0 AND program_clocks IS NOT NULL AND program_clocks <> 'null'"
+    c.execSQL("UPDATE workout_sessions SET dirty_sync=1 WHERE $snapshots")
+    val queued = c.prepare("SELECT changes()").useStmt { it.step() && it.getLong(0) > 0 }
+
+    // A restored server can be missing the whole workout, not just its attribution.
+    c.execSQL("UPDATE set_logs SET dirty_sync=1 WHERE session_id IN (SELECT id FROM workout_sessions WHERE $snapshots)")
+    c.execSQL("UPDATE workout_templates SET dirty_sync=1 WHERE id IN (SELECT template_id FROM workout_sessions WHERE $snapshots)")
+
+    // Clock keys identify plans even for a partner lifting in another user's session.
+    c.execSQL("""
+        UPDATE training_programs SET dirty_sync=1 WHERE id IN (
+            SELECT clock.key FROM workout_sessions, json_each(program_clocks) AS clock WHERE $snapshots
+        )
+    """.trimIndent())
+    // Restore the other half of a pending switch before retrying a closure.
+    c.execSQL("UPDATE training_programs SET dirty_sync=1 WHERE user_id IN (SELECT user_id FROM training_programs WHERE dirty_sync=1)")
+    val plans = readPrograms(c, dirtyOnly = true)
+    val templates = plans.flatMap { it.weeks.flatten() + it.state.overrides.values + it.state.extraTemplates.values }
+    c.prepare("UPDATE workout_templates SET dirty_sync=1 WHERE id=?").useStmt { stmt ->
+        for (id in templates.toSet()) {
+            stmt.bindText(1, id)
+            stmt.step()
+            stmt.reset()
+        }
+    }
+    if (queued || plans.isNotEmpty()) {
+        c.execSQL("UPDATE exercises SET dirty_sync=1 WHERE id IN (SELECT exercise_id FROM set_logs WHERE dirty_sync=1)")
+        c.prepare("SELECT COALESCE(native_blocks_json, blocks_json) FROM workout_templates WHERE dirty_sync=1").useStmt { rows ->
+            c.prepare("UPDATE exercises SET dirty_sync=1 WHERE id=?").useStmt { stmt ->
+                while (rows.step()) {
+                    val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(rows.getText(0)) }.getOrNull() ?: continue
+                    for (item in blocks.flatMap { it.items }) {
+                        stmt.bindText(1, item.exerciseId)
+                        stmt.step()
+                        stmt.reset()
+                    }
+                }
+            }
+        }
+    }
+    setSettingUnlocked(c, "program_clocks_sync_base", base)
+    queued || plans.isNotEmpty()
+}
+
 suspend fun SwonalDatabase.markPushedClean(
     pushed: SyncPushRequest,
-    exerciseIdRemap: Map<String, String> = emptyMap()
+    exerciseIdRemap: Map<String, String> = emptyMap(),
+    missing: Set<String> = emptySet(),
+    current: () -> Boolean = { true }
 ) = withTx { c ->
+    check(current()) { "Sync settings changed" }
     // Remap any local exercise UUIDs that matched a pre-existing canonical server Exercise by name
     for ((oldId, newId) in exerciseIdRemap) {
         if (oldId != newId) {
@@ -579,6 +634,12 @@ suspend fun SwonalDatabase.markPushedClean(
     }
     clearDirty("users", pushed.users.map { it.id }, pushed.users.associate { it.id to it.updatedAtMs })
     clearDirty("exercises", pushed.exercises.map { exerciseIdRemap[it.id] ?: it.id }, pushed.exercises.associate { (exerciseIdRemap[it.id] ?: it.id) to it.updatedAtMs })
+    for (id in missing) {
+        c.prepare("UPDATE exercises SET dirty_sync=1 WHERE id=?").useStmt { stmt ->
+            stmt.bindText(1, exerciseIdRemap[id] ?: id)
+            stmt.step()
+        }
+    }
     for (item in pushed.programShelves) {
         c.prepare("UPDATE program_shelves SET dirty_sync=0 WHERE user_id=? AND updated_at_ms=?").useStmt {
             it.bindText(1,item.userId)
@@ -599,6 +660,7 @@ suspend fun SwonalDatabase.markPushedClean(
     clearDirty("set_logs", pushed.setLogs.map { it.id }, pushed.setLogs.associate { it.id to it.updatedAtMs })
     clearDirty("personal_records", pushed.personalRecords.map { it.id }, pushed.personalRecords.associate { it.id to it.updatedAtMs })
     clearDirty("friends", pushed.friends.map { it.id }, pushed.friends.associate { it.id to it.updatedAtMs })
+    check(current()) { "Sync settings changed" }
 }
 
 private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: String, newId: String) {
@@ -859,11 +921,11 @@ suspend fun SwonalDatabase.markAllLocalDataDirtyForInitialPush() = withTx { c ->
     ).useStmt { it.step() }
     c.execSQL("""UPDATE program_shelves SET dirty_sync=1 WHERE user_id IN (
         SELECT id FROM users WHERE dirty_sync=1)""")
+    c.execSQL("UPDATE workout_sessions SET dirty_sync = 1 WHERE prepared = 0")
     for (table in listOf(
         "training_programs",
         "program_deletions",
         "workout_templates",
-        "workout_sessions",
         "set_logs",
         "personal_records",
         "friends"
@@ -882,11 +944,13 @@ private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
     preferRemoteOnInitialImport: Boolean = false,
+    preservePendingPrograms: Boolean = false,
     rebuildWholePrLog: Boolean = false,
     restoreLocalVideoPacks: Boolean = false,
     authorized: () -> Boolean = { true },
     /** The rows come from a backup file, not from the server: program deletions are queued for the server. */
     fromBackup: Boolean = false,
+    conflictingRevisions: Map<String, Long> = emptyMap(),
     /**
      * The workouts in progress (read inside the transaction): the active one and any being finished.
      * A pull never edits or deletes them.
@@ -1143,7 +1207,11 @@ suspend fun SwonalDatabase.applyPulledSync(
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, t.id); s.bindText(2, t.userId); s.bindText(3, t.name)
-            bindNullableText(s, 4, t.description); bindTemplateBlocks(s, 5, 13, t.nativeBlocksJson ?: t.blocksJson); s.bindText(6, daysJson)
+            bindNullableText(s, 4, t.description)
+            // Older peers allowed percentages on fixed loads. Preserve these verbatim
+            // in native storage without making them executable or aborting the pull.
+            bindTemplateBlocks(s, 5, 13, t.nativeBlocksJson ?: t.blocksJson, legacySync = true)
+            s.bindText(6, daysJson)
             s.bindText(7, t.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(8, t.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(9, t.updatedAtMs); bindNullableLong(s, 10, t.deletedAtMs)
@@ -1160,7 +1228,20 @@ suspend fun SwonalDatabase.applyPulledSync(
             storeShelf(c,item,false)
         }
     }
-    for (plan in pull.programs) insertProgram(c, plan, false)
+    // Recheck in this transaction, including edits made after the push snapshot.
+    // Explicit restore still uses the normal newer-revision rule.
+    for (plan in pull.programs) {
+        // Only a strictly newer server run can replace the exact rejected revision.
+        // insertProgram checks revision ordering and ownership in this transaction.
+        if (preservePendingPrograms) {
+            val pending = c.prepare("SELECT run_revision FROM training_programs WHERE id=? AND dirty_sync=1").useStmt {
+                it.bindText(1, plan.id)
+                it.step() && it.getLong(0) != conflictingRevisions[plan.id]
+            }
+            if (pending) continue
+        }
+        insertProgram(c, plan, false)
+    }
 
     // 4. Sessions & SetLogs (union; edits and deletion marks from an edit-aware server apply
     // update-if-newer, see db/history/HistoryEditSync.kt; total_volume = the live sets). A set's lifter
@@ -1172,9 +1253,15 @@ suspend fun SwonalDatabase.applyPulledSync(
         val before = if (sess.revisionMs != null) HistoryEditSync.sessionStateUnlocked(c, sess.id) else null
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json, program_clocks)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
+                program_clocks = CASE WHEN workout_sessions.user_id = excluded.user_id
+                    AND workout_sessions.prepared=0
+                    AND (workout_sessions.program_clocks IS NULL OR workout_sessions.program_clocks='null')
+                    AND (workout_sessions.template_id IS NULL OR excluded.template_id IS NULL
+                         OR workout_sessions.template_id = excluded.template_id)
+                    THEN excluded.program_clocks ELSE workout_sessions.program_clocks END,
                 template_id = CASE WHEN workout_sessions.user_id = excluded.user_id AND EXISTS (
                     SELECT 1 FROM workout_templates WHERE id = excluded.template_id
                 ) THEN COALESCE(workout_sessions.template_id, excluded.template_id) ELSE workout_sessions.template_id END,
@@ -1189,6 +1276,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindDouble(6, sess.totalVolume); s.bindLong(7, HistoryEditSync.storedRevision(sess.revisionMs, sess.updatedAtMs))
             bindNullableLong(s, 8, if (sess.revisionMs != null && !sess.deletedAtMs.isOmittedMark()) sess.deletedAtMs else null)
             bindNullableText(s, 9, sess.heartRateSummaryJson)
+            s.bindText(10, SwonalJson.encodeToString(sess.programClocks))
             s.step()
         }
         HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
@@ -1385,13 +1473,13 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json FROM workout_sessions WHERE prepared = 0").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4), totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
-                heartRateSummaryJson = getNullableText(s, 8)
+                heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
             )
         }
     }

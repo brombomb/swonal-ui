@@ -74,7 +74,7 @@ internal class ProgramWeekView(
 
     init {
         orientation = VERTICAL
-        val header = row(48)
+        val header = row(40)
         header.addView(title, LayoutParams(0, -1, 1f).apply { marginEnd = dp(8) })
         header.addView(counter, LayoutParams(-2, -1))
         openProgram?.let { open ->
@@ -119,7 +119,7 @@ internal class ProgramWeekView(
     }
 
     private fun addNavigation() {
-        val nav = row(52, 4)
+        val nav = row(48, 4)
         fun arrow(direction: Int) {
             val left = direction < 0
             nav.addView(icon(if (left) R.drawable.ic_chevron_left else R.drawable.ic_chevron_right, p.textPrimary).apply {
@@ -148,7 +148,7 @@ internal class ProgramWeekView(
     }
 
     private fun addDays() {
-        val days = row(if (large) 126 else 110, 12)
+        val days = row(if (large) 104 else 110, 8)
         val first = calendar.start + page * 7
         for (i in 0..6) {
             val day = first + i
@@ -196,8 +196,8 @@ internal class ProgramWeekView(
                 val symbol = if (rest) label("—", 24, color).apply { gravity = Gravity.CENTER } else
                     icon(R.drawable.ic_program_dumbbell, if (active) color else p.accentPrimary)
                 addView(symbol, LayoutParams(dp(32), dp(26)).apply {
-                    topMargin = dp(10)
-                    bottomMargin = dp(10)
+                    topMargin = dp(6)
+                    bottomMargin = dp(6)
                 })
                 val short = programDayLabel(name)
                 val size = if (short.length > 8) 13 else 16
@@ -223,7 +223,7 @@ internal class ProgramWeekView(
             day == today + 1 -> "Tomorrow"
             else -> stamp
         }
-        val detail = row(if (large) 82 else 72, 12)
+        val detail = row(72, 8)
         detail.setPadding(dp(16), 0, dp(12), 0)
         detail.background = p.elevatedPillDrawable(scale, 12f, p.borderTopHighlight)
         val text = LinearLayout(context).apply { orientation = VERTICAL }
@@ -246,7 +246,7 @@ internal class ProgramWeekView(
                 gravity = Gravity.CENTER
                 background = p.accentPillDrawable(scale)
                 setOnClickListener { startWorkout.invoke() }
-            }, LayoutParams(dp(144), dp(50)).apply { marginStart = dp(8) })
+            }, LayoutParams(dp(144), dp(48)).apply { marginStart = dp(8) })
         }
     }
 }

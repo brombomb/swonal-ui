@@ -90,14 +90,15 @@ Run `server-app` optionally on your home server, NAS, or VPS if you want **24/7 
 > 📖 **Full Server-Only Docker Guide:** See [`docs/SERVER_DOCKER_SETUP.md`](docs/SERVER_DOCKER_SETUP.md) for [`docker-compose.server.yml`](docker-compose.server.yml), Tonal Kiosk pairing, and MCP client setup (Claude Desktop / Cursor).
 
 ```bash
-# Recommended: server-only Docker Compose (zero daemon/hardware dependencies)
+# Set SWONAL_AUTH_PASSCODE and SWONAL_API_TOKEN in .env first.
 docker compose -f docker-compose.server.yml up -d
 ```
 
-Or run directly with `docker run`:
+Or export `SWONAL_AUTH_PASSCODE` and `SWONAL_API_TOKEN` in your shell and run directly with `docker run`:
 
 ```bash
 docker run -d \
+  -e SWONAL_AUTH_PASSCODE -e SWONAL_API_TOKEN \
   --name swonal-server \
   --restart unless-stopped \
   -p 3000:3000 \
@@ -105,7 +106,7 @@ docker run -d \
   ghcr.io/brombomb/swonal-ui:latest
 ```
 
-Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Fresh Docker Sync Hub containers boot with only the built-in exercise catalog (no default demo profiles that could overwrite your Tonal's real users), serve a responsive Desktop and Mobile web workspace, and show live Tonal connection status in the header **Sync Hub** indicator. Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
+Before pairing, put the server behind an HTTPS reverse proxy that supports WebSocket upgrades and forwards the client IP, or use an encrypted tunnel. Enter the protected URL (for example, `https://swonal.example.com`) and the matching API token under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Fresh Docker Sync Hub containers boot with only the built-in exercise catalog (no default demo profiles that could overwrite your Tonal's real users), serve a responsive Desktop and Mobile web workspace, and show live Tonal connection status in the header **Sync Hub** indicator. Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
 
 ### Standalone (Serverless) vs. Optional Sync Server
 
@@ -147,7 +148,12 @@ When running the optional `server-app` sync server, the built-in MCP server expo
   - `swonal://users/{userId}/profile-and-prs`: Lifter strength profiles, estimated 1RMs, and weight unit preferences.
   - `swonal://session/active`: Live in-progress workout session telemetry.
 - **Tools**:
-  - `create_workout_template`: Build personalized multi-block workout routines.
+  - `create_custom_workout` builds a personalized multi-block routine.
+  - `browse_program_library` searches the optional offline Tonal catalog and returns days or sets with matched Swonal exercise IDs.
+  - `enroll_library_program` prepares a V1 program for a lifter and returns their next position without starting a session.
+  - `create_library_program` [publishes a shared V1 program](docs/SERVER_PROGRAMS.md#create-a-shared-library-program) with new or existing workouts without enrolling a lifter.
+  - `create_training_program` [saves ordered weeks](docs/SERVER_PROGRAMS.md) of routine IDs. `list_training_programs` returns the lifter’s plans and progress.
+  - `manage_training_program` lets you pause, resume, leave or repeat a run, change training days, skip or add workouts, replace exercises and toggle reminders or favorites.
   - `queue_workout_for_session`: Queue an AI-programmed routine directly onto the Tonal screen (even offline, synced via `/ws/sync` & `/api/sync/pull`).
   - `list_workout_templates`, `archive_workout`, `unarchive_workout`: List saved routines (archived ones hidden unless asked; sort newest, recently done or A-Z) and archive one-off routines once done. Archived routines keep their history, can still be started or queued, and can be restored; the kiosk and web lists have the same Archive/Unarchive buttons and sort choices (REST: `GET /api/templates?archived=exclude|only|include&sort=newest|recent|name`, `POST /api/templates/:id/archive` and `/unarchive`).
   - Routine weights: `list_workout_templates` (with `includeBlocks`), `queue_workout_for_session` and `swonal://users/{userId}/workouts` return every routine block's `targetWeightLb` in pounds, marked `"unit": "LB"`. `get_user_strength_history`'s `unit` is the unit of its `display*` fields only; its `*Lb` fields are pounds. The workout tools read weights in their `unit` argument, and a left-out `unit` means the lifter's own setting (KG for a KG lifter), so send `"unit": "LB"` with blocks you read back.
@@ -198,7 +204,7 @@ Swonal Kiosk runs **100% standalone** directly on the Tonal tablet with zero sep
   --allow-debug
 ```
 
-*(Optionally pass `--server-url http://<SERVER_IP>:3000` if you also run the optional Home Sync Server below, or pair it anytime from the Kiosk UI under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync**.)*
+*(Optionally pass `--server-url https://swonal.example.com` if you also run the optional Home Sync Server below, or pair it anytime from the Kiosk UI under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync**.)*
 
 #### What the Automated Installer Configures:
 - **Native Fullscreen Kiosk (`:53013` Embedded LAN Server)**: Deploys Swonal Kiosk with on-device SQLite persistence, built-in Web SPA (`http://<TONAL_IP>:53013/companion`), Nostr Swocial, QR-code Spotify Keymaster PKCE pairing, and 100% native Android screens for Workout, History, Settings, Admin, and Routine Builder (zero embedded browser overhead).
@@ -224,8 +230,9 @@ Only needed if you want **24/7 always-on MCP agent access**, centralized Home As
 git clone https://github.com/brombomb/swonal-ui.git
 cd swonal-ui
 
-# Optional: customize passcode, API token, or Home Assistant MQTT settings
-cp .env.example .env
+# Keep an existing .env. Set SWONAL_AUTH_PASSCODE for the dashboard and
+# SWONAL_API_TOKEN for remote kiosk sync and MCP before starting.
+test -e .env || cp .env.example .env
 
 # Pull pre-built image and launch server-app only (no mock daemon) with persistent /data volume
 docker compose -f docker-compose.server.yml up -d
@@ -238,14 +245,15 @@ To build locally from source instead of pulling `ghcr.io/brombomb/swonal-ui:late
 ```bash
 cd packages/server-app
 npm install
-cp ../../.env.example .env
+test -e .env || cp ../../.env.example .env
+# Set SWONAL_AUTH_PASSCODE and SWONAL_API_TOKEN in .env before starting.
 npx prisma db push
 npx tsx prisma/seed.ts
 npm run build
 npm start
 ```
 
-Verify that the dashboard opens cleanly at `http://<SERVER_IP>:3000`, then enter `http://<SERVER_IP>:3000` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal. Once paired, `server-app` automatically syncs sessions, PRs, routines, and MCP queued workouts (`/api/sync/*` and `/ws/sync`), while Tonal seamlessly continues offline if your server reboots.
+Use an HTTPS reverse proxy with WebSocket support and client IP forwarding, or an encrypted tunnel, before sending credentials. Verify the dashboard at the protected URL (for example, `https://swonal.example.com`), then enter that URL and the server’s `SWONAL_API_TOKEN` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal. Once paired, `server-app` automatically syncs sessions, PRs, routines, and MCP queued workouts (`/api/sync/*` and `/ws/sync`), while Tonal seamlessly continues offline if your server reboots.
 
 ---
 

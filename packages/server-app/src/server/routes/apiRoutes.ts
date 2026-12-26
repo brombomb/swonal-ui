@@ -1,8 +1,15 @@
+import { snapshotProgramLibrary } from '../services/backupService';
 import { requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
 import express, { Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { applySyncBundle, buildRestoreBundle, SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import { extractRestoreBundleFromSqlite } from '../services/sqliteBackupImport';
+import { programWeight } from '../../programModes';
+import { importCatalog, programWorkouts } from '../services/programImport';
+import { enrollLibraryProgram, standaloneWorkout } from '../services/libraryEnrollment';
+import { editSchema, programShelf } from '../services/programShelf';
+import { readProgramLibrary } from '../services/programLibrary';
+import { changeProgram, createProgram, InvalidProgram, listPrograms, programInput, programClock } from '../services/programs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,6 +20,7 @@ import { prisma } from '../db';
 import { getServerMode } from '../config';
 import {
   createCustomWorkoutTemplate,
+  ProgramTargetsEditError,
   getExercisesCatalog,
   queueWorkoutForSession,
   updateCustomWorkoutTemplate,
@@ -161,9 +169,8 @@ const SET_MODES = [
 
 /**
  * The routine step a logged set is followed by, sent by the web client so a Work-In rotation can give the partner a
- * load for the step they lift next. `targetReps` and `autoWeight` describe an AUTO step for a kiosk (Auto-Adjust);
- * server-app has none and loads an AUTO step's own weight, as for any lifter, so an odd value of either is dropped
- * on its own rather than the whole step.
+ * load for the step they lift next. Program steps use the incoming lifter’s live records and rep goal.
+ * Ordinary AUTO steps retain their existing kiosk-specific behavior.
  */
 const NextStepSchema = z.object({
   exerciseId: z.string().uuid(),
@@ -172,6 +179,8 @@ const NextStepSchema = z.object({
   targetWeightLb: z.number(),
   targetReps: z.number().int().min(1).optional().catch(undefined),
   autoWeight: z.boolean().optional().catch(undefined),
+  // Descriptive fields such as sourceSet are stripped, never used to select the load.
+  programLoadPct: z.number().min(1).max(100).nullish().transform(value => value ?? undefined),
 });
 
 const LogSetSchema = z.object({
@@ -187,9 +196,9 @@ const LogSetSchema = z.object({
   assistedReps: z.number().int().min(0).max(MAX_SET_REPS).optional().nullable(),
   assistedVolumeLb: z.number().min(0).optional().nullable(),
   rpe: z.number().min(1).max(10).optional().nullable(),
-  restSeconds: z.number().int().min(0).max(600).default(60),
-  // Optional, from newer web clients: one that is missing or malformed is left out, so the set is still saved and
-  // the rotation loads the partner for this set, as for an older client.
+  restSeconds: z.number().int().min(0).max(3600000).default(60),
+  // Keep the legacy fallback for clients without a program prescription. The route
+  // rejects a supplied prescription that failed parsing before saving or rotating.
   nextStep: NextStepSchema.nullish().catch(undefined),
 }).merge(SetPlanSchema);
 
@@ -214,16 +223,29 @@ function partnerLoadStep(set: z.infer<typeof LogSetSchema>): {
   mode: (typeof SET_MODES)[number];
   modifierPct: number;
   fallbackLb: number;
+  programLoadPct?: number;
+  targetReps?: number;
 } {
   const next = set.nextStep;
+  if (next?.programLoadPct != null && isExperimentalSetMode(next.mode) && !getExperimentalModesEnabled()) {
+    return { exerciseId: next.exerciseId, mode: 'standard', modifierPct: 0, fallbackLb: 5,
+      programLoadPct: next.programLoadPct };
+  }
   if (
     next &&
     (!isExperimentalSetMode(next.mode) || getExperimentalModesEnabled()) &&
-    (next.exerciseId !== set.exerciseId ||
+    (next.programLoadPct != null || next.exerciseId !== set.exerciseId ||
       next.mode !== set.mode ||
       effectiveModifierPct(next.mode, next.modifierPct) !== effectiveModifierPct(set.mode, set.modifierPct))
   ) {
-    return { exerciseId: next.exerciseId, mode: next.mode, modifierPct: next.modifierPct, fallbackLb: next.targetWeightLb };
+    return {
+      exerciseId: next.exerciseId,
+      mode: next.mode,
+      modifierPct: next.modifierPct,
+      fallbackLb: next.targetWeightLb,
+      programLoadPct: next.programLoadPct,
+      targetReps: next.targetReps,
+    };
   }
   return loggedLoadStep(set);
 }
@@ -243,11 +265,14 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
  * [offTonal]: the exercise is done off the Tonal (dumbbells, bodyweight), so only the motor's lowest weight, in
  * standard, goes out: the weight logged for it is a dumbbell's, never one for the cables.
  */
-function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, offTonal = false) {
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, offTonal = false, oneRepMax?: number) {
   if (offTonal) {
     return { type: 'set_weight', weight_lb: MIN_WEIGHT_LB, profile: 'standard', modifier_pct: 0, require_disengaged: true };
   }
-  const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
+  // A program with no rep goal or history must use the minimum, not an outgoing weight.
+  const rawTarget = step.programLoadPct != null
+    ? step.targetReps == null ? MIN_WEIGHT_LB : programWeight(step.programLoadPct, step.targetReps, maxLb, oneRepMax)
+    : maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
   const baseLb = safeBaseWeightLb(rawTarget);
   return {
     type: 'set_weight',
@@ -328,7 +353,6 @@ export function createApiRouter(
       programTargetsSync: true,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
-      sessionState: sessionCoordinator.getState(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -590,6 +614,11 @@ const PUBLIC_USER_SELECT = {
   };
 
   // Cross-process notification for local MCP stdio writes when sharing the SQLite database.
+  router.post('/programs/notify-updated', (_req, res) => {
+    bridge.broadcastToClients({ type: 'templates_updated' });
+    res.json({ ok: true });
+  });
+
   router.post('/exercises/notify-updated', (_req, res) => {
     bridge.broadcastToClients({ type: 'exercises_updated' });
     res.json({ ok: true });
@@ -711,6 +740,67 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  router.post('/program-library/import', (req, res) =>
+    importCatalog(req, res, undefined, () => bridge.broadcastToClients({ type: 'exercises_updated' })));
+  router.get('/program-library/workouts', (_req, res) => { res.json(programWorkouts()); });
+  router.post('/program-library/workouts', async (req, res, next) => {
+    try {
+      const template = await standaloneWorkout(req.body);
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      res.json(template);
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
+  router.route('/program-library/shelf')
+    .get(async (req, res, next) => {
+      try {
+        const shelf = await programShelf(z.string().min(1).max(128).parse(req.query.userId));
+        if (!shelf) return res.sendStatus(404);
+        res.json(shelf);
+      } catch (err) { next(err); }
+    })
+    .post(async (req, res, next) => {
+      try {
+        const shelf = await programShelf(z.string().min(1).max(128).parse(req.query.userId), editSchema.parse(req.body));
+        if (!shelf) return res.sendStatus(404);
+        bridge.broadcastToClients({ type: 'program_shelf_updated' });
+        res.json(shelf);
+      } catch (err) { next(err); }
+    });
+  router.get('/program-library/movements', async (_req, res, next) => {
+    try {
+      const rows = z.array(z.object({ program_id: z.string(), names: z.string() }))
+        .parse(await readProgramLibrary(undefined, undefined, true));
+      res.json(Object.fromEntries(rows.map(row => [row.program_id, row.names])));
+    } catch (err) { next(err); }
+  });
+  router.get('/program-library', async (req, res, next) => {
+    try {
+      const key = z.string().min(1).max(128).optional();
+      res.json(await readProgramLibrary(key.parse(req.query.id), key.parse(req.query.workoutId)));
+    } catch (err) { next(err); }
+  });
+
+  router.get('/programs', async (req, res, next) => {
+    try {
+      res.json(await listPrograms(programInput.shape.userId.parse(req.query.userId)));
+    } catch (err) { next(err); }
+  });
+
+  router.post('/programs', async (req, res, next) => {
+    try {
+      const program = req.body?.action ? await changeProgram(req.body) : req.body?.libraryId != null ? await enrollLibraryProgram(req.body) : await createProgram(req.body);
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      res.status(201).json(program);
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
   // Templates
   // ?archived=exclude|only|include (default include, as before archiving existed: older clients
   // still list every routine) and ?sort=newest|recent|name (default newest = created, newest first).
@@ -767,6 +857,10 @@ const PUBLIC_USER_SELECT = {
         scheduleDays: parseScheduleDays(updated.scheduleDays),
       });
     } catch (err) {
+      if (err instanceof ProgramTargetsEditError) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   });
@@ -859,6 +953,7 @@ const PUBLIC_USER_SELECT = {
       res.json(
         sessions.map((s) => ({
           ...s,
+          programClocks: undefined,
           heartRateSummary: parseHeartRateSummaryJson(s.heartRateSummaryJson),
         }))
       );
@@ -870,22 +965,24 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions', async (req, res, next) => {
     try {
       const parsed = CreateSessionSchema.parse(req.body);
-      if (parsed.templateId) {
-        const template = await prisma.workoutTemplate.findUnique({ where: { id: parsed.templateId } });
-        if (template && requiresProgramTargetsJson(template.blocksJson)) {
-          res.status(409).json({ error: PROGRAM_TARGETS_TRAINER_NOTICE });
-          return;
+      const supportsTargets = req.get('X-Swonal-Program-Targets') === '1';
+      const session = await prisma.$transaction(async tx => {
+        if (parsed.templateId && !supportsTargets) {
+          const template = await tx.workoutTemplate.findUnique({ where: { id: parsed.templateId } });
+          if (template && requiresProgramTargetsJson(template.blocksJson)) return null;
         }
-      }
-      const session = await prisma.workoutSession.create({
-        data: {
-          userId: parsed.userId,
-          templateId: parsed.templateId ?? null,
-        },
+        const programClocks = parsed.templateId ? await programClock(tx) : null;
+        return tx.workoutSession.create({
+          data: { userId: parsed.userId, templateId: parsed.templateId ?? null, programClocks },
+        });
       });
+      if (!session) {
+        res.status(409).json({ error: PROGRAM_TARGETS_TRAINER_NOTICE });
+        return;
+      }
       sessionCoordinator.setActiveUser(parsed.userId);
       sessionCoordinator.setActiveSession(session.id);
-      res.status(201).json(session);
+      res.status(201).json({ ...session, programClocks: undefined });
     } catch (err) {
       next(err);
     }
@@ -894,6 +991,11 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions/:id/sets', async (req, res, next) => {
     try {
       const parsed = LogSetSchema.parse(req.body);
+      if (req.body.nextStep?.programLoadPct != null && !parsed.nextStep) {
+        // Never substitute the outgoing lifter's load for an invalid program step.
+        res.status(400).json({ error: 'Invalid next program step' });
+        return;
+      }
       const session = await prisma.workoutSession.findFirst({
         where: { id: req.params.id, ...LIVE_SESSION },
       });
@@ -1061,6 +1163,8 @@ const PUBLIC_USER_SELECT = {
         // raise it. Each exercise is looked up once. A lookup that fails is logged and noted, never thrown: the set is
         // saved and the partner rotated by then, so failing the log would leave the client unadvanced, and a retry
         // would save the set twice.
+        const next = parsed.nextStep;
+        let partnerOneRepMax: number | undefined;
         const partnerMaxLbs = new Map<string, number | null>();
         const failedLookups = new Set<string>();
         // The looked-up exercises done off the Tonal: their rotation load is the motor's lowest weight (rotationLoad).
@@ -1073,18 +1177,29 @@ const PUBLIC_USER_SELECT = {
           try {
             const exercise = await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { place: true } });
             placeRead = true;
-            // Done off the Tonal: its load is the lowest weight whatever the partner's best, which isn't looked up, so a
-            // failed best-weight lookup can't make it give way to the logged set's weight.
             if (exercise?.place === 'off-tonal') {
               offTonalExercises.add(exerciseId);
               partnerMaxLbs.set(exerciseId, null);
               return;
             }
-            partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+            if (next?.programLoadPct != null && next.exerciseId === exerciseId) {
+              const [record] = await liveRecords(prisma, nextUserId, [exerciseId]);
+              partnerMaxLbs.set(exerciseId, record?.maxWeightLb ?? null);
+              partnerOneRepMax = record?.oneRepMaxEst;
+            } else {
+              partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
+            }
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
-            failedLookups.add(exerciseId);
-            if (!placeRead) placeUnknown.add(exerciseId);
+            if (!placeRead) {
+              placeUnknown.add(exerciseId);
+              failedLookups.add(exerciseId);
+            } else if (next?.programLoadPct != null && next.exerciseId === exerciseId) {
+              partnerMaxLbs.set(exerciseId, null);
+              partnerOneRepMax = undefined;
+            } else {
+              failedLookups.add(exerciseId);
+            }
           }
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
@@ -1093,7 +1208,6 @@ const PUBLIC_USER_SELECT = {
         // any lookup (the daemon would refuse an experimental mode they've opted out of, and the previous lifter's
         // weight would stay on). So both it and the logged set are looked up, and the step is chosen only once they
         // are in, with nothing awaited between that choice and the send below.
-        const next = parsed.nextStep;
         await lookUpPartnerMax(partnerLoadStep(parsed).exerciseId);
         if (next && isExperimentalSetMode(next.mode)) {
           await lookUpPartnerMax(next.exerciseId);
@@ -1141,14 +1255,15 @@ const PUBLIC_USER_SELECT = {
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
-        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, offTonalExercises.has(partnerStep.exerciseId));
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, offTonalExercises.has(partnerStep.exerciseId), partnerOneRepMax);
         const partnerTargetLb = rotationWeight.weight_lb;
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
         // on); with no load that isn't experimental, it drops the held one.
         // (Not if the logged set's lookup failed: then the held weight is dropped.)
-        const heldFallback =
-          isExperimentalSetMode(sentMode(partnerStep)) && !isExperimentalSetMode(sentMode(loggedStep)) &&
+        const heldFallback = partnerStep.programLoadPct != null && !offTonalExercises.has(partnerStep.exerciseId)
+          ? rotationLoad({ ...partnerStep, mode: 'standard', modifierPct: 0 }, null)
+          : isExperimentalSetMode(sentMode(partnerStep)) && !isExperimentalSetMode(sentMode(loggedStep)) &&
           partnerMaxLbs.has(loggedStep.exerciseId)
             ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null, offTonalExercises.has(loggedStep.exerciseId))
             : undefined;
@@ -1580,6 +1695,22 @@ const PUBLIC_USER_SELECT = {
     message: { error: 'Too many backup/restore requests; please try again shortly.' },
   });
 
+  // Download the optional catalog separately to retain the existing primary SQLite format.
+  router.get('/admin/backup/program-library', adminBackupRestoreRateLimit, (_req, res, next) => {
+    const tmpPath = path.join(os.tmpdir(), `swonal-program-library-${crypto.randomUUID()}.db`);
+    const cleanup = () => { fs.promises.unlink(tmpPath).catch(() => {}); };
+    try {
+      if (!snapshotProgramLibrary(tmpPath)) return res.status(404).json({ error: 'No program library installed.' });
+      return res.download(tmpPath, 'program-library.db', (error) => {
+        cleanup();
+        if (error && !res.headersSent) next(error);
+      });
+    } catch (error) {
+      cleanup();
+      return next(error);
+    }
+  });
+
   // SQLite Database Snapshot Backup (supports both /admin/backup and /admin/backup/db for APK parity)
   const handleBackupDb = async (_req: express.Request, res: Response, next: express.NextFunction) => {
     const tmpPath = path.join(os.tmpdir(), `swonal-backup-${crypto.randomUUID()}.db`);
@@ -1615,6 +1746,9 @@ const PUBLIC_USER_SELECT = {
     'exportedAt',
     'users',
     'lifterProfiles',
+    'programs',
+    'programShelves',
+    'programDeletions',
     'exercises',
     'templates',
     'sessions',
@@ -1668,7 +1802,7 @@ const PUBLIC_USER_SELECT = {
           });
         }
 
-        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(record, {
+        const { acceptedCounts, rejectedTemplates, rejectedPrograms, conflictingPrograms } = await applySyncBundle(record, {
           mode: 'restore',
           broadcastToClients: bridge.broadcastToClients,
           notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
@@ -1686,6 +1820,8 @@ const PUBLIC_USER_SELECT = {
           restoredFriends: acceptedCounts.friends,
           acceptedCounts,
           rejectedTemplates,
+          rejectedPrograms,
+          conflictingPrograms,
         });
       } catch (err) {
         next(err);
@@ -1702,7 +1838,7 @@ const PUBLIC_USER_SELECT = {
       try {
         const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const { sourceSchema, bundle } = await extractRestoreBundleFromSqlite(buf);
-        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(bundle, {
+        const { acceptedCounts, rejectedTemplates, rejectedPrograms, conflictingPrograms } = await applySyncBundle(bundle, {
           mode: 'restore',
           broadcastToClients: bridge.broadcastToClients,
           notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
@@ -1721,6 +1857,8 @@ const PUBLIC_USER_SELECT = {
           restoredFriends: acceptedCounts.friends,
           acceptedCounts,
           rejectedTemplates,
+          rejectedPrograms,
+          conflictingPrograms,
         });
       } catch (err) {
         next(err);

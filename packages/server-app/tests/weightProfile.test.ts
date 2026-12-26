@@ -120,7 +120,7 @@ describe('set_weight profile from the companion', () => {
         const timer = setTimeout(() => reject(new Error(sent ? 'No daemon refusal' : 'No live telemetry')), 4000);
         client.on('message', (raw) => {
           const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-          if (!sent && msg.type === 'telemetry' && msg.snapshot !== true) {
+          if (!sent && msg.type === 'telemetry' && msg.source === 'daemon' && msg.snapshot !== true) {
             sent = true;
             client.send(JSON.stringify({
               type: 'set_weight', weight_lb: 50, profile: 'chains+burnout',

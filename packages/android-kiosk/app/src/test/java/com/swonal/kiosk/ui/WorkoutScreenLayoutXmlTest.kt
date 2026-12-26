@@ -44,6 +44,30 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `trainer camera stays a floating panel below the media stage and privacy scrim`() {
+        val include = byId("trainerCameraPanel") ?: error("no trainer camera panel")
+        assertEquals("include", include.tagName)
+        assertEquals("@layout/trainer_camera_panel", include.getAttribute("layout"))
+        val layers = root.children().map { it.id() }
+        assertEquals(listOf("backdropView", "mainColumn", "trainerCameraPanel", "mediaStageOverlay", "authLockScrim"), layers)
+        val panel = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File("src/main/res/layout/trainer_camera_panel.xml")).documentElement
+        assertEquals("LinearLayout", panel.tagName)
+        assertEquals("trainerCameraPanel", panel.id())
+        assertEquals("vertical", panel.getAttribute("android:orientation"))
+        assertEquals("280dp", panel.getAttribute("android:layout_width"))
+        assertEquals("wrap_content", panel.getAttribute("android:layout_height"))
+        assertEquals("gone", panel.getAttribute("android:visibility"))
+        listOf("android:layout_width", "android:layout_height", "android:visibility").forEach { attr ->
+            assertEquals(panel.getAttribute(attr), include.getAttribute(attr))
+        }
+        assertEquals(listOf("", "trainerCameraVideo", "trainerCameraMetrics"), panel.children().map { it.id() })
+        val ids = panel.descendantIds()
+        listOf("trainerCameraDragHandle", "trainerCameraLive", "trainerCameraImage", "trainerCameraReps",
+            "trainerCameraTiming", "trainerCameraJoint", "trainerCameraCue").forEach { assertTrue(it in ids) }
+    }
+
+    @Test
     fun `the main column is a plain non-scrolling column`() {
         val main = byId("mainColumn") ?: error("no mainColumn")
         // A LinearLayout that also folds optional rows when the dial would get too small

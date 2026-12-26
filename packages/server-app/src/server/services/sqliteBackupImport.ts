@@ -1,7 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, type TrainingProgramDay } from '@prisma/client';
+import { unpackProgram, programRecord, programDeletionSchema } from './programs';
+import { shelfSchema } from './programShelf';
 import { parsePositionSet } from '../utils/armPositions';
 
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'ascii');
@@ -25,6 +27,9 @@ export interface ExtractedSqliteBackup {
     exportedAt: string;
     users: Record<string, unknown>[];
     exercises: Record<string, unknown>[];
+    programs: Record<string, unknown>[];
+    programShelves: Record<string, unknown>[];
+    programDeletions: Record<string, unknown>[];
     templates: Record<string, unknown>[];
     sessions: Record<string, unknown>[];
     setLogs: Record<string, unknown>[];
@@ -209,6 +214,56 @@ async function selectRowsSafe(
   return client.$queryRawUnsafe<RawRow[]>(`SELECT ${projection} FROM "${table}"${whereClause}`);
 }
 
+// Both SQLite layouts store ordered slots separately. Use the normal sync decoder for the plan.
+async function readPrograms(client: PrismaClient, tables: Set<string>, android: boolean) {
+  const rows = async (table: string) => tables.has(table)
+    ? selectRowsSafe(client, table, await listColumns(client, table)) : [];
+  const shelves = await rows(android ? 'program_shelves' : 'ProgramShelf');
+  const programShelves = shelves.map(row => {
+    const shelf = shelfSchema.parse(JSON.parse(toStr(row.data)));
+    if (shelf.userId !== (android ? row.user_id : row.userId)) throw new SqliteBackupImportError('Invalid shelf owner');
+    return shelf;
+  });
+  const slots = new Map<string, TrainingProgramDay[]>();
+  for (const row of await rows(android ? 'training_program_days' : 'TrainingProgramDay')) {
+    const programId = toStr(android ? row.program_id : row.programId);
+    const days = slots.get(programId) ?? [];
+    const week = toNum(row.week);
+    const day = toNum(row.day);
+    if (!Number.isInteger(week) || week < 1 || week > 52 || !Number.isInteger(day) || day < 1 || day > 7) {
+      throw new SqliteBackupImportError('Invalid program slot');
+    }
+    days.push({ programId, week, day, templateId: toStr(android ? row.template_id : row.templateId) });
+    slots.set(programId, days);
+  }
+  const plans = await rows(android ? 'training_programs' : 'TrainingProgram');
+  const programs = plans.map(row => {
+    if (android && row.plan_json) return programRecord.parse(JSON.parse(toStr(row.plan_json)));
+    const id = toStr(row.id);
+    const cadence = toNullableStr(row.cadence);
+    const days = (slots.get(id) ?? []).sort((a, b) => a.week - b.week || a.day - b.day);
+    for (const [i, slot] of days.entries()) {
+      if (slot.day !== (days[i - 1]?.week === slot.week ? days[i - 1].day + 1 : 1)) {
+        throw new SqliteBackupImportError('Missing or repeated program slot');
+      }
+    }
+    return unpackProgram({
+      id, days, userId: toStr(android ? row.user_id : row.userId), name: toStr(row.name),
+      description: toNullableStr(row.description), level: toNullableStr(row.level),
+      createdAt: new Date(toEpochMs(android ? row.created_at_ms : row.createdAt)),
+      runJson: toNullableStr(android ? row.run_json : row.runJson),
+      cadence: android && cadence ? JSON.stringify(cadence.split(',').map(Number)) : cadence,
+    });
+  });
+  const deletions = await rows(android ? 'program_deletions' : 'ProgramDeletion');
+  const programDeletions = deletions.map(row => programDeletionSchema.parse({
+    id: toStr(row.id),
+    userId: toStr(android ? row.user_id : row.userId),
+    deletedAtMs: toNum(android ? row.deleted_at_ms : row.deletedAtMs),
+  }));
+  return { programs, programShelves, programDeletions };
+}
+
 async function readAndroidKioskDb(
   client: PrismaClient,
   tables: Set<string>
@@ -294,6 +349,7 @@ async function readAndroidKioskDb(
         name,
         description: toNullableStr(r.description),
         blocksJson: toStr(r.blocks_json, '[]'),
+        nativeBlocksJson: r.blocks_json === '[]' ? toNullableStr(r.native_blocks_json) : null,
         scheduleDays: parseScheduleDaysJson(r.schedule_days_json),
         createdAt: toIsoString(r.created_at),
         updatedAt: toIsoString(r.updated_at),
@@ -319,6 +375,7 @@ async function readAndroidKioskDb(
         id,
         userId,
         templateId: toNullableStr(r.template_id),
+        programClocks: JSON.parse(toStr(r.program_clocks, 'null')),
         startedAt: toIsoString(r.started_at),
         completedAt: toNullableIsoString(r.completed_at),
         totalVolume: toNum(r.total_volume, 0),
@@ -422,6 +479,7 @@ async function readAndroidKioskDb(
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
+    ...await readPrograms(client, tables, true),
     users,
     exercises,
     templates,
@@ -544,6 +602,7 @@ async function readServerPrismaDb(
         id,
         userId,
         templateId: toNullableStr(r.templateId),
+        programClocks: JSON.parse(toStr(r.programClocks, 'null')),
         startedAt: toIsoString(r.startedAt),
         completedAt: toNullableIsoString(r.completedAt),
         totalVolume: toNum(r.totalVolume, 0),
@@ -653,6 +712,7 @@ async function readServerPrismaDb(
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
+    ...await readPrograms(client, tables, false),
     users,
     exercises,
     templates,

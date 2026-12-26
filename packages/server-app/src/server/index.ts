@@ -1,4 +1,5 @@
-import { requiresProgramTargets } from '../routineCompatibility';
+import { addInstalledProgramMovements, mediaDirectory } from './services/programImport';
+import { upgradeLibrarySlots } from './services/libraryEnrollment';
 import crypto from 'crypto';
 import dotenv from 'dotenv';
 import cors from 'cors';
@@ -30,6 +31,7 @@ import { ZodError } from 'zod';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
+import { requiresProgramTargets } from '../routineCompatibility';
 import { CORE_CATALOG_EXERCISES, reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { LiveHeartRateStore } from './services/heartRate';
@@ -49,7 +51,7 @@ import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
 import { ThemeLibrary } from './themes/themeLibrary';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
-import { isRequestAuthenticated } from './services/authService';
+import { isDirectLocalhost, isRequestAuthenticated } from './services/authService';
 import {
   getEffectivePublicBaseUrl,
   getExperimentalModesEnabled,
@@ -144,6 +146,18 @@ export async function createSwonalServer(
     console.error('[catalog] exercise catalog reconcile failed:', err);
   }
 
+  try {
+    await addInstalledProgramMovements();
+  } catch {
+    console.warn('[programs] Could not restore installed program movements.');
+  }
+
+  try {
+    await upgradeLibrarySlots();
+  } catch {
+    console.warn('[programs] Could not refresh legacy library workouts. Keeping saved templates.');
+  }
+
   // Never auto-seed dummy profiles (Alex & Taylor) on startup. Built-in exercises are already
   // reconciled above via reconcileExerciseCatalog(); tests/dev can invoke prisma/seed.ts explicitly.
 
@@ -213,17 +227,28 @@ export async function createSwonalServer(
   homeAssistantBus.init();
 
   // Self-hosted exercise form demo media (/data/media or local data/media)
-  const resolvedMediaDir =
-    process.env.MEDIA_DIR ||
-    (fs.existsSync('/data/media') ? '/data/media' : path.resolve(__dirname, '../../data/media'));
+  const resolvedMediaDir = mediaDirectory();
   if (!fs.existsSync(resolvedMediaDir)) {
     fs.mkdirSync(resolvedMediaDir, { recursive: true });
   }
   await recoverExerciseVideoImports(resolvedMediaDir);
-  app.use('/media', express.static(resolvedMediaDir));
+  app.use('/media', (req, res, next) => {
+    // Match the decoded filename served by express.static, including escaped names and range requests.
+    let name: string;
+    try { name = path.basename(path.posix.normalize(decodeURIComponent(req.path))); }
+    catch { res.status(400).end(); return; }
+    if (/^program-.*\.mp4$/i.test(name)) {
+      res.set('Cache-Control', 'private, no-store');
+      if (!isRequestAuthenticated(req)) {
+        res.status(401).end();
+        return;
+      }
+    }
+    next();
+  }, express.static(resolvedMediaDir));
 
   const httpServer = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const syncWss = new WebSocketServer({ noServer: true });
   const browserClients = new Set<WebSocket>();
   const tonalSyncClients = new Set<WebSocket>();
@@ -352,6 +377,7 @@ export async function createSwonalServer(
       }
     }
     if (
+      payload.type === 'program_shelf_updated' ||
       payload.type === 'users_updated' ||
       payload.type === 'user_updated' ||
       payload.type === 'templates_updated' ||
@@ -761,8 +787,25 @@ export async function createSwonalServer(
   }
 
   wss.on('connection', (client, req) => {
+    client.on('error', () => client.terminate());
     if (!isRequestAuthenticated(req)) {
-      client.close(4401, 'Unauthorized');
+      if (!isDirectLocalhost(req)) {
+        client.close(1008, 'Authentication required');
+        return;
+      }
+      // Emergency only. Never register as a browser, send state, relay a
+      // heartbeat, or forward a caller-controlled payload to the motor.
+      client.on('message', (raw, binary) => {
+        if (binary) return;
+        try {
+          const text = raw.toString();
+          if (text.length <= 128 && JSON.parse(text)?.type === 'disable_weight') {
+            void disableResistance();
+          }
+        } catch {
+          // Malformed frames carry no authority.
+        }
+      });
       return;
     }
     browserClients.add(client);
@@ -1199,7 +1242,21 @@ export async function createSwonalServer(
   // REST Routes
   app.use('/api/auth', createAuthRouter());
 
-  // Protect API endpoints when app passcode is enabled (allows health & OAuth callback)
+  // The locked browser has no session. Match the standalone trainer's fixed, write-only action.
+  app.post('/api/emergency/weight-off', (req, res) => {
+    if (!isDirectLocalhost(req) && !isRequestAuthenticated(req)) {
+      res.status(401).end();
+      return;
+    }
+    if (req.get('X-Swonal-Emergency') !== 'disable_weight') {
+      res.status(400).end();
+      return;
+    }
+    void disableResistance();
+    res.status(202).end();
+  });
+
+  // Require household access for remote API callers (except health and OAuth callback).
   app.use('/api', (req, res, next) => {
     if (req.path === '/health' || req.path === '/spotify/callback') {
       next();
@@ -1335,6 +1392,7 @@ export async function createSwonalServer(
   // MCP theme tools save through the same library as /api/themes, so a save broadcasts themes_updated.
   const mcpOptions = {
     onExercisesChanged: () => broadcastToClients({ type: 'exercises_updated' }),
+    onProgramsChanged: () => broadcastToClients({ type: 'templates_updated' }),
     themeLibrary,
   };
 
@@ -1528,7 +1586,7 @@ export async function createSwonalServer(
         await transport.close().catch(() => {});
       }
       sseTransports.clear();
-      for (const client of browserClients) {
+      for (const client of wss.clients) {
         client.terminate();
       }
       browserClients.clear();
