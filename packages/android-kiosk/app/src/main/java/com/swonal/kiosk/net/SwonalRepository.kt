@@ -1920,6 +1920,9 @@ class SwonalRepository(
     /** Auto-Adjust "First Set Only": the first logged AUTO lift per workout, lifter and exercise. Guarded by [telemetryLock]. */
     private val firstSetGate = AutoAdjustFirstSetGate()
 
+    /** "Keep Weight Changes": weights set by hand, for the routine's other sets planned the same. Guarded by [telemetryLock]. */
+    private val weightCarry = WeightCarry()
+
     /** Each lifter's Auto-Adjust setting as last read or saved, for loads under [telemetryLock] that can't wait for the database. */
     private val autoAdjustKnown = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
@@ -6653,21 +6656,26 @@ class SwonalRepository(
      * forwards every client set_weight flagged, so either its own engaged check (to the sender only)
      * or the daemon (ENGAGED, or LINK_LOST with its board link down) refused it. If so, that send is
      * used up and the motor kept its load ([lastWeightLoad] goes back to the one before). Nothing is
-     * owed (the lifter's own pick never is) and no backoff starts. Takes [weightSendLock] alone.
+     * owed (the lifter's own pick never is) and no backoff starts. "Keep Weight Changes" doesn't carry it either
+     * ([WeightCarry.refused]). Takes [weightSendLock], then, once that is free, [telemetryLock].
      */
     private fun takeUnflaggedWeightRefusal(via: WebSocket, msg: WsInboundMessage.ServerError): Boolean {
         if (msg.command != "set_weight" || (msg.code != LOAD_REFUSED_ENGAGED && msg.code != LOAD_REFUSED_LINK_LOST)) return false
         val now = monotonicNowMs()
-        return synchronized(weightSendLock) {
-            val sent = lastWeightSend ?: return@synchronized false
+        val refusedSeq = synchronized(weightSendLock) {
+            val sent = lastWeightSend ?: return false
             if (sent.via !== via || sent.requireDisengaged || (now - sent.atMs) !in 0L..MotorAccessoryGate.REFUSAL_MATCH_MS) {
-                return@synchronized false
+                return false
             }
             lastWeightSend = null
             lastWeightLoad = sent.loadBefore
             lastWeightLoadShownOn = sent.loadBeforeShownOn
-            true
+            sent.seq
         }
+        // Outside [weightSendLock]: [telemetryLock] is always taken before it. The change noted its carry in the same
+        // [telemetryLock] section that sent it, so it is there by now.
+        synchronized(telemetryLock) { weightCarry.refused(refusedSeq) }
+        return true
     }
 
     /** Unit tests only: whether a refusal's backoff holds the kiosk's automatic loads now ([loadRefusalRetryAtMs]). */
@@ -7164,13 +7172,15 @@ class SwonalRepository(
      * so no frame lands in between. On an off-Tonal exercise [command] is the motor's lowest weight in standard
      * ([weightCommandFor], and [setWeightTracked] works it out again): a change that asked for another weight
      * ([weightLb]) or mode ([askedMode], null: the mode wasn't the change) is told so ([OffTonal.MOTOR_STAYS_AT_LOWEST]),
-     * as the lifter's other weight changes there are.
+     * as the lifter's other weight changes there are. [carries]: a weight set with +/- or the keypad, which
+     * "Keep Weight Changes" carries to the routine's other sets once it took effect ([noteWeightCarryLocked]).
      */
     private fun sendHandChangeLocked(
         weightLb: Double,
         command: WeightCommand,
         limits: WeightLimits = _uiStateFlow.value.weightLimits,
-        askedMode: String? = null
+        askedMode: String? = null,
+        carries: Boolean = false
     ): HandChange {
         val ui = _uiStateFlow.value
         val intentBefore = weightIntentSeq.get()
@@ -7196,6 +7206,7 @@ class SwonalRepository(
                 noteLifterTookOverLaunchRestore()
                 noteLifterWeightChange()
                 val sentCommand = tracked.command ?: command
+                if (carries) noteWeightCarryLocked(sentCommand.weightLb, tracked.seq)
                 // The range the send used, held to the bar's top on a bar move as the pick was ([handLimits]).
                 val sentLimits = BarWeight.perArmLimits(tracked.limits ?: limits, ui.activeBarMove)
                 // Off the Tonal (setWeightTracked's own notice is for byLifter sends only): only the lowest weight went
@@ -7400,7 +7411,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(TAP_WEIGHT_CHANGED))
                 return
             }
-            sendHandChangeLocked(nextLb, command, limits, askedMode = tappedOn.profileMode)
+            sendHandChangeLocked(nextLb, command, limits, askedMode = tappedOn.profileMode, carries = true)
         }
     }
 
@@ -7455,10 +7466,35 @@ class SwonalRepository(
                 if (cmd.isSameLoadAs(base) && cmd.modifierPct >= cmd.askedModifierPct && !offTonalAskedOther) null
                 else weightLb to cmd
             } ?: return true
-            sendHandChangeLocked(picked.first, picked.second, limits)
+            sendHandChangeLocked(picked.first, picked.second, limits, carries = true)
         }
         return true
     }
+
+    /**
+     * Under [telemetryLock]: a weight the lifter set on the dial (+/- or the keypad) took effect as [weightLb], the
+     * weight that went out, sent as [seq] (null: shown with no motor expected). With their "Keep Weight Changes" on,
+     * the routine's other sets planned as the one shown load it too ([WeightCarry]), unless that send is refused after
+     * all ([takeUnflaggedWeightRefusal]). Not on an off-Tonal move (only the lowest weight went out).
+     */
+    private fun noteWeightCarryLocked(weightLb: Double, seq: Long?) {
+        val ui = _uiStateFlow.value
+        val uid = ui.activeUser?.id ?: return
+        val step = ui.currentStep ?: return
+        if (!prefs.isKeepWeightChanges(uid) || !carriesWeight(uid, step) || offTonalLoad()) return
+        weightCarry.note(ui.routineSteps, uid, step, weightLb, seq)
+    }
+
+    /**
+     * Whether [step] loads its planned weight for [userId], so a change by hand can stand in for it. A program step,
+     * or an AUTO step with Auto-Adjust ON (or not read yet), loads the lifter's own remembered weight instead.
+     */
+    private fun carriesWeight(userId: String, step: RoutineStep): Boolean =
+        step.programLoadPct == null && (!step.autoWeight || autoAdjustKnownOrNull(userId) == false)
+
+    /** Under [telemetryLock]: the weight "Keep Weight Changes" loads on [step] for [userId], or null: its own. */
+    private fun carriedWeightLocked(userId: String, step: RoutineStep): Double? =
+        if (prefs.isKeepWeightChanges(userId) && carriesWeight(userId, step)) weightCarry.weightFor(userId, step) else null
 
     /** Unit tests only: runs in [stepWeight] once the tap's step is worked out, before it takes [telemetryLock]. */
     @Volatile
@@ -9285,7 +9321,8 @@ class SwonalRepository(
     /**
      * Under [telemetryLock] (in memory, so step loads can call it where they send): the weight a
      * routine [step] loads for [userId]. Imported program loads use personal weights even with progression off.
-     * A fixed step loads its typed weight; an AUTO step for a lifter with
+     * A fixed step loads its typed weight, or the one the lifter changed it to on another set planned the same
+     * ("Keep Weight Changes", [WeightCarry]); an AUTO step for a lifter with
      * Auto-Adjust ON their remembered weight at its rep goal, else a first-time weight from their PRs ([prs],
      * else the records shown if they are [userId]'s). See [ExerciseSettingsPolicy.routineStepWeightLb]. Before the
      * lifter's Auto-Adjust setting is known, or (with it ON and nothing remembered in memory) the saved weights or
@@ -9293,7 +9330,9 @@ class SwonalRepository(
      * ([autoWeightUnreadLocked]).
      */
     private fun routineStepWeightLocked(userId: String?, step: RoutineStep, prs: List<PersonalRecord>? = null): Double {
-        if (userId == null || !step.autoWeight) return step.targetWeightLb
+        if (userId == null) return step.targetWeightLb
+        carriedWeightLocked(userId, step)?.let { return it }
+        if (!step.autoWeight) return step.targetWeightLb
         // The setting and the records read once, for the check and the weight alike: a toggle doesn't take
         // telemetryLock, so a second read could find ON where the check found OFF. Only [userId]'s own records: right
         // after a lifter switch the shown records can still be the previous lifter's.
@@ -10865,6 +10904,19 @@ class SwonalRepository(
         val uid = ui.activeUser?.id ?: return false
         if (forUserId != uid) return false
         prefs.setAutoAdjustFirstSetOnly(uid, enabled)
+        return true
+    }
+
+    /** [userId]'s "Keep Weight Changes" setting (kiosk-only; Off by default and for no lifter). */
+    fun isKeepWeightChanges(userId: String?): Boolean = userId != null && prefs.isKeepWeightChanges(userId)
+
+    /** Saves "Keep Weight Changes" for [forUserId], refused (false) as [setAutoAdjustFirstSetOnly] is. */
+    fun setKeepWeightChanges(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setKeepWeightChanges(uid, enabled)
         return true
     }
 

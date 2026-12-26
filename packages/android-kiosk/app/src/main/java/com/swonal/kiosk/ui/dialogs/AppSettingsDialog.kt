@@ -625,6 +625,30 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         firstSetOnlyRow = FirstSetOnlyRow(firstSetRow, firstSetNote)
         syncFirstSetOnlyRow(ui.autoAdjustWeights)
 
+        // Keep Weight Changes (per profile, kiosk-only, Off by default)
+        val (keepRow, keepValTv) = makeLargeToggleRow(
+            "Keep Weight Changes",
+            autoAdjustLabel(repo.isKeepWeightChanges(cardUserId))
+        )
+        keepRow.setOnClickListener {
+            // Saved for the profile this card shows; refused while locked or once another lifter is active
+            val enabled = !repo.isKeepWeightChanges(cardUserId)
+            if (!repo.setKeepWeightChanges(enabled, cardUserId)) {
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing Keep Weight Changes"
+                    now.activeUser == null -> "Not saved: no lifter is selected"
+                    else -> "Not saved: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+            keepValTv.text = autoAdjustLabel(repo.isKeepWeightChanges(cardUserId))
+        }
+        prefsCard.addView(keepRow)
+        prefsCard.addView(makeRowNote(
+            "On: in a routine, a weight you set with +/- or the keypad stays for that exercise's other sets planned at the same weight, the other side included, until the workout ends. Sets planned at another weight, and the saved routine, don't change. Auto weights follow Auto-Adjust instead."
+        ))
+
         // Silent Mode (per profile, kiosk-only, Off by default): holds the Tonal's device volume at 0.
         silentModeCardUserId = cardUserId
         val (silentRow, silentValTv) = makeLargeToggleRow("Silent Mode", SilentMode.label(silentModeShown(ui)))
