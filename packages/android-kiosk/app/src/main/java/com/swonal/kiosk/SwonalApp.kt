@@ -116,6 +116,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
         repository.localDb.programLibrary.mediaDir = java.io.File(filesDir, "media")
+        // UI text follows the theme pack font the screens show: the active lifter's, once the weight
+        // is confirmed off (ThemeStyleGate). The safety spine uses fixed Inter.
+        com.swonal.kiosk.theme.SwonalFonts.activeFamily = { com.swonal.kiosk.theme.ThemeStyleGate.shown.fontFamily }
         // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
         // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
         appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }

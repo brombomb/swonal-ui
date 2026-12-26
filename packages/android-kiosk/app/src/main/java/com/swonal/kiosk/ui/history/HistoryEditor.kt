@@ -135,14 +135,14 @@ internal suspend fun <R> runToCompletion(op: suspend () -> R, changed: (R) -> Bo
 internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private val dp: (Int) -> Int) {
     private val label = TextView(context).apply {
         textSize = 16f
-        typeface = SwonalFonts.interBold(context)
+        typeface = SwonalFonts.sansBold(context)
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
     }
     private val undoButton = TextView(context).apply {
         text = "UNDO"
         textSize = 15f
         gravity = Gravity.CENTER
-        typeface = SwonalFonts.interExtraBold(context)
+        typeface = SwonalFonts.sansExtraBold(context)
         setPadding(dp(24), 0, dp(24), 0)
         isClickable = true
         isFocusable = true
@@ -164,9 +164,14 @@ internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private 
         applyPalette(palette)
     }
 
-    /** Colors the bar with [palette] (again when the theme changes while History is open). */
+    /**
+     * Colors the bar with [palette] and sets its typefaces in the font the screens show (again when the
+     * theme or its held font changes while History is open).
+     */
     fun applyPalette(palette: SwonalPalette) {
         val density = view.resources.displayMetrics.density
+        label.typeface = SwonalFonts.sansBold(view.context)
+        undoButton.typeface = SwonalFonts.sansExtraBold(view.context)
         label.setTextColor(palette.textPrimary)
         undoButton.setTextColor(palette.accentTextColor)
         undoButton.background = palette.accentPillDrawable(density, 12f)

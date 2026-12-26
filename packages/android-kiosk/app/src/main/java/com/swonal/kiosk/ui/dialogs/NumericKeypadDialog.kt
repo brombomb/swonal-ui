@@ -101,7 +101,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
         val unitView = TextView(requireContext()).apply {
             text = " $unitLabel"
             textSize = 15f
-            typeface = SwonalFonts.interBold(requireContext())
+            typeface = SwonalFonts.sansBold(requireContext())
             setTextColor(p.textMuted)
         }
         centerNumWrap.addView(draftDisplay)

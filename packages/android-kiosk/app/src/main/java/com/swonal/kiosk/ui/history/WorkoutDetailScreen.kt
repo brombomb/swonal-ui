@@ -111,7 +111,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(text(ctx, s.routineName ?: "Free Lift", 24f, SwonalFonts.interBlack(ctx), p.textPrimary).apply {
+                addView(text(ctx, s.routineName ?: "Free Lift", 24f, SwonalFonts.sansBlack(ctx), p.textPrimary).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 if (editable) {
@@ -125,11 +125,11 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                     })
                 }
             })
-            addView(text(ctx, "$date · ${DateFormat.getTimeFormat(ctx).format(started)}", 15f, SwonalFonts.interSemiBold(ctx), p.textMuted).apply {
+            addView(text(ctx, "$date · ${DateFormat.getTimeFormat(ctx).format(started)}", 15f, SwonalFonts.sansSemiBold(ctx), p.textMuted).apply {
                 setPadding(0, host.dp(4), 0, 0)
             })
             if (detail.partnerNames.isNotEmpty()) {
-                addView(text(ctx, "Partner workout with ${joinNames(detail.partnerNames)}", 14f, SwonalFonts.interBold(ctx), p.accentPrimary).apply {
+                addView(text(ctx, "Partner workout with ${joinNames(detail.partnerNames)}", 14f, SwonalFonts.sansBold(ctx), p.accentPrimary).apply {
                     setPadding(0, host.dp(6), 0, 0)
                 })
             }
@@ -142,7 +142,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 addView(stat(host, "PRs", detail.prCount.toString()))
             })
             if (active) {
-                addView(text(ctx, "In progress: finish this workout to edit it.", 14f, SwonalFonts.interSemiBold(ctx), p.textMuted).apply {
+                addView(text(ctx, "In progress: finish this workout to edit it.", 14f, SwonalFonts.sansSemiBold(ctx), p.textMuted).apply {
                     setPadding(0, host.dp(12), 0, 0)
                 })
             }
@@ -156,7 +156,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             addView(text(ctx, value, 20f, SwonalFonts.monoBold(ctx), p.textPrimary).apply { fontFeatureSettings = "tnum" })
-            addView(text(ctx, label.uppercase(Locale.getDefault()), 11f, SwonalFonts.interBold(ctx), p.textMuted))
+            addView(text(ctx, label.uppercase(Locale.getDefault()), 11f, SwonalFonts.sansBold(ctx), p.textMuted))
         }
     }
 
@@ -171,13 +171,13 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = host.dp(48)
-                addView(text(ctx, ex.name ?: "Unknown exercise", 18f, SwonalFonts.interExtraBold(ctx), p.textPrimary).apply {
+                addView(text(ctx, ex.name ?: "Unknown exercise", 18f, SwonalFonts.sansExtraBold(ctx), p.textPrimary).apply {
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 if (ex.firstTime) addView(tag(host, "FIRST TIME", p.accentMutedDrawable(density(ctx), 8f, interactive = false), p.textPrimary))
-                addView(text(ctx, "›", 26f, SwonalFonts.interBold(ctx), p.textMuted).apply { setPadding(host.dp(12), 0, 0, 0) })
+                addView(text(ctx, "›", 26f, SwonalFonts.sansBold(ctx), p.textMuted).apply { setPadding(host.dp(12), 0, 0, 0) })
             })
             // A Smart Bar move's sets show the bar total ([BarWeight]); they are stored per arm.
             val bar = BarWeight.isBarMove(ex.exerciseId, host.repo.uiStateFlow.value.exercises)
@@ -274,7 +274,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         val ctx = host.context
         val p = host.palette
         val d = density(ctx)
-        return text(ctx, label, 14f, SwonalFonts.interExtraBold(ctx), if (destructive) p.criticalText else p.textPrimary).apply {
+        return text(ctx, label, 14f, SwonalFonts.sansExtraBold(ctx), if (destructive) p.criticalText else p.textPrimary).apply {
             gravity = Gravity.CENTER
             background = if (destructive) p.criticalBannerDrawable(d, 10f, interactive = true) else p.elevatedPillDrawable(d, 10f)
             setPadding(host.dp(16), 0, host.dp(16), 0)
@@ -297,7 +297,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
     }
 
     private fun tag(host: HistoryHost, label: String, bg: android.graphics.drawable.Drawable?, color: Int): View =
-        text(host.context, label, 11f, SwonalFonts.interExtraBold(host.context), color).apply {
+        text(host.context, label, 11f, SwonalFonts.sansExtraBold(host.context), color).apply {
             if (bg != null) background = bg
             setPadding(host.dp(8), host.dp(3), host.dp(8), host.dp(3))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -305,7 +305,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         }
 
     private fun message(host: HistoryHost, msg: String): View =
-        text(host.context, msg, 15f, SwonalFonts.interSemiBold(host.context), host.palette.textMuted).apply {
+        text(host.context, msg, 15f, SwonalFonts.sansSemiBold(host.context), host.palette.textMuted).apply {
             gravity = Gravity.CENTER
             setPadding(0, host.dp(48), 0, host.dp(48))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

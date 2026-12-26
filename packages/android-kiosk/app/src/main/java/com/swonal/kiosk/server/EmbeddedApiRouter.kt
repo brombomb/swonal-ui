@@ -45,6 +45,8 @@ import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.sync.CloudSyncManager
+import com.swonal.kiosk.theme.ThemeApiResponse
+import com.swonal.kiosk.theme.ThemeLibraryApi
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
@@ -69,10 +71,14 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.net.URLDecoder
 import java.util.Locale
+
+/** A refused /api/themes body up to this size is read and dropped to keep the connection; larger ones close it. */
+private const val REFUSED_BODY_DRAIN_MAX_BYTES = 8L * 1024 * 1024
 
 /**
  * Modular REST dispatcher for [EmbeddedSwonalServer], providing 100% endpoint parity
@@ -179,6 +185,7 @@ class EmbeddedApiRouter(
             "music" -> handleMusic(session, m, segs)
             "agent-call" -> handleAgentCall(session, m, segs)
             "tls" -> handleTls(m, segs)
+            "themes" -> handleThemes(session, m, segs)
             else -> server.jsonError(Status.NOT_FOUND, "Unknown API route: $path")
         }
     }
@@ -231,6 +238,84 @@ class EmbeddedApiRouter(
         session.parameters[key]?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun jsonOk(json: String, status: Status = Status.OK): Response = server.jsonResponse(status, json)
+
+    /**
+     * The household theme library, answered like server-app's /api/themes ([ThemeLibraryApi]): the same
+     * paths, bodies, status codes and messages. In server sync mode this kiosk only mirrors the home
+     * server's library, so PUT and DELETE answer 409 `server_managed`; reads and validate still work.
+     */
+    private suspend fun handleThemes(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        val store = repo.themeLibraryStore
+        // As server-app's express.json(): a body counts only when sent as application/json.
+        // (Read either way, so a keep-alive connection's next request starts where it should.)
+        fun body(): String {
+            val raw = server.readRequestBody(session) // PayloadTooLargeException -> 413 below
+            val type = session.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.US)
+            return if (type == "application/json") raw else ""
+        }
+        val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
+        val id = segs.getOrNull(2)
+        var closeAfter = false
+        val r: ThemeApiResponse = try { when {
+            segs.size == 2 && m == Method.GET -> {
+                val list = ThemeLibraryApi.list(store)
+                val etag = "\"themes-${list.body["revision"]}\""
+                if (session.headers["if-none-match"]?.split(',')?.any { it.trim() == etag } == true) {
+                    return fi.iki.elonen.NanoHTTPD.newFixedLengthResponse(Status.NOT_MODIFIED, "application/json", "")
+                        .apply { addHeader("ETag", etag) }
+                }
+                return server.jsonResponse(Status.OK, SwonalJson.encodeToString(JsonObject.serializer(), list.body))
+                    .apply { addHeader("ETag", etag) }
+            }
+            segs.size == 3 && id == "validate" && m == Method.POST ->
+                ThemeLibraryApi.validate(body())
+            segs.size == 3 && id != null && m == Method.GET -> ThemeLibraryApi.get(store, id)
+            segs.size == 3 && id != null && m == Method.PUT ->
+                ThemeLibraryApi.put(store, id, body(), serverManaged, IsoTime.nowIso())
+            segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
+            else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
+        } } catch (tooBig: PayloadTooLargeException) {
+            // The refused body is still on the connection: read it (as express does) so a
+            // keep-alive connection's next request starts where it should, or close the connection.
+            closeAfter = !discardRefusedBody(session)
+            // The same body as server-app's for /api/themes.
+            ThemeLibraryApi.error(413, "too_large", "Body exceeds max limit")
+        }
+        val changed = (r.body["changed"] as? JsonPrimitive)?.booleanOrNull == true
+        if (changed) {
+            val revision = (r.body["theme"] as? JsonObject)?.get("revision")?.jsonPrimitive?.longOrNull ?: 0L
+            repo.onThemeLibraryChanged(revision)
+        }
+        val status = Status.values().firstOrNull { it.requestStatus == r.status } ?: Status.INTERNAL_ERROR
+        return server.jsonResponse(status, SwonalJson.encodeToString(JsonObject.serializer(), r.body))
+            .apply { if (closeAfter) closeConnection(true) }
+    }
+
+    /**
+     * Reads and drops a body [EmbeddedSwonalServer.readRequestBody] refused as too large. It refuses a
+     * declared Content-Length over the limit before reading any of it, so the whole body is still
+     * unread; left there, the server would parse it as the connection's next request and answer that
+     * in plain text, which the client could take as its next reply. False (close the connection)
+     * for a body framed any other way than by Content-Length (its rest is unknown), one too large to
+     * be worth reading, or a client waiting on `Expect: 100-continue` (NanoHTTPD never sends the 100,
+     * so it would sit out its expect timer before sending a body that is only dropped).
+     */
+    private fun discardRefusedBody(session: IHTTPSession): Boolean {
+        if (!session.headers["transfer-encoding"].isNullOrBlank()) return false
+        if (session.headers["expect"]?.contains("100-continue", ignoreCase = true) == true) return false
+        val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: return false
+        if (declared < 0 || declared > REFUSED_BODY_DRAIN_MAX_BYTES) return false
+        val buf = ByteArray(8192)
+        var left = declared
+        return runCatching {
+            while (left > 0) {
+                val n = session.inputStream.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                if (n <= 0) return@runCatching false
+                left -= n
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     private fun handleTls(m: Method, segs: List<String>): Response {
         if (m == Method.GET && segs.size == 3 && segs[2] == "ca.crt") {

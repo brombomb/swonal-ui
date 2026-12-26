@@ -214,7 +214,15 @@ data class SwonalPalette(
      */
     val dialPillIdleBg: Int,
     val dialPillIdleBorder: Int,
-    val dialPillIdleText: Int
+    val dialPillIdleText: Int,
+    /** The theme pack's UI font family (see [SwonalFonts]); Inter for Classic. */
+    val fontFamily: ThemeFontFamily = ThemeFontFamily.DEFAULT,
+    /**
+     * The theme pack's corner style. Every drawable below scales its radius through [cornerRadiusPx]
+     * except the warning and critical ones: like their colors, the safety banners' and WEIGHT OFF
+     * buttons' shapes are the same in every pack.
+     */
+    val corners: ThemeCorners = ThemeCorners.DEFAULT
 ) {
     init {
         require(historyLoadLevels.size == HISTORY_LOAD_LEVELS) { "historyLoadLevels needs $HISTORY_LOAD_LEVELS colors" }
@@ -228,6 +236,12 @@ data class SwonalPalette(
         const val HISTORY_LOAD_LEVELS = 4
     }
 
+    /** [radiusDp] (a design radius) in px for this palette's corner style; Classic's is radiusDp * dp exactly. */
+    fun cornerRadiusPx(radiusDp: Float, dp: Float): Float = corners.radiusDp(radiusDp) * dp
+
+    /** This palette with today's corner radii, for the safety banners: they look the same in every pack. */
+    fun standardCorners(): SwonalPalette = if (corners == ThemeCorners.STANDARD) this else copy(corners = ThemeCorners.STANDARD)
+
     private fun wrapRipple(content: Drawable, radiusPx: Float, interactive: Boolean): Drawable {
         if (!interactive) return content
         val pressColor = if (isDark) 0x26FFFFFF else 0x1A0F172A
@@ -240,7 +254,7 @@ data class SwonalPalette(
         strokeColor: Int? = null,
         strokeWidthDp: Float = 1f
     ): Drawable {
-        val radiusPx = radiusDp * dp
+        val radiusPx = cornerRadiusPx(radiusDp, dp)
         val strokePx = (strokeWidthDp * dp).coerceAtLeast(1f)
         if (strokeColor != null) {
             return BeveledSurfaceDrawable(
@@ -268,7 +282,7 @@ data class SwonalPalette(
         return BeveledSurfaceDrawable(
             topFill = bgSurfaceSolid,
             bottomFill = bgSurfaceSolid,
-            radiusPx = radiusDp * dp,
+            radiusPx = cornerRadiusPx(radiusDp, dp),
             sideBorderColor = borderSubtle,
             topHighlightColor = strokeColor,
             bottomFadeColor = borderBottomFade,
@@ -280,7 +294,7 @@ data class SwonalPalette(
         return BeveledSurfaceDrawable(
             topFill = bgSecondaryBar,
             bottomFill = bgSecondaryBar,
-            radiusPx = radiusDp * dp,
+            radiusPx = cornerRadiusPx(radiusDp, dp),
             sideBorderColor = borderSubtle,
             topHighlightColor = borderTopHighlight,
             bottomFadeColor = borderBottomFade,
@@ -298,21 +312,21 @@ data class SwonalPalette(
         val base = BeveledSurfaceDrawable(
             topFill = bgElevated,
             bottomFill = bgElevated,
-            radiusPx = radiusDp * dp,
+            radiusPx = cornerRadiusPx(radiusDp, dp),
             sideBorderColor = strokeColor,
             topHighlightColor = if (strokeColor == borderSubtle) borderTopHighlight else strokeColor,
             bottomFadeColor = if (strokeColor == borderSubtle) borderBottomFade else strokeColor,
             strokeWidthPx = (strokeWidthDp * dp).coerceAtLeast(1f)
         )
-        return wrapRipple(base, radiusDp * dp, interactive)
+        return wrapRipple(base, cornerRadiusPx(radiusDp, dp), interactive)
     }
 
     fun accentPillDrawable(dp: Float, radiusDp: Float = 12f, interactive: Boolean = true): Drawable {
         val base = GradientDrawable().apply {
             setColor(accentPrimary)
-            cornerRadius = radiusDp * dp
+            cornerRadius = cornerRadiusPx(radiusDp, dp)
         }
-        return wrapRipple(base, radiusDp * dp, interactive)
+        return wrapRipple(base, cornerRadiusPx(radiusDp, dp), interactive)
     }
 
     fun accentMutedDrawable(
@@ -323,26 +337,26 @@ data class SwonalPalette(
     ): Drawable {
         val base = GradientDrawable().apply {
             setColor(accentMuted)
-            cornerRadius = radiusDp * dp
+            cornerRadius = cornerRadiusPx(radiusDp, dp)
             setStroke((strokeWidthDp * dp).toInt().coerceAtLeast(1), accentInk)
         }
-        return wrapRipple(base, radiusDp * dp, interactive)
+        return wrapRipple(base, cornerRadiusPx(radiusDp, dp), interactive)
     }
 
     fun successPillDrawable(dp: Float, radiusDp: Float = 8f, interactive: Boolean = true): Drawable {
         val strokeColor = if (isDark) 0x6610B981 else 0x73059669
         val base = GradientDrawable().apply {
             setColor(successBg)
-            cornerRadius = radiusDp * dp
+            cornerRadius = cornerRadiusPx(radiusDp, dp)
             setStroke((1f * dp).toInt().coerceAtLeast(1), strokeColor)
         }
-        return wrapRipple(base, radiusDp * dp, interactive)
+        return wrapRipple(base, cornerRadiusPx(radiusDp, dp), interactive)
     }
 
     fun recessedStripDrawable(dp: Float, radiusDp: Float = 18f): Drawable {
         return GradientDrawable().apply {
             setColor(if (isDark) 0x07FFFFFF else 0x0A0F172A)
-            cornerRadius = radiusDp * dp
+            cornerRadius = cornerRadiusPx(radiusDp, dp)
             setStroke((1f * dp).toInt().coerceAtLeast(1), borderSubtle)
         }
     }
@@ -351,7 +365,7 @@ data class SwonalPalette(
         return BeveledSurfaceDrawable(
             topFill = bgDialog,
             bottomFill = bgDialog,
-            radiusPx = radiusDp * dp,
+            radiusPx = cornerRadiusPx(radiusDp, dp),
             sideBorderColor = borderSubtle,
             topHighlightColor = borderTopHighlight,
             bottomFadeColor = borderBottomFade,
@@ -359,6 +373,7 @@ data class SwonalPalette(
         )
     }
 
+    /** A safety drawable: today's radius in every pack (no corner style), like its colors. */
     fun warningPillDrawable(dp: Float, radiusDp: Float = 12f, interactive: Boolean = false): Drawable {
         val base = GradientDrawable().apply {
             setColor(warningBg)
@@ -368,6 +383,7 @@ data class SwonalPalette(
         return wrapRipple(base, radiusDp * dp, interactive)
     }
 
+    /** A safety drawable (the safety banners, WEIGHT OFF buttons): today's radius in every pack, like its colors. */
     fun criticalBannerDrawable(dp: Float, radiusDp: Float = 14f, interactive: Boolean = false): Drawable {
         val base = GradientDrawable().apply {
             setColor(criticalBg)
@@ -427,9 +443,9 @@ object SwonalThemeTokens {
     }
 
     /**
-     * The palette of [pack]'s dark ([isDark]) or light variant with the accent [accentHex]. The pack
-     * sets only [ThemeColorKey] colors; the accent, safety (warning / critical / success) and dial
-     * pill colors depend on the mode alone.
+     * The palette of [pack]'s dark ([isDark]) or light variant with the accent [accentHex], font family
+     * and corner style. The pack sets only [ThemeColorKey] colors; the accent, safety (warning /
+     * critical / success) and dial pill colors depend on the mode alone.
      */
     fun resolveVariant(isDark: Boolean, accentHex: String, pack: ThemePack): SwonalPalette {
         val accent = ColorMath.parseHexColor(accentHex, 0xFF00F0FF.toInt())
@@ -482,7 +498,9 @@ object SwonalThemeTokens {
             historyLoadLevelText = if (isDark) 0xFF0F172A.toInt() else 0xFFFFFFFF.toInt(),
             dialPillIdleBg = classic.getValue(ThemeColorKey.ELEVATED),
             dialPillIdleBorder = classic.getValue(ThemeColorKey.BORDER_TOP_HIGHLIGHT),
-            dialPillIdleText = classic.getValue(ThemeColorKey.TEXT_PRIMARY)
+            dialPillIdleText = classic.getValue(ThemeColorKey.TEXT_PRIMARY),
+            fontFamily = pack.fontFamily,
+            corners = pack.corners
         )
     }
 

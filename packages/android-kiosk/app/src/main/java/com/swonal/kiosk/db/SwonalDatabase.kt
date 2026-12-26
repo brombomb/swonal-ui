@@ -435,6 +435,22 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "nostr_deletions", "relay_status_json", "TEXT NOT NULL DEFAULT '{}'")
         ensureColumnUnlocked(c, "nostr_deletions", "attempts", "INTEGER NOT NULL DEFAULT 0")
         ensureColumnUnlocked(c, "nostr_deletions", "last_attempt_ms", "INTEGER NOT NULL DEFAULT 0")
+        // The household theme library (theme/ThemeLibrary.kt): the home server's copy in server sync
+        // mode, this kiosk's own in standalone. json is null for a deleted theme (a tombstone).
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS theme_library (
+                id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                json TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                revision INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS app_settings (

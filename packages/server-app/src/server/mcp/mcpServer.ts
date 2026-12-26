@@ -53,6 +53,8 @@ import {
   WEIGHT_UNIT_DESCRIPTION,
 } from './resistanceModes';
 import { COMPOSITE_MODES } from '../modeCombos';
+import { ThemeLibrary } from '../themes/themeLibrary';
+import { registerThemeTools } from './themeTools';
 
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
@@ -92,6 +94,7 @@ const WORKOUT_ITEM_TOOL_NOTE =
 
 type McpToolTextResult = {
   content: Array<{ type: 'text'; text: string }>;
+  isError?: boolean;
 };
 
 /**
@@ -570,6 +573,8 @@ export async function notifyRunningServerExercisesUpdated(): Promise<void> {
 export interface SwonalMcpServerOptions {
   /** Called after a tool adds or changes an exercise (the HTTP server tells web clients and the Tonal to refresh). */
   onExercisesChanged?: () => void | Promise<void>;
+  /** The household theme library the REST routes use (one instance, so writes queue together and broadcast). */
+  themeLibrary?: ThemeLibrary;
 }
 
 export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): McpServer {
@@ -1005,6 +1010,15 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
       }
     );
   }
+
+  // Theme tools (mcp/themeTools.ts): the household theme library, as the Companion's Themes page uses it.
+  // Without the server's instance (the stdio server) they get their own, and kiosks see changes at their next poll.
+  registerThemeTools(
+    server,
+    registerZodTool,
+    options.themeLibrary ?? new ThemeLibrary(prisma),
+    options.themeLibrary !== undefined
+  );
 
   return server;
 }

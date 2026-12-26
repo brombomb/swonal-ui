@@ -310,7 +310,7 @@ object StreakFlame {
         return TextView(context).apply {
             tag = FLAME_VIEW_TAG
             textSize = TEXT_SP
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             maxLines = 1
             includeFontPadding = false
             gravity = Gravity.CENTER_VERTICAL

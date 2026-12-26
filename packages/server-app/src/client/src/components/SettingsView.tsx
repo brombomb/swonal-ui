@@ -1,5 +1,5 @@
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Archive,
@@ -17,6 +17,7 @@ import {
   Key,
   Lock,
   Music,
+  Palette,
   Play,
   Plus,
   QrCode,
@@ -44,6 +45,9 @@ import {
 import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
 import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
+
+// The theme library (Profiles → Themes, with the theme codec, fonts and built-ins it brings) loads only when it's opened.
+const ThemesPanel = lazy(() => import('./ThemesPanel').then((m) => ({ default: m.ThemesPanel })));
 
 interface SettingsViewProps {
   swonal: ReturnType<typeof useSwonalState>;
@@ -76,7 +80,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
     const params = new URLSearchParams(window.location.search);
     const raw = params.get('tab');
-    if (raw === 'users' || raw === 'profiles') return 'profiles';
+    // Themes live under Profiles, as the kiosk's theme picker does (?tab=themes opens them there).
+    if (raw === 'users' || raw === 'profiles' || raw === 'themes') return 'profiles';
     if (raw === 'security' || raw === 'admin') return 'admin';
     if (raw && ['ai', 'network', 'exercises', 'friends'].includes(raw)) return raw as SettingsTab;
     return 'profiles';
@@ -93,6 +98,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     url.searchParams.set('tab', tab);
     window.history.replaceState(null, '', url.toString());
   };
+
+  // The theme library (Profiles → Themes) mounts, and its chunk loads, only once it's opened.
+  const [themesOpen, setThemesOpen] = useState(
+    () => new URLSearchParams(window.location.search).get('tab') === 'themes'
+  );
+  const openThemes = () => {
+    setThemesOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'themes');
+    window.history.replaceState(null, '', url.toString());
+  };
+  useEffect(() => {
+    if (themesOpen && activeTab === 'profiles' && new URLSearchParams(window.location.search).get('tab') === 'themes') {
+      document.getElementById('themes')?.scrollIntoView({ block: 'start' });
+    }
+  }, [themesOpen, activeTab]);
 
   // Spotify status & Redirect URI
   const [spotifyStatus, setSpotifyStatus] = useState<{
@@ -1592,6 +1613,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               );
             })()}
           </section>
+
+          {/* THEMES: the household theme library, under Profiles like the kiosk's theme picker */}
+          <div id="themes" className="scroll-mt-32">
+            {themesOpen ? (
+              <Suspense fallback={<p className="text-xs opacity-70" role="status">Loading themes…</p>}>
+                <ThemesPanel
+                  themesRevision={swonal.themesRevision}
+                  accentColor={activeUser?.accentColor}
+                  themeMode={activeUser?.themeMode}
+                  accentTextColor={accentTextColor}
+                />
+              </Suspense>
+            ) : (
+              <section className="surface-card rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <Palette size={22} style={{ color: 'var(--accent-primary)' }} />
+                  <div>
+                    <h2 className="text-xl font-black">Themes</h2>
+                    <p className="text-xs opacity-70">
+                      Make, check, preview and share theme packs for the household. Each lifter picks one on the Tonal.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openThemes}
+                  className="elevated-pill px-4 py-2 rounded-xl text-xs font-bold min-h-[44px]"
+                >
+                  Open themes
+                </button>
+              </section>
+            )}
+          </div>
         </div>
         )}
 

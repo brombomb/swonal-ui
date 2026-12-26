@@ -519,14 +519,14 @@ class PrCelebrationOverlay(
         }
         val st = PrCelebration.styleOf(event)
         headlinePaint.typeface = when (st) {
-            Style.PR -> SwonalFonts.interBold(context)
-            Style.FIRST_TIME, Style.AWARD_BIG, Style.AWARD_SMALL -> SwonalFonts.interBlack(context)
+            Style.PR -> SwonalFonts.sansBold(context)
+            Style.FIRST_TIME, Style.AWARD_BIG, Style.AWARD_SMALL -> SwonalFonts.sansBlack(context)
         }
         headlinePaint.textSize = dp(when (st) {
             Style.PR -> EXERCISE_DP
             Style.FIRST_TIME, Style.AWARD_BIG, Style.AWARD_SMALL -> HEADLINE_SMALL_DP
         })
-        detailPaint.typeface = SwonalFonts.interSemiBold(context)
+        detailPaint.typeface = SwonalFonts.sansSemiBold(context)
         detailPaint.textSize = dp(BEST_DP)
         val cardWidth = min(w - dp(CARD_SIDE_MARGIN_DP), dp(when (st) {
             Style.PR, Style.AWARD_BIG -> CARD_PR_WIDE_DP
@@ -639,9 +639,9 @@ class PrCelebrationOverlay(
     private fun layoutAwardCard(award: PrCelebration.AwardSummary, name: String, textWidth: Float) {
         val cx = cardRect.centerX()
         val top = cardRect.top
-        val black = SwonalFonts.interBlack(context)
-        val extraBold = SwonalFonts.interExtraBold(context)
-        val bold = SwonalFonts.interBold(context)
+        val black = SwonalFonts.sansBlack(context)
+        val extraBold = SwonalFonts.sansExtraBold(context)
+        val bold = SwonalFonts.sansBold(context)
         setFont(awardEyebrowPaint, black, AWARD_EYEBROW_DP, AWARD_EYEBROW_TRACKING)
         val starRoom = 2f * dp(EYEBROW_STAR_DP + EYEBROW_STAR_GAP_DP)
         awardEyebrow = fitEyebrow(PrCelebration.AWARD_EYEBROW, name, awardEyebrowPaint, textWidth - starRoom)
@@ -715,20 +715,20 @@ class PrCelebrationOverlay(
         val cy = rect.top + dp(spec.centerY)
         badgeCx = rect.left + dp(spec.badgeX)
         badgeCy = cy
-        setFont(iconPaint, SwonalFonts.interBold(context), spec.iconDp)
+        setFont(iconPaint, SwonalFonts.sansBold(context), spec.iconDp)
         iconDrop = baselineAt(iconPaint, 0f)
-        setFont(pointsPaint, SwonalFonts.interExtraBold(context), spec.pointsDp)
+        setFont(pointsPaint, SwonalFonts.sansExtraBold(context), spec.pointsDp)
         val chipWidth = pointsPaint.measureText(pointsText) + 2f * dp(spec.chipPad)
         val chipRight = rect.right - dp(spec.endPad)
         pointsRect.set(chipRight - chipWidth, cy - dp(spec.chipDp) / 2f, chipRight, cy + dp(spec.chipDp) / 2f)
         pointsBaseline = baselineAt(pointsPaint, cy)
         val textLeft = rect.left + dp(spec.textX)
         val room = pointsRect.left - dp(COMPACT_GAP_DP) - textLeft
-        setFont(awardEyebrowPaint, SwonalFonts.interBlack(context), spec.eyebrowDp, spec.eyebrowTracking)
+        setFont(awardEyebrowPaint, SwonalFonts.sansBlack(context), spec.eyebrowDp, spec.eyebrowTracking)
         awardEyebrow = fitEyebrow(PrCelebration.AWARD_EYEBROW, name, awardEyebrowPaint, room)
         eyebrowX = textLeft + awardEyebrowPaint.measureText(awardEyebrow, 0, awardEyebrow.length) / 2f
         eyebrowBaseline = baselineAt(awardEyebrowPaint, rect.top + dp(spec.eyebrowY))
-        setFont(awardTitlePaint, if (spec.blackTitle) SwonalFonts.interBlack(context) else SwonalFonts.interExtraBold(context), spec.titleDp)
+        setFont(awardTitlePaint, if (spec.blackTitle) SwonalFonts.sansBlack(context) else SwonalFonts.sansExtraBold(context), spec.titleDp)
         awardTitle = if (room <= 0f) "" else TextUtils.ellipsize(award.title, awardTitlePaint, room, TextUtils.TruncateAt.END)
         titleX = textLeft + awardTitlePaint.measureText(awardTitle, 0, awardTitle.length) / 2f
         titleBaseline = baselineAt(awardTitlePaint, rect.top + dp(spec.titleY))
@@ -746,7 +746,7 @@ class PrCelebrationOverlay(
         card = c
         val cx = cardRect.centerX()
         val top = cardRect.top
-        eyebrowPaint.typeface = SwonalFonts.interBlack(context)
+        eyebrowPaint.typeface = SwonalFonts.sansBlack(context)
         eyebrowPaint.textSize = dp(EYEBROW_DP)
         val pad = dp(PILL_PAD_DP)
         eyebrowText = fitEyebrow(PrCelebration.PR_EYEBROW, c?.eyebrowName.orEmpty(), eyebrowPaint, textWidth - 2f * pad)
@@ -759,7 +759,7 @@ class PrCelebrationOverlay(
         bestText = c?.best.orEmpty()
         if (c != null) layoutHero(c, cx, top + dp(HERO_BASELINE_DP), textWidth)
         // The chip row: the gain chip (arrow and text) and the old best, centered together.
-        chipTextPaint.typeface = SwonalFonts.interExtraBold(context)
+        chipTextPaint.typeface = SwonalFonts.sansExtraBold(context)
         chipTextPaint.textSize = dp(CHIP_TEXT_DP)
         arrowPaint.strokeWidth = dp(ARROW_DP) * ARROW_STROKE
         val chipWidth = if (chipText.isEmpty()) 0f
@@ -786,9 +786,9 @@ class PrCelebrationOverlay(
      * widest number the count shows is only used to fit the line (and to keep it inside the text area).
      */
     private fun layoutHero(c: PrCelebration.PrCard, cx: Float, baseline: Float, textWidth: Float) {
-        heroPaint.typeface = SwonalFonts.interBlack(context)
-        unitPaint.typeface = SwonalFonts.interExtraBold(context)
-        timesPaint.typeface = SwonalFonts.interExtraBold(context)
+        heroPaint.typeface = SwonalFonts.sansBlack(context)
+        unitPaint.typeface = SwonalFonts.sansExtraBold(context)
+        timesPaint.typeface = SwonalFonts.sansExtraBold(context)
         heroPaint.textSize = dp(HERO_DP)
         unitPaint.textSize = dp(UNIT_DP)
         timesPaint.textSize = dp(TIMES_DP)

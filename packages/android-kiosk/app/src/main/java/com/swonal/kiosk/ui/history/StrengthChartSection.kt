@@ -75,7 +75,7 @@ internal object StrengthChartSection {
         }
         val caption = TextView(ctx).apply {
             textSize = CAPTION_TEXT_SP
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(CAPTION_PAD_TOP_DP), 0, host.dp(CAPTION_PAD_BOTTOM_DP))
         }
@@ -168,7 +168,7 @@ internal object StrengthChartSection {
             addView(TextView(ctx).apply {
                 text = "Over time"
                 textSize = TITLE_TEXT_SP
-                typeface = SwonalFonts.interBlack(ctx)
+                typeface = SwonalFonts.sansBlack(ctx)
                 setTextColor(p.textPrimary)
                 setPadding(0, 0, 0, host.dp(TITLE_GAP_DP))
             })

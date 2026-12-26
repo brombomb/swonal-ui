@@ -1,6 +1,6 @@
 {
   "name": "@swonal-ui/server-app",
-  "version": "2.52.2",
+  "version": "2.53.0",
   "private": true,
   "description": "Swonal UI application server, database layer, pluggable music hub, MCP server, and portrait kiosk UI",
   "scripts": {
@@ -42,6 +42,7 @@
     "@types/react-dom": "^18.3.1",
     "@types/ws": "^8.5.14",
     "@vitejs/plugin-react": "^4.3.4",
+    "ajv": "^8.20.0",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.5.3",
     "prisma": "^5.22.0",

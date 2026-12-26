@@ -307,7 +307,7 @@ class AgentCallDialog : BaseSwonalDialog() {
             textSize = 14f
             gravity = Gravity.CENTER
             includeFontPadding = false
-            typeface = SwonalFonts.interBlack(requireContext())
+            typeface = SwonalFonts.sansBlack(requireContext())
             setTextColor(p.criticalText)
             background = p.criticalBannerDrawable(d, 12f, interactive = true)
             isClickable = true

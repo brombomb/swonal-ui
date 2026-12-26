@@ -148,6 +148,10 @@ android {
             if (System.getenv("CI") == "true") {
                 it.maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
             }
+            // ThemeFontsTest reads the font license texts and this script's packaging lines: rerun it
+            // when either changes.
+            it.inputs.dir(file("../licenses/fonts")).withPropertyName("fontLicenseTexts")
+            it.inputs.file(file("build.gradle.kts")).withPropertyName("appBuildScript")
             // A failed test prints its full assertion message and stack trace, so a CI log says why
             // it failed (the default shows only the exception class and line).
             it.testLogging {
@@ -279,6 +283,25 @@ val syncCatalogAssets by tasks.registering {
 }
 android.sourceSets.getByName("main").assets.srcDir(catalogAssetsDir)
 
+// The bundled fonts' licenses (SIL OFL 1.1 asks every copy of a font to carry its copyright notice and
+// license): packages/android-kiosk/licenses/fonts/ -> assets/licenses/fonts/, next to res/font/ in the APK.
+// Generated under build/ (never committed), so there is one copy in git.
+val fontLicenseAssetsDir = layout.buildDirectory.dir("generated/fontLicenseAssets")
+val syncFontLicenseAssets by tasks.registering {
+    val licenseDir = file("../licenses/fonts")
+    inputs.dir(licenseDir)
+    outputs.dir(fontLicenseAssetsDir)
+    doLast {
+        val out = fontLicenseAssetsDir.get().dir("licenses/fonts").asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        val texts = licenseDir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }.orEmpty()
+        check(texts.any { it.name.endsWith("-OFL.txt") }) { "no font license texts in ${licenseDir.path}" }
+        for (src in texts) src.copyTo(File(out, src.name), overwrite = true)
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(fontLicenseAssetsDir)
+
 // The Swonal motor daemon (packages/tonal-daemon) rides inside the APK so every kiosk build carries the
 // daemon it was released with: assets/daemon/**. BUNDLE_SHA256 (over every file's path and bytes) lets the
 // boot hook (DaemonDeployer) tell whether the copy on the Tonal is the one this APK ships.
@@ -398,5 +421,5 @@ val syncVoskModel by tasks.registering {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(syncWebAssets, syncProgramResources, syncCatalogAssets, syncDaemonAssets, syncVoskModel)
+    dependsOn(syncWebAssets, syncProgramResources, syncCatalogAssets, syncFontLicenseAssets, syncDaemonAssets, syncVoskModel)
 }

@@ -273,22 +273,22 @@ private class StrengthPanel(
     private fun addScoreCard(card: StrengthTabModel.ScoreCard?) {
         body.addView(cardView(card?.description ?: "${StrengthTabModel.EMPTY_TITLE}. ${StrengthTabModel.EMPTY_DETAIL}").apply {
             if (card == null) {
-                addView(text(StrengthTabModel.EMPTY_TITLE, EMPTY_TITLE_TEXT_SP, p.textPrimary).apply { typeface = SwonalFonts.interBlack(ctx) })
+                addView(text(StrengthTabModel.EMPTY_TITLE, EMPTY_TITLE_TEXT_SP, p.textPrimary).apply { typeface = SwonalFonts.sansBlack(ctx) })
                 addView(text(StrengthTabModel.EMPTY_DETAIL, EMPTY_DETAIL_TEXT_SP, p.textMuted).apply {
                     maxLines = 2
                     setPadding(0, host.dp(6), 0, 0)
                 })
                 return@apply
             }
-            addView(text(StrengthTabModel.SCORE_LABEL, LABEL_TEXT_SP, p.textMuted).apply { typeface = SwonalFonts.interBold(ctx) })
+            addView(text(StrengthTabModel.SCORE_LABEL, LABEL_TEXT_SP, p.textMuted).apply { typeface = SwonalFonts.sansBold(ctx) })
             addView(text(card.score, SCORE_TEXT_SP, p.textPrimary).apply {
-                typeface = SwonalFonts.interBlack(ctx)
+                typeface = SwonalFonts.sansBlack(ctx)
                 setPadding(0, host.dp(4), 0, 0)
             })
             addView(text(StrengthTabModel.SCORE_CAPTION, MUTED_TEXT_SP, p.textMuted))
             card.change?.let { change ->
                 addView(text(change.text, BODY_TEXT_SP, if (change.up) p.successText else p.textMuted).apply {
-                    typeface = SwonalFonts.interSemiBold(ctx)
+                    typeface = SwonalFonts.sansSemiBold(ctx)
                     setPadding(0, host.dp(8), 0, 0)
                 })
             }
@@ -328,11 +328,11 @@ private class StrengthPanel(
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = host.dp(ROW_MIN_HEIGHT_DP)
             addView(text(label, labelSp, p.textPrimary).apply {
-                typeface = if (heading) SwonalFonts.interBlack(ctx) else SwonalFonts.interBold(ctx)
+                typeface = if (heading) SwonalFonts.sansBlack(ctx) else SwonalFonts.sansBold(ctx)
             },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(text(value, if (counted) valueSp else MUTED_TEXT_SP, if (counted) p.textPrimary else p.textMuted).apply {
-                typeface = if (counted) SwonalFonts.monoBold(ctx) else SwonalFonts.interSemiBold(ctx)
+                typeface = if (counted) SwonalFonts.monoBold(ctx) else SwonalFonts.sansSemiBold(ctx)
                 gravity = Gravity.END
                 setPadding(host.dp(12), 0, 0, 0)
             })
@@ -365,7 +365,7 @@ private class StrengthPanel(
                 textSize = BODY_TEXT_SP
                 gravity = Gravity.CENTER
                 includeFontPadding = false
-                typeface = SwonalFonts.interBold(ctx)
+                typeface = SwonalFonts.sansBold(ctx)
                 setTextColor(p.textPrimary)
                 background = p.elevatedPillDrawable(density, 10f)
                 isClickable = true
