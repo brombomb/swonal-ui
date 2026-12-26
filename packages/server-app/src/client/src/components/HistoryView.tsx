@@ -1,15 +1,23 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { Activity, ArrowLeft, Calendar, Dumbbell, Settings, Smartphone, TrendingUp, Trophy } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { formatDisplayWeight, getContrastTextColor } from '../utils/units';
+import { isBarExerciseId, shownWeight, totalSuffix } from '../utils/barWeight';
 
 interface HistoryViewProps {
   swonal: ReturnType<typeof useSwonalState>;
 }
 
 export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
-  const { users, activeUser, activeUnit, personalRecords, sessions, switchUser, isSyncHub } = swonal;
+  const { users, activeUser, activeUnit, personalRecords, sessions, exercises, switchUser, isSyncHub } = swonal;
+  // Stable, so the memoized progression charts don't re-render for it.
+  // From the catalog, else (a move it no longer lists, kept by a PR) the move the PR record carries.
+  const isBarExercise = useCallback(
+    (exerciseId: string) =>
+      isBarExerciseId(exercises, exerciseId, personalRecords.find((pr) => pr.exerciseId === exerciseId)?.exercise),
+    [exercises, personalRecords]
+  );
 
   return (
     <div
@@ -117,6 +125,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
             sessions={sessions}
             personalRecords={personalRecords}
             unit={activeUnit}
+            isBarExercise={isBarExercise}
           />
         </div>
 
@@ -132,7 +141,10 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
             </p>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {personalRecords.map((pr) => (
+              {personalRecords.map((pr) => {
+                // Smart Bar moves show the bar total (per arm x 2): as the catalog has the move now, else as the record does.
+                const bar = isBarExerciseId(exercises, pr.exerciseId, pr.exercise);
+                return (
                 <div
                   key={pr.id}
                   className="elevated-pill rounded-2xl p-3.5 flex items-center justify-between gap-3"
@@ -145,14 +157,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
                   </div>
                   <div className="text-right font-mono tabular-nums shrink-0">
                     <p className="font-black text-sm" style={{ color: 'var(--accent-primary)' }}>
-                      {formatDisplayWeight(pr.oneRepMaxEst, activeUnit)} {activeUnit} 1RM
+                      {shownWeight(pr.oneRepMaxEst, activeUnit, bar)} {activeUnit}
+                      {totalSuffix(bar)} 1RM
                     </p>
                     <p className="text-[11px] opacity-70">
-                      Best: {formatDisplayWeight(pr.maxWeightLb, activeUnit)} {activeUnit}
+                      Best: {shownWeight(pr.maxWeightLb, activeUnit, bar)} {activeUnit}
+                      {totalSuffix(bar)}
                     </p>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -392,7 +392,7 @@ describe('web kiosk and Companion wiring', () => {
   it('lights and taps the live pills through the mode picks', () => {
     for (const view of [kiosk, companion]) {
       expect(view).toMatch(
-        /\{MODE_PILLS\.map\(\(id\) => \{\s*const active = isPillLit\(telemetry\.profile_mode, id\);[\s\S]{0,400}?onClick=\{\(\) => tapModePill\(id\)\}/
+        /\{MODE_PILLS\.map\(\(id\) => \{\s*const active = isPillLit\(telemetry\.profile_mode, id\);[\s\S]{0,900}?onClick=\{\(\) => tapModePill\(id\)\}/
       );
       // Voice and coach go through setWeightMode (never turns an assist off), not the pill toggle; the Companion
       // sends its pick as a coach load (refused under load).
@@ -401,9 +401,12 @@ describe('web kiosk and Companion wiring', () => {
       );
       // Experimental pills still send their own mode (the assist is dropped).
       expect(view).toMatch(/EXPERIMENTAL_DYNAMIC_MODES\.map\([\s\S]{0,400}?setWeight\(telemetry\.target_weight_lb, m\.id, m\.defaultPct\)/);
-      // Only the /health reply's own true turns combined modes on.
-      expect(view).toMatch(/setDaemonCompositeModes\(\w+\?\.composite_modes === true\)/);
+      // Each /health reply goes to the hook, where only the reply's own true turns combined modes on.
+      expect(view).toMatch(/\.then\(\(r\) => \(r\.ok \? r\.json\(\) : null\)\)[\s\S]{0,400}?applyDaemonHealth\((\w+)\);/);
     }
+    expect(hook).toMatch(
+      /const applyDaemonHealth = useCallback\(\(health: unknown\) => \{[\s\S]{0,300}?setDaemonCompositeModes\(h\?\.composite_modes === true\);/
+    );
     expect(kiosk).toMatch(/onClick=\{\(\) => setWeightMode\('spotter'\)\}/);
     // A tapped voice offer runs through that same handler.
     expect(companion).toContain('const confirmText = await executeCompanionVoiceActionRef.current(action);');

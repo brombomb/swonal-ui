@@ -71,8 +71,8 @@ describe("server-app's frames and daemon readings for the browser", () => {
   it("tags the daemon's frame with its source and link, then a paired kiosk's as the kiosk's", async () => {
     let before = browser.got.length;
     daemonFrame({ weight_enabled: false, accessory: 'BAR' });
-    await until('the daemon frame', () => browser.got.slice(before).some((m) => m.type === 'telemetry'));
-    expect(browser.got.slice(before).find((m) => m.type === 'telemetry')).toMatchObject({
+    await until('the daemon frame', () => browser.got.slice(before).some((m) => m.type === 'telemetry' && m.source === 'daemon'));
+    expect(browser.got.slice(before).find((m) => m.type === 'telemetry' && m.source === 'daemon')).toMatchObject({
       source: 'daemon',
       daemonLinkId: linkId,
       accessory: 'BAR',
@@ -91,8 +91,8 @@ describe("server-app's frames and daemon readings for the browser", () => {
           daemonLinkId: linkId,
         })
       );
-      await until('the kiosk frame', () => browser.got.slice(before).some((m) => m.type === 'telemetry'));
-      const shown = browser.got.slice(before).find((m) => m.type === 'telemetry')!;
+      await until('the kiosk frame', () => browser.got.slice(before).some((m) => m.type === 'telemetry' && m.source === 'kiosk'));
+      const shown = browser.got.slice(before).find((m) => m.type === 'telemetry' && m.source === 'kiosk')!;
       // Merged over the daemon's last frame, but the kiosk's: no daemon link id on it.
       expect(shown).toMatchObject({ source: 'kiosk', weight_enabled: true, accessory: 'HANDLES' });
       expect(shown).not.toHaveProperty('daemonLinkId');

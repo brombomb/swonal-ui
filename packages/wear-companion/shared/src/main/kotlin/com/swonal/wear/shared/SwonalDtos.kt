@@ -3,6 +3,7 @@ package com.swonal.wear.shared
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -152,6 +153,7 @@ data class SwonalUserSummary(
     val id: String = "",
     val name: String = "",
     val avatarColor: String = "#3B82F6",
+    val accentColor: String? = null,
     val weightUnit: String = "LB"
 )
 
@@ -224,10 +226,59 @@ data class SwonalPersonalRecord(
     val userId: String = "",
     val exerciseId: String = "",
     val exerciseName: String? = null,
+    val exercise: SwonalExerciseSummary? = null,
     val maxWeightLb: Double = 0.0,
     val maxReps: Int = 0,
+    val oneRepMaxEst: Double = 0.0,
     val estimated1Rm: Double = 0.0,
+    val updatedAt: String = "",
     val achievedAt: String = ""
+) {
+    val resolved1Rm: Double
+        get() = if (oneRepMaxEst > 0.0) oneRepMaxEst else estimated1Rm
+
+    val resolvedExerciseName: String?
+        get() = exercise?.name?.takeIf { it.isNotBlank() } ?: exerciseName?.takeIf { it.isNotBlank() }
+}
+
+@Serializable
+data class SwonalNostrIdentity(
+    val userId: String = "",
+    val userName: String = "",
+    val npub: String = "",
+    val pubkeyHex: String = "",
+    val shareWorkouts: Boolean = true,
+    val relays: List<String> = emptyList()
+)
+
+@Serializable
+data class SwonalFriend(
+    val id: String = "",
+    val userId: String = "",
+    val npub: String = "",
+    val pubkeyHex: String = "",
+    val displayName: String = "",
+    val lastSeenAt: String? = null
+)
+
+@Serializable
+data class SwonalFeedReaction(
+    val id: String = "",
+    val authorPubkey: String = "",
+    val authorName: String = "",
+    val emoji: String = "💪",
+    val createdAt: String = ""
+)
+
+@Serializable
+data class SwonalFeedItem(
+    val id: String = "",
+    val kind: Int = 0,
+    val authorPubkey: String = "",
+    val authorName: String = "",
+    val createdAt: String = "",
+    val payload: JsonObject = JsonObject(emptyMap()),
+    val reactions: List<SwonalFeedReaction> = emptyList()
 )
 
 @Serializable

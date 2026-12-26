@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.achievements.AwardCatalog
 import com.swonal.kiosk.achievements.AwardIcons
 import com.swonal.kiosk.achievements.AwardId
 import com.swonal.kiosk.achievements.AwardText
@@ -147,11 +148,33 @@ class AwardCelebrationTest {
             listOf<PrCelebration.Event>(
                 PrCelebration.Award(
                     title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 45,
-                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1", icon = WORKOUTS_ICON
+                    big = true, lifterName = null, accentHex = ACCENT, key = "set-1", icon = WORKOUTS_ICON,
+                    tier = 2, tierCount = WORKOUTS_TIERS, moreIcon = AwardIcons.of(AwardId.STRONG_WEEK)
                 )
             ),
             checks.emitted
         )
+    }
+
+    @Test
+    fun `a ladder's tier and tier count reach the card, a badge's are zero`() {
+        // The badge on top: no tier, so no pips and a gold medal; the ladder's icon is the "+1 more" one.
+        val badgeFirst = Checks { earned(strongWeek(), workouts10().copy(points = 5)) }
+        badgeFirst.log("set-1")
+        assertEquals(AwardCelebrations.Outcome.SHOWN, badgeFirst.nextOutcome())
+        val badge = badgeFirst.emitted.single() as PrCelebration.Award
+        assertEquals(0, badge.tier)
+        assertEquals(0, badge.tierCount)
+        assertEquals(AwardIcons.of(AwardId.WORKOUTS), badge.moreIcon)
+        // A ladder past its listed tiers keeps its real tier: the medal is gold, "Top tier".
+        val repeat = Checks { earned(workouts10().copy(tier = WORKOUTS_TIERS + 2)) }
+        repeat.log("set-1", pr)
+        assertEquals(AwardCelebrations.Outcome.SHOWN, repeat.nextOutcome())
+        val award = (repeat.emitted.last() as PrCelebration.Celebrate).award!!
+        assertEquals(WORKOUTS_TIERS + 2, award.tier)
+        assertEquals(WORKOUTS_TIERS, award.tierCount)
+        assertEquals("", award.moreIcon)
+        assertEquals("Top tier · Gold", award.tierText)
     }
 
     @Test
@@ -162,7 +185,7 @@ class AwardCelebrationTest {
         assertEquals(
             listOf<PrCelebration.Event>(
                 pr.copy(key = "set-1"),
-                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0, WORKOUTS_ICON), key = "set-1")
+                pr.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 0, WORKOUTS_ICON, 2, WORKOUTS_TIERS), key = "set-1")
             ),
             checks.emitted
         )
@@ -557,8 +580,13 @@ class AwardCelebrationTest {
 
     private fun awardCard(setId: String, accent: String, lifterName: String? = null) = PrCelebration.Award(
         title = "10 workouts done", points = 25, moreCount = 1, scoreFrom = 10, scoreTo = 60,
-        big = true, lifterName = lifterName, accentHex = accent, key = setId, icon = WORKOUTS_ICON
+        big = true, lifterName = lifterName, accentHex = accent, key = setId, icon = WORKOUTS_ICON,
+        tier = 2, tierCount = WORKOUTS_TIERS, moreIcon = AwardIcons.of(AwardId.COMEBACK)
     )
+
+    /** The kiosk's award line on a PR card: 10 workouts (tier 2), with Comeback and New high as "+2 more". */
+    private fun kioskAward() =
+        PrCelebration.AwardSummary("10 workouts done", 25, 2, WORKOUTS_ICON, 2, WORKOUTS_TIERS, AwardIcons.of(AwardId.COMEBACK))
 
     @Test
     fun `a kiosk set that makes the 10th workout celebrates the award`() {
@@ -584,7 +612,7 @@ class AwardCelebrationTest {
         assertEquals(setId, prCard.key)
         assertNull(prCard.award)
         // More: Comeback, and New high (125 lb beats each earlier workout's 100 lb).
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 2, WORKOUTS_ICON)), shown[1])
+        assertEquals(prCard.copy(award = kioskAward()), shown[1])
     }
 
     @Test
@@ -637,7 +665,7 @@ class AwardCelebrationTest {
         assertEquals(res.setLog.id, prCard.key)
         assertNull(prCard.award)
         // More: Comeback, and New high (125 lb beats each earlier workout's 100 lb).
-        assertEquals(prCard.copy(award = PrCelebration.AwardSummary("10 workouts done", 25, 2, WORKOUTS_ICON)), shown[1])
+        assertEquals(prCard.copy(award = kioskAward()), shown[1])
     }
 
     @Test
@@ -752,6 +780,8 @@ class AwardCelebrationTest {
         const val DAY_MS = 24L * 60 * 60 * 1000
         /** The top award's icon in these celebrations (10 workouts), which the overlay draws. */
         val WORKOUTS_ICON = AwardIcons.of(AwardId.WORKOUTS)
+        /** The 10-workout award's ladder: its tier 2 of these listed tiers (a bronze medal). */
+        val WORKOUTS_TIERS = AwardCatalog.WORKOUTS.tierCount
         /** As `PrCelebrationOverlay`'s: how many replaced keys it remembers. */
         const val OVERLAY_EARLIER_KEYS = 8
 

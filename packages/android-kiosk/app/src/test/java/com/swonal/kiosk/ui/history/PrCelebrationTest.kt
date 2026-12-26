@@ -205,10 +205,8 @@ class PrCelebrationTest {
     fun partnerEyebrowNamesTheLifterInCapitals() {
         val c = card(set(lifter = " Sam "))!!
         assertEquals("Sam", c.lifterName)
-        assertEquals("NEW PR · ", c.eyebrowLead)
         assertEquals("SAM", c.eyebrowName)
         val solo = card(set())!!
-        assertEquals("NEW PR", solo.eyebrowLead)
         assertEquals("", solo.eyebrowName)
         assertNull(card(set(lifter = "  "))!!.lifterName)
     }

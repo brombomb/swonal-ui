@@ -96,82 +96,84 @@ describe('Companion Voice: tap to apply', () => {
     expect(matchClientVoiceCommand('add 50 pounds', 'LB')).toMatchObject({ deltaLb: 20, label: 'Add +20 lb' });
     expect(matchClientVoiceCommand('drop 5', 'KG')).toMatchObject({ deltaLb: -11, label: 'Drop -5 kg' });
     expect(matchClientVoiceCommand('add 10 pounds', 'KG')).toMatchObject({ deltaLb: 10, label: 'Add +4.5 kg' });
-    expect(matchClientVoiceCommand('set weight to 300', 'LB')).toMatchObject({ targetLb: 200, label: 'Set Weight to 200 lb' });
-    // A weight reads as the dial rounds it, not 49.9 kg.
-    expect(matchClientVoiceCommand('set weight to 50 kg', 'KG')).toMatchObject({ targetLb: 110, label: 'Set Weight to 50 kg' });
+    // At most the machine's top per cable: 100 lb on a Tonal 1, until /health says otherwise.
+    expect(matchClientVoiceCommand('set weight to 300', 'LB')).toMatchObject({ targetLb: 100, label: 'Set Weight to 100 lb' });
+    // A weight reads as the dial rounds it, not 39.9 kg.
+    expect(matchClientVoiceCommand('set weight to 40 kg', 'KG')).toMatchObject({ targetLb: 88, label: 'Set Weight to 40 kg' });
     // A coach answer's own label ("Add +50 lb") is replaced by what a tap sends.
     expect(voiceActionLabel({ type: 'set_weight_delta', deltaLb: 50, label: 'Add +50 lb' }, 'LB')).toBe('Add +20 lb');
     expect(voiceActionLabel({ type: 'set_weight_target', targetLb: 500, label: 'Set Weight to 500 lb' }, 'LB')).toBe(
-      'Set Weight to 200 lb'
+      'Set Weight to 100 lb'
     );
     expect(voiceActionLabel({ type: 'skip_rest', label: 'Skip Rest Timer' }, 'LB')).toBe('Skip Rest Timer');
   });
 
   it('offers a weight as the dial sends it in the current mode', () => {
-    const target = matchClientVoiceCommand('set weight to 180', 'LB') as CoachSuggestedAction;
-    // Eccentric at +25%: 160 lb is the most the dial sends (200 lb with the added load).
-    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45)).toMatchObject({ targetLb: 160, label: 'Set Weight to 160 lb' });
-    expect(offeredVoiceAction(target, 'LB', 'standard', 0, 45)).toMatchObject({ targetLb: 180, label: 'Set Weight to 180 lb' });
-    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25, 45)).toMatchObject({ targetLb: 160, label: 'Set Weight to 72.5 kg' });
+    const target = matchClientVoiceCommand('set weight to 90', 'LB') as CoachSuggestedAction;
+    // Eccentric at +25%: the dial keeps 90 lb and trims the mode's % (setWeightCommand), so the button says 90.
+    expect(offeredVoiceAction(target, 'LB', 'eccentric', 25, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 90 lb' });
+    expect(offeredVoiceAction(target, 'LB', 'standard', 0, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 90 lb' });
+    expect(offeredVoiceAction(target, 'KG', 'eccentric', 25, 45)).toMatchObject({ targetLb: 90, label: 'Set Weight to 41 kg' });
+    // Past the machine's top in any mode: the top.
+    const over = { type: 'set_weight_target', targetLb: 150, label: '' } as CoachSuggestedAction;
+    expect(offeredVoiceAction(over, 'LB', 'eccentric', 60, 45)).toMatchObject({ targetLb: 100, label: 'Set Weight to 100 lb' });
   });
 
   it('sends nothing for a load the dial no longer sends as shown', () => {
     const heard = (prompt: string, unit: 'LB' | 'KG' = 'LB') => matchClientVoiceCommand(prompt, unit) as CoachSuggestedAction;
-    // Offered in Standard, tapped after a switch to Eccentric at +25%.
-    expect(voiceActionFitsDial(heard('set weight to 180'), 45, 'eccentric', 25)).toBe(false);
-    expect(voiceActionFitsDial(heard('set weight to 160'), 45, 'eccentric', 25)).toBe(true);
-    // A step past the top or bottom of the range.
-    expect(voiceActionFitsDial(heard('add 20 pounds'), 190, 'standard', 0)).toBe(false);
+    // Offered in Standard, tapped after a switch to Eccentric at +25%: the base is kept (the % is trimmed), so it fits.
+    expect(voiceActionFitsDial(heard('set weight to 90'), 45, 'eccentric', 25)).toBe(true);
+    expect(voiceActionFitsDial(heard('set weight to 80'), 45, 'eccentric', 25)).toBe(true);
+    // A step past the top or bottom of the range, in any mode.
+    expect(voiceActionFitsDial(heard('add 20 pounds'), 90, 'standard', 0)).toBe(false);
+    expect(voiceActionFitsDial(heard('add 20 pounds'), 90, 'eccentric', 25)).toBe(false);
     expect(voiceActionFitsDial(heard('drop 5 pounds'), 5, 'standard', 0)).toBe(false);
-    expect(voiceActionFitsDial(heard('add 5 pounds'), 190, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(heard('add 5 pounds'), 90, 'standard', 0)).toBe(true);
     // A kg step lands on the dial's half pounds as it is.
     expect(voiceActionFitsDial(heard('add 1 kg', 'KG'), 50, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(heard('skip rest'), 190, 'eccentric', 25)).toBe(true);
-    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–160 lb now. Ask the Coach again.');
-    expect(voiceDialRangeReply('KG', 'standard', 0)).toBe('The dial allows 2.5–90.5 kg now. Ask the Coach again.');
+    expect(voiceActionFitsDial(heard('skip rest'), 90, 'eccentric', 25)).toBe(true);
+    // The dial's range is the machine's in every mode: a mode's extra trims its %, not the weight.
+    expect(voiceDialRangeReply('LB', 'eccentric', 25)).toBe('The dial allows 5–100 lb now. Ask the Coach again.');
+    expect(voiceDialRangeReply('KG', 'standard', 0)).toBe('The dial allows 2.5–45.5 kg now. Ask the Coach again.');
     expect(matchClientVoiceCommand(voiceDialRangeReply('LB', 'standard', 0), 'LB')).toBeNull();
   });
 
-  it('names the weight a mode change sends when the new mode lowers it, and sends nothing once that changed', () => {
+  it('names the weight a mode change sends only when it moves it into the range, and sends nothing once that changed', () => {
     const eccentric = matchClientVoiceCommand('eccentric mode', 'LB') as CoachSuggestedAction;
-    // At 180 lb, Eccentric at its default +25% sends 160 lb: the button says so.
-    const lowered = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 180);
-    expect(lowered).toMatchObject({ type: 'set_mode', offeredLb: 160, label: 'Switch to Eccentric Mode, 160 lb' });
-    expect(offeredVoiceAction(eccentric, 'KG', 'standard', 0, 180).label).toBe('Switch to Eccentric Mode, 72.5 kg');
-    // A weight under the dial's 5 lb floor is sent as 5 lb, and the button says so.
-    expect(offeredVoiceAction(eccentric, 'LB', 'standard', 0, 2)).toMatchObject({
-      offeredLb: 5,
-      label: 'Switch to Eccentric Mode, 5 lb',
-    });
-    // A mode that keeps the weight names none.
-    const kept = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 100);
+    // At 90 lb, Eccentric at its default +25% keeps 90 lb (its % is trimmed to fit): the button names no weight.
+    const kept = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 90);
     expect(kept.label).toBe('Switch to Eccentric Mode');
     expect(kept.offeredLb).toBeUndefined();
-    const spotter = offeredVoiceAction(matchClientVoiceCommand('spotter mode', 'LB') as CoachSuggestedAction, 'LB', 'standard', 0, 180);
+    expect(offeredVoiceAction(eccentric, 'KG', 'standard', 0, 90).label).toBe('Switch to Eccentric Mode');
+    // A weight under the dial's 5 lb floor is sent as 5 lb, and the button says so.
+    const lowered = offeredVoiceAction(eccentric, 'LB', 'standard', 0, 2);
+    expect(lowered).toMatchObject({ type: 'set_mode', offeredLb: 5, label: 'Switch to Eccentric Mode, 5 lb' });
+    const spotter = offeredVoiceAction(matchClientVoiceCommand('spotter mode', 'LB') as CoachSuggestedAction, 'LB', 'standard', 0, 90);
     expect(spotter.label).toBe('Switch to Spotter Mode');
     expect(spotter.offeredLb).toBeUndefined();
     // A tap sends it only while the new mode still sends the weight its button named.
-    expect(voiceActionFitsDial(lowered, 180, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(lowered, 170, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(lowered, 150, 'standard', 0)).toBe(false);
-    expect(voiceActionFitsDial(kept, 120, 'standard', 0)).toBe(true);
-    expect(voiceActionFitsDial(kept, 180, 'standard', 0)).toBe(false);
-    // A weight the button named still sent from a higher weight the new mode lowers to it.
-    expect(voiceActionFitsDial(lowered, 190, 'standard', 0)).toBe(true);
-    // The reply gives the new mode's range when it would lower the weight; when it keeps the weight and only the
-    // weight its button named changed, it says so; a weight's reply stays the current mode's range.
-    const reply = voiceActionRangeReply(kept, 'LB', 'standard', 0, 180);
-    expect(reply).toBe('In Eccentric the dial allows 5–160 lb now. Ask the Coach again.');
-    expect(voiceActionRangeReply(lowered, 'LB', 'standard', 0, 150)).toBe(VOICE_WEIGHT_CHANGED_REPLY);
+    expect(voiceActionFitsDial(lowered, 2, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 4, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(lowered, 75, 'standard', 0)).toBe(false);
+    // A button that named no weight sends the current one, which the new mode keeps, unless it is off the dial.
+    expect(voiceActionFitsDial(kept, 90, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(kept, 60, 'standard', 0)).toBe(true);
+    expect(voiceActionFitsDial(kept, 2, 'standard', 0)).toBe(false);
+    // The reply: when the new mode keeps the weight and only the weight its button named changed, it says so; when
+    // it would move the weight into the range, it gives the new mode's range; a weight's reply stays the current
+    // mode's range.
+    expect(voiceActionRangeReply(lowered, 'LB', 'standard', 0, 75)).toBe(VOICE_WEIGHT_CHANGED_REPLY);
+    const reply = voiceActionRangeReply(kept, 'LB', 'standard', 0, 2);
+    expect(reply).toBe('In Eccentric the dial allows 5–100 lb now. Ask the Coach again.');
     expect(
-      voiceActionRangeReply(matchClientVoiceCommand('add 5 pounds', 'LB') as CoachSuggestedAction, 'LB', 'eccentric', 25, 190)
+      voiceActionRangeReply(matchClientVoiceCommand('add 5 pounds', 'LB') as CoachSuggestedAction, 'LB', 'eccentric', 25, 95)
     ).toBe(voiceDialRangeReply('LB', 'eccentric', 25));
     for (const said of [reply, VOICE_WEIGHT_CHANGED_REPLY]) {
       expect(matchClientVoiceCommand(said, 'LB')).toBeNull();
       expect(isDisengageVoiceCommand(said)).toBe(false);
     }
     // An offeredLb a coach answer might carry never survives on a button that names no weight.
-    expect(offeredVoiceAction({ ...eccentric, offeredLb: 120 }, 'LB', 'standard', 0, 100).offeredLb).toBeUndefined();
+    expect(offeredVoiceAction({ ...eccentric, offeredLb: 70 }, 'LB', 'standard', 0, 50).offeredLb).toBeUndefined();
     // A tap still sends the mode with its default modifier: it asks for the mode, and the mode pick (where modes
     // can't combine, the mode alone) gives it its default modifier.
     const sent: unknown[] = [];
@@ -189,12 +191,13 @@ describe('Companion Voice: tap to apply', () => {
   it('checks a mode change against the dial when tapped and says the new mode\'s range', () => {
     const apply = body('applyPendingVoiceAction');
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThanOrEqual(0);
     const refused = apply.slice(fits, apply.indexOf('return;', fits)).replace(/\s+/g, ' ');
+    // The range in bar totals on a Smart Bar move.
     expect(refused).toContain(
-      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb );'
+      'const reply = voiceActionRangeReply( action, activeUnit, telemetry.profile_mode, telemetry.modifier_pct, telemetry.target_weight_lb, activeBar );'
     );
     const take = body('takeHeardVoiceAction');
     expect(take).toContain('targetWeightLb,');
@@ -318,7 +321,9 @@ describe('Companion Voice: tap to apply', () => {
     const engage = take.indexOf('if (voiceActionNeedsEngageControl(action)) {');
     expect(engage).toBeGreaterThan(run);
     expect(take.slice(engage, take.indexOf('return;', engage))).toContain('setVoiceCoachReply(VOICE_ENGAGE_REPLY);');
-    const offer = take.indexOf('setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb));');
+    const offer = take.indexOf(
+      'setPendingVoiceAction(offeredVoiceAction(action, unit, profileMode, modifierPct, targetWeightLb, bar));'
+    );
     expect(offer).toBeGreaterThan(take.indexOf('return;', engage));
     // Offered, not spoken: the phone's own microphone would hear it.
     expect(take).not.toContain('speakCoachAudio');
@@ -336,7 +341,7 @@ describe('Companion Voice: tap to apply', () => {
     expect(apply.indexOf('setPendingVoiceAction((current)')).toBeGreaterThan(apply.indexOf('return;', engaged));
     // A load the dial no longer sends as shown sends nothing.
     const fits = apply.indexOf(
-      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct)) {'
+      'if (!voiceActionFitsDial(action, telemetry.target_weight_lb, telemetry.profile_mode, telemetry.modifier_pct, activeBar)) {'
     );
     expect(fits).toBeGreaterThan(apply.indexOf('return;', engaged));
     expect(applied).toBeGreaterThan(apply.indexOf('return;', fits));
@@ -492,9 +497,9 @@ describe('Companion Voice: tap to apply', () => {
     const capture = result.indexOf('if (!voicePendingRef.current || !pendingHeardAt) {');
     expect(capture).toBeGreaterThanOrEqual(0);
     const captureBody = result.slice(capture, result.indexOf('} else if', capture));
-    expect(captureBody).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(captureBody).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
     expect(captureBody.replace(/\s+/g, ' ')).toContain(
-      'voicePendingHeardAtRef.current = { workoutAt, restAt, lifterId, overOwnSpeech: companionSpeechMayBeHeard(), };'
+      'voicePendingHeardAtRef.current = { workoutAt, restAt, lifterId, overOwnSpeech: companionSpeechMayBeHeard(), bar, };'
     );
     expect(capture).toBeLessThan(result.indexOf('voicePendingRef.current = trimmed;'));
     // ...and the pause hands it on with the words.
@@ -726,8 +731,12 @@ describe('Companion Voice: tap to apply', () => {
     const sendWs = hook.slice(hook.indexOf('const sendWs = useCallback('), hook.indexOf('}, []);', hook.indexOf('const sendWs = useCallback(')));
     expect(sendWs).toContain('return true;');
     expect(sendWs).toContain('return false;');
-    expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct, true));');
-    expect(hook).toContain('return sendWs(setWeightMessage(weightLb, profile, modifierPct));');
+    // Each returns whether it went out (and, once it did, says if the weight was lowered: noteWeightClamp).
+    for (const flagged of [', true', '']) {
+      expect(hook).toContain(
+        `const sent = sendWs(setWeightMessage(weightLb, profile, modifierPct${flagged}));\n      if (sent) noteWeightClamp(weightLb, profile, modifierPct);\n      return sent;`
+      );
+    }
     expect(hook).toContain('return send(telemetry.target_weight_lb, pick.mode, pick.modifierPct) === false ? false : pick;');
     expect(hook).toContain("const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
     expect(hook).toContain("const sent = sendWs({ type: 'toggle_weight' });");
@@ -747,11 +756,17 @@ describe('Companion Voice: tap to apply', () => {
       expect(source.match(/soundEngine\.playVoiceCommandExecuted\(\)/g)?.length).toBe(1);
     }
     expect(hook).not.toMatch(/setSafetyEvent\(null\);\n\s*(?:return )?sendWs\(/);
-    expect(hook).toContain("skipRest: () => sendWs({ type: 'skip_rest_timer' }),");
+    expect(hook).toContain("skipRest: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },");
     const step = hook.slice(hook.indexOf('const stepRoutine = useCallback('), hook.indexOf('const toggleSoundMuted'));
     expect(step.match(/return 'not_connected';/g)?.length).toBe(2);
     expect(step.match(/return 'moved';/g)?.length).toBe(2);
-    expect(step.match(/return 'unchanged';/g)?.length).toBe(3);
+    expect(step.match(/return 'unchanged';/g)?.length).toBe(4);
+    const guard = step.indexOf('if (installedSession.current || routineSteps.length > 0)');
+    expect(guard).toBeGreaterThan(-1);
+    expect(step.slice(guard, step.indexOf('const nextIdx'))).toMatch(
+      /if \(!routineSteps.length \|\| !sessionMatchesStart[^}]*return 'unchanged';/
+    );
+    expect(step).not.toContain('installedSession.current = null');
     const select = hook.slice(hook.indexOf('const selectFreeExercise = useCallback('));
     const selectBody = select.slice(0, select.indexOf('[activeUser?.id, personalRecords'));
     expect(selectBody).toContain('return false;');
@@ -783,7 +798,7 @@ describe('Companion Voice: tap to apply', () => {
 
   it('judges pending words for the lifter they were heard for: another lifter gets only a weight off', () => {
     // The lifter is taken with the first words, as the workout position is.
-    expect(onResult()).toContain('const { workoutAt, restAt, lifterId } = voiceLatestRef.current;');
+    expect(onResult()).toContain('const { workoutAt, restAt, lifterId, bar } = voiceLatestRef.current;');
     // Both copies of the latest state (the first render's and every later one's) carry it.
     expect(view.match(/lifterId: activeUser\?\.id \?\? null,/g)?.length).toBe(2);
     const ask = body('askCompanionCoach');

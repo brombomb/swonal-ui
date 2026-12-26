@@ -273,11 +273,14 @@ suspend fun SwonalDatabase.noteServerHistoryEditSync(supported: Boolean): Int = 
  * syncs, and rebuilds their records. Returns true when the workout was brought back.
  */
 suspend fun SwonalDatabase.keepWorkoutLive(sessionId: String): Boolean = withTx { c ->
-    HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+    HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId, this)
 }
 
-/** [keepWorkoutLive] inside a caller's transaction (e.g. finishing the workout in progress). */
-internal fun HistoryEditSync.keepWorkoutLiveUnlocked(c: SQLiteConnection, sessionId: String): Boolean {
+/**
+ * [keepWorkoutLive] inside a caller's transaction (e.g. finishing the workout in progress). [db]
+ * puts back the stored records the deletion removed ([reconcileStoredRecordsUnlocked]).
+ */
+internal fun HistoryEditSync.keepWorkoutLiveUnlocked(c: SQLiteConnection, sessionId: String, db: SwonalDatabase): Boolean {
     val state = sessionStateUnlocked(c, sessionId) ?: return false
     val mark = state.deletedAtMs ?: return false
     var latest = state.updatedAtMs
@@ -294,6 +297,7 @@ internal fun HistoryEditSync.keepWorkoutLiveUnlocked(c: SQLiteConnection, sessio
     val changes = PulledHistoryChanges()
     collectSessionPairsUnlocked(c, sessionId, changes)
     for ((lifter, exercise) in changes.prPairs) PrLog.rebuildUnlocked(c, lifter, exercise)
+    db.reconcileStoredRecordsUnlocked(c, changes.prPairs, raise = true)
     recomputeVolumesUnlocked(c, listOf(sessionId))
     return true
 }

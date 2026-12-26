@@ -20,6 +20,9 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.Base64Compat
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -79,10 +82,10 @@ class LocalWorkoutEngineTest {
     )
 
     @Test
-    fun `initializes cold from bundled seed catalog with every catalog exercise, users, templates, and PRs`() = runBlocking {
+    fun `initializes cold from bundled seed catalog with core exercises, users, templates, and PRs`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
-        assertEquals(loadCatalog().entries.size, state.exercises.size)
+        assertEquals(loadCatalog().entries.count { it.key !in com.swonal.kiosk.db.ProgramImport.rules.programKeys }, state.exercises.size)
         assertEquals(146, state.exercises.size)
         assertEquals(2, state.users.size)
         assertEquals(4, state.templates.size)
@@ -464,7 +467,7 @@ class LocalWorkoutEngineTest {
         // Verify the backup SQLite file opens cleanly with BundledSQLiteDriver
         val reopened = SwonalDatabase(backupFile.absolutePath)
         try {
-            assertEquals(loadCatalog().entries.size + 1, reopened.listExercises().size)
+            assertEquals(146 + 1, reopened.listExercises().size)
         } finally {
             reopened.close()
         }
@@ -549,6 +552,42 @@ class LocalWorkoutEngineTest {
         val nowMs = 1763980000123L
         val iso = IsoTime.formatUtc(nowMs)
         assertEquals(nowMs, IsoTime.parseUtcMs(iso))
+    }
+
+    @Test
+    fun `passcode rotation waits for session issuance and new logins use the new generation`() = runBlocking {
+        engine.configureAuth(passcode = "2468")
+        val originalGeneration = engine.authSessionGeneration
+        val loginVerified = CompletableDeferred<Unit>()
+        val allowIssuance = CompletableDeferred<Unit>()
+        val login = async {
+            engine.loginWithPasscode("2468", "phone") { generation ->
+                loginVerified.complete(Unit)
+                allowIssuance.await()
+                assertEquals(generation, engine.authSessionGeneration)
+                generation
+            }.getOrThrow()
+        }
+        loginVerified.await()
+        val rotate = async(start = CoroutineStart.UNDISPATCHED) {
+            engine.configureAuth(passcode = "1357")
+        }
+        assertFalse(rotate.isCompleted)
+        assertEquals(originalGeneration, engine.authSessionGeneration)
+        allowIssuance.complete(Unit)
+        assertEquals(originalGeneration, login.await())
+        rotate.await()
+
+        val newGeneration = engine.authSessionGeneration
+        assertEquals(newGeneration, engine.authSessionGenerationFlow.value)
+        var published = false
+        assertFalse(engine.withAuthGeneration(originalGeneration) { published = true; true })
+        assertFalse(published)
+        assertTrue(engine.withAuthGeneration(newGeneration) { published = true; true })
+        assertTrue(published)
+        assertNotEquals(originalGeneration, newGeneration)
+        assertNull(engine.loginWithPasscode("2468", "phone") { it }.getOrThrow())
+        assertEquals(newGeneration, engine.loginWithPasscode("1357", "phone") { it }.getOrThrow())
     }
 
     @Test
@@ -1458,9 +1497,9 @@ class LocalWorkoutEngineTest {
         assertEquals(listOf(benchLoad), sent)
         assertEquals(listOf(taylor.id), asked)
 
-        // A load-adding next step caps the weight for its own mode and %: 190 lb with chains 50% peaks
-        // over 200 lb, so 133 lb
-        assertEquals(133.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
+        // A load-adding next step keeps its weight (Tonal's own rule): 190 lb with chains 50% would peak over
+        // 200 lb, so the send trims the % instead (Units.capModifierPct), never the base
+        assertEquals(190.0, alexLogs(next(noPr.id, "chains", 50, 190.0)).nextStepTargetLb!!, 0.01)
 
         // The same exercise in another mode: the same 85% of the bench PR, for that step's mode
         asked.clear()

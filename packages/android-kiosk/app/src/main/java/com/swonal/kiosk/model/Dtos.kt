@@ -60,6 +60,10 @@ val SwonalJson = Json {
 data class CableData(
     val position: Double = 0.0,
     val velocity: Double = 0.0,
+    /**
+     * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
+     * fix this equals the frame's applied weight on both sides (weight off: 0); older daemons sent half of it.
+     */
     @SerialName("load_lb") val loadLb: Double = 0.0
 )
 
@@ -106,8 +110,49 @@ data class TelemetryFrame(
      * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
      * daemons never send it.
      */
-    @SerialName("link_lost") val linkLost: Boolean = false
-)
+    @SerialName("link_lost") val linkLost: Boolean = false,
+    /**
+     * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
+     * "STOCK_MODE"). Older daemons omit this field.
+     */
+    @SerialName("motor_state") val motorState: String? = null,
+    /**
+     * Set by the daemon while [motorState] reads FAULT only because a refused handle / bar press is confirming
+     * its disengage (the board latched the press on by itself), for at most ~3 s. The press's own `safety_event`
+     * follows: its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a cutout),
+     * which can come later than that if a disengage write is still going out. Older daemons never send it.
+     */
+    @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false,
+    /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null
+     *  (older daemons never send them). Read only to tell which reps an assist made lighter ([AssistedRepTracker]); never to drive the motor. */
+    @SerialName("motor_base_weight_lb") val motorBaseWeightLb: Double? = null,
+    @SerialName("spotted_weight_lb") val spottedWeightLb: Double? = null,
+    /**
+     * The motor board moved the load's start point to where the cables were held still: no pull until they go in past
+     * it, with the weight still on. Set by the daemon until the load is back or the weight is off; older daemons never
+     * send it. Shown as a notice ([StartPointNotice]); never a reason to send the motor anything.
+     */
+    @SerialName("start_point_moved") val startPointMoved: Boolean = false
+) {
+    /**
+     * Whether this frame's FAULT is one to show (the banner and Recover Motor): a FAULT, but not the provisional
+     * one of a refused press the daemon is still confirming ([heldPressConfirming]), which ends in that press's
+     * `safety_event`. Everything that decides whether the weight may be on still reads [motorState].
+     */
+    val faultShown: Boolean
+        get() = motorState == "FAULT" && !heldPressConfirming
+}
+
+/** When the "start point moved" notice shows. */
+object StartPointNotice {
+    /**
+     * Only for a live frame with the weight on. [motorUnreachable]: frames stopped, so the last one says nothing about
+     * now. Under a motor fault or a lost link the red banner has the screen to itself.
+     */
+    fun isShown(frame: TelemetryFrame, motorUnreachable: Boolean): Boolean =
+        frame.startPointMoved && frame.weightEnabled && !frame.snapshot && !motorUnreachable &&
+            !frame.linkLost && frame.motorState != "FAULT"
+}
 
 @Serializable
 data class User(
@@ -241,6 +286,18 @@ object ExerciseFields {
 }
 
 @Serializable
+data class SetTarget(
+    val reps: Int? = null,
+    val seconds: Int? = null,
+    val programLoadPct: Double? = null,
+    val mode: String? = null,
+    val modifierPct: Int? = null,
+    val restSeconds: Int? = null,
+    val sourceSet: String? = null,
+    val note: String? = null
+)
+
+@Serializable
 data class WorkoutBlockItem(
     val exerciseId: String,
     val sets: Int = 3,
@@ -248,14 +305,20 @@ data class WorkoutBlockItem(
     val mode: String = "standard",
     val modifierPct: Int = 0,
     /**
-     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * The step's fixed weight, always loaded as typed. Ignored on personalized program steps and on ordinary AUTO steps for lifters with
      * Auto-Adjust ON, which use their remembered weight.
      */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
     val accessory: String? = null,
     /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
-    val autoWeight: Boolean = false
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val setTargets: List<SetTarget>? = null,
+    val note: String? = null
 )
 
 @Serializable
@@ -296,8 +359,25 @@ data class RoutineStep(
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
     val accessory: String? = null,
-    val autoWeight: Boolean = false
-)
+    val autoWeight: Boolean = false,
+    val targetSeconds: Int? = null,
+    val sourceSet: String? = null,
+    /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
+    val programLoadPct: Double? = null,
+    val note: String? = null
+) {
+    // Reduced and timed steps still load personalized weights, but don't train the saved
+    // rep-goal weight or use up this exercise's First Set Only allowance.
+    val progressionEligible: Boolean
+        get() = autoWeight && targetSeconds == null && (programLoadPct == null ||
+            (programLoadPct == 100.0 && blockType != "WARMUP"))
+
+    fun targetLabel(): String = when {
+        targetSeconds == null -> "$targetReps reps"
+        targetReps == 1 -> "$targetSeconds sec"
+        else -> "$targetReps reps · $targetSeconds sec"
+    }
+}
 
 @Serializable
 data class QueuedWorkoutPayload(
@@ -569,9 +649,16 @@ data class DaemonHealth(
     // The daemon's configured safety range; null from daemons that don't report it.
     @SerialName("minimum_resistance_lb") val minimumResistanceLb: Double? = null,
     @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null,
+    // The Tonal model's own per-cable limit (100 Tonal 1, 125 Tonal 2), its name and where the daemon got it
+    // (serial, config, default); null from daemons older than per-model limits.
+    @SerialName("model_max_per_cable_lb") val modelMaxPerCableLb: Double? = null,
+    @SerialName("machine_model") val machineModel: String? = null,
+    @SerialName("machine_model_source") val machineModelSource: String? = null,
     // Whether the daemon holds button engages for a step load now (hold_button_engage); null from
     // daemons without the command, which ignore it.
-    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null
+    @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
+    // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
+    @SerialName("composite_modes") val compositeModes: Boolean? = null
 )
 
 @Serializable
@@ -671,7 +758,12 @@ data class CoachSuggestedAction(
      * as itself), which its label shows. A tap sends exactly this, or nothing. Kiosk-side only, never
      * in a payload.
      */
-    @Transient val offeredLb: Double? = null
+    @Transient val offeredLb: Double? = null,
+    /**
+     * The suggestion was made and labelled for a Smart Bar move ([BarWeight]): its label shows bar totals (its
+     * numbers are per arm). A tap applies it only while the move still is one. Kiosk-side only, never in a payload.
+     */
+    @Transient val barTotal: Boolean = false
 )
 
 @Serializable
@@ -705,7 +797,15 @@ data class PrHit(
     val weightLb: Double,
     val reps: Int,
     /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
-    val userId: String = ""
+    val userId: String = "",
+    /**
+     * The record this PR beat: its base weight (`pr_events.prev_weight_lb`; a bodyweight exercise's
+     * record is its reps, whatever weight it carried). Null when unknown, e.g. a summary saved by a
+     * build from before this field.
+     */
+    val prevWeightLb: Double? = null,
+    /** The record this PR beat: its reps (`pr_events.prev_reps`). Null when unknown, like [prevWeightLb]. */
+    val prevReps: Int? = null
 )
 
 /** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */

@@ -473,7 +473,7 @@ class ExerciseCatalogReconcileTest {
         val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Garage Sled Push", notes = "mine")
         val before = rows()
         val report = run()
-        assertEquals(96, newer.size)
+        assertEquals(281, newer.size)
         assertEquals(CatalogReconcileReport(inserted = newer.size), report)
         val after = rows().associateBy { it.id }
         for (r in before) assertEquals(r, after[r.id], r.name)

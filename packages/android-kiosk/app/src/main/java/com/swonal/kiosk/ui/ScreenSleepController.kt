@@ -285,11 +285,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             return
         }
         val st = app.repository.uiStateFlow.value
-        val palette = SwonalThemeTokens.resolve(
-            st.activeThemeMode,
-            st.activeAccentHex,
-            SwonalThemeTokens.isSystemNight(activity)
-        )
+        val palette = st.palette(SwonalThemeTokens.isSystemNight(activity))
         warningDialog = ScreenSleepWarningDialog(activity, palette) {
             IdleActivityTracker.noteActivity()
             dismissWarning()

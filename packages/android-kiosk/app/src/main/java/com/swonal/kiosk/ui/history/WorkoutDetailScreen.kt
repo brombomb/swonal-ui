@@ -11,12 +11,14 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.swonal.kiosk.db.history.ExerciseComparison
+import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.db.history.HistorySet
 import com.swonal.kiosk.db.history.Trend
 import com.swonal.kiosk.db.history.WorkoutDetail
 import com.swonal.kiosk.db.history.WorkoutDetailExercise
 import com.swonal.kiosk.db.history.WorkoutDetailRules
 import com.swonal.kiosk.db.history.workoutDetail
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
@@ -27,10 +29,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.compact
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.editLabel
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatDuration
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.formatVolume
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.full
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.joinNames
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.lighterLine
+import com.swonal.kiosk.ui.history.WorkoutDetailFormat.oneLine
 import com.swonal.kiosk.ui.history.WorkoutDetailFormat.unitLabel
 import kotlin.math.roundToLong
 
@@ -174,8 +179,10 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 if (ex.firstTime) addView(tag(host, "FIRST TIME", p.accentMutedDrawable(density(ctx), 8f, interactive = false), p.textPrimary))
                 addView(text(ctx, "›", 26f, SwonalFonts.interBold(ctx), p.textMuted).apply { setPadding(host.dp(12), 0, 0, 0) })
             })
-            ex.comparison?.let { cmp -> ex.best?.let { addView(comparisonLine(host, cmp, it.weightLb, it.reps, ex.bodyweight, unit)) } }
-            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit, editable)) }
+            // A Smart Bar move's sets show the bar total ([BarWeight]); they are stored per arm.
+            val bar = BarWeight.isBarMove(ex.exerciseId, host.repo.uiStateFlow.value.exercises)
+            ex.comparison?.let { cmp -> ex.best?.let { addView(comparisonLine(host, cmp, it.weightLb, it.reps, ex.bodyweight, unit, bar)) } }
+            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit, editable, bar)) }
         }
     }
 
@@ -185,7 +192,8 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         todayWeight: Double,
         todayReps: Int,
         bodyweight: Boolean,
-        unit: String
+        unit: String,
+        bar: Boolean
     ): View {
         val ctx = host.context
         val p = host.palette
@@ -194,8 +202,8 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             Trend.SAME -> "=" to p.textMuted
             Trend.DOWN -> "▼" to p.warningText
         }
-        val last = compact(cmp.last.weightLb, cmp.last.reps, bodyweight, unit)
-        val today = compact(todayWeight, todayReps, bodyweight, unit)
+        val last = compact(cmp.last.weightLb, cmp.last.reps, bodyweight, unit, bar)
+        val today = compact(todayWeight, todayReps, bodyweight, unit, bar)
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -205,7 +213,15 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         }
     }
 
-    private fun setRow(host: HistoryHost, index: Int, set: HistorySet, ex: WorkoutDetailExercise, unit: String, editable: Boolean): View {
+    private fun setRow(
+        host: HistoryHost,
+        index: Int,
+        set: HistorySet,
+        ex: WorkoutDetailExercise,
+        unit: String,
+        editable: Boolean,
+        bar: Boolean
+    ): View {
         val ctx = host.context
         val p = host.palette
         val d = density(ctx)
@@ -221,8 +237,15 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             addView(text(ctx, "Set $index", 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply {
                 layoutParams = LinearLayout.LayoutParams(host.dp(64), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
-            addView(text(ctx, full(set.weightLb, set.reps, ex.bodyweight, unit), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
-                fontFeatureSettings = "tnum"
+            // Lighter reps go on a second, smaller line so the row keeps its width for the tags and buttons.
+            addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(text(ctx, full(set.weightLb, set.reps, ex.bodyweight, unit, bar), 17f, SwonalFonts.monoBold(ctx), p.textPrimary).apply {
+                    fontFeatureSettings = "tnum"
+                })
+                lighterLine(set)?.let { line ->
+                    addView(text(ctx, line, 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply { fontFeatureSettings = "tnum" })
+                }
             })
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
@@ -232,13 +255,13 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 val label = "${ex.name ?: "Unknown exercise"} · Set $index"
                 addView(actionButton(host, "Edit", destructive = false, description = "Edit set $index") {
                     host.showDialog(
-                        SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, label),
+                        SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, editLabel(label, set), barTotal = bar),
                         SetEditDialog.TAG
                     )
                 })
                 addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
                     host.showDialog(
-                        HistoryDeleteDialog.forSet(set.id, "$label · ${full(set.weightLb, set.reps, ex.bodyweight, unit)}"),
+                        HistoryDeleteDialog.forSet(set.id, "$label · ${oneLine(set, ex.bodyweight, unit, bar)}"),
                         HistoryDeleteDialog.TAG
                     )
                 })
@@ -303,13 +326,32 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
 internal object WorkoutDetailFormat {
     fun unitLabel(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"
 
-    /** "65 lb × 10", or "15 reps" for bodyweight. */
-    fun full(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-        if (bodyweight) "$reps reps" else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit)} × $reps"
+    /** "65 lb × 10", "130 lb total × 10" on a Smart Bar move ([bar]), or "15 reps" for bodyweight. */
+    fun full(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, bar: Boolean = false): String =
+        if (bodyweight) "$reps reps" else "${BarWeight.compact(weightLb, unit, bar)} ${BarWeight.unitWord(unit, bar)} × $reps"
 
-    /** "65×10" as in the comparison line, or "15 reps" for bodyweight. */
-    fun compact(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String): String =
-        if (bodyweight) "$reps reps" else "${Units.formatCompactWeight(weightLb, unit)}×$reps"
+    /** "+ 12 Burnout": the set's lighter reps, shown under its full-weight reps; null when it has none. */
+    fun lighterLine(set: HistorySet): String? = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode)?.let { "+ $it" }
+
+    /** A set on one line: [full] for its full-weight reps, then its lighter reps ("65 lb × 8 + 12 Burnout", "8 reps + 12 Burnout"). */
+    fun oneLine(set: HistorySet, bodyweight: Boolean, unit: String, bar: Boolean = false): String {
+        val text = full(set.weightLb, set.reps, bodyweight, unit, bar)
+        return lighterLine(set)?.let { "$text $it" } ?: text
+    }
+
+    /**
+     * The Edit dialog's label. Its Reps are the full-weight reps, so a set with lighter reps says its
+     * lighter reps stay as logged ("the 12 Burnout reps stay as logged").
+     */
+    fun editLabel(label: String, set: HistorySet): String {
+        val lighter = HistoryRules.lighterRepsLabel(set.assistedReps, set.mode) ?: return label
+        val tail = if (set.assistedReps == 1) "rep stays" else "reps stay"
+        return "$label · Reps here are full-weight reps; the $lighter $tail as logged"
+    }
+
+    /** "65×10" as in the comparison line (the bar total on a Smart Bar move), or "15 reps" for bodyweight. */
+    fun compact(weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, bar: Boolean = false): String =
+        if (bodyweight) "$reps reps" else "${BarWeight.compact(weightLb, unit, bar)}×$reps"
 
     /** Volume in the lifter's unit with thousands separators. */
     fun formatVolume(volumeLb: Double, unit: String): String {

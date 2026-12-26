@@ -1,5 +1,10 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.net.useLegacyWeightRangeForTest
+import com.swonal.kiosk.db.state
+import com.swonal.kiosk.db.ProgramDeletion
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
@@ -16,6 +21,7 @@ import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoWSD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +35,7 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Cookie
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -40,15 +47,29 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -99,6 +120,268 @@ class EmbeddedSwonalServerTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `HTTPS shutdown or session revocation releases a stalled websocket writer`(revoke: Boolean) {
+        val tempDir = Files.createTempDirectory("swonal-websocket-stop-").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = testScope,
+            localDbPath = ":memory:",
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val server = EmbeddedSwonalServer(repo, 0, tempDir, { null }, { null }, secureCompanion = true)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val material = LocalTlsCertManager(tempDir).createMaterial(emptyList())
+            server.makeAbortableSecure(material.tls)
+            val ca = CertificateFactory.getInstance("X.509")
+                .generateCertificate(material.caPem.byteInputStream())
+            val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("trainer", ca)
+            }
+            val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(trust)
+            }
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, trustManager.trustManagers, null) }
+            server.startServer()
+            ssl.socketFactory.createSocket().use { client ->
+                client.receiveBufferSize = 1024
+                client.soTimeout = 5000
+                client.connect(InetSocketAddress("127.0.0.1", server.listeningPort))
+                val request = "GET /ws HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${server.listeningPort}\r\n" +
+                    "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                    "Sec-WebSocket-Version: 13\r\n\r\n"
+                client.getOutputStream().write(request.toByteArray())
+                val input = client.getInputStream().buffered()
+                // Read the upgrade header without consuming any bytes from the initial frames.
+                val headers = StringBuilder()
+                while (!headers.endsWith("\r\n\r\n")) {
+                    val byte = input.read()
+                    check(byte >= 0) { "WebSocket closed before upgrade" }
+                    headers.append(byte.toChar())
+                }
+                assertTrue(headers.startsWith("HTTP/1.1 101"))
+                repeat(3) { NanoWSD.WebSocketFrame.read(input) }
+
+                // A frame larger than the socket buffers blocks sendFrame while this client stops reading.
+                val writer = executor.submit { server.broadcastRawWsFrame("x".repeat(16 * 1024 * 1024)) }
+                assertThrows(TimeoutException::class.java) { writer.get(500, TimeUnit.MILLISECONDS) }
+                val disconnect = executor.submit {
+                    if (revoke) {
+                        runBlocking { repo.localEngine.configureAuth(passcode = "2468") }
+                        server.broadcastRawWsFrame("""{"type":"revocation_probe"}""")
+                    } else {
+                        server.stopServer()
+                    }
+                }
+                disconnect.get(5, TimeUnit.SECONDS)
+                writer.get(5, TimeUnit.SECONDS)
+            }
+        } finally {
+            server.stopServer()
+            executor.shutdownNow()
+            testScope.cancel()
+            repo.localDb.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `HTTPS refresh keeps the verified root and keeps login cookies off HTTP`() = runBlocking {
+        val tempDir = Files.createTempDirectory("swonal-https-test-").toFile()
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = testScope,
+            localDbPath = ":memory:",
+            secretCipherOverride = PlaintextTestCipher
+        )
+        fun server(
+            port: Int,
+            secure: Boolean,
+            sessions: ConcurrentHashMap<String, EmbeddedSwonalServer.AuthSession> = ConcurrentHashMap(),
+            ca: () -> String?
+        ) = EmbeddedSwonalServer(
+            repo, port, tempDir, { null }, { null }, allowTestRemoteIpHeader = true,
+            caCertPemProvider = ca, secureCompanion = secure, authSessions = sessions
+        )
+        var httpsPort = 0
+        val listener = LocalHttpsListener(LocalTlsCertManager(tempDir)) { material, sessions ->
+            server(httpsPort, true, sessions) { material.caPem }
+        }
+        val http = server(0, false) { listener.connection.value?.caPem }
+        val plain = OkHttpClient()
+        val json = "application/json".toMediaType()
+        fun request(url: String) = Request.Builder().url(url)
+        try {
+            http.startServer()
+            val httpBase = "http://127.0.0.1:${http.listeningPort}"
+            fun downloadCa() = plain.newCall(request("$httpBase/api/tls/ca.crt").build()).execute().use {
+                assertEquals(200, it.code)
+                it.body!!.string()
+            }
+            listener.refresh(true, setOf("192.168.0.140"))
+            val first = checkNotNull(listener.connection.value)
+            httpsPort = first.port
+            val caPem = downloadCa()
+            assertEquals(first.caPem, caPem)
+            val ca = CertificateFactory.getInstance("X.509").generateCertificate(caPem.byteInputStream())
+            val trust = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                load(null, null)
+                setCertificateEntry("trainer", ca)
+            }
+            val tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }
+                .trustManagers.filterIsInstance<X509TrustManager>().single()
+            val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }
+            val https = OkHttpClient.Builder().sslSocketFactory(ssl.socketFactory, tm).build()
+            val httpsBase = "https://127.0.0.1:$httpsPort"
+            fun peerCertificate(): X509Certificate {
+                https.connectionPool.evictAll()
+                return https.newCall(request("$httpsBase/api/health").build()).execute().use {
+                    assertEquals(200, it.code)
+                    it.handshake!!.peerCertificates.first() as X509Certificate
+                }
+            }
+
+            assertTrue(peerCertificate().subjectAlternativeNames.any { it[1] == "192.168.0.140" })
+            fun loginRequest(base: String, passcode: String = "2468") = request("$base/api/auth/login")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .post("""{"passcode":"$passcode"}""".toRequestBody(json)).build()
+            fun trainerCamera(cookie: String? = null) = request("$httpsBase/api/trainer-camera")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .apply { if (cookie != null) header("Cookie", cookie) }
+            https.newCall(trainerCamera()
+                .header("Origin", httpsBase)
+                .post("{}".toRequestBody(json)).build()).execute().use {
+                assertEquals(401, it.code)
+                assertEquals("close", it.header("Connection"))
+            }
+            https.newCall(loginRequest(httpsBase)).execute().use {
+                assertEquals(401, it.code)
+                assertFalse(it.headers.names().contains("Set-Cookie"))
+            }
+            fun configure() = request("$httpBase/api/auth/configure")
+                .post("""{"enabled":true,"passcode":"2468","trustLocalhost":true}""".toRequestBody(json))
+            plain.newCall(configure().header("x-swonal-test-remote-ip", "192.168.0.142").build())
+                .execute().use { assertEquals(403, it.code) }
+            plain.newCall(configure().build()).execute().use { assertEquals(200, it.code) }
+
+            fun cookie(client: OkHttpClient, req: Request): Cookie = client.newCall(req).execute().use {
+                assertEquals(200, it.code)
+                checkNotNull(Cookie.parse(req.url, it.header("Set-Cookie")!!))
+            }
+            val login = loginRequest(httpsBase)
+            val secureCookie = cookie(https, login)
+            val plainCookie = cookie(plain, loginRequest(httpBase))
+            assertEquals("__Host-swonal_session", secureCookie.name)
+            assertTrue(secureCookie.secure)
+            assertTrue(secureCookie.matches(login.url))
+            assertFalse(secureCookie.matches(loginRequest(httpBase).url))
+            assertEquals("swonal_session", plainCookie.name)
+            assertFalse(plainCookie.secure)
+            val secureHeader = "${secureCookie.name}=${secureCookie.value}"
+            val plainHeader = "${plainCookie.name}=${plainCookie.value}"
+            fun assertCameraAccess(header: String?, status: Int) {
+                https.newCall(trainerCamera(header).build()).execute().use { assertEquals(status, it.code) }
+            }
+            assertCameraAccess(secureHeader, 204)
+            assertCameraAccess(plainHeader, 401)
+            assertCameraAccess("${secureCookie.name}=${plainCookie.value}", 401)
+
+            listener.refresh(true, setOf("192.168.0.141", "10.0.0.12"))
+            val refreshed = checkNotNull(listener.connection.value)
+            assertEquals(httpsPort, refreshed.port)
+            assertEquals(first.caFileSha256, refreshed.caFileSha256)
+            assertEquals(caPem, downloadCa())
+            val sans = peerCertificate().subjectAlternativeNames.map { it[1] }.toSet()
+            assertTrue(sans.containsAll(listOf("192.168.0.141", "10.0.0.12")))
+            assertFalse("192.168.0.140" in sans)
+            assertCameraAccess(secureHeader, 204)
+
+            // Login cookies also authorize established WebSockets on both listeners.
+            fun connectSocket(client: OkHttpClient, base: String, header: String): Pair<WebSocket, CountDownLatch> {
+                val initialFrames = CountDownLatch(3)
+                val disconnected = CountDownLatch(1)
+                val socket = client.newWebSocket(
+                    request("$base/ws").header("x-swonal-test-remote-ip", "192.168.0.142")
+                        .header("Cookie", header).build(),
+                    object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            initialFrames.countDown()
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            disconnected.countDown()
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            disconnected.countDown()
+                        }
+                    }
+                )
+                assertTrue(initialFrames.await(5, TimeUnit.SECONDS), "Expected authenticated initial frames")
+                return socket to disconnected
+            }
+            val (httpSocket, httpDisconnected) = connectSocket(plain, httpBase, plainHeader)
+            val (httpsSocket, httpsDisconnected) = connectSocket(https, httpsBase, secureHeader)
+            try {
+                // Revocation must reject both outbound broadcasts and inbound commands.
+                repo.localEngine.configureAuth(passcode = "1357")
+                http.broadcastRawWsFrame("""{"type":"revocation_probe"}""")
+                httpsSocket.send("""{"type":"ping"}""")
+                assertTrue(httpDisconnected.await(5, TimeUnit.SECONDS), "HTTP WebSocket was not revoked")
+                assertTrue(httpsDisconnected.await(5, TimeUnit.SECONDS), "HTTPS WebSocket was not revoked")
+            } finally {
+                httpSocket.cancel()
+                httpsSocket.cancel()
+            }
+
+            // A replacement listener must not restore a cookie issued under the previous passcode.
+            assertCameraAccess(secureHeader, 401)
+            listener.refresh(true, setOf("192.168.0.142"))
+            assertCameraAccess(secureHeader, 401)
+            val staleConfigure = request("$httpsBase/api/auth/configure")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .header("Cookie", secureHeader)
+                .post("""{"enabled":false}""".toRequestBody(json)).build()
+            https.newCall(staleConfigure).execute().use { assertEquals(401, it.code) }
+            val newCookie = cookie(https, loginRequest(httpsBase, "1357"))
+            val newHeader = "${newCookie.name}=${newCookie.value}"
+            assertCameraAccess(newHeader, 204)
+            repo.localEngine.configureAuth(enabled = false)
+            assertCameraAccess(newHeader, 401)
+            repo.localEngine.configureAuth(enabled = true, passcode = "1357")
+            assertCameraAccess(newHeader, 401)
+            val currentCookie = cookie(https, loginRequest(httpsBase, "1357"))
+            val currentHeader = "${currentCookie.name}=${currentCookie.value}"
+            assertCameraAccess(currentHeader, 204)
+
+            val logoutRequest = request("$httpsBase/api/auth/logout")
+                .header("x-swonal-test-remote-ip", "192.168.0.142")
+                .header("Cookie", currentHeader)
+                .post("".toRequestBody()).build()
+            val logout = cookie(https, logoutRequest)
+            assertEquals(secureCookie.name, logout.name)
+            assertTrue(logout.secure)
+            assertEquals(Long.MIN_VALUE, logout.expiresAt)
+            assertCameraAccess(currentHeader, 401)
+
+            listener.refresh(false, emptySet())
+            plain.newCall(request("$httpBase/api/tls/ca.crt").build()).execute().use { assertEquals(404, it.code) }
+        } finally {
+            listener.refresh(false, emptySet())
+            http.stopServer()
+            testScope.cancel()
+            repo.localDb.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
     @Test
     fun `a Companion weight profile is one of the existing modes or exactly one of the six combined modes`() {
         assertEquals(
@@ -123,6 +406,7 @@ class EmbeddedSwonalServerTest {
             localDbPath = ":memory:",
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         val server = EmbeddedSwonalServer(
             repo = repo,
             port = 0,
@@ -135,7 +419,10 @@ class EmbeddedSwonalServerTest {
             repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
             val token = repo.localEngine.getOrCreateLocalApiToken()
             val cookie = "${EmbeddedSwonalServer.COOKIE_NAME}=${server.issueAuthSessionCookie()}"
+            assertNull(server.runningWebPort)
             server.startServer()
+            assertTrue(server.listeningPort > 0)
+            assertEquals(server.listeningPort, server.runningWebPort)
             fun readiness(userId: String, bearer: String? = null, sessionCookie: String? = null) = http.newCall(
                 Request.Builder().url("http://127.0.0.1:${server.listeningPort}/api/readiness/$userId")
                     .apply {
@@ -187,12 +474,26 @@ class EmbeddedSwonalServerTest {
                 assertEquals(0, response["muscles"]!!.jsonArray.size)
             }
 
+            // The native dashboard takes the same permit before launching its database read.
+            assertTrue(repo.readinessReadMutex.tryLock())
+            try {
+                readiness("second-lifter", sessionCookie = cookie).use { busy ->
+                    assertEquals(503, busy.code)
+                    assertEquals("1", busy.header("Retry-After"))
+                }
+            } finally {
+                repo.readinessReadMutex.unlock()
+            }
+            readiness("second-lifter", sessionCookie = cookie).use { assertEquals(200, it.code) }
+
             // The in-memory policy must reflect committed credential and passcode changes.
             repo.localDb.setSetting(LocalWorkoutEngine.SETTING_LOCAL_API_TOKEN, "replacement-test-token")
             readiness("second-lifter", bearer = token).use { assertEquals(401, it.code) }
             readiness("second-lifter", bearer = "replacement-test-token").use { assertEquals(200, it.code) }
             assertTrue(repo.localEngine.configureAuth(enabled = false).authenticated)
             readiness("second-lifter").use { assertEquals(200, it.code) }
+            server.stopServer()
+            assertNull(server.runningWebPort)
         } finally {
             server.stopServer()
             testScope.cancel()
@@ -243,6 +544,7 @@ class EmbeddedSwonalServerTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
 
         runBlocking {
             repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true)
@@ -344,6 +646,41 @@ class EmbeddedSwonalServerTest {
                     .map { it["modifierPct"]!!.jsonPrimitive.int }
                 assertEquals(List(16) { 35 }, modifierPcts)
             }
+            // Creating a custom plan from a companion invalidates the trainer calendar
+            // even when the lifter, session and list of templates have not changed.
+            val calendarVersion = repo.setsLoggedFlow.value
+            val routineId = repo.uiStateFlow.value.templates.first { it.userId == "u-alex" }.id
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"userId":"u-alex","name":"Calendar","weeks":[["$routineId"]]}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r ->
+                assertEquals(201, r.code)
+                assertTrue(repo.setsLoggedFlow.value > calendarVersion)
+            }
+            // Deleting it: same checks as the other program actions, and the calendar redraws.
+            val calendarPlan = runBlocking { repo.localDb.listPrograms("u-alex") }.single { it.name == "Calendar" }
+            fun deleteProgram(id: String, query: String = "?userId=u-alex") = http.newCall(
+                Request.Builder().url("$baseUrl/api/programs/$id$query").delete().build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            assertEquals(404, deleteProgram(java.util.UUID.randomUUID().toString()).first)
+            assertEquals(400, deleteProgram(calendarPlan.id, "").first, "no lifter named")
+            for (revision in listOf("1", "x", "", "%20")) {
+                assertEquals(400, deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$revision").first, "revision=$revision")
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/programs")
+                    .post("""{"action":"delete","userId":"u-alex","programId":"${calendarPlan.id}"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> assertEquals(400, r.code, "delete is not a POST action") }
+            assertEquals(1, runBlocking { repo.localDb.listPrograms("u-alex") }.size)
+            val beforeDelete = repo.setsLoggedFlow.value
+            val current = calendarPlan.state.revision
+            assertEquals(200 to """{"deleted":true}""", deleteProgram(calendarPlan.id, "?userId=u-alex&revision=$current"))
+            assertTrue(repo.setsLoggedFlow.value > beforeDelete)
+            assertEquals(200, deleteProgram(calendarPlan.id).first)
+            assertTrue(runBlocking { repo.localDb.listPrograms("u-alex") }.isEmpty())
+            assertTrue(repo.uiStateFlow.value.templates.any { it.id == routineId })
             val createdUserId: String
             http.newCall(
                 Request.Builder().url("$baseUrl/api/users")
@@ -662,14 +999,19 @@ class EmbeddedSwonalServerTest {
                 assertEquals(listOf<Any?>(3, 300.0), listOf(planned.assistedReps, planned.assistedVolumeLb))
                 assertEquals(null, bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 1 }.targetReps)
             }
+            // The backup also knows a deletion from another trainer. The server still has to hear of it.
+            val deletion = ProgramDeletion(java.util.UUID.randomUUID().toString(), "u-alex", 5)
+            val backup = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), bundleRaw)
+                .let { it.copy(programDeletions = it.programDeletions + deletion) }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/admin/restore/json")
-                    .post(bundleRaw.toRequestBody(jsonType))
+                    .post(SwonalJson.encodeToString(RestoreBundleDto.serializer(), backup).toRequestBody(jsonType))
                     .build()
             ).execute().use { r ->
                 assertEquals(200, r.code)
                 assertTrue(r.body?.string().orEmpty().contains(""""ok":true"""))
             }
+            assertTrue(deletion in runBlocking { repo.localDb.collectSyncPushRequest() }.programDeletions)
 
             // 6. Real OkHttp WebSocket on /ws + ping/pong + safe close while Kiosk UI alive
             repo.markUiHeartbeat(true)

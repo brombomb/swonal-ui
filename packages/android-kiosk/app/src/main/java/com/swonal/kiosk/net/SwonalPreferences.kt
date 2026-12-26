@@ -10,6 +10,7 @@ import android.util.Log
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorBootOutcome
+import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.util.FallbackSecretCipher
 import com.swonal.kiosk.util.LocalAesGcmCipher
 import com.swonal.kiosk.util.ScreenSleepPolicy
@@ -53,6 +54,14 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
  */
 class SwonalPreferences(context: Context) {
+    internal fun legacyShelf(user: String): com.swonal.kiosk.db.ProgramShelf {
+        val prefs = appContext.getSharedPreferences("program_shelf", 0)
+        return com.swonal.kiosk.db.ProgramShelf(user,
+            prefs.getStringSet("stars_$user",emptySet()).orEmpty().toList(),
+            prefs.getString("recent_$user","").orEmpty().split(",").filter { it.isNotEmpty() }.take(20),
+            com.swonal.kiosk.db.shelfFilters(Array(8) { prefs.getString("filter_${user}_$it", "").orEmpty() }))
+    }
+
     private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences =
         context.getSharedPreferences("swonal_kiosk_prefs", Context.MODE_PRIVATE)
@@ -136,7 +145,7 @@ class SwonalPreferences(context: Context) {
         editor.apply()
     }
 
-    /** Local web host URL for in-app GeckoView and Companion links. */
+    /** Local web host URL for embedded Companion links. */
     val localWebBaseUrl: String
         get() = "http://127.0.0.1:$embeddedPort"
 
@@ -487,6 +496,15 @@ class SwonalPreferences(context: Context) {
         prefs.edit().putBoolean("$KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX$userId", enabled).apply()
     }
 
+    // --- Smart Bar total notice (per profile, shown once: BarTotalNotice) ---
+
+    fun isBarTotalNoticeSeen(userId: String): Boolean =
+        prefs.getBoolean("$KEY_BAR_TOTAL_NOTICE_SEEN_PREFIX$userId", false)
+
+    fun setBarTotalNoticeSeen(userId: String) {
+        prefs.edit().putBoolean("$KEY_BAR_TOTAL_NOTICE_SEEN_PREFIX$userId", true).apply()
+    }
+
     // --- Heart Rate Preferences (per profile + workout checkpoint) ---
 
     var heartRateDraft: String?
@@ -532,6 +550,42 @@ class SwonalPreferences(context: Context) {
             .apply()
     }
 
+    // --- Theme pack (per profile, kiosk only) ---
+
+    /** [userId]'s theme pack id as stored (null = Classic). Unknown ids fall back to Classic where it's used. */
+    fun getThemePackId(userId: String): String? =
+        runCatching { prefs.getString("$KEY_THEME_PACK_PREFIX$userId", null) }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** Saves [userId]'s theme pack; null or Classic removes the key (Classic is the default). */
+    fun setThemePackId(userId: String, packId: String?) {
+        val key = "$KEY_THEME_PACK_PREFIX$userId"
+        if (packId.isNullOrBlank() || packId == ThemePacks.CLASSIC_ID) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, packId).apply()
+    }
+
+    /** Every stored theme pack id by user id (values that aren't text are skipped). */
+    fun themePackIdsByUser(): Map<String, String> =
+        runCatching { prefs.all }.getOrNull().orEmpty().mapNotNull { (key, value) ->
+            val userId = key.removePrefix(KEY_THEME_PACK_PREFIX)
+            val id = value as? String
+            if (key.startsWith(KEY_THEME_PACK_PREFIX) && userId.isNotEmpty() && !id.isNullOrBlank()) userId to id else null
+        }.toMap()
+
+    // --- Silent Mode (per profile, kiosk-only, never synced) ---
+
+    /** Whether [userId] keeps the Tonal's device volume at 0 while active. Off unless turned on. */
+    fun isSilentMode(userId: String): Boolean =
+        prefs.getBoolean("$KEY_SILENT_MODE_PREFIX$userId", false)
+
+    /** Stores [userId]'s Silent Mode choice; Off removes the key so the default applies. */
+    fun setSilentMode(userId: String, enabled: Boolean) {
+        val key = "$KEY_SILENT_MODE_PREFIX$userId"
+        if (enabled) {
+            prefs.edit().putBoolean(key, true).apply()
+        } else {
+            prefs.edit().remove(key).apply()
+        }
+    }
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:3000"
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
@@ -574,10 +628,13 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
         private const val KEY_HEART_RATE_DRAFT = "heart_rate_draft_json"
         private const val KEY_AUTO_ADJUST_FIRST_SET_ONLY_PREFIX = "auto_adjust_first_set_only:"
+        private const val KEY_BAR_TOTAL_NOTICE_SEEN_PREFIX = "bar_total_notice_seen:"
         private const val KEY_HR_MAX_PREFIX = "hr_max_"
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
+        private const val KEY_THEME_PACK_PREFIX = "theme_pack_"
+        private const val KEY_SILENT_MODE_PREFIX = "silent_mode:"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
         private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"

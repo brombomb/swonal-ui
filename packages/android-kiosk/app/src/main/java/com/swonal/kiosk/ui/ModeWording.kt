@@ -39,7 +39,10 @@ internal object ModeWording {
         else -> "+"
     }
 
-    /** The mode's description under the mode buttons, with the modifier % the motor gets ([effPct]). */
+    /**
+     * The mode's description under the mode buttons, with the modifier % the motor gets ([effPct]). A
+     * combined mode's is its weight mode's, then what its assist does.
+     */
     fun description(mode: String, effPct: Int): String = when (mode) {
         "eccentric" -> "Eccentric — Adds +$effPct% extra load during the lowering phase"
         "chains" -> "Chains — Progressively adds up to +$effPct% as you extend the cables"
@@ -53,12 +56,41 @@ internal object ModeWording {
         "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
         "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
         ECCENTRIC_REDUCTION -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase (${sign(mode, effPct)}$effPct%)"
-        // A combined mode: what its weight mode adds, never the Standard text.
+        // A combined mode: what its weight mode adds (never the Standard text), then its assist.
         else -> if (ModeCombos.isComposite(mode)) {
-            description(loadMode(mode), effPct)
+            description(loadMode(mode), effPct) + assistSentence(ModeCombos.assistPart(mode))
         } else {
             "Standard — Constant resistance through the full range of motion"
         }
+    }
+
+    /** What a combined mode's [assist] adds to its weight mode's description. */
+    private fun assistSentence(assist: String?): String = when (assist) {
+        "spotter" -> " • Spotter: may lighten if you stall"
+        "burnout" -> " • Burnout: may lighten as you fatigue"
+        else -> ""
+    }
+
+    /**
+     * Compact single-line badge displayed under the weight dial (fits within 112dp without wrapping
+     * or jumping the stepper row), e.g. `"+25% REV CH+"` or `"-25% ECC RED"`.
+     */
+    fun dialBadge(mode: String, modifierPct: Int): String {
+        val base = loadMode(mode.lowercase(Locale.US))
+        val shortName = when (base) {
+            "eccentric" -> "ECC"
+            "chains" -> "CHAINS"
+            "smart_flex" -> "FLEX"
+            "bell_eccentric" -> "BELL+ECC"
+            "reverse_chains_eccentric" -> "REV CH+"
+            "chains_eccentric" -> "CH+ECC"
+            "quadratic_eccentric" -> "QUAD+ECC"
+            "perturbation" -> "PERTURB"
+            "reverse_chains" -> "REV CH"
+            ECCENTRIC_REDUCTION -> "ECC RED"
+            else -> base.replace('_', ' ').uppercase(Locale.US)
+        }
+        return "${sign(base, modifierPct)}$modifierPct% $shortName"
     }
 
     /** The mode whose load [mode] has: a combined mode's weight mode, else [mode] itself. */

@@ -1,11 +1,12 @@
-import { Router } from 'express';
-import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
+import { requiresProgramTargetsJson, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../routineCompatibility';
+import express, { Response, Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { applySyncBundle, buildRestoreBundle, SYNC_PROTOCOL_VERSION } from './syncRoutes';
+import { extractRestoreBundleFromSqlite } from '../services/sqliteBackupImport';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
-import { Exercise, Prisma } from '@prisma/client';
-import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
@@ -47,9 +48,10 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
-import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
+  cappedModifierPct,
   effectiveModifierPct,
   estimateOneRepMaxLb,
   formatWeight,
@@ -59,26 +61,20 @@ import {
   safeBaseWeightLb,
   WeightUnit,
 } from '../utils/units';
+import { toApiExerciseRow } from '../utils/exerciseFields';
 import {
-  allowedSetError,
-  parsePositionSet,
-  positionSetSchema,
-  positionValueSchema,
-  serializeAllowedPositions,
-} from '../utils/armPositions';
-import {
-  explicitFieldsForCreate,
-  fieldsForUpdate,
-  MuscleGroupListSchema,
-  PLACES,
-  SIDES,
-  toApiExerciseRow,
-  TRACKING,
-} from '../utils/exerciseFields';
+  createExercise,
+  CreateExerciseSchema,
+  ExerciseWriteError,
+  SafeMediaUrlSchema,
+  updateExercise,
+  UpdateExerciseSchema,
+} from '../services/exerciseWrites';
 
 export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
+  notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isDaemonConnected: () => boolean;
   isTonalSyncConnected?: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
@@ -239,18 +235,25 @@ function loggedLoadStep(set: z.infer<typeof LogSetSchema>): ReturnType<typeof pa
 
 /**
  * The server's own rotation load for [step] at the partner's best [maxLb] on its exercise (null: none): 85% of it,
- * else the step's weight, sized for the mode and sent with the % that mode uses (a base whose added load would take
- * the total over 200 lb is refused by the daemon, and the previous lifter's weight would stay on). Flagged, so the
+ * else the step's weight, as the base within 5 lb and the motor's per-cable top (safeBaseWeightLb,
+ * motorMaxPerCableLb), sent with the mode's % trimmed so the peak stays within that top (cappedModifierPct: a load
+ * whose peak goes over it is refused by the daemon, and the previous lifter's weight would stay on). The step's
+ * stored % is not changed; only what is sent. Flagged, so the
  * daemon refuses it while the weight is engaged (or its board link is down) instead of changing the weight mid-lift.
+ * [offTonal]: the exercise is done off the Tonal (dumbbells, bodyweight), so only the motor's lowest weight, in
+ * standard, goes out: the weight logged for it is a dumbbell's, never one for the cables.
  */
-function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null) {
+function rotationLoad(step: ReturnType<typeof partnerLoadStep>, maxLb: number | null, offTonal = false) {
+  if (offTonal) {
+    return { type: 'set_weight', weight_lb: MIN_WEIGHT_LB, profile: 'standard', modifier_pct: 0, require_disengaged: true };
+  }
   const rawTarget = maxLb != null ? Math.round((maxLb * 0.85) / 5) * 5 : step.fallbackLb;
-  const modifierPct = effectiveModifierPct(step.mode, step.modifierPct);
+  const baseLb = safeBaseWeightLb(rawTarget);
   return {
     type: 'set_weight',
-    weight_lb: safeBaseWeightLb(rawTarget, step.mode, modifierPct),
+    weight_lb: baseLb,
     profile: step.mode,
-    modifier_pct: modifierPct,
+    modifier_pct: cappedModifierPct(baseLb, step.mode, step.modifierPct),
     require_disengaged: true,
   };
 }
@@ -322,6 +325,7 @@ export function createApiRouter(
     res.json({
       status: 'ok',
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
+      programTargetsSync: true,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       sessionState: sessionCoordinator.getState(),
@@ -558,14 +562,6 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const SafeMediaUrlSchema = z
-    .string()
-    .max(500)
-    .refine(
-      (v) => v.startsWith('/media/') || /^https?:\/\//i.test(v),
-      'mediaUrl must be a /media/ path or http(s) URL'
-    );
-
   router.patch('/exercises/:id/media', async (req, res, next) => {
     try {
       const schema = z.object({
@@ -583,206 +579,37 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const ExerciseBaseSchema = z.object({
-    name: z.string().min(1).max(80),
-    // Short coaching cue shown during the set. Trimmed; null or "" clears it, leaving it out keeps it.
-    notes: z
-      .string()
-      .trim()
-      .max(500)
-      .nullable()
-      .optional()
-      .transform((v) => (v === '' ? null : v)),
-    // Required on create unless muscleGroups gives it (its first entry).
-    muscleGroup: z.string().min(1).max(40).optional(),
-    accessory: AccessorySchema,
-    unilateral: z.boolean().optional(),
-    isUnilateral: z.boolean().optional(),
-    recommendedHeight: positionValueSchema('height'),
-    recommendedRotation: positionValueSchema('rotation'),
-    recommendedAngle: positionValueSchema('angle'),
-    allowedHeights: positionSetSchema('height'),
-    allowedRotations: positionSetSchema('rotation'),
-    allowedAngles: positionSetSchema('angle'),
-    mediaUrl: SafeMediaUrlSchema.nullable().optional(),
-    // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
-    // sides also sets unilateral.
-    muscleGroups: MuscleGroupListSchema.optional(),
-    place: z.enum(PLACES).optional(),
-    sides: z.enum(SIDES).optional(),
-    tracking: z.enum(TRACKING).optional(),
+  /** REST answer for an exercise write the service refused (anything else goes to the error handler). */
+  const sendExerciseWriteError = (res: Response, err: unknown): boolean => {
+    if (!(err instanceof ExerciseWriteError)) return false;
+    res.status(err.status).json({ error: err.message });
+    return true;
+  };
+
+  // Cross-process notification for local MCP stdio writes when sharing the SQLite database.
+  router.post('/exercises/notify-updated', (_req, res) => {
+    bridge.broadcastToClients({ type: 'exercises_updated' });
+    res.json({ ok: true });
   });
 
-  const ExerciseSchema = ExerciseBaseSchema.extend({
-    accessory: ExerciseBaseSchema.shape.accessory.default('HANDLES'),
-    recommendedHeight: ExerciseBaseSchema.shape.recommendedHeight.default(4),
-    recommendedRotation: ExerciseBaseSchema.shape.recommendedRotation.default(2),
-    recommendedAngle: ExerciseBaseSchema.shape.recommendedAngle.default(1),
-    allowedHeights: ExerciseBaseSchema.shape.allowedHeights.default([]),
-    allowedRotations: ExerciseBaseSchema.shape.allowedRotations.default([]),
-    allowedAngles: ExerciseBaseSchema.shape.allowedAngles.default([]),
-  });
-
-  const UpdateExerciseSchema = ExerciseBaseSchema.partial();
-
+  // A POST for a name that exists replaces that row (as before); see createExercise.
   router.post('/exercises', async (req, res, next) => {
     try {
-      const parsed = ExerciseSchema.parse(req.body);
-      const positionError = allowedSetError(parsed);
-      if (positionError) {
-        res.status(400).json({ error: positionError });
-        return;
-      }
-      const {
-        isUnilateral,
-        unilateral,
-        allowedHeights,
-        allowedRotations,
-        allowedAngles,
-        muscleGroups,
-        place,
-        sides,
-        tracking,
-        ...rest
-      } = parsed;
-      const muscleGroup = rest.muscleGroup ?? muscleGroups?.[0];
-      if (!muscleGroup) {
-        res.status(400).json({ error: 'muscleGroup or muscleGroups is required' });
-        return;
-      }
-      const allowed = serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles });
-      const given = {
-        muscleGroup,
-        muscleGroups,
-        unilateral: unilateral ?? isUnilateral ?? false,
-        place,
-        sides,
-        tracking,
-      };
-      // A POST for a name that exists replaces that row (as before), except the newer fields and
-      // unilateral: there it is an update, so a client that doesn't send them (an older one) keeps the
-      // stored values instead of resetting them to the defaults. The write only goes through while the
-      // row still has that name and the stored list and sides it was worked out from, and reads again
-      // otherwise (a concurrent rename then sends it down the create path).
-      let created: Exercise | null = null;
-      for (let attempt = 1; created === null; attempt++) {
-        if (attempt > 5) {
-          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
-          return;
-        }
-        const existing = await prisma.exercise.findUnique({ where: { name: rest.name } });
-        if (!existing) {
-          try {
-            created = await prisma.exercise.create({
-              data: { ...rest, ...allowed, ...explicitFieldsForCreate(given), mediaUrl: rest.mediaUrl || null },
-            });
-          } catch (err) {
-            // Created by a concurrent request in between: update that one instead.
-            if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
-          }
-          continue;
-        }
-        const { count } = await prisma.exercise.updateMany({
-          where: {
-            id: existing.id,
-            name: rest.name,
-            muscleGroups: existing.muscleGroups,
-            sides: existing.sides,
-          },
-          data: {
-            ...rest,
-            ...allowed,
-            ...fieldsForUpdate({ ...given, unilateral: unilateral ?? isUnilateral }, existing),
-            mediaUrl: rest.mediaUrl || null,
-            deletedAt: null,
-          },
-        });
-        if (count === 1) created = await prisma.exercise.findUniqueOrThrow({ where: { id: existing.id } });
-      }
+      const created = await createExercise(CreateExerciseSchema.parse(req.body), { onNameTaken: 'replace' });
       bridge.broadcastToClients({ type: 'exercises_updated' });
       res.status(201).json(toApiExerciseRow(created));
     } catch (err) {
-      next(err);
+      if (!sendExerciseWriteError(res, err)) next(err);
     }
   });
 
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
-      const parsed = UpdateExerciseSchema.parse(req.body);
-      const {
-        isUnilateral,
-        unilateral,
-        allowedHeights,
-        allowedRotations,
-        allowedAngles,
-        muscleGroups,
-        place,
-        sides,
-        tracking,
-        ...rest
-      } = parsed;
-      // The write is worked out from the row it read (a muscleGroup alone moves to the front of the stored
-      // list, unilateral alone keeps a one-sided sides, the positions are checked merged). So it only goes
-      // through while the columns it read are unchanged; a PATCH committed in between makes it read again
-      // instead of writing over that change with values derived from older ones.
-      for (let attempt = 1; ; attempt++) {
-        const existing = await prisma.exercise.findFirst({
-          where: { id: req.params.id, deletedAt: null },
-        });
-        if (!existing) {
-          res.status(404).json({ error: 'Exercise not found' });
-          return;
-        }
-        // Validate the merged result so a partial update can't strand recommended* outside its set.
-        const positionError = allowedSetError({
-          recommendedHeight: parsed.recommendedHeight ?? existing.recommendedHeight,
-          recommendedRotation: parsed.recommendedRotation ?? existing.recommendedRotation,
-          recommendedAngle: parsed.recommendedAngle ?? existing.recommendedAngle,
-          allowedHeights: allowedHeights ?? parsePositionSet(existing.allowedHeights),
-          allowedRotations: allowedRotations ?? parsePositionSet(existing.allowedRotations),
-          allowedAngles: allowedAngles ?? parsePositionSet(existing.allowedAngles),
-        });
-        if (positionError) {
-          res.status(400).json({ error: positionError });
-          return;
-        }
-        const { count } = await prisma.exercise.updateMany({
-          where: {
-            id: existing.id,
-            deletedAt: null,
-            muscleGroup: existing.muscleGroup,
-            muscleGroups: existing.muscleGroups,
-            unilateral: existing.unilateral,
-            place: existing.place,
-            sides: existing.sides,
-            tracking: existing.tracking,
-            recommendedHeight: existing.recommendedHeight,
-            recommendedRotation: existing.recommendedRotation,
-            recommendedAngle: existing.recommendedAngle,
-            allowedHeights: existing.allowedHeights,
-            allowedRotations: existing.allowedRotations,
-            allowedAngles: existing.allowedAngles,
-          },
-          data: {
-            ...rest,
-            ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
-            ...fieldsForUpdate(
-              { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
-              existing
-            ),
-          },
-        });
-        if (count === 1) break;
-        if (attempt === 5) {
-          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
-          return;
-        }
-      }
-      const updated = await prisma.exercise.findUniqueOrThrow({ where: { id: req.params.id } });
+      const updated = await updateExercise(req.params.id, UpdateExerciseSchema.parse(req.body));
       bridge.broadcastToClients({ type: 'exercises_updated' });
       res.json(toApiExerciseRow(updated));
     } catch (err) {
-      next(err);
+      if (!sendExerciseWriteError(res, err)) next(err);
     }
   });
 
@@ -802,7 +629,9 @@ const PUBLIC_USER_SELECT = {
           if (!existing) {
             return { status: 404, body: { error: 'Exercise not found' } };
           }
-          const usageCount = await tx.setLog.count({ where: { exerciseId } });
+          // Only live sets block it. A deleted set (or one in a deleted workout) stays stored so sync
+          // tells every device, and keeps pointing at the soft-deleted exercise row, which stays too.
+          const usageCount = await tx.setLog.count({ where: { exerciseId, ...LIVE_SET } });
           if (usageCount > 0) {
             return { status: 409, body: { error: `Cannot delete exercise with ${usageCount} logged sets.` } };
           }
@@ -1038,6 +867,13 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions', async (req, res, next) => {
     try {
       const parsed = CreateSessionSchema.parse(req.body);
+      if (parsed.templateId) {
+        const template = await prisma.workoutTemplate.findUnique({ where: { id: parsed.templateId } });
+        if (template && requiresProgramTargetsJson(template.blocksJson)) {
+          res.status(409).json({ error: PROGRAM_TARGETS_TRAINER_NOTICE });
+          return;
+        }
+      }
       const session = await prisma.workoutSession.create({
         data: {
           userId: parsed.userId,
@@ -1126,9 +962,17 @@ const PUBLIC_USER_SELECT = {
       }
       const { setLog, updatedSession } = written;
 
-      // Evaluate PR (a set with no completed reps can't set a record)
-      let newPr = false;
+      // Evaluate PR (a set with no completed reps or zero resistance can't set a record) against the
+      // lifter's live record before this set: the stored one only goes up, so a deleted or lowered
+      // set would hide a real best.
       const oneRepMaxEst = estimateOneRepMaxLb(parsed.weightLb, parsed.repsCompleted);
+      const [before] = await liveRecords(prisma, effectiveUserId, [parsed.exerciseId], setLog.id);
+      const newPr =
+        parsed.repsCompleted >= 1 &&
+        parsed.weightLb > 0 &&
+        oneRepMaxEst > 0 &&
+        (!before || parsed.weightLb > before.maxWeightLb || oneRepMaxEst > before.oneRepMaxEst);
+      // The stored record (synced, merged with MAX) is raised when this set beats it.
       const existingPr = await prisma.personalRecord.findUnique({
         where: {
           userId_exerciseId: {
@@ -1140,11 +984,12 @@ const PUBLIC_USER_SELECT = {
 
       if (
         parsed.repsCompleted >= 1 &&
+        parsed.weightLb > 0 &&
+        oneRepMaxEst > 0 &&
         (!existingPr ||
           parsed.weightLb > existingPr.maxWeightLb ||
           oneRepMaxEst > existingPr.oneRepMaxEst)
       ) {
-        newPr = true;
         await prisma.personalRecord.upsert({
           where: {
             userId_exerciseId: {
@@ -1215,13 +1060,28 @@ const PUBLIC_USER_SELECT = {
         // would save the set twice.
         const partnerMaxLbs = new Map<string, number | null>();
         const failedLookups = new Set<string>();
+        // The looked-up exercises done off the Tonal: their rotation load is the motor's lowest weight (rotationLoad).
+        const offTonalExercises = new Set<string>();
+        // The exercises whose place couldn't be read (so not known to be done on the Tonal).
+        const placeUnknown = new Set<string>();
         const lookUpPartnerMax = async (exerciseId: string): Promise<void> => {
           if (partnerMaxLbs.has(exerciseId) || failedLookups.has(exerciseId)) return;
+          let placeRead = false;
           try {
+            const exercise = await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { place: true } });
+            placeRead = true;
+            // Done off the Tonal: its load is the lowest weight whatever the partner's best, which isn't looked up, so a
+            // failed best-weight lookup can't make it give way to the logged set's weight.
+            if (exercise?.place === 'off-tonal') {
+              offTonalExercises.add(exerciseId);
+              partnerMaxLbs.set(exerciseId, null);
+              return;
+            }
             partnerMaxLbs.set(exerciseId, await workingMaxWeightLb(prisma, nextUserId, exerciseId));
           } catch (err) {
             console.warn(`[Work-In] Partner best-weight lookup failed for exercise ${exerciseId}:`, err);
             failedLookups.add(exerciseId);
+            if (!placeRead) placeUnknown.add(exerciseId);
           }
         };
         // For the routine step the partner lifts next when it differs from this set, else for this set.
@@ -1236,34 +1096,58 @@ const PUBLIC_USER_SELECT = {
           await lookUpPartnerMax(next.exerciseId);
           await lookUpPartnerMax(loggedStep.exerciseId);
         }
+        // A next step of another exercise whose place couldn't be read may be done off the Tonal: it gets the motor's
+        // lowest weight, as one done off the Tonal does (errs light), never the logged set's weight under it.
+        if (next && next.exerciseId !== loggedStep.exerciseId && placeUnknown.has(next.exerciseId)) {
+          failedLookups.delete(next.exerciseId);
+          partnerMaxLbs.set(next.exerciseId, null);
+          offTonalExercises.add(next.exerciseId);
+        }
         // A next step whose lookup failed gives way to the logged set, looked up only then.
         if (failedLookups.has(partnerLoadStep(parsed).exerciseId)) await lookUpPartnerMax(loggedStep.exerciseId);
+        // The same for the logged exercise: with its place unread, the lowest weight goes out rather than none, so an
+        // earlier load never stays on the motor under a move that may be done off the Tonal.
+        if (placeUnknown.has(loggedStep.exerciseId)) {
+          failedLookups.delete(loggedStep.exerciseId);
+          partnerMaxLbs.set(loggedStep.exerciseId, null);
+          offTonalExercises.add(loggedStep.exerciseId);
+        }
         // Looked up above: a next step that isn't experimental is chosen (or not) whatever the opt-in. One whose lookup
         // failed gives way to the logged set; if that one's failed too, no weight goes out (below). Nor does a logged
         // set's experimental mode given way to after the owner opted out (the daemon would refuse it, and the previous
-        // lifter's weight would stay on).
-        let partnerStep = partnerLoadStep(parsed);
+        // lifter's weight would stay on). A next step done off the Tonal goes out in standard whatever its mode
+        // (rotationLoad), so the experimental gate is no reason to pass it over: it is chosen as a standard step.
+        const forPartner =
+          next && offTonalExercises.has(next.exerciseId)
+            ? { ...parsed, nextStep: { ...next, mode: 'standard' as const, modifierPct: 0 } }
+            : parsed;
+        let partnerStep = partnerLoadStep(forPartner);
         let gaveWay = false;
         if (failedLookups.has(partnerStep.exerciseId)) {
           partnerStep = loggedStep;
           gaveWay = true;
         }
+        // The mode a step's rotation load goes out in: standard for one done off the Tonal (rotationLoad), whatever mode
+        // it was logged or planned in, so the experimental gates below never pass over (or drop) a lowest weight that
+        // the daemon would take.
+        const sentMode = (step: { exerciseId: string; mode: string }) =>
+          offTonalExercises.has(step.exerciseId) ? 'standard' : step.mode;
         const noPartnerLoad =
           failedLookups.has(partnerStep.exerciseId) ||
-          (gaveWay && isExperimentalSetMode(partnerStep.mode) && !getExperimentalModesEnabled());
+          (gaveWay && isExperimentalSetMode(sentMode(partnerStep)) && !getExperimentalModesEnabled());
         const partnerMaxLb = partnerMaxLbs.get(partnerStep.exerciseId) ?? null;
         // A refused rotation weight is held and resent once the daemon's telemetry reads the weight off (see
         // RotationWeightHold).
-        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb);
+        const rotationWeight = rotationLoad(partnerStep, partnerMaxLb, offTonalExercises.has(partnerStep.exerciseId));
         const partnerTargetLb = rotationWeight.weight_lb;
         // If the owner opts out of experimental modes while an experimental weight is held, the hold resends the
         // logged set's load instead (the daemon would refuse the held one, and the previous lifter's weight would stay
         // on); with no load that isn't experimental, it drops the held one.
         // (Not if the logged set's lookup failed: then the held weight is dropped.)
         const heldFallback =
-          isExperimentalSetMode(partnerStep.mode) && !isExperimentalSetMode(loggedStep.mode) &&
+          isExperimentalSetMode(sentMode(partnerStep)) && !isExperimentalSetMode(sentMode(loggedStep)) &&
           partnerMaxLbs.has(loggedStep.exerciseId)
-            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null)
+            ? rotationLoad(loggedStep, partnerMaxLbs.get(loggedStep.exerciseId) ?? null, offTonalExercises.has(loggedStep.exerciseId))
             : undefined;
         // [exerciseId]: the exercise the weight is for, the step the partner lifts next when it was loaded for that.
         const announceRotation = (exerciseId: string) =>
@@ -1455,20 +1339,10 @@ const PUBLIC_USER_SELECT = {
 
   router.get('/prs/:userId', async (req, res, next) => {
     try {
-      const prs = await prisma.personalRecord.findMany({
-        where: { userId: req.params.userId },
-        include: { exercise: true },
-        orderBy: { updatedAt: 'desc' },
-      });
       // The stored record only goes up, so a deleted or lowered set would still drive the browser's
-      // weight preset: report the working max from live sets (stored record only without counted sets).
-      const live = await Promise.all(
-        prs.map(async (pr) => {
-          const maxWeightLb = await workingMaxWeightLb(prisma, pr.userId, pr.exerciseId);
-          return maxWeightLb == null ? null : { ...pr, maxWeightLb, exercise: toApiExerciseRow(pr.exercise) };
-        }),
-      );
-      res.json(live.filter((pr) => pr != null));
+      // weight preset and PR cards: report the records from live sets (stored record only without counted sets).
+      const prs = await liveRecords(prisma, req.params.userId);
+      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExerciseRow(pr.exercise) })));
     } catch (err) {
       next(err);
     }
@@ -1695,8 +1569,16 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  // SQLite Database Snapshot Backup
-  router.get('/admin/backup/db', async (_req, res, next) => {
+  const adminBackupRestoreRateLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many backup/restore requests; please try again shortly.' },
+  });
+
+  // SQLite Database Snapshot Backup (supports both /admin/backup and /admin/backup/db for APK parity)
+  const handleBackupDb = async (_req: express.Request, res: Response, next: express.NextFunction) => {
     const tmpPath = path.join(os.tmpdir(), `swonal-backup-${crypto.randomUUID()}.db`);
     const cleanup = () => {
       fs.promises.unlink(tmpPath).catch(() => {});
@@ -1720,7 +1602,128 @@ const PUBLIC_USER_SELECT = {
       cleanup();
       next(err);
     }
+  };
+  router.get('/admin/backup', adminBackupRestoreRateLimit, handleBackupDb);
+  router.get('/admin/backup/db', adminBackupRestoreRateLimit, handleBackupDb);
+
+  // Portable JSON Restore Bundle Export & Import (parity with Android Kiosk /api/admin/restore/json)
+  const RESTORE_BUNDLE_KEYS = [
+    'version',
+    'exportedAt',
+    'users',
+    'lifterProfiles',
+    'exercises',
+    'templates',
+    'sessions',
+    'setLogs',
+    'personalRecords',
+    'friends',
+  ];
+
+  const MAX_JSON_RESTORE_BYTES = 10 * 1024 * 1024;
+  const MAX_SQLITE_RESTORE_BYTES = 50 * 1024 * 1024;
+
+  router.get('/admin/restore/json', adminBackupRestoreRateLimit, async (_req, res, next) => {
+    try {
+      const bundle = await buildRestoreBundle();
+      const serialized = JSON.stringify(bundle);
+      const sizeBytes = Buffer.byteLength(serialized, 'utf8');
+      if (sizeBytes > MAX_JSON_RESTORE_BYTES) {
+        return res.status(413).json({
+          error:
+            `JSON restore bundle is ${sizeBytes} bytes, which exceeds the 10 MiB (${MAX_JSON_RESTORE_BYTES} bytes) JSON restore limit. ` +
+            'Use GET /api/admin/backup/db and POST /api/admin/restore/db instead (up to 50 MiB), or back up and restore /data/swonal.db directly if the SQLite database exceeds 50 MiB.',
+          sizeBytes,
+          maxBytes: MAX_JSON_RESTORE_BYTES,
+          maxSqliteBytes: MAX_SQLITE_RESTORE_BYTES,
+        });
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="swonal-restore-bundle.json"');
+      res.send(serialized);
+    } catch (err) {
+      next(err);
+    }
   });
+
+  router.post(
+    '/admin/restore/json',
+    adminBackupRestoreRateLimit,
+    express.json({ limit: '10mb', type: ['application/json', 'application/*+json', 'text/plain'] }),
+    async (req, res, next) => {
+      try {
+        const body = req.body;
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return res.status(400).json({ error: 'Invalid JSON restore bundle: expected a JSON object' });
+        }
+        const record = body as Record<string, unknown>;
+        const hasBundleKey = RESTORE_BUNDLE_KEYS.some((k) => k in record);
+        if (!hasBundleKey) {
+          return res.status(400).json({
+            error:
+              'Invalid JSON restore bundle: expected swonal-restore-bundle.json fields (users, exercises, templates, sessions, setLogs, personalRecords, friends)',
+          });
+        }
+
+        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(record, {
+          mode: 'restore',
+          broadcastToClients: bridge.broadcastToClients,
+          notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
+          disableResistance: bridge.disableResistance,
+        });
+
+        res.json({
+          ok: true,
+          restoredUsers: acceptedCounts.users,
+          restoredExercises: acceptedCounts.exercises,
+          restoredTemplates: acceptedCounts.templates,
+          restoredSessions: acceptedCounts.sessions,
+          restoredSetLogs: acceptedCounts.setLogs,
+          restoredPersonalRecords: acceptedCounts.personalRecords,
+          restoredFriends: acceptedCounts.friends,
+          acceptedCounts,
+          rejectedTemplates,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // SQLite Backup Import (supports both Android Kiosk snake_case swonal-backup.db and Prisma swonal.db)
+  router.post(
+    '/admin/restore/db',
+    adminBackupRestoreRateLimit,
+    express.raw({ limit: '50mb', type: '*/*' }),
+    async (req, res, next) => {
+      try {
+        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const { sourceSchema, bundle } = await extractRestoreBundleFromSqlite(buf);
+        const { acceptedCounts, rejectedTemplates } = await applySyncBundle(bundle, {
+          mode: 'restore',
+          broadcastToClients: bridge.broadcastToClients,
+          notifyTonalSyncPoke: bridge.notifyTonalSyncPoke,
+          disableResistance: bridge.disableResistance,
+        });
+
+        res.json({
+          ok: true,
+          sourceSchema,
+          restoredUsers: acceptedCounts.users,
+          restoredExercises: acceptedCounts.exercises,
+          restoredTemplates: acceptedCounts.templates,
+          restoredSessions: acceptedCounts.sessions,
+          restoredSetLogs: acceptedCounts.setLogs,
+          restoredPersonalRecords: acceptedCounts.personalRecords,
+          restoredFriends: acceptedCounts.friends,
+          acceptedCounts,
+          rejectedTemplates,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   // BYOK AI Voice Coach
   router.get('/coach/config', (_req, res) => {
@@ -1763,6 +1766,8 @@ const PUBLIC_USER_SELECT = {
         repCount: z.number().optional(),
         meanVelocity: z.number().optional(),
         velocityDropPct: z.number().optional(),
+        // The active move is a Smart Bar move: spoken weights are bar totals (the action stays per arm).
+        barTotal: z.boolean().optional(),
       });
       const parsed = schema.parse(req.body);
       const userId = parsed.userId ?? sessionCoordinator.getState().activeUserId;

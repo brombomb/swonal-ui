@@ -14,8 +14,6 @@ import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +29,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -42,8 +43,12 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** A local telemetry [frame] paired with its socket receipt time on [System.nanoTime]. */
+internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedNanoTime: Long)
+
 /** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
 private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
+private const val OFF_TONAL_STEP = "off_tonal_step"
 
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
@@ -79,6 +84,13 @@ class LocalDaemonFailSafeClient(
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    // Motor fault recovery / Custom-mode bring-up may reopen serial, send disengage, wait for
+    // the board's off-confirmation settle window, and run bring-up checks before replying.
+    private val recoveryHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val _connected = MutableStateFlow(false)
@@ -98,6 +110,9 @@ class LocalDaemonFailSafeClient(
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
+
+    private val _localTelemetryFrames = MutableSharedFlow<LocalTelemetryFrame>(extraBufferCapacity = 32)
+    internal val localTelemetryFrames: SharedFlow<LocalTelemetryFrame> = _localTelemetryFrames.asSharedFlow()
 
     private val _localSafety = MutableSharedFlow<SafetyEvent>(extraBufferCapacity = 8)
     val localSafety: SharedFlow<SafetyEvent> = _localSafety.asSharedFlow()
@@ -305,6 +320,26 @@ class LocalDaemonFailSafeClient(
     private var buttonEngageHeld = false
     /** The socket a hold value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
     private var holdSentOn: WebSocket? = null
+    /** The off-Tonal step hold last set with [setOffTonalStep]; replayed as the button-engage hold is. */
+    private var offTonalHeld = false
+    /** The socket an off-Tonal value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
+    private var offTonalSentOn: WebSocket? = null
+
+    /**
+     * Whether the kiosk shows an off-Tonal exercise now (set by the repository before [start]; lock-free, it only reads
+     * the UI state). Read before the off-Tonal hold is first replayed on each socket ([offTonalHeldForReplayLocked]),
+     * so a new client (a kiosk process after a restart) whose repository hasn't set the hold yet never sends a
+     * cleared one first while such an exercise shows: the daemon, which keeps the hold across a kiosk restart, would
+     * let a button press engage until the repository's first frame set it again.
+     */
+    @Volatile
+    var offTonalShownCheck: (() -> Boolean)? = null
+
+    /** Under [expectationLock]: the off-Tonal hold to replay, set first if the exercise shown now is off-Tonal. */
+    private fun offTonalHeldForReplayLocked(): Boolean {
+        if (!offTonalHeld && runCatching { offTonalShownCheck?.invoke() }.getOrNull() == true) offTonalHeld = true
+        return offTonalHeld
+    }
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -386,6 +421,11 @@ class LocalDaemonFailSafeClient(
                 if (buttonEngageHeld && ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(true)))) {
                     holdSentOn = ws
                 }
+                // The off-Tonal step hold likewise: a set one at once, a cleared one on the first pong or frame. Set from
+                // the exercise shown first, so a new client never replays a cleared one while an off-Tonal move shows.
+                if (offTonalHeldForReplayLocked() && ws.send(SwonalJson.encodeToString(offTonalStepPayload(true)))) {
+                    offTonalSentOn = ws
+                }
                 // Counted afresh: pongs answer this socket's pings only.
                 synchronized(pingLock) {
                     pings = SocketPings(ws)
@@ -411,6 +451,7 @@ class LocalDaemonFailSafeClient(
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
+                    _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
                 }
@@ -428,7 +469,8 @@ class LocalDaemonFailSafeClient(
                     val refused = onLoadRefused
                     when {
                         // A refused declaration or hold changes nothing on the motor: not worth a message.
-                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE -> Unit
+                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE ||
+                            msg.command == OFF_TONAL_STEP -> Unit
                         msg.isLoadRefusal && refused != null ->
                             runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
                         else -> _localErrors.tryEmit(msg.message)
@@ -450,8 +492,8 @@ class LocalDaemonFailSafeClient(
          */
         private fun sendHoldOnce(ws: WebSocket) {
             synchronized(expectationLock) {
-                if (holdSentOn === ws) return
-                if (sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
+                if (holdSentOn !== ws && sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
+                if (offTonalSentOn !== ws && sendOn(ws, offTonalStepPayload(offTonalHeldForReplayLocked()))) offTonalSentOn = ws
             }
         }
 
@@ -550,39 +592,26 @@ class LocalDaemonFailSafeClient(
     fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
 
     /**
-     * Safety-first emergency disengage:
-     * Fires verified-open WS `disable_weight` AND fast loopback HTTP fallback in parallel,
-     * retrying up to 3 times if neither confirms delivery.
+     * Safety-first emergency disengage, over both local paths: a WS `disable_weight` (best effort,
+     * queued first so it stays ahead of anything sent next on this socket) and the daemon's
+     * dedicated loopback HTTP endpoint, up to 3 attempts 80 ms apart, the WS send repeated on each.
+     *
+     * Returns true only once the daemon has acknowledged it: the HTTP endpoint answers after the
+     * daemon's disable write. A WS send only proves the message was queued (the socket can be
+     * half-dead), so it never counts and never skips a retry. Callers that gate a hand-off on this
+     * (e.g. [SwonalRepository.disableWeightAndAwait] before Stock mode) rely on that.
      */
-    suspend fun emergencyDisableWeight(): Boolean = coroutineScope {
-        val wsSent = sendIfOpen(buildJsonObject { put("type", "disable_weight") })
-        val httpJob = async(Dispatchers.IO) {
-            postEmergencyDisableHttp()
-        }
-        val httpOk = httpJob.await()
-        if (wsSent || httpOk) return@coroutineScope true
-
-        repeat(2) {
-            delay(80L)
-            if (sendIfOpen(buildJsonObject { put("type", "disable_weight") })) return@coroutineScope true
-            if (postEmergencyDisableHttp()) return@coroutineScope true
-        }
-        false
-    }
-
-    /**
-     * Disengages and returns true only once the daemon has acknowledged it: its HTTP disable
-     * endpoint responds after the motor has been disabled. A WS send is also made, best effort,
-     * but only proves the request was queued, so it never counts.
-     */
-    suspend fun disableWeightAcknowledged(): Boolean {
-        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
+    suspend fun emergencyDisableWeight(): Boolean {
         repeat(3) { attempt ->
+            sendIfOpen(buildJsonObject { put("type", "disable_weight") })
             if (postEmergencyDisableHttp()) return true
             if (attempt < 2) delay(80L)
         }
         return false
     }
+
+    /** Same as [emergencyDisableWeight]: true only once the daemon's HTTP disable endpoint answered. */
+    suspend fun disableWeightAcknowledged(): Boolean = emergencyDisableWeight()
 
     fun enableWeightDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "enable_weight") })
@@ -663,6 +692,32 @@ class LocalDaemonFailSafeClient(
         put("held", held)
     }
 
+    /**
+     * Tells the daemon whether the exercise the kiosk shows is done off the Tonal ([held] true): while it is, a Smart
+     * Handle / Bar press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
+     * OFF_TONAL_STEP instead). A press that turns the weight off is never held. Sent and replayed as
+     * [setButtonEngageHold] is: only when it changes, a set one first thing on every new socket, a cleared one on the
+     * socket's first pong or frame. Cheap when unchanged: called on every telemetry frame. Fire and forget: a daemon
+     * without the command ignores it (the motor's lowest weight, which the kiosk loads on such a step, is then all
+     * a press can engage).
+     */
+    fun setOffTonalStep(held: Boolean) {
+        synchronized(expectationLock) {
+            if (offTonalHeld == held) return
+            offTonalHeld = held
+            val ws = currentSocket() ?: return
+            if (sendOn(ws, offTonalStepPayload(held))) offTonalSentOn = ws
+        }
+    }
+
+    /** The off-Tonal step hold last set with [setOffTonalStep]. */
+    fun offTonalStepHeld(): Boolean = synchronized(expectationLock) { offTonalHeld }
+
+    private fun offTonalStepPayload(held: Boolean): JsonObject = buildJsonObject {
+        put("type", OFF_TONAL_STEP)
+        put("held", held)
+    }
+
     fun resetRepsDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "reset_reps") })
 
@@ -705,8 +760,43 @@ class LocalDaemonFailSafeClient(
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            recoveryHttpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Requests safe recovery from a motor FAULT state via `/api/motor/clear-fault` (falling back
+     * to `/api/mode/custom` on older daemons that predate the endpoint). The daemon disengages
+     * and requires fresh board telemetry confirming resistance is off before clearing FAULT.
+     */
+    suspend fun clearMotorFaultDirect(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val base = safeLoopbackBaseUrl()
+        val clearResult = runCatching {
+            val req = Request.Builder()
+                .url("$base/api/motor/clear-fault")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            recoveryHttpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                Triple(resp.code, resp.isSuccessful, body)
+            }
+        }
+        val (code, ok, body) = clearResult.getOrElse { err ->
+            return@withContext false to (err.message ?: "Local daemon unreachable")
+        }
+        if (ok) return@withContext true to "Motor fault cleared"
+        if (code == 404) {
+            val fallbackOk = switchToCustomModeDirect()
+            return@withContext if (fallbackOk) {
+                true to "Motor re-initialized via Custom mode"
+            } else {
+                false to "Motor recovery failed — check Diagnostics"
+            }
+        }
+        val detail = runCatching {
+            SwonalJson.parseToJsonElement(body).jsonObject["detail"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        false to (detail?.takeIf { it.isNotBlank() } ?: "Motor recovery refused (HTTP $code)")
     }
 
     suspend fun getCalibrationDirect(): CalibrationStatus? = withContext(Dispatchers.IO) {

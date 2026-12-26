@@ -89,14 +89,17 @@ class PrCelebrationOverlaySourceTest {
         val names = frameFunctions().keys
         for (expected in listOf(
             "onDraw", "drawConfetti", "drawGlow", "drawTrophy", "drawMedal", "drawShine", "drawCard", "drawPrCard",
-            "drawSweep", "drawChip", "applyRise", "withAlpha"
+            "drawSweep", "drawChip", "applyRise", "withAlpha", "glideOffset", "drawShade", "drawSparkles", "drawStar",
+            "drawCardBody", "drawTray", "drawMiniMedal", "drawBadge", "drawAwardText", "drawPoints", "drawAwardCard",
+            "drawPips", "drawPlus", "drawToast", "trayAtMs"
         )) {
             assertTrue(expected in names, "$expected not reached from onDraw: $names")
         }
         // Rasterizing, shader building, layout and seeding are never part of a frame.
         for (never in listOf(
-            "prepareMedal", "prepareTrophy", "prepareSweep", "prepareGlow", "rasterize", "applyColors", "layoutFor",
-            "layoutPrCard", "layoutHero", "seedConfetti", "emitConfetti", "setShades"
+            "prepareMedal", "prepareMedalShaders", "prepareTrophy", "prepareSweep", "prepareGlow", "rasterize",
+            "applyColors", "awardOf", "layoutFor", "layoutPrCard", "layoutHero", "layoutAwardCard", "layoutCompact",
+            "fitEyebrow", "setFont", "baselineAt", "seedConfetti", "emitConfetti", "setShades"
         )) {
             assertTrue(never in declared, "$never is gone: update this test")
             assertFalse(never in names, "$never is reached from onDraw")
@@ -111,7 +114,8 @@ class PrCelebrationOverlaySourceTest {
             "getDrawable", "\${", "+ \"", "\" +", "measureText", "requestLayout", "colorFilter =", "typeface =",
             "textSize =", "textSize *=", "uppercase(", "setTextSize(", "setTypeface(", "setColorFilter(", "setShader(",
             "letterSpacing", "fontFeatureSettings", "maskFilter", "pathEffect", "xfermode", ".eyebrowName",
-            ".eyebrowLead", ".awardLine", ".announcement", ".iconPrefix", ".suffix", "forEach", ".map {", "post {",
+            ".awardLine", ".announcement", ".suffix", ".summary", ".tierText", ".moreText", ".metal",
+            "awardInks(", "metalColor(", "forEach", ".map {", "post {",
             "postDelayed", "valueOf(", "getString(", "context.", "resources."
         )
         // Any constructor call (a capitalized name called directly; drawRect / clipRect and friends are lowercase).
@@ -124,7 +128,10 @@ class PrCelebrationOverlaySourceTest {
         // The model's helpers a frame calls are held to the same rule.
         val modelHelpers = Regex("""PrCelebration\.(\w+)\(""").findAll(frameFunctions().values.joinToString("\n"))
             .map { it.groupValues[1] }.toSet()
-        assertEquals(setOf("countedScore", "writeScore", "countedTenths", "writeTenths", "backOut", "bandFade"), modelHelpers)
+        assertEquals(
+            setOf("countedScore", "writeGrouped", "countedTenths", "writeTenths", "backOut", "bandFade", "easeInOut", "easeOut"),
+            modelHelpers
+        )
         // ...and every model function those reach, transitively (easeOut and the like).
         val modelDeclared = Regex("""fun (\w+)\(""").findAll(modelSrc).map { it.groupValues[1] }.toSet()
         val modelBodies = LinkedHashMap<String, String>()
@@ -152,18 +159,56 @@ class PrCelebrationOverlaySourceTest {
     }
 
     @Test
-    fun `the medal is rasterized once, outside show and the frame`() {
+    fun `the medal is rasterized once in greys, outside show and the frame`() {
         val prepare = body("prepareMedal")
         assertTrue(prepare.contains("rasterize("))
         assertTrue(prepare.contains("PrCelebration.MEDAL_RASTER_SCALE"))
-        assertTrue(prepare.contains("medalBitmap?.width == px"), "re-rasterize only when the size changes")
-        assertTrue(prepare.contains("LinearGradient("), "the shine gradient is built with the bitmap")
-        assertTrue(prepare.contains("d.setTint(AwardColors.GOLD)"), "the medal's gold comes from the theme layer")
-        assertTrue(prepare.contains("PorterDuff.Mode.MULTIPLY"))
+        // A new size rasterizes the disc (keeping the old set if there is no memory), drops the old ribbon
+        // and rebuilds the disc's gradients for it; a missing ribbon is retried on its own.
+        val sizeBlock = prepare.indexOf("if (medalBitmap?.width != px) {")
+        assertTrue(sizeBlock >= 0, "re-rasterize only when the size changes")
+        assertTrue(prepare.contains("R.drawable.ic_award_medal_disc)?.let { rasterize(it, px) } ?: return"))
+        val retry = prepare.indexOf("if (ribbonBitmap == null) {")
+        val reset = prepare.indexOf("ribbonBitmap = null")
+        val shaders = prepare.indexOf("prepareMedalShaders(px)")
+        assertTrue(reset in sizeBlock until retry && shaders in sizeBlock until retry)
+        assertTrue(prepare.substring(retry).contains("R.drawable.ic_award_ribbon)"))
+        // The History calendar's medal icon is not the pop-up's: never drawn (or restyled) here.
+        assertFalse(src.contains("R.drawable.ic_award_medal)"))
+        // The disc's shading and glint are gradients built here, once per size, never per show or frame.
+        val shading = body("prepareMedalShaders")
+        assertTrue(shading.contains("RadialGradient(") && shading.contains("LinearGradient("))
+        // The metal and the lifter's colour: one prebuilt filter each per show (the trophy case's metal rule).
+        val colors = body("applyColors")
+        assertTrue(colors.contains("val metal = awardOf(event)?.metal ?: AwardMetal.GOLD"))
+        assertTrue(colors.contains("medalPaint.colorFilter = PorterDuffColorFilter(metalColor, PorterDuff.Mode.MULTIPLY)"))
+        assertTrue(colors.contains("ribbonPaint.colorFilter = PorterDuffColorFilter(inks.trophy, PorterDuff.Mode.MULTIPLY)"))
+        assertTrue(body("show").indexOf("this.event = event") in 0 until body("show").indexOf("applyColors("),
+            "the metal is read from the event being shown")
+        assertTrue(body("updateInPlace").contains("applyColors("), "an award joining in place recolours the medal")
         assertTrue(body("onAttachedToWindow").contains("prepareMedal()"))
+        // Vectors have no gradients on API 23: the medal's are greys only, shaded by the overlay.
+        for (name in listOf("ic_award_medal_disc", "ic_award_ribbon")) {
+            val xml = File("src/main/res/drawable/$name.xml").readText()
+            assertFalse(xml.contains("<gradient") || xml.contains("aapt:attr"), "$name uses a gradient")
+            // Every fill and stroke is a colour literal, and every literal is a grey whatever its alpha:
+            // #RRGGBB or #AARRGGBB, judged on the red, green and blue only.
+            val paints = Regex("""android:(?:fillColor|strokeColor)="([^"]*)"""").findAll(xml).map { it.groupValues[1] }.toList()
+            assertTrue(paints.isNotEmpty(), "$name has no fill or stroke to check")
+            val literals = Regex("""android:\w+="(#[^"]*)"""").findAll(xml).map { it.groupValues[1] }.toList()
+            assertTrue(literals.containsAll(paints), "$name paints with a colour that is not a literal: $paints")
+            for (c in literals) {
+                val m = Regex("""#(?:[0-9A-Fa-f]{2})?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})""").matchEntire(c)
+                assertTrue(m != null, "$name colour $c is not #RRGGBB or #AARRGGBB")
+                val (r, g, b) = m!!.destructured
+                assertTrue(r.equals(g, true) && g.equals(b, true), "$name colour $c is not a grey: the filter could not tint it")
+            }
+        }
         val raster = body("rasterize")
         assertTrue(raster.contains("Bitmap.createBitmap"))
         assertTrue(raster.contains("prepareToDraw()"))
+        // Mipmapped before the first draw: the tray's mini medal draws the disc at about a third of its size.
+        assertTrue(raster.indexOf("bmp.setHasMipMap(true)") in 0 until raster.indexOf("bmp.prepareToDraw()"))
         assertTrue(raster.contains("OutOfMemoryError"), "no bitmap memory: the card still shows")
         // Drawing the vector can allocate too: it runs inside its own guard, and a failed bitmap is dropped.
         val drawTry = raster.indexOf("try {", raster.indexOf("Bitmap.createBitmap"))
@@ -173,6 +218,7 @@ class PrCelebrationOverlaySourceTest {
         for (fn in listOf("show", "applyColors", "updateInPlace", "layoutFor", "startAnimation")) {
             assertFalse(Regex("""prepareMedal|prepareTrophy|rasterize\(|createBitmap""").containsMatchIn(body(fn)), "$fn rasterizes")
         }
+        assertEquals(2, Regex("""prepareMedalShaders\(""").findAll(src).count(), "declared, and called only by prepareMedal")
         assertEquals(1, Regex("""Bitmap\.createBitmap""").findAll(src).count())
         // The medal's shine and the card's sweep, each built once at attach.
         assertEquals(2, Regex("""LinearGradient\(""").findAll(src).count())
@@ -198,9 +244,12 @@ class PrCelebrationOverlaySourceTest {
         // The lifter's accent: one filter and one glow shader per show, never per frame.
         val colors = body("applyColors")
         assertTrue(colors.contains("trophyPaint.colorFilter = PorterDuffColorFilter(inks.trophy, PorterDuff.Mode.MULTIPLY)"))
-        assertTrue(colors.contains("prepareGlow()"))
+        // The glow: the lifter's colour behind a trophy, the medal's metal behind a big award's medal.
+        assertTrue(colors.contains("Style.AWARD_BIG -> prepareGlow(metalColor, AWARD_GLOW_CORE_ALPHA, AWARD_GLOW_MID_ALPHA, AWARD_GLOW_MID_AT)"))
+        assertTrue(colors.contains("prepareGlow(accent, GLOW_CORE_ALPHA, GLOW_MID_ALPHA, GLOW_MID_AT)"))
         assertTrue(body("prepareGlow").contains("RadialGradient("))
-        assertEquals(1, Regex("""RadialGradient\(""").findAll(src).count())
+        // The glow's (per show) and the medal's shading (once per size).
+        assertEquals(2, Regex("""RadialGradient\(""").findAll(src).count())
         assertTrue(body("show").contains("applyColors("))
         // The glow is no wider than the design's 300 dp circle.
         val glow = Regex("""const val GLOW_DP = (\d+)f""").find(src)?.groupValues?.get(1)?.toInt()
@@ -220,6 +269,8 @@ class PrCelebrationOverlaySourceTest {
             ?: error("no $name")
         assertEquals(72, const("PARTICLES"))
         assertEquals(const("PARTICLES"), const("TROPHY_BURST") + 2 * const("CORNER_BURST"), "the PR's three emitters")
+        assertTrue(const("AWARD_CONFETTI") <= const("PARTICLES"), "the big award's one burst")
+        assertTrue(body("seedConfetti").contains("emitConfetti(AWARD_CONFETTI, "))
         // Every emitter writes into the one preallocated set, never past it.
         val emit = body("emitConfetti")
         assertTrue(emit.contains("val end = min(PARTICLES, confettiCount + count)"))
@@ -278,7 +329,7 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(shine.contains("canvas.translate(bandX, cy)"))
         assertTrue(shine.contains("drawCircle("))
         // The shader is slanted and attached once, after its matrix (API < 26 swaps the native shader).
-        val prepare = body("prepareMedal")
+        val prepare = body("prepareMedalShaders")
         val matrixAt = prepare.indexOf("gradient.setLocalMatrix(")
         val attachAt = prepare.indexOf("shinePaint.shader = gradient")
         assertTrue(matrixAt in 0 until attachAt)
@@ -323,15 +374,61 @@ class PrCelebrationOverlaySourceTest {
     }
 
     @Test
-    fun `award lines shorten only the title, never the points or "+K more"`() {
-        val layout = body("layoutFor")
-        assertTrue(layout.contains("fitTitle(PrCelebration.AWARD_LINE_PREFIX, it, linePaint, textWidth)"), "PR award line")
-        assertTrue(layout.contains("fitTitle(\"\", event.summary, detailPaint, textWidth)"), "award card detail (big and small)")
-        assertFalse(layout.contains("ellipsize(event.awardLine"))
-        assertFalse(layout.contains("ellipsize(it,"))
-        val fit = body("fitTitle")
-        assertTrue(fit.contains("paint.measureText(award.suffix)"))
-        assertTrue(fit.contains("TextUtils.ellipsize(award.title, paint, room, TextUtils.TruncateAt.END) + award.suffix"))
+    fun `award cards shorten only the title, never the points or "+K more"`() {
+        // Every shortened text in the file: only an award's title, a partner's name, and the PR / first-time text.
+        val shortened = Regex("""TextUtils\.ellipsize\(([^,]+),""").findAll(src).map { it.groupValues[1] }.toSet()
+        assertEquals(setOf("event.note", "name", "award.title", "c?.exercise ?: event.detail"), shortened)
+        // The toast and the tray give the title what the icon and the points chip leave.
+        val compact = body("layoutCompact")
+        assertTrue(compact.indexOf("pointsRect.set(") in 0 until compact.indexOf("TextUtils.ellipsize(award.title"))
+        val big = body("layoutAwardCard")
+        assertTrue(big.contains("TextUtils.ellipsize(award.title, awardTitlePaint, textWidth, TextUtils.TruncateAt.END)"))
+        assertTrue(big.contains("tierText = award.tierText"))
+    }
+
+    @Test
+    fun `sparkles stay within their budgets and twinkle at most twice`() {
+        fun rows(name: String): Int {
+            val m = Regex("""val $name = floatArrayOf\(([^)]*)\)""").find(src) ?: error("no $name")
+            val n = m.groupValues[1].split(',').count { it.isNotBlank() }
+            assertEquals(0, n % 5, "$name rows of 5")
+            return n / 5
+        }
+        assertTrue(src.contains("const val SPARKLE_FIELDS = 5"))
+        assertTrue(src.contains("const val SPARKLE_TIMES = 2"))
+        assertTrue(rows("AWARD_SPARKLES") <= 10)
+        assertTrue(rows("TRAY_SPARKLES") <= 5)
+        assertTrue(rows("TOAST_SPARKLES") <= 3)
+        // One prebuilt path, moved by the canvas.
+        assertEquals(1, Regex("""\bPath\(""").findAll(src).count())
+        assertTrue(body("drawStar").contains("canvas.drawPath(star, fillPaint)"))
+    }
+
+    @Test
+    fun `the tray is drawn below the card through a clip rectangle, and the block glides, not the confetti`() {
+        val tray = body("drawTray")
+        val save = tray.indexOf("canvas.save()")
+        val clip = tray.indexOf("canvas.clipRect(trayRect.left - edge, cardRect.bottom, trayRect.right + edge, height.toFloat())")
+        assertTrue(save in 0 until clip && clip < tray.lastIndexOf("canvas.restore()"))
+        // A keyed update that moves the block glides it from where it is drawn now.
+        assertTrue(body("layoutFor").contains("glideFromPx = if (keepAnchor) glideOffset(elapsedMs) + shownTop - blockTop else 0f"))
+        val draw = body("onDraw")
+        for (style in listOf("Style.PR -> {", "Style.AWARD_BIG -> {")) {
+            // Only this style's own `{ ... }` branch, so another style's calls can't stand in for it.
+            val start = draw.indexOf(style)
+            assertTrue(start >= 0, "no $style branch in onDraw")
+            var depth = 0
+            var end = -1
+            for (j in start + style.length - 1 until draw.length) {
+                when (draw[j]) {
+                    '{' -> depth++
+                    '}' -> if (--depth == 0) { end = j; break }
+                }
+            }
+            assertTrue(end > start, "unbalanced $style branch")
+            val branch = draw.substring(start, end + 1)
+            assertTrue(branch.indexOf("drawConfetti(") in 0 until branch.indexOf("canvas.translate(0f, glide)"), style)
+        }
     }
 
     @Test
@@ -339,8 +436,24 @@ class PrCelebrationOverlaySourceTest {
         assertFalse(Regex("""0x[Ff]{2}[0-9A-Fa-f]{6}""").containsMatchIn(src), "inline ARGB color literal")
         assertFalse(Regex("""Color\.(a?rgb)\(\s*\d""").containsMatchIn(src), "inline Color.rgb/argb literal")
         assertFalse(src.contains("parseColor"))
-        assertTrue(src.contains("AwardColors.goldInk(palette.isDark)"))
         assertTrue(src.contains("AwardColors.SHINE"))
+        // Award text and rings use the tested inks, chosen once per show.
+        val colors = body("applyColors")
+        assertTrue(colors.contains("val award = PrCelebration.awardInks(metal, palette.isDark, cardFill, cardText, palette.bgElevated)"))
+        for (line in listOf("goldInk = award.gold", "goldChipInk = award.chip", "badgeFill = award.badgeFill",
+            "ringInk = award.ring", "pipInk = award.pip")) {
+            assertTrue(colors.contains(line), line)
+        }
+        assertTrue(src.contains("const val AWARD_CHIP_FILL_ALPHA = PrCelebration.AWARD_CHIP_FILL_ALPHA"), "the chip drawn is the chip checked")
+        assertTrue(body("drawPoints").contains("pointsPaint.color = withAlpha(goldChipInk, a)"))
+        // Rings are drawn at the strength their ink was checked at; gold sparkles use the checked gold.
+        assertTrue(body("drawBadge").contains("outlinePaint.color = withAlpha(ringInk, a)"))
+        assertTrue(body("drawSparkles").contains("Color.WHITE else goldInk"))
+        assertTrue(body("drawAwardText").contains("awardEyebrowPaint.color = withAlpha(goldInk, a)"))
+        for ((name, b) in frameFunctions()) {
+            assertFalse(Regex("""(Text|Eyebrow|Title|points|plus|tier|more|score)Paint\.color = withAlpha\(AwardColors\.""")
+                .containsMatchIn(b), "$name draws text in an unchecked gold")
+        }
     }
 
     @Test
@@ -363,6 +476,11 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(update.contains("if (event == this.event) return"))
         assertTrue(update.contains("if (animator == null) return"))
         assertTrue(update.contains("layoutFor(event, keepAnchor = true)"))
+        // The tray slides out once, when the award first joins; a later update never replays it.
+        assertTrue(update.contains("if (awardOf(previous) == null) awardAtMs = elapsedMs"))
+        // "+N" is the set's own gain, also when an in-place update counts on from the number on screen.
+        assertTrue(body("layoutFor").contains("scoreGain = event.scoreTo - event.scoreFrom"))
+        assertTrue(body("layoutAwardCard").contains("val gain = scoreGain"))
         // In place, the block is re-checked against the band read afresh (both edges, pure helper).
         val layout = body("layoutFor")
         assertTrue(layout.contains("PrCelebration.blockTop(bandTop, bandBottom, dp(BAND_MARGIN_DP), block, anchorTop)"))

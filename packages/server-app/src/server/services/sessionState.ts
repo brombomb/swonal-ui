@@ -1,6 +1,5 @@
 import type { PrismaClient } from '@prisma/client';
 import { EventEmitter } from 'events';
-import { DEFAULT_USERS } from '../../../prisma/seed';
 import type { CompositeMode } from '../modeCombos';
 
 export interface QueuedWorkoutPayload {
@@ -54,9 +53,9 @@ class SessionCoordinator extends EventEmitter {
   private lastAppliedPartnerRequest = 0;
   private profileDeletionRevision = 0;
   private state: SharedSessionState = {
-    activeUserId: DEFAULT_USERS.USER_ONE_ID,
+    activeUserId: '',
     partnerModeEnabled: false,
-    partnerUserIds: [DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID],
+    partnerUserIds: [],
     activePartnerIndex: 0,
     activeSessionId: null,
     activeExerciseId: null,

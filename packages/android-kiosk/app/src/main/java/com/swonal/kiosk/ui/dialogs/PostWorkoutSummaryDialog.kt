@@ -10,18 +10,22 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
+import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.heartrate.HeartRateZones
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.ui.dialogs.summary.StatCell
 import com.swonal.kiosk.ui.dialogs.summary.SummaryMotion
 import com.swonal.kiosk.ui.dialogs.summary.SummaryViews
+import com.swonal.kiosk.ui.dialogs.summary.VsLastTimeChip
 import com.swonal.kiosk.ui.dialogs.summary.exerciseBreakdown
 import com.swonal.kiosk.ui.dialogs.summary.headerSubline
 import com.swonal.kiosk.ui.dialogs.summary.heroValue
 import com.swonal.kiosk.ui.dialogs.summary.muscleSplit
 import com.swonal.kiosk.ui.dialogs.summary.prCardText
+import com.swonal.kiosk.ui.dialogs.summary.setVolumeLb
 import com.swonal.kiosk.ui.dialogs.summary.spokenDuration
 import com.swonal.kiosk.ui.dialogs.summary.stripDuration
 import com.swonal.kiosk.util.LocalBackupExporter
@@ -37,8 +41,9 @@ import kotlin.math.max
 
 /**
  * The post-workout summary (the kiosk's own layout of what `PostWorkoutSummaryModal.tsx` shows): header
- * with the routine, lifter, date and weekly streak; the total weight; duration, sets, reps and RPE; new
- * PRs; the Strength Score and heart-rate tiles; awards; the muscle split; a collapsible exercise
+ * with the routine, lifter, date and weekly streak; the total weight and its change since the routine's
+ * last time; duration, sets, reps and RPE; new PRs with the records they beat; the Strength Score and
+ * heart-rate tiles; awards; the muscle split; a collapsible exercise
  * breakdown; then Export (CSV or JSON) and Done.
  * - Survives recreation via `newInstance()` JSON Bundle arguments (the breakdown's open state via the
  *   saved state; the entrance and count-up don't replay; the scroll position and Export's open options reset)
@@ -66,6 +71,8 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
         val ui = repo.uiStateFlow.value
         val unit = ui.activeUnit
+        // Smart Bar moves show bar totals ([BarWeight]).
+        val isBarMove = { exerciseId: String -> BarWeight.isBarMove(exerciseId, ui.exercises) }
         val v = SummaryViews(requireContext(), palette)
         val motion = SummaryMotion(enabled = savedInstanceState == null).also { this.motion = it }
         breakdownExpanded = savedInstanceState?.getBoolean(STATE_BREAKDOWN_EXPANDED, false) ?: false
@@ -86,7 +93,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         // starter's own sets (a set with no lifter came from an older peer and counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
         val totalSets = ownSets.size
-        val totalReps = ownSets.sumOf { it.repsCompleted }
+        val totalReps = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val totalVolLb = if (session.totalVolume > 0 && ownSets.size == session.setLogs.size) {
             session.totalVolume
         } else {
@@ -103,7 +110,10 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         )
         root.addView(header.view, v.matchWidth())
 
-        content.addView(v.hero(heroValue(totalVolLb, unit), unit, motion))
+        val hero = v.hero(heroValue(totalVolLb, unit), unit, motion)
+        content.addView(hero)
+        // The earlier workout's volume counts the owner's own live sets, so this one counts the same sets.
+        VsLastTimeChip.attach(this, hero, session, ownSets.sumOf { setVolumeLb(it) }, repo, v)
         content.addView(v.statStrip(listOf(
             StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
             StatCell("SETS", "$totalSets", "Sets"),
@@ -111,7 +121,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             StatCell("AVG RPE", avgRpe, "Average RPE")
         )))
         if (prHits.isNotEmpty()) {
-            content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit) }, motion))
+            content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit, isBarMove) }, motion))
         }
 
         // Strength (owner only, loads later) and heart rate share a row; either one alone fills it.
@@ -129,7 +139,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         } else {
             muscleSplit(ownSets)?.let { content.addView(v.muscleSection(it, motion)) }
             lateinit var breakdown: View
-            breakdown = v.breakdown(exerciseBreakdown(ownSets, prHits, unit), breakdownExpanded) { open ->
+            breakdown = v.breakdown(exerciseBreakdown(ownSets, prHits, unit, isBarMove), breakdownExpanded) { open ->
                 breakdownExpanded = open
                 // The breakdown is the last section: bring the rows that just opened into view, but never
                 // past its top, so the toggle just tapped stays on screen when the rows are taller than the view.

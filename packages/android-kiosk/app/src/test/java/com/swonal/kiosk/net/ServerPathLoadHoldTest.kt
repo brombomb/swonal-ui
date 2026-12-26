@@ -37,6 +37,8 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -241,6 +243,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -311,6 +314,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -362,6 +366,21 @@ class ServerPathLoadHoldTest {
         }
         waitUntil("the tap resolved", timeoutMs = 5_000) { !repo.loadBlockedNow() }
 
+        // A frame owing the bar sends it from its resend (through beforeSetAccessoryForTest) or, when the backoff ends
+        // between the two, from the gate's flush later in the frame, which skips that hook. So a frame owing it waits
+        // until the refusal is lifted and the backoff is over. The wait holds the socket's reader thread, which also
+        // reads pongs, so all the holds together stay under 1.5 s, inside the client's 2 s ping interval.
+        val resendArmed = AtomicBoolean(false)
+        val holdUntilMs = AtomicLong(0L)
+        repo.afterFrameArrivedForTest = {
+            while (repo.pendingAttachmentResendForTest() == "BAR" && (!resendArmed.get() || repo.loadRefusalBackoffForTest())) {
+                val now = System.currentTimeMillis()
+                holdUntilMs.compareAndSet(0L, now + 1_500)
+                if (now >= holdUntilMs.get()) break
+                Thread.sleep(5)
+            }
+        }
+        cleanup += { repo.afterFrameArrivedForTest = null }
         // The squat step's bar is refused, so it is owed. Only a server frame resends it, from
         // inside that frame's reconcile: the tap, resolved by earlier frames, must not hold it there.
         fake.refuse.set(LOAD_REFUSED_ENGAGED)
@@ -371,11 +390,121 @@ class ServerPathLoadHoldTest {
         val blockedAtResend = CopyOnWriteArrayList<Boolean>()
         repo.beforeSetAccessoryForTest = { blockedAtResend += repo.loadBlockedNow() }
         fake.refuse.set(null)
+        resendArmed.set(true)
         waitUntil("the bar sent again") { fake.accessory.get() == "BAR" && repo.pendingAttachmentResendForTest() == null }
         repo.beforeSetAccessoryForTest = null
+        repo.afterFrameArrivedForTest = null
         assertTrue(blockedAtResend.isNotEmpty(), "a frame tried the resend")
         assertEquals(List(blockedAtResend.size) { false }, blockedAtResend.toList())
         assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a tap goes from the motor's load once a frame after the server's daemon link changed shows it`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        // While set, the daemon sends no frames: the test sends its own. Each loop counts once it sent all it would.
+        val quiet = AtomicBoolean(false)
+        val loops = AtomicInteger(0)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status until the link is up only: each one is a daemon link change.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                if (!quiet.get()) fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                loops.incrementAndGet()
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-tap-daemon-change-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        repo.useLegacyWeightRangeForTest()
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        Thread.sleep(500) // startup's own sends are done
+        // No frame settles a tap by its arrival time alone here.
+        repo.tapBaseSettleMs = 60_000L
+        val weights = { fake.loads("set_weight").map { it["weight_lb"]!!.jsonPrimitive.content.toDouble() } }
+        // Each tap's own set_weight: the first one the server received after it was tapped.
+        fun tapSends(delta: Double): Double {
+            val before = weights().size
+            repo.stepWeight(delta)
+            waitUntil({ "the tap sent: ${weights()}" }) { weights().size > before }
+            return weights()[before]
+        }
+        assertEquals(20.0, tapSends(-5.0))
+
+        // A frame built before that tap (25 lb), then the server's daemon link drops and comes back, behind the same
+        // socket, with no frame since: +5 still goes from the lighter of the 20 sent and the 25 shown (25, not 30).
+        quiet.set(true)
+        // Two whole loops since: none sends a frame any more.
+        val loopsAtQuiet = loops.get()
+        waitUntil("the daemon's frames paused") { loops.get() >= loopsAtQuiet + 2 }
+        fake.socket!!.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":25.0,"accessory":"${fake.accessory.get()}"}""")
+        waitUntil("the earlier frame shown") { repo.latestTelemetryFrame().targetWeightLb == 25.0 }
+        fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
+        waitUntil("the daemon link shown down") { !repo.uiStateFlow.value.daemonConnected }
+        fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
+        waitUntil("the daemon link shown up") { repo.uiStateFlow.value.daemonConnected }
+        // A frame on the local link isn't ordered with the server's: it never settles the server's send.
+        repo.handleLocalTelemetryFrame(TelemetryFrame(targetWeightLb = 25.0, accessory = fake.accessory.get()))
+        assertEquals(25.0, tapSends(5.0))
+
+        // The link changes again after that tap, and the new daemon's first frame shows 50 lb: the next tap goes from
+        // it, never from the 25 sent before the change.
+        // The fake takes the tap's weight just after it records it: then it becomes the new daemon, at 50 lb.
+        waitUntil("the fake took the tap") { fake.weightLb.get() == 25.0 }
+        fake.socket!!.send("""{"type":"daemon_status","connected":false}""")
+        waitUntil("the daemon link shown down again") { !repo.uiStateFlow.value.daemonConnected }
+        fake.weightLb.set(50.0)
+        fake.socket!!.send("""{"type":"daemon_status","connected":true}""")
+        waitUntil("the daemon link shown up again") { repo.uiStateFlow.value.daemonConnected }
+        quiet.set(false)
+        waitUntil("the new daemon's load shown") { repo.latestTelemetryFrame().targetWeightLb == 50.0 }
+        // The frame that showed it settles the send under the same lock, just after: once the lock is free, it has.
+        repo.withTelemetryLockForTest { }
+        assertEquals(55.0, tapSends(5.0))
     }
 
     @Test
@@ -425,6 +554,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -500,6 +630,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -579,6 +710,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -657,6 +789,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -731,6 +864,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
@@ -877,6 +1011,7 @@ class ServerPathLoadHoldTest {
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
+        repo.useLegacyWeightRangeForTest()
         cleanup += { tempDir.deleteRecursively() }
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }

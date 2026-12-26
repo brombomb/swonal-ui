@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.history.HistoryEditRules.formatWeight
 
@@ -31,9 +32,17 @@ class SetEditDialog : HistoryModalDialog() {
     private val bodyweight: Boolean get() = args.getBoolean(ARG_BODYWEIGHT)
     private val origWeightLb: Double get() = args.getDouble(ARG_WEIGHT_LB)
     private val origReps: Int get() = args.getInt(ARG_REPS)
+    /** A Smart Bar move: the weight shows and is edited as the bar total, and saves per arm ([BarWeight]). */
+    private val bar: Boolean get() = args.getBoolean(ARG_BAR_TOTAL)
+
+    /**
+     * The motor's range: a bar set is edited up to the machine's bar total ([HistoryEditRules.maxWeight]). Read once,
+     * so the steppers, the preview and the save use the same top even if a /health reply changes it meanwhile.
+     */
+    private val machine by lazy(LazyThreadSafetyMode.NONE) { repo.uiStateFlow.value.weightLimits }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
-        draftWeight = savedInstanceState?.getDouble(STATE_WEIGHT) ?: HistoryEditRules.toDisplay(origWeightLb, unit)
+        draftWeight = savedInstanceState?.getDouble(STATE_WEIGHT) ?: HistoryEditRules.toDisplay(origWeightLb, unit, bar)
         draftReps = savedInstanceState?.getInt(STATE_REPS) ?: origReps
 
         val root = createCardRoot(22)
@@ -44,7 +53,7 @@ class SetEditDialog : HistoryModalDialog() {
             root.addView(makeSectionLabel("Weight (${unitLabel()})"))
             weightValue = valueText()
             root.addView(stepperRow(weightValue, listOf(-large, -small), listOf(small, large)) { delta ->
-                draftWeight = HistoryEditRules.stepWeight(draftWeight, delta, unit)
+                draftWeight = HistoryEditRules.stepWeight(draftWeight, delta, unit, bar, machine)
                 refresh()
             })
         }
@@ -75,8 +84,8 @@ class SetEditDialog : HistoryModalDialog() {
     }
 
     private fun save() {
-        val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit) else draftWeight
-        val (weightLb, reps) = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit) ?: return
+        val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit, bar) else draftWeight
+        val (weightLb, reps) = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar, machine) ?: return
         confirm(Bundle().apply {
             putString(HistoryEditor.KEY_KIND, HistoryEditKind.EDIT_SET.name)
             putString(HistoryEditor.KEY_ID, args.getString(ARG_SET_ID))
@@ -88,9 +97,9 @@ class SetEditDialog : HistoryModalDialog() {
     private fun refresh() {
         if (!bodyweight) weightValue.text = formatWeight(draftWeight)
         repsValue.text = draftReps.toString()
-        val before = describe(HistoryEditRules.toDisplay(origWeightLb, unit), origReps)
-        val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit) else draftWeight
-        val changed = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit) != null
+        val before = describe(HistoryEditRules.toDisplay(origWeightLb, unit, bar), origReps)
+        val weightDraft = if (bodyweight) HistoryEditRules.toDisplay(origWeightLb, unit, bar) else draftWeight
+        val changed = HistoryEditRules.change(origWeightLb, weightDraft, origReps, draftReps, unit, bar, machine) != null
         preview.text = if (changed) "$before  →  ${describe(weightDraft, draftReps)}" else before
         saveButton.isEnabled = changed
         saveButton.alpha = if (changed) 1f else 0.4f
@@ -99,7 +108,7 @@ class SetEditDialog : HistoryModalDialog() {
     private fun describe(weightDisplay: Double, reps: Int): String =
         if (bodyweight) "$reps reps" else "${formatWeight(weightDisplay)} ${unitLabel()} × $reps"
 
-    private fun unitLabel(): String = if (HistoryEditRules.isKg(unit)) "kg" else "lb"
+    private fun unitLabel(): String = BarWeight.unitWord(unit, bar)
 
     private fun valueText(): TextView = TextView(requireContext()).apply {
         textSize = 30f
@@ -141,10 +150,19 @@ class SetEditDialog : HistoryModalDialog() {
         private const val ARG_BODYWEIGHT = "bodyweight"
         private const val ARG_UNIT = "unit"
         private const val ARG_LABEL = "label"
+        private const val ARG_BAR_TOTAL = "bar_total"
         private const val STATE_WEIGHT = "draft_weight"
         private const val STATE_REPS = "draft_reps"
 
-        fun newInstance(setId: String, weightLb: Double, reps: Int, bodyweight: Boolean, unit: String, label: String) =
+        fun newInstance(
+            setId: String,
+            weightLb: Double,
+            reps: Int,
+            bodyweight: Boolean,
+            unit: String,
+            label: String,
+            barTotal: Boolean = false
+        ) =
             SetEditDialog().apply {
                 arguments = Bundle().apply {
                     putString(ARG_SET_ID, setId)
@@ -153,6 +171,7 @@ class SetEditDialog : HistoryModalDialog() {
                     putBoolean(ARG_BODYWEIGHT, bodyweight)
                     putString(ARG_UNIT, unit)
                     putString(ARG_LABEL, label)
+                    putBoolean(ARG_BAR_TOTAL, barTotal)
                 }
             }
     }

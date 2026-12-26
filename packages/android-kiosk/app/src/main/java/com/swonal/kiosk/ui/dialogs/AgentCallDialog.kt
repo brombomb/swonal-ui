@@ -29,12 +29,14 @@ import com.swonal.kiosk.agent.AgentCallUiState
 import com.swonal.kiosk.agent.HermesConduitTransport
 import com.swonal.kiosk.agent.ResolvedAgentCallConfig
 import com.swonal.kiosk.audio.OfflineVoiceRecognizer
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -534,7 +536,13 @@ class AgentCallDialog : BaseSwonalDialog() {
             listOfNotNull(
                 ui.activeUser?.let { "Lifter ${it.name} ($unit)" },
                 ui.activeExercise?.let { "Exercise ${it.name}" },
-                "Target ${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit",
+                // A Smart Bar move: the total on the bar the lifter sees, and the per-arm weight sent.
+                if (ui.activeBarMove) {
+                    "Target ${BarWeight.compact(t.targetWeightLb, unit, true)} $unit total on the bar " +
+                        "(${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit per arm)"
+                } else {
+                    "Target ${Units.formatCompactWeight(t.targetWeightLb, unit)} $unit"
+                },
                 "Mode ${t.profileMode}",
                 if (t.weightEnabled) "Weight ENGAGED" else "Weight OFF",
                 if (t.repCount > 0) "Reps ${t.repCount}" else null,
@@ -630,9 +638,13 @@ class AgentCallDialog : BaseSwonalDialog() {
             onFinished()
             return
         }
-        // Sound Mute, or the Tonal muted with the speaker icon: play nothing, by any route (the cloud MP3
-        // too), and finish the turn as if the sentence was spoken.
-        if (repo.uiStateFlow.value.soundMuted || app.deviceVolume.speechSilenced) {
+        // Sound Mute, the Tonal muted with the speaker icon, or Silent Mode: play nothing, by any route (the
+        // cloud MP3 too), and finish the turn as if the sentence was spoken. Silent Mode's 0 is put back if
+        // something raised it. Silent Mode is read from the kiosk state too, not only from the controller's
+        // hold: a switch to a Silent Mode lifter mustn't start a synthesis the hold collector hasn't caught up to.
+        val ui = repo.uiStateFlow.value
+        if (ui.soundMuted || ui.silentModeActive || app.deviceVolume.speechSilenced) {
+            app.deviceVolume.reapplySilentHold()
             onFinished()
             return
         }
@@ -675,6 +687,18 @@ class AgentCallDialog : BaseSwonalDialog() {
             }
 
             withContext(Dispatchers.Main) {
+                // Sound Mute, the speaker-icon mute or Silent Mode may have begun while the reply was synthesized:
+                // decide again right before playing. Silent Mode is read from the kiosk state too, which can be
+                // ahead of the controller's hold until the main-thread collector applies it. Silenced: play
+                // nothing and finish the sentence (true, so the caller doesn't fall back to Android TTS).
+                val st = repo.uiStateFlow.value
+                if (st.soundMuted || st.silentModeActive || app.deviceVolume.speechSilenced) {
+                    app.deviceVolume.reapplySilentHold()
+                    // NonCancellable: a cancel here must not leave the file in the cache.
+                    withContext(NonCancellable + Dispatchers.IO) { tmpFile.delete() }
+                    onDone()
+                    return@withContext true
+                }
                 runCatching {
                     releaseMediaPlayer()
                     val mp = MediaPlayer().apply {
@@ -720,8 +744,16 @@ class AgentCallDialog : BaseSwonalDialog() {
                 am.mode = AudioManager.MODE_NORMAL
             }
         }
+        // Sound Mute, or Silent Mode per the kiosk state (which can be ahead of the controller's hold), may have
+        // begun while the cloud reply was tried: no reply (an applied hold gets its 0 put back).
+        val st = repo.uiStateFlow.value
+        if (st.soundMuted || st.silentModeActive) {
+            app.deviceVolume.reapplySilentHold()
+            onDone()
+            return
+        }
         // Make the Tonal's speaker audible (an unmuted 0 rises to 60%), unless the lifter muted it with
-        // the speaker icon: then the reply isn't played.
+        // the speaker icon or Silent Mode is on: then the reply isn't played.
         if (!app.deviceVolume.ensureAudibleForSpeech()) {
             onDone()
             return

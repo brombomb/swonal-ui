@@ -14,8 +14,11 @@ import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.theme.DialLook
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
@@ -36,6 +39,11 @@ import kotlin.math.sin
  *   weight immediately (never accidentally opens the keypad during live load!).
  * - No motor status ([setMotorStatusUnknown]): no ON/OFF claimed from a stale frame, and ANY tap on the
  *   center disk is WEIGHT OFF ([onWeightOff]), never an engage or the keypad.
+ * - A move done off the Tonal ([setOffTonalTarget]), while a frame reads the weight off: the centre shows the move's
+ *   target (the weight to pick up, or the rep goal), an "OFF THE TONAL" badge stands where the WEIGHT OFF pill is,
+ *   and a small line under it gives the motor's real state ("MOTOR 5 LB PER SIDE · WEIGHT OFF"). A tap anywhere on
+ *   the disk is the usual toggle (the repository refuses Weight On there), never the keypad. Weight on or no motor
+ *   status: the usual dial, so it never hides a load.
  */
 class LoadDialView @JvmOverloads constructor(
     context: Context,
@@ -53,8 +61,20 @@ class LoadDialView @JvmOverloads constructor(
     private var targetWeightLb: Double = 25.0
     private var appliedResistanceLb: Double = 0.0
     private var activeUnit: String = "LB"
+    /** A Smart Bar move: the number is the bar total, twice the per-arm weight the motor gets ([BarWeight]). */
+    private var barTotal: Boolean = false
     /** The motor software isn't answering: the last frame's weight state is shown as unknown. */
     private var statusUnknown: Boolean = false
+
+    /** The move shown is done off the Tonal: its target ([setOffTonalTarget]); null on the Tonal. */
+    private var offTonalTarget: OffTonal.DialTarget? = null
+
+    /**
+     * Whether the dial shows the off-Tonal look: an off-Tonal move, a frame reading the weight off and a known
+     * status. Weight on (another app, the board's own engage on a handle press) or no status: the usual dial.
+     */
+    private val offTonalLook: Boolean
+        get() = offTonalTarget != null && !weightEnabled && !statusUnknown
 
     /** Whether the dial looks engaged: telemetry says so and the status is known. */
     private val engagedLook: Boolean
@@ -74,8 +94,12 @@ class LoadDialView @JvmOverloads constructor(
 
     // Cached text strings & metrics (zero allocations in onDraw)
     private var cachedWeightStr: String = "25"
-    private var cachedUnitLabel: String = "TARGET LB"
+    private var cachedUnitLabel: String = "TARGET LB PER SIDE"
     private var cachedPillLabel: String = "WEIGHT OFF"
+    /** The off-Tonal look's motor line ([OffTonal.motorLine]), and the motor weight and unit it was made for. */
+    private var cachedMotorLine: String = ""
+    private var cachedMotorLb: Double = Double.NaN
+    private var cachedMotorUnit: String = ""
     private var cachedNumHalfW: Float = 60f
     private val pillFm = Paint.FontMetrics()
 
@@ -131,6 +155,14 @@ class LoadDialView @JvmOverloads constructor(
         letterSpacing = 0.14f
     }
 
+    // The off-Tonal badge and motor line. No theme pack sets their colors either: the badge is the lifter's accent
+    // (muted fill, accent ink), the motor line the unit label's color.
+    private val motorLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = SwonalFonts.interExtraBold(context)
+        letterSpacing = 0.12f
+    }
+
     private var lastShaderEngaged: Boolean? = null
 
     fun applyPalette(newPalette: SwonalPalette) {
@@ -145,7 +177,8 @@ class LoadDialView @JvmOverloads constructor(
         targetLb: Double,
         appliedLb: Double,
         unit: String,
-        maxLb: Double = Units.MAX_WEIGHT_LB
+        maxLb: Double = Units.MAX_WEIGHT_LB,
+        barTotal: Boolean = false
     ) {
         val lookBefore = engagedLook
         weightEnabled = enabled
@@ -153,6 +186,7 @@ class LoadDialView @JvmOverloads constructor(
         appliedResistanceLb = appliedLb
         activeUnit = unit
         maxWeightLb = maxLb
+        this.barTotal = barTotal
 
         refreshLabels()
         if (engagedLook != lookBefore) animateEngagedLook()
@@ -175,6 +209,17 @@ class LoadDialView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * The move shown is done off the Tonal: [target] is what the centre shows while the weight is off (null: a
+     * Tonal move, the usual dial). Called on UI state changes; does nothing unless it changed.
+     */
+    fun setOffTonalTarget(target: OffTonal.DialTarget?) {
+        if (target == offTonalTarget) return
+        offTonalTarget = target
+        refreshLabels()
+        invalidate()
+    }
+
     /** Ring fill, weight number, unit label and pill text for the current telemetry and status. */
     private fun refreshLabels() {
         val enabled = weightEnabled
@@ -186,19 +231,40 @@ class LoadDialView @JvmOverloads constructor(
             (shown / maxWeightLb.coerceAtLeast(1.0)).coerceIn(MIN_PROGRESS.toDouble(), 1.0).toFloat()
         }
 
-        val newWeightStr = if (statusUnknown) UNKNOWN_WEIGHT else Units.formatDialWeightString(shown, activeUnit, exact = enabled)
+        val offTonal = offTonalTarget?.takeIf { offTonalLook }
+        // Off the Tonal (weight off): the move's target, never the motor's load, which goes on the motor line.
+        // On a motor move, the ring is a fraction of the per-arm range; the number is the bar total on a bar move.
+        val newWeightStr = when {
+            statusUnknown -> UNKNOWN_WEIGHT
+            offTonal != null -> offTonal.value
+            else -> Units.formatDialWeightString(BarWeight.shownLb(shown, barTotal), activeUnit, exact = enabled)
+        }
         // An action, not a state, while the status is unknown: "WEIGHT OFF" there would read as "the weight is off".
         val newPillLabel = when {
             statusUnknown -> UNKNOWN_STATUS_PILL
             enabled -> "WEIGHT ON"
+            offTonal != null -> OffTonal.DIAL_BADGE
             else -> "WEIGHT OFF"
         }
-        if (newWeightStr != cachedWeightStr || newPillLabel != cachedPillLabel) {
+        // Rebuilt only when the motor's weight or unit changes (no allocation on an unchanged frame); NaN: no line.
+        val newMotorLb = if (offTonal != null) targetWeightLb else Double.NaN
+        val motorChanged = newMotorLb.compareTo(cachedMotorLb) != 0 || (offTonal != null && activeUnit != cachedMotorUnit)
+        if (motorChanged) {
+            cachedMotorLb = newMotorLb
+            cachedMotorUnit = activeUnit
+            cachedMotorLine = if (offTonal != null) OffTonal.motorLine(targetWeightLb, activeUnit) else ""
+        }
+        if (newWeightStr != cachedWeightStr || newPillLabel != cachedPillLabel || motorChanged) {
             cachedWeightStr = newWeightStr
             cachedPillLabel = newPillLabel
             recomputeWeightTextMetrics()
         }
-        cachedUnitLabel = if (statusUnknown) UNKNOWN_STATUS_LABEL else "${if (enabled) "APPLIED" else "TARGET"} ${activeUnit.uppercase()}"
+        // "TARGET LB PER SIDE", or "TARGET LB TOTAL" on a bar move ([dialUnitLabel]).
+        cachedUnitLabel = when {
+            statusUnknown -> UNKNOWN_STATUS_LABEL
+            offTonal != null -> offTonal.label
+            else -> dialUnitLabel(enabled, activeUnit, barTotal)
+        }
     }
 
     private fun animateEngagedLook() {
@@ -292,6 +358,13 @@ class LoadDialView @JvmOverloads constructor(
         val pillTextW = pillTextPaint.measureText(cachedPillLabel)
         if (pillTextW > maxPillTextW) pillTextPaint.textSize *= maxPillTextW / pillTextW
         pillTextPaint.getFontMetrics(pillFm)
+        // The off-Tonal motor line shrinks to fit the disk's lower edge.
+        motorLinePaint.textSize = 15f * cachedScale
+        if (cachedMotorLine.isNotEmpty()) {
+            val maxMotorW = MOTOR_LINE_MAX_W * cachedScale
+            val motorW = motorLinePaint.measureText(cachedMotorLine)
+            if (motorW > maxMotorW) motorLinePaint.textSize *= maxMotorW / motorW
+        }
     }
 
     private fun rebuildShaders() {
@@ -336,7 +409,7 @@ class LoadDialView @JvmOverloads constructor(
                 cachedCx,
                 cachedCy - cachedDiskRadius * 0.28f,
                 cachedDiskRadius * 1.25f,
-                intArrayOf(palette.accentMuted, palette.bgSurfaceSolid),
+                DialLook.engagedDiskColors(palette),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -345,7 +418,7 @@ class LoadDialView @JvmOverloads constructor(
                 cachedCx,
                 cachedCy - cachedDiskRadius * 0.34f,
                 cachedDiskRadius * 1.28f,
-                intArrayOf(palette.dialIdleCenter, palette.dialIdleMid, palette.dialIdleEdge),
+                DialLook.idleDiskColors(palette),
                 floatArrayOf(0f, 0.68f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -376,7 +449,7 @@ class LoadDialView @JvmOverloads constructor(
         val scale = cachedScale
 
         // 1. Continuous ambient radial spotlight (25% idle -> 95% engaged)
-        val spotAlpha = (0.25f + engagedFactor * 0.70f).coerceIn(0f, 1f)
+        val spotAlpha = (DialLook.SPOTLIGHT_IDLE_ALPHA + engagedFactor * DialLook.SPOTLIGHT_ENGAGED_GAIN).coerceIn(0f, 1f)
         val spotScale = 1f + engagedFactor * 0.05f
         spotlightPaint.alpha = (spotAlpha * 255f).toInt()
         canvas.save()
@@ -393,11 +466,11 @@ class LoadDialView @JvmOverloads constructor(
         // 3. 60-Tick concentric compass ring (2 batched drawLines calls)
         val baseTickColor = if (engaged) palette.accentPrimary else palette.textMuted
         majorTickPaint.strokeWidth = 2.2f * scale
-        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (engaged) 0.58f else 0.34f)
+        majorTickPaint.color = ColorMath.withAlpha(baseTickColor, if (engaged) 0.58f else DialLook.IDLE_MAJOR_TICK_ALPHA)
         canvas.drawLines(majorTickPts, majorTickPaint)
 
         minorTickPaint.strokeWidth = 1.1f * scale
-        minorTickPaint.color = ColorMath.withAlpha(baseTickColor, 0.17f)
+        minorTickPaint.color = ColorMath.withAlpha(baseTickColor, DialLook.MINOR_TICK_ALPHA)
         canvas.drawLines(minorTickPts, minorTickPaint)
 
         // 4. Progress arc
@@ -415,7 +488,7 @@ class LoadDialView @JvmOverloads constructor(
         canvas.scale(diskScale, diskScale, cx, cy)
 
         if (engagedFactor > 0.02f) {
-            diskGlowPaint.alpha = (engagedFactor * 220f).toInt()
+            diskGlowPaint.alpha = (engagedFactor * DialLook.DISK_GLOW_MAX_ALPHA).toInt()
             canvas.drawCircle(cx, cy, cachedDiskRadius * 1.18f, diskGlowPaint)
         }
 
@@ -447,7 +520,7 @@ class LoadDialView @JvmOverloads constructor(
 
         // 7. Unit label
         unitLabelPaint.textSize = 20f * scale
-        unitLabelPaint.color = ColorMath.withAlpha(palette.textPrimary, 0.80f)
+        unitLabelPaint.color = ColorMath.withAlpha(palette.textPrimary, DialLook.UNIT_LABEL_ALPHA)
         val unitBaseline = weightBaseline + 38f * scale
         canvas.drawText(cachedUnitLabel, cx, unitBaseline, unitLabelPaint)
 
@@ -460,39 +533,51 @@ class LoadDialView @JvmOverloads constructor(
         val pillPulseAlpha = if (engaged) {
             needsNextFrame = true
             val phase = (nowMs % 1600L) / 1600.0 * 2.0 * PI
-            (0.82 + 0.18 * sin(phase)).toFloat()
+            (DialLook.PILL_PULSE_CENTER + DialLook.PILL_PULSE_AMPLITUDE * sin(phase)).toFloat()
         } else {
             1f
         }
 
-        pillBgPaint.color = when {
-            engaged -> ColorMath.withAlpha(palette.accentPrimary, pillPulseAlpha)
-            statusUnknown -> palette.warningBg
-            else -> palette.bgElevated
-        }
-        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
+        if (offTonalLook) {
+            drawOffTonalBadge(canvas, pillH, scale)
+        } else {
+            // No theme pack sets the pill's colors: WEIGHT ON is the accent, WEIGHT OFF Classic's dialPillIdle* colors.
+            pillBgPaint.color = DialLook.pillFill(palette, engaged, statusUnknown, pillPulseAlpha)
+            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBgPaint)
 
-        pillBorderPaint.strokeWidth = 2f * scale
-        pillBorderPaint.color = when {
-            engaged -> palette.accentPrimary
-            statusUnknown -> palette.warningBorder
-            else -> palette.borderTopHighlight
-        }
-        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBorderPaint)
+            pillBorderPaint.strokeWidth = 2f * scale
+            pillBorderPaint.color = DialLook.pillBorder(palette, engaged, statusUnknown)
+            canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBorderPaint)
 
-        pillTextPaint.color = when {
-            engaged -> palette.accentTextColor
-            statusUnknown -> palette.warningText
-            else -> palette.textPrimary
+            pillTextPaint.color = DialLook.pillText(palette, engaged, statusUnknown)
+            val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
+            canvas.drawText(cachedPillLabel, cx, pillTextY, pillTextPaint)
         }
-        val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
-        canvas.drawText(cachedPillLabel, cx, pillTextY, pillTextPaint)
 
         canvas.restore()
 
         if (needsNextFrame) {
             postInvalidateOnAnimation()
         }
+    }
+
+    /**
+     * The off-Tonal look's badge in the pill's place ([pillRect]): a label, not a control (the lifter's accent as
+     * a muted fill and ink, never the WEIGHT ON pill's solid pulsing accent), and under it the motor's real state.
+     */
+    private fun drawOffTonalBadge(canvas: Canvas, pillH: Float, scale: Float) {
+        val radius = pillH * 0.5f
+        pillBgPaint.color = palette.accentMuted
+        canvas.drawRoundRect(pillRect, radius, radius, pillBgPaint)
+        pillBorderPaint.strokeWidth = 2f * scale
+        pillBorderPaint.color = palette.accentInk
+        canvas.drawRoundRect(pillRect, radius, radius, pillBorderPaint)
+        pillTextPaint.color = palette.accentInk
+        val pillTextY = pillRect.centerY() - (pillFm.ascent + pillFm.descent) * 0.5f
+        canvas.drawText(cachedPillLabel, pillRect.centerX(), pillTextY, pillTextPaint)
+
+        motorLinePaint.color = ColorMath.withAlpha(palette.textPrimary, 0.80f)
+        canvas.drawText(cachedMotorLine, pillRect.centerX(), pillRect.bottom + 30f * scale, motorLinePaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -517,7 +602,7 @@ class LoadDialView @JvmOverloads constructor(
                 invalidate()
                 if (insideDisk) {
                     val editTap = startedOnNum && weightTextHitRect.contains(event.x, event.y)
-                    when (dialTapAction(startedForWeightOff, statusUnknown, weightEnabled, editTap)) {
+                    when (dialTapAction(startedForWeightOff, statusUnknown, weightEnabled, editTap, offTonalLook)) {
                         DialTap.WEIGHT_OFF -> onWeightOff?.invoke()
                         DialTap.EDIT_WEIGHT -> onEditWeightClick?.invoke()
                         DialTap.TOGGLE -> onToggleWeight?.invoke()
@@ -551,8 +636,19 @@ class LoadDialView @JvmOverloads constructor(
         /** The status pill's width, and the widest its label may be, in dial units (scaled by cachedScale). */
         const val PILL_W = 214f
         const val PILL_TEXT_MAX_W = 186f
+        /** The widest the off-Tonal motor line may be, in dial units: inside the disk's lower edge. */
+        const val MOTOR_LINE_MAX_W = 250f
     }
 }
+
+/**
+ * The line under the dial's number: "TARGET LB PER SIDE" / "APPLIED LB PER SIDE". The weight is what each cable
+ * pulls (the motor board's base weight is per cable), on two-handed and one-arm moves alike; the LEFT/RIGHT panels
+ * show no weight of their own, so the dial says it here. On a Smart Bar move ([bar]) the dial shows the bar's total
+ * (twice the per-cable weight, [BarWeight]), so the line says "TARGET LB TOTAL" / "APPLIED LB TOTAL" instead.
+ */
+internal fun dialUnitLabel(enabled: Boolean, unit: String, bar: Boolean = false): String =
+    "${if (enabled) "APPLIED" else "TARGET"} ${BarWeight.unitLabel(unit, bar)}${if (bar) "" else " PER SIDE"}"
 
 /** What a finished tap on the load dial does. */
 internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }
@@ -561,14 +657,17 @@ internal enum class DialTap { WEIGHT_OFF, EDIT_WEIGHT, TOGGLE }
  * The action for a tap that ended inside the dial. With no motor status it is WEIGHT OFF, whatever
  * the last frame said; so is a press that began on "TAP: WEIGHT OFF" when frames came back before
  * it ended, so that press can never engage. [editTap]: it began and ended on the weight number.
+ * [offTonal]: the dial shows an off-Tonal move's target, not the motor's weight, so the number isn't the keypad:
+ * the tap is the toggle, which the repository refuses there with its message.
  */
 internal fun dialTapAction(
     startedForWeightOff: Boolean,
     statusUnknown: Boolean,
     weightEnabled: Boolean,
-    editTap: Boolean
+    editTap: Boolean,
+    offTonal: Boolean = false
 ): DialTap = when {
     startedForWeightOff || statusUnknown -> DialTap.WEIGHT_OFF
-    !weightEnabled && editTap -> DialTap.EDIT_WEIGHT
+    !weightEnabled && editTap && !offTonal -> DialTap.EDIT_WEIGHT
     else -> DialTap.TOGGLE
 }
