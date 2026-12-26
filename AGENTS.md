@@ -23,6 +23,8 @@ When changing shared models (exercises, profiles, routines, sessions, sets, sync
 - Add idempotent migrations for existing SQLite databases (`SwonalDatabase` on Kiosk, `schemaUpgrade.ts` + Prisma schema on `server-app`), including any new columns and indexes.
 - Update relevant documentation (`README.md`, `docs/`, API/catalog docs) in the same PR.
 
+When changing the workout screen, keep its two copies in step: the machine's (`activity_kiosk.xml`) and the web kiosk's (`KioskView.tsx`, the page the machine also serves on the LAN). Same groups, order, labels and button order; make the change in both, or say in the PR what is left for a follow-up.
+
 ---
 
 ## 2. Hardware Safety Invariants (Non-Negotiable)

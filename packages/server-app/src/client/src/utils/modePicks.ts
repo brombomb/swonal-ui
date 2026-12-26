@@ -71,6 +71,11 @@ function pickAssist(
   return { mode: next as DynamicMode, modifierPct: modeSupportsModifier(next) ? currentPct : 0 };
 }
 
+/** Whether Spotter or Burnout, picked in the [current] mode, runs beside it rather than in its place ([pickAssist]). */
+export function assistAddsToMode(current: string, canCombine: boolean): boolean {
+  return canCombine && isWeightMode(weightPart(current));
+}
+
 /**
  * The mode a Free Lift exercise change loads: Spotter or Burnout carries over, as the kiosk's never-done rule (D4) does
  * (the web keeps no remembered mode, so for every exercise it loads); other modes, experimental included, go Standard.

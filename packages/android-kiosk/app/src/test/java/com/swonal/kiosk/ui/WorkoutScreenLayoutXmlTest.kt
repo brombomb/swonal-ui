@@ -181,6 +181,19 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the dial is measured again before the first pass, never read from a cached size`() {
+        // Android may answer the load stage's height from its measure cache and leave the dial's size from an
+        // earlier pass: the program strip then flickered in and out, over a squeezed dial, as the cables moved.
+        val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
+        val onMeasure = source.substringAfter("override fun onMeasure(").substringBefore("\n    }")
+        val forced = onMeasure.indexOf("forceDialMeasure()")
+        assertTrue(forced in 0 until onMeasure.indexOf("super.onMeasure("), "the dial isn't forced to measure again")
+        val force = source.substringAfter("private fun forceDialMeasure()").substringBefore("\n    }")
+        assertTrue("var view = dial" in force && "view !== this" in force && "view.forceLayout()" in force,
+            "every view from the dial up to the column must be measured again")
+    }
+
+    @Test
     fun `the speaker button is a 48dp touch target that keeps the top bar's height`() {
         val btn = byId("btnAudioControls") ?: error("no btnAudioControls")
         fun dp(attr: String): Int = btn.getAttribute(attr).ifEmpty { "0dp" }.removeSuffix("dp").toInt()

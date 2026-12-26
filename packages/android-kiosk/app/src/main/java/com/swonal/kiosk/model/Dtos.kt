@@ -118,9 +118,9 @@ data class TelemetryFrame(
     @SerialName("motor_state") val motorState: String? = null,
     /**
      * Set by the daemon while [motorState] reads FAULT only because a refused handle / bar press is confirming
-     * its disengage (the board latched the press on by itself): the press's own `safety_event` follows within
-     * ~3 s either way, its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a
-     * cutout). Older daemons never send it.
+     * its disengage (the board latched the press on by itself), for at most ~3 s. The press's own `safety_event`
+     * follows: its hold's reason once the board confirms off, else HELD_PRESS_NOT_CONFIRMED_OFF (a cutout),
+     * which can come later than that if a disengage write is still going out. Older daemons never send it.
      */
     @SerialName("held_press_confirming") val heldPressConfirming: Boolean = false,
     /** The motor's own base and spotted weight (MotorTelemetry words 3 and 7; the mock daemon simulates them) while engaged, else null

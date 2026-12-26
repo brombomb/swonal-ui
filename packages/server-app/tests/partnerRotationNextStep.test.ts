@@ -280,6 +280,33 @@ describe('Partner Work-In rotation weight for the routine step lifted next', () 
     }
   });
 
+  // CodeRabbit (#339): in a Free Lift, or with the same exercise next, the unread place is the logged exercise's own.
+  it.each([
+    ['with no next step', false],
+    ['with the same exercise next', true],
+  ])("loads only the motor's lowest weight when the logged exercise's place can't be read, %s", async (_label, sameNext) => {
+    const findUnique = prisma.exercise.findUnique.bind(prisma.exercise);
+    const spy = vi.spyOn(prisma.exercise, 'findUnique').mockImplementation(((args: { where: { id?: string }; select?: { place?: boolean } }) => {
+      if (args.where.id === loggedExerciseId && args.select?.place) throw new Error('place lookup failed');
+      return findUnique(args as Parameters<typeof findUnique>[0]);
+    }) as unknown as typeof prisma.exercise.findUnique);
+    try {
+      const { status, body } = await logSet(
+        sameNext
+          ? { nextStep: { exerciseId: loggedExerciseId, mode: 'eccentric', modifierPct: 30, targetWeightLb: 40, targetReps: 8 } }
+          : {}
+      );
+      expect(status).toBe(201);
+      expect(rotationWeights()).toEqual([
+        { type: 'set_weight', weight_lb: 5, profile: 'standard', modifier_pct: 0, require_disengaged: true },
+      ]);
+      expect(body.partnerRotation).toEqual({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID, targetWeightLb: 5 });
+      expect(rotatedBroadcast()?.exerciseId).toBe(loggedExerciseId);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("keeps the next step's weight and trims its mode's %, so base plus added load stays within 200 lb", async () => {
     await logSet({
       nextStep: { exerciseId: freshExerciseId, mode: 'chains', modifierPct: 50, targetWeightLb: 180, targetReps: 5 },

@@ -55,6 +55,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         foldedCount = 0
         for (i in yieldingRows.indices) setTopMargin(i, rowTopMargins[i])
+        forceDialMeasure()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val dial = dial ?: return
         while (dial.measuredHeight < minDialPx && foldedCount < yieldingRows.size) {
@@ -63,6 +64,19 @@ class WorkoutColumnLayout @JvmOverloads constructor(
             if (row.visibility == View.GONE) continue
             if (foldedHeight(row) == 0) setTopMargin(i, 0)
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    /**
+     * Makes every pass below measure the dial again. Android answers a height the load stage was measured at before
+     * from its cache, without measuring the dial inside it, so [dial] would still have its size from an earlier pass:
+     * rows then folded and came back in turn, and the dial was squeezed, whenever other text on the screen changed.
+     */
+    private fun forceDialMeasure() {
+        var view = dial
+        while (view != null && view !== this) {
+            view.forceLayout()
+            view = view.parent as? View
         }
     }
 
