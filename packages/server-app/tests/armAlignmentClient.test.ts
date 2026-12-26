@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { armsMatchExercise, formatArmTarget } from '../src/client/src/utils/armPositions';
+import { acceptedRotations, rotationTarget, armsMatchExercise, formatArmTarget } from '../src/client/src/utils/armPositions';
 import type { Exercise } from '../src/client/src/types';
 
 const base = {
@@ -39,6 +39,18 @@ describe('web arm alignment (sets + one-arm moves)', () => {
     const low = { ...base, recommendedHeight: 1, recommendedAngle: 1 } as Exercise;
     expect(armsMatchExercise(low, arms([1, 4, 1], [1, 4, 1]))).toBe(true);
     expect(armsMatchExercise(low, arms([1, 4, 0], [1, 4, 1]))).toBe(false);
+  });
+
+  it('SAFETY a stored arm (R1) never matches, even if the exercise asks for it', () => {
+    const stored = { ...base, recommendedRotation: 1, allowedRotations: [] } as Exercise;
+    expect(acceptedRotations(stored)).toEqual([2]);
+    expect(formatArmTarget(stored)).toBe('H9 R2 A4');
+    expect(armsMatchExercise(stored, arms([9, 1, 4], [9, 1, 4]))).toBe(false);
+    expect(armsMatchExercise(stored, arms([9, 2, 4], [9, 2, 4]))).toBe(true);
+    expect(acceptedRotations({ ...base, allowedRotations: [1, 4, 5] } as Exercise)).toEqual([4, 5]);
+    // Simulated arms go to a rotation that matches
+    expect(rotationTarget(stored)).toBe(2);
+    expect(rotationTarget({ ...base, recommendedRotation: 1, allowedRotations: [1, 4, 5] } as Exercise)).toBe(4);
   });
 
   it('formats sets compactly', () => {

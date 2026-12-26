@@ -569,6 +569,16 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         prefsCard.addView(vbtRow)
 
+        var localArmGuideStyle = app.prefs.armGuideStyle
+        val (armStyleRow, armStyleValTv) = makeLargeToggleRow("Arm Position Guide", localArmGuideStyle.label)
+        armStyleRow.setOnClickListener {
+            localArmGuideStyle = localArmGuideStyle.next()
+            armStyleValTv.text = localArmGuideStyle.label
+            app.prefs.armGuideStyle = localArmGuideStyle
+            (activity as? com.swonal.kiosk.ui.MainActivity)?.refreshArmGuides()
+        }
+        prefsCard.addView(armStyleRow)
+
         // Auto-Complete Set timer (per profile, Off by default): Off / 5 / 10 / 20 s or exact seconds
         val (autoRow, autoValTv) = makeLargeToggleRow(
             "Auto-Complete Set Timer",
