@@ -816,6 +816,11 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    c.prepare("UPDATE hevy_exercise_mappings SET swonal_exercise_id = ? WHERE swonal_exercise_id = ?").useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
     c.prepare("DELETE FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         s.step()

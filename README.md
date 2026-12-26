@@ -119,6 +119,7 @@ Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application S
 | **MCP (Claude / ChatGPT)** | Not always-on (tablet sleeps between workouts) | **24/7 always-on MCP server** (SSE & stdio) — LLMs inspect history/PRs and queue workouts anytime; routines auto-deliver when Tonal wakes |
 | **Media Stage & Music** | Native **Media3 ExoPlayer** stage behind pluggable `MediaSource` adapters (**YouTube Music / Video** via Piped/Invidious/`yt-dlp`, **Plex**, **Jellyfin**, **Direct HLS/MP4**), plus Spotify (`librespot`), Plexamp, YTM Desktop & HA speakers | Same on-device playback + server-side provider management |
 | **Home Assistant** | Direct outbound LAN/HTTPS webhooks & REST service calls from the tablet | Full centralized **MQTT Discovery** (live sensors/entities) + webhooks |
+| **Hevy Pro Sync (Opt-In, Read-Only)** | Encrypted local `api-key` storage, SQLite exercise mapping (`is_off_tonal`, `per_arm` / `total`), `GET`-only routine & history sync via `:53013/settings?tab=hevy` or Workout Library, plus on-screen **Off-Tonal / Swap / Skip** during routines | Matching `/api/integrations/hevy/*` endpoints + Prisma SQLite mapping tables |
 | **Nostr Swocial** | On-device secp256k1/Schnorr signing & relay feed | Synced friends/profiles + server-side relay access |
 | **Backups & Recovery** | Manual JSON/CSV export & restore via embedded `:53013` | **Automated daily rotating SQLite backups** (`VACUUM INTO`, 7-day retention) + 1-tap full restore to a replacement tablet |
 

@@ -12,7 +12,7 @@ object BugReportSanitizer {
     )
     private val URL_CREDENTIALS_REGEX = Regex("""(https?://)([^/\s:@]+):([^/\s@]+)@""", RegexOption.IGNORE_CASE)
     private val AUTH_HEADER_REGEX = Regex(
-        """(?im)\b(Authorization|Cookie|Set-Cookie|X-Plex-Token|X-Api-Key|X-Swonal-Token)\s*[:=]\s*([^\r\n;]+)""",
+        """(?im)\b(Authorization|Cookie|Set-Cookie|X-Plex-Token|X-Api-Key|api-key|X-Swonal-Token)\s*[:=]\s*([^\r\n;]+)""",
     )
     private val BEARER_REGEX = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}""")
     private val KEY_VALUE_SECRET_REGEX = Regex(

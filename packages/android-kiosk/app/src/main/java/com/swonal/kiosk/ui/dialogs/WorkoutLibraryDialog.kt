@@ -1864,6 +1864,48 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         }
         filterScroll.addView(filterRow)
         topControls.addView(filterScroll)
+        val syncHevyBtn = makePillButton("Sync Hevy", active = false) {
+            if (repo.isWeightCurrentlyEngaged()) return@makePillButton
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val targetUid = when (selectedLifterFilter) {
+                        "ACTIVE", "ALL" -> activeUserId
+                        else -> selectedLifterFilter
+                    }
+                    Toast.makeText(requireContext(), "Syncing routines from Hevy...", Toast.LENGTH_SHORT).show()
+                    val summary = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        repo.syncHevyForActiveLifter(targetUid)
+                    }
+                    if (isAdded) {
+                        Toast.makeText(
+                            requireContext(),
+                            "Synced ${summary.routinesSynced} Hevy routine(s) (${summary.weightsApplied} weights)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        renderContent()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    if (isAdded) {
+                        Toast.makeText(requireContext(), t.message ?: "Hevy sync failed", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }.apply {
+            textSize = 12f
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
+                marginEnd = dp(6)
+            }
+        }
+        topControls.addView(syncHevyBtn)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val configured = runCatching { repo.localHevyClient.getStatus().configured }.getOrDefault(false)
+            if (isAdded && configured) {
+                syncHevyBtn.visibility = View.VISIBLE
+            }
+        }
         topControls.addView(makeAccentButton("+ New Routine") {
             val fm = parentFragmentManager
             if (!fm.isStateSaved && fm.findFragmentByTag("routine_builder") == null) {
@@ -1871,7 +1913,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             }
         }.apply {
             textSize = 12f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
         })
         contentContainer.addView(topControls)
 

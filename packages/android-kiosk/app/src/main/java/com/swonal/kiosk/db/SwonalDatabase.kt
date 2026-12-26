@@ -523,6 +523,7 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "workout_sessions", "deleted_at_ms", "INTEGER")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+        ensureHevyTablesUnlocked(c)
         PrLog.createSchemaUnlocked(c)
         PrLog.upgradeIfNeededUnlocked(c)
     }

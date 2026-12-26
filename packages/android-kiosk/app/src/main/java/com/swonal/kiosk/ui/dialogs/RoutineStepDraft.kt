@@ -35,7 +35,8 @@ internal data class RoutineStepDraft(
     val sourceSet: String? = null,
     /** A program step's load as a % of the lifter's working weight (kept only on AUTO steps). */
     val programLoadPct: Double? = null,
-    val targetSeconds: Int? = null
+    val targetSeconds: Int? = null,
+    val hevyTemplateId: String? = null
 ) {
     /** Whether the step's move is a Smart Bar move in [exercises] (the library now). */
     fun isBarMove(exercises: List<Exercise>): Boolean = BarWeight.isBarMove(exerciseId, exercises)
@@ -94,7 +95,8 @@ internal data class RoutineStepDraft(
         autoWeight = autoWeight,
         sourceSet = sourceSet,
         programLoadPct = programLoadPct.takeIf { autoWeight },
-        targetSeconds = targetSeconds
+        targetSeconds = targetSeconds,
+        hevyTemplateId = hevyTemplateId
     )
 
     companion object {
@@ -113,7 +115,8 @@ internal data class RoutineStepDraft(
             setTargets = item.setTargets, note = item.note,
             sourceSet = item.sourceSet,
             programLoadPct = item.programLoadPct,
-            targetSeconds = item.targetSeconds
+            targetSeconds = item.targetSeconds,
+            hevyTemplateId = item.hevyTemplateId
         )
     }
 }

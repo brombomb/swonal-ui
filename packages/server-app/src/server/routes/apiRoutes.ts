@@ -47,6 +47,7 @@ import {
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
+import { HevyApiError, hevyReadService, HevyValidationError } from '../integrations/hevyClient';
 import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
@@ -1399,6 +1400,139 @@ const PUBLIC_USER_SELECT = {
       res.json({ status: 'published', event: record, bus: homeAssistantBus.getStatus() });
     } catch (err) {
       next(err);
+    }
+  });
+
+  // Read-only Hevy Pro v1 Integration (GET-only toward https://api.hevyapp.com)
+  router.get('/integrations/hevy/status', async (_req, res, next) => {
+    try {
+      res.json(await hevyReadService.getStatus());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/integrations/hevy/config', async (req, res, next) => {
+    try {
+      const schema = z.object({
+        apiKey: z.string().max(300).optional(),
+        clearApiKey: z.boolean().optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      res.json(await hevyReadService.updateConfig(parsed));
+    } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.get('/integrations/hevy/mappings', async (_req, res, next) => {
+    try {
+      res.json(await hevyReadService.listMappings());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const handleHevyMappingUpdate = async (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    try {
+      const hevyTemplateId = String(req.params.hevyTemplateId ?? '').trim();
+      if (!hevyTemplateId) {
+        res.status(400).json({ error: 'hevyTemplateId is required' });
+        return;
+      }
+      const schema = z.object({
+        swonalExerciseId: z.string().max(120).nullable().optional(),
+        isOffTonal: z.boolean().optional(),
+        weightMode: z.enum(['per_arm', 'total']).optional(),
+        tonalAccessory: z.enum(['HANDLES', 'BAR', 'ROPE']).optional(),
+        resetToAuto: z.boolean().optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      const updated = parsed.resetToAuto
+        ? await hevyReadService.resetMappingToAuto(hevyTemplateId)
+        : await hevyReadService.updateMapping(hevyTemplateId, parsed);
+      bridge.broadcastToClients({ type: 'exercises_updated' });
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      bridge.notifyTonalSyncPoke?.();
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  };
+  router.put('/integrations/hevy/mappings/:hevyTemplateId', handleHevyMappingUpdate);
+  router.post('/integrations/hevy/mappings/:hevyTemplateId', handleHevyMappingUpdate);
+
+  router.post('/integrations/hevy/mappings/:hevyTemplateId/reset', async (req, res, next) => {
+    try {
+      const hevyTemplateId = String(req.params.hevyTemplateId ?? '').trim();
+      if (!hevyTemplateId) {
+        res.status(400).json({ error: 'hevyTemplateId is required' });
+        return;
+      }
+      const updated = await hevyReadService.resetMappingToAuto(hevyTemplateId);
+      bridge.broadcastToClients({ type: 'exercises_updated' });
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      bridge.notifyTonalSyncPoke?.();
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.post('/integrations/hevy/sync', async (req, res, next) => {
+    let syncAttempted = false;
+    try {
+      const schema = z.object({
+        userId: z.string().max(120).optional(),
+        maxWorkoutPages: z.number().int().min(1).max(20).optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      const targetUserId = parsed.userId?.trim() || sessionCoordinator.getState().activeUserId;
+      if (!targetUserId) {
+        res.status(400).json({ error: 'No active lifter selected' });
+        return;
+      }
+      syncAttempted = true;
+      const summary = await hevyReadService.syncFromHevy(targetUserId, {
+        maxWorkoutPages: parsed.maxWorkoutPages,
+      });
+      const [status, mappings] = await Promise.all([
+        hevyReadService.getStatus(),
+        hevyReadService.listMappings(),
+      ]);
+      res.json({ ok: true, summary, status, mappings });
+    } catch (err) {
+      if (err instanceof HevyValidationError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      if (err instanceof HevyApiError) {
+        res.status(502).json({ error: err.message });
+        return;
+      }
+      next(err);
+    } finally {
+      if (syncAttempted) {
+        bridge.broadcastToClients({ type: 'exercises_updated' });
+        bridge.broadcastToClients({ type: 'templates_updated' });
+        bridge.notifyTonalSyncPoke?.();
+      }
     }
   });
 

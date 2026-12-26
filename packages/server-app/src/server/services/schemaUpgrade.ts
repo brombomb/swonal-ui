@@ -169,6 +169,11 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+  try {
+    await ensureHevyTables(client, log);
+  } catch (err) {
+    logError('[schema] ensuring Hevy tables failed:', err);
+  }
 }
 
 /** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */
@@ -242,4 +247,79 @@ export async function ensureSessionColumns(
   }
   if (added.length > 0) log(`[schema] added WorkoutSession columns: ${added.join(', ')}`);
   return added;
+}
+
+/**
+ * Ensures read-only Hevy integration tables (`HevyExerciseMapping`, `HevyRoutineLink`) exist on
+ * existing SQLite databases that upgrade without running `prisma db push`.
+ */
+export async function ensureHevyTables(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const created: string[] = [];
+  const mappingTbl = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'HevyExerciseMapping'`
+  );
+  if (mappingTbl.length === 0) {
+    await client.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "HevyExerciseMapping" (
+        "hevyTemplateId" TEXT NOT NULL PRIMARY KEY,
+        "hevyTitle" TEXT NOT NULL,
+        "hevyEquipment" TEXT,
+        "hevyType" TEXT,
+        "isDurationOnly" BOOLEAN NOT NULL DEFAULT false,
+        "swonalExerciseId" TEXT,
+        "isOffTonal" BOOLEAN NOT NULL DEFAULT false,
+        "weightMode" TEXT NOT NULL DEFAULT 'per_arm',
+        "lastWeightKg" REAL,
+        "lastWeightLb" REAL,
+        "lastReps" INTEGER,
+        "lastWorkoutAt" TEXT,
+        "autoMapped" BOOLEAN NOT NULL DEFAULT true,
+        "updatedAtMs" REAL NOT NULL DEFAULT 0
+      )
+    `);
+    await client.$executeRawUnsafe(
+      `CREATE INDEX IF NOT EXISTS "HevyExerciseMapping_swonalExerciseId_idx" ON "HevyExerciseMapping"("swonalExerciseId")`
+    );
+    created.push('HevyExerciseMapping');
+  } else {
+    await addMissingColumns(
+      client,
+      'HevyExerciseMapping',
+      [
+        ['hevyType', 'TEXT'],
+        ['isDurationOnly', 'BOOLEAN NOT NULL DEFAULT false'],
+      ],
+      log
+    );
+  }
+
+  const linkTbl = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'HevyRoutineLink'`
+  );
+  if (linkTbl.length === 0) {
+    await client.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "HevyRoutineLink" (
+        "hevyRoutineId" TEXT NOT NULL,
+        "userId" TEXT NOT NULL,
+        "swonalTemplateId" TEXT NOT NULL,
+        "hevyTitle" TEXT NOT NULL,
+        "hevyUpdatedAt" TEXT,
+        "lastSyncedAt" TEXT NOT NULL,
+        "itemHevyIdsJson" TEXT,
+        PRIMARY KEY ("hevyRoutineId", "userId")
+      )
+    `);
+    await client.$executeRawUnsafe(
+      `CREATE INDEX IF NOT EXISTS "HevyRoutineLink_userId_idx" ON "HevyRoutineLink"("userId")`
+    );
+    created.push('HevyRoutineLink');
+  } else {
+    await addMissingColumns(client, 'HevyRoutineLink', [['itemHevyIdsJson', 'TEXT']], log);
+  }
+
+  if (created.length > 0) log(`[schema] added Hevy tables: ${created.join(', ')}`);
+  return created;
 }

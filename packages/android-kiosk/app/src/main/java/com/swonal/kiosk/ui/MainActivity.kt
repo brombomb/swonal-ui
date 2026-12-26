@@ -128,6 +128,8 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
+    // Added programmatically to stay below ViewBinding's 255-parameter JVM constructor limit.
+    private var btnSwapExercise: TextView? = null
     private val programStrip by lazy { ProgramStrip(binding.programStrip, app.repository, { currentPalette },
         open = ::showProgram) }
     private lateinit var floatingTrainerCamera: FloatingTrainerCamera
@@ -1076,6 +1078,36 @@ class MainActivity : AppCompatActivity() {
             if (tpl != null) {
                 repo.startWorkoutTemplate(tpl)
             }
+        }
+        (binding.btnTodayRoutine.parent as? ViewGroup)?.let { row ->
+            val d = resources.displayMetrics.density
+            val pill = TextView(this).apply {
+                text = "Swap / Skip"
+                textSize = 11.5f
+                typeface = SwonalFonts.interBold(this@MainActivity)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                isClickable = true
+                isFocusable = true
+                visibility = View.GONE
+                setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    (38 * d).toInt()
+                ).apply { marginStart = (8 * d).toInt() }
+                setOnClickListener {
+                    val uiNow = repo.uiStateFlow.value
+                    val exId = uiNow.activeExercise?.id
+                    if (!uiNow.authRequired && !repo.isWeightCurrentlyEngaged() && uiNow.routineSteps.isNotEmpty() && !exId.isNullOrBlank()) {
+                        showDialogOnce(com.swonal.kiosk.ui.dialogs.RoutineStepSwapDialog.TAG) {
+                            com.swonal.kiosk.ui.dialogs.RoutineStepSwapDialog.newInstance(exId)
+                        }
+                    }
+                }
+            }
+            PressFeedback.attachSingle(pill)
+            row.addView(pill)
+            btnSwapExercise = pill
         }
         val openArmGuide: (View) -> Unit = { anchor ->
             val ui = repo.uiStateFlow.value
@@ -2172,6 +2204,10 @@ class MainActivity : AppCompatActivity() {
         )
         renderAutoCompleteCountdown(ui)
         renderOverloadPillVisibility(ui, frame)
+        val showSwap = ui.routineSteps.isNotEmpty() && ui.activeExercise != null &&
+            !frame.weightEnabled && !app.repository.isWeightCurrentlyEngaged() && !ui.authRequired
+        val swapVis = if (showSwap) View.VISIBLE else View.GONE
+        btnSwapExercise?.let { if (it.visibility != swapVis) it.visibility = swapVis }
     }
 
     /**
@@ -2437,6 +2473,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvSidesTag.text = sidesTag ?: ""
         binding.tvSidesTag.visibility = if (sidesTag != null) View.VISIBLE else View.GONE
         binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
+        btnSwapExercise?.text = if (OffTonal.isOffTonal(ex)) "Off-Tonal · Swap / Skip" else "Swap / Skip"
         binding.tvExerciseSubtitle.text = if (exerciseMissing) {
             MISSING_EXERCISE_HINT
         } else if (step != null) {
@@ -3252,6 +3289,10 @@ class MainActivity : AppCompatActivity() {
         binding.tvWorkoutLibrary.setTextColor(p.textPrimary)
         binding.btnTodayRoutine.background = p.accentPillDrawable(d, 10f)
         binding.tvTodayRoutine.setTextColor(p.accentTextColor)
+        btnSwapExercise?.let {
+            it.background = p.elevatedPillDrawable(d, 10f)
+            it.setTextColor(p.accentInk)
+        }
 
         // Prev / Next & Form Demo
         binding.btnPrevExercise.background = p.elevatedPillDrawable(d, 12f)

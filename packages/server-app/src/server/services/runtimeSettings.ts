@@ -42,6 +42,26 @@ export interface PersistedMusicProvidersConfig {
   };
 }
 
+export interface PersistedHevySyncSummary {
+  userId: string;
+  routinesSynced: number;
+  routinesCreated: number;
+  routinesUpdated: number;
+  workoutsScanned: number;
+  exerciseHistoryLookups: number;
+  mappingsTotal: number;
+  exercisesCreated: number;
+  weightsApplied: number;
+  syncedAt: string;
+}
+
+export interface PersistedHevyConfig {
+  apiKey?: string;
+  lastSyncedAt?: string | null;
+  lastError?: string | null;
+  lastSyncSummary?: PersistedHevySyncSummary | null;
+}
+
 export interface RuntimeSettingsData {
   publicUrlOverride?: string | null;
   authPasscodeHash?: string | null;
@@ -53,6 +73,7 @@ export interface RuntimeSettingsData {
   experimentalModesEnabled?: boolean;
   aiCoach?: PersistedAiCoachConfig;
   homeAssistant?: PersistedHomeAssistantConfig;
+  hevy?: PersistedHevyConfig;
   musicProviders?: PersistedMusicProvidersConfig;
 }
 
