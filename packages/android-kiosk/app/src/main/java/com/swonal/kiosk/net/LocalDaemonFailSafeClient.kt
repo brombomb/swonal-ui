@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.CalibrationStatus
 import com.swonal.kiosk.model.DaemonHealth
 import com.swonal.kiosk.model.Exercise
@@ -861,8 +862,8 @@ class LocalDaemonFailSafeClient(
                     put("accessory", exercise.accessory)
                     put("height_left", exercise.recommendedHeight)
                     put("height_right", exercise.recommendedHeight)
-                    put("rot_left", exercise.recommendedRotation)
-                    put("rot_right", exercise.recommendedRotation)
+                    put("rot_left", ArmPositionSets.rotationTarget(exercise))
+                    put("rot_right", ArmPositionSets.rotationTarget(exercise))
                     put("angle_left", exercise.recommendedAngle)
                     put("angle_right", exercise.recommendedAngle)
                 }

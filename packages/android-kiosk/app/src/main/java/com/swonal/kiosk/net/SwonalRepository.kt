@@ -1274,7 +1274,7 @@ class SwonalRepository(
         return info
     }
 
-    private val _telemetryFlow = MutableStateFlow(TelemetryFrame())
+    private val _telemetryFlow = MutableStateFlow(TelemetryFrame(placeholder = true))
     val telemetryFlow: StateFlow<TelemetryFrame> = _telemetryFlow.asStateFlow()
 
     private val _vbtFlow = MutableStateFlow(VbtMetrics())
@@ -2000,6 +2000,14 @@ class SwonalRepository(
      * daemon engages on it by itself, before any frame here shows it ([lastEngageRequestAtMs]).
      */
     private val lastHandleEngageMs = AtomicLong(0L)
+
+    private val _engageRequestFlow = MutableStateFlow(0L)
+
+    /**
+     * When the latest engage request from any source was made (a dial tap, a Companion or other remote enable, a Smart
+     * Handle press), so the screen can react before the next frame. Whether it still stands: [loadBlockedNow].
+     */
+    val engageRequestFlow: StateFlow<Long> = _engageRequestFlow
 
     /**
      * elapsedRealtime until which engaging is refused because Quick Preferences → Restart /
@@ -4743,6 +4751,7 @@ class SwonalRepository(
         // Monotonic, like the telemetry timestamps the accessory gate compares this with: a wall-clock
         // step back can't make the debounce or the gate's "frame after the engage" check stick.
         lastEnableTapMs.set(now)
+        _engageRequestFlow.value = now
         // An engage is on its way: the "No reps counted" prompt (it covers WEIGHT OFF) closes now.
         synchronized(telemetryLock) { dismissRepPromptLocked() }
 
@@ -4940,7 +4949,9 @@ class SwonalRepository(
      */
     private fun noteHandleToggle() {
         if (isWeightCurrentlyEngaged()) return
-        lastHandleEngageMs.set(monotonicNowMs())
+        val now = monotonicNowMs()
+        lastHandleEngageMs.set(now)
+        _engageRequestFlow.value = now
         synchronized(telemetryLock) { dismissRepPromptLocked() }
     }
 

@@ -85,7 +85,7 @@ class WorkoutScreenLayoutXmlTest {
     @Test
     fun `the attachments read bar, handles, rope, straps`() {
         val row = byId("btnAccBar")!!.parentNode as Element
-        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps"), row.children().map { it.id() })
+        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps", "btnArmInfo"), row.children().map { it.id() })
     }
 
     @Test
@@ -119,7 +119,7 @@ class WorkoutScreenLayoutXmlTest {
             ids.forEach { assertTrue(it in inside, "$card does not hold $it") }
         }
         assertHolds("exerciseHeaderCard", "tvExerciseTitle", "upNextCard", "btnPrevExercise", "btnWorkoutLibrary", "btnNextExercise", "formDemoCard", "btnRestoreFormDemo")
-        assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
+        assertHolds("setupCard", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
             "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout", "modifierControlRow")
         assertHolds("setControlDeck", "btnRepMinus", "tvCompletedReps", "btnRepPlus", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
     }
@@ -127,10 +127,26 @@ class WorkoutScreenLayoutXmlTest {
     @Test
     fun `the modifier row and the form demo open inside fixed heights`() {
         // Showing either must not move the load dial below them.
-        listOf("modifierControlRow" to "@dimen/kiosk_setup_height", "formDemoCard" to "@dimen/kiosk_form_demo_height").forEach { (id, height) ->
+        listOf("modifierControlRow" to "@dimen/kiosk_mode_info_height", "formDemoCard" to "@dimen/kiosk_form_demo_height").forEach { (id, height) ->
             val fixed = generateSequence(byId(id)!!.parentNode as? Element) { it.parentNode as? Element }
                 .any { it.getAttribute("android:layout_height") == height }
             assertTrue(fixed, "$id is not inside a $height tall view")
+        }
+    }
+
+    @Test
+    fun `the arm guides sit outside the cable bars, off until needed, and take no touches`() {
+        val frame = byId("leftArmGuide")!!.parentNode as Element
+        assertEquals("FrameLayout", frame.tagName)
+        assertEquals(listOf("", "leftArmGuide", "rightArmGuide"), frame.children().map { it.id() })
+        assertTrue("loadDialView" in frame.children().first().descendantIds())
+        listOf("leftArmGuide" to "start", "rightArmGuide" to "end").forEach { (id, side) ->
+            val guide = byId(id)!!
+            assertEquals(side, guide.getAttribute("android:layout_gravity"))
+            assertEquals("@dimen/kiosk_arm_guide_width", guide.getAttribute("android:layout_width"))
+            assertEquals("invisible", guide.getAttribute("android:visibility"))
+            // A view that isn't clickable lets a tap through to the dial row under it
+            listOf("clickable", "focusable", "onClick").forEach { assertEquals("", guide.getAttribute("android:$it")) }
         }
     }
 

@@ -1,28 +1,45 @@
 import type { Exercise } from '../types';
+import { sidesOf } from './sidesLabel';
 
 /** Positions that count as aligned: the allowed set, or just the recommended value when it is empty. */
 export function acceptedPositions(allowed: number[] | undefined, recommended: number): number[] {
   return allowed && allowed.length > 0 ? allowed : [recommended];
 }
 
+/**
+ * Accepted rotations that latch (2–6), as on the kiosk: 1 is storage, where the arm is loose. A 1 is dropped, or
+ * becomes 2 (the nearest that latches) when it is all there is.
+ */
+export function acceptedRotations(ex: Pick<Exercise, 'allowedRotations' | 'recommendedRotation'>): number[] {
+  const latching = acceptedPositions(ex.allowedRotations, ex.recommendedRotation).filter((r) => r >= 2 && r <= 6);
+  return latching.length > 0 ? latching : [Math.min(6, Math.max(2, ex.recommendedRotation))];
+}
+
+/** One accepted rotation to put an arm at: the recommended one, or the first accepted when that is storage. */
+export function rotationTarget(ex: Pick<Exercise, 'allowedRotations' | 'recommendedRotation'>): number {
+  const accepted = acceptedRotations(ex);
+  return accepted.includes(ex.recommendedRotation) ? ex.recommendedRotation : accepted[0];
+}
+
 type SidePair = { left?: number; right?: number } | undefined;
 
 /**
- * Live arms vs. an exercise's accepted positions. Two-arm exercises need both arms in place;
- * one-arm (unilateral) exercises need only the working arm, either side.
+ * Live arms vs. an exercise's accepted positions. Two-arm and alternating exercises need both arms
+ * in place; one-side exercises need only the working arm, either side.
  */
 export function armsMatchExercise(
   ex: Exercise,
   arms: { height?: SidePair; rotation?: SidePair; angle?: SidePair } | undefined,
 ): boolean {
   const okH = acceptedPositions(ex.allowedHeights, ex.recommendedHeight);
-  const okR = acceptedPositions(ex.allowedRotations, ex.recommendedRotation);
+  const okR = acceptedRotations(ex);
   const okA = acceptedPositions(ex.allowedAngles, ex.recommendedAngle);
   const sideOk = (side: 'left' | 'right') =>
     okH.includes(Math.round(arms?.height?.[side] ?? -1)) &&
     okR.includes(Math.round(arms?.rotation?.[side] ?? -1)) &&
     okA.includes(Math.round(arms?.angle?.[side] ?? -1));
-  return ex.unilateral ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
+  const oneArm = ex.unilateral && sidesOf(ex) !== 'alternating';
+  return oneArm ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
 }
 
 /** Compact set label: [4, 5] -> "4–5", [4, 6] -> "4,6", [3, 4, 5, 7] -> "3–5,7". */
@@ -42,7 +59,7 @@ export function formatPositionSet(allowed: number[] | undefined, recommended: nu
 export function formatArmTarget(ex: Exercise): string {
   return [
     `H${formatPositionSet(ex.allowedHeights, ex.recommendedHeight)}`,
-    `R${formatPositionSet(ex.allowedRotations, ex.recommendedRotation)}`,
+    `R${formatPositionSet(acceptedRotations(ex), ex.recommendedRotation)}`,
     `A${formatPositionSet(ex.allowedAngles, ex.recommendedAngle)}`,
   ].join(' ');
 }
