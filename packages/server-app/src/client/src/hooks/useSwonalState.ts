@@ -1659,7 +1659,14 @@ export function useSwonalState() {
             // of date (the kiosk treats it the same way).
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
-            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
+            // A routine set paused before its target goes on from its held count (SetRepTracker).
+            const continueBelow = repCueTarget(
+              repCueTargetRef.current,
+              loggedSetMarkRef.current,
+              setKeyRef.current,
+              generationBefore
+            );
+            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
             intervalFrame.current(frame);
             if (!frame.snapshot) {

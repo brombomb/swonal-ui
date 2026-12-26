@@ -167,3 +167,11 @@
 - It lasts for one run of the routine, in memory: the saved routine never changes, and a kiosk restart mid-workout goes back to the planned weights. Setting the planned weight again ends it.
 - The weight kept is the one that went out, after the range clamp. If the server path refuses that send afterwards, the carry goes back to what it was before it.
 - Not carried: a change that was refused or put back, AUTO steps with Auto-Adjust on and imported program steps (they load the lifter's own remembered weight), a Work-In partner's rotation weight (section 7), and weights set from the Companion, the coach or the overload pill.
+
+## 19. A Routine Set Paused Before Its Target Counts On (`android-kiosk`, `server-app` web client)
+- The V1 board zeroes its rep counter when the weight goes off, so the clients hold the set's count and, until now, the next engagement's first rep always replaced it. A lifter who turned the weight off mid-set to reset their stance lost the reps before the pause.
+- On a routine step whose held count is below the step's target, the next engagement now adds to the held count (its −1 / +1 correction and its Spotter/Burnout lighter reps included). Such a set was never logged by the weight-off auto-log, so it is still the same set. The auto-log, the rep cues and "Complete & Log Set" use the whole count.
+- The held count is still replaced in Free Lift (no target tells a pause from a new set), once the target is reached, when the weight, mode or modifier changed since the release (the whole set is logged at one load, so earlier reps must not be logged at a load they weren't lifted at), when those reps were already logged by a phone whose log didn't end the set, and when the board restarts its count with the weight still on.
+- A set ended short on purpose must be logged with "Complete & Log Set" before the next one starts; otherwise the next one counts on from it. The count on the screen shows it, and −1 corrects it. There is no time limit on a pause.
+- With the Auto-Complete Set timer on, turning the weight off still starts its countdown, so a pause longer than the timer logs the set as it stands (✕ holds it off). After the pause the timer learns the cable's rest point again.
+- Only the count changes. Nothing is sent to the motor.

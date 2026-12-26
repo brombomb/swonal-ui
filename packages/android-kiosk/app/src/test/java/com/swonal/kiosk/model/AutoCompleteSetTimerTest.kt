@@ -35,6 +35,8 @@ class AutoCompleteSetTimerTest {
         /** The caller's set ([SetRepTracker.generation]). */
         var setGeneration = 0L
         var startPointMoved = false
+        /** Reps of [reps] from before a pause ([SetRepTracker.carriedReps]). */
+        var carriedReps = 0
 
         fun frame(leftVel: Double = 0.0, rightVel: Double = 0.0): Boolean {
             val f = TelemetryFrame(
@@ -46,7 +48,8 @@ class AutoCompleteSetTimerTest {
             )
             val result = timer.onFrame(
                 now, f, setKey, context, durationSec,
-                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration
+                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration,
+                carriedReps = carriedReps
             )
             if (result) fired++
             now += frameMs
@@ -691,6 +694,53 @@ class AutoCompleteSetTimerTest {
         sim.hold(1_500)
         assertNotNull(sim.timer.countdown)
         sim.hold(5_000)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a paused set that goes on learns its rest point again, so a hold at the old bottom isn't rest`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "the pause runs the weight-off countdown")
+        // Closer to the arm now: the reps run from 20 to 80, and the old bottom (60) is most of the way up.
+        sim.left = 20.0
+        sim.right = 20.0
+        sim.weightOn = true
+        sim.frame()
+        assertNull(sim.timer.countdown, "turning the weight on ends it")
+        sim.moveTo(80.0, 1_400)
+        sim.moveTo(20.0, 1_400)
+        sim.carriedReps = 2
+        sim.reps = 3
+        sim.frame()
+        sim.moveTo(80.0, 1_400)
+        sim.moveTo(60.0, 500)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        // The weight off still starts it, for the whole count.
+        sim.weightOn = false
+        sim.hold(5_500)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a ✕ during the pause ends with the first rep after it`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        sim.timer.cancel()
+        sim.weightOn = true
+        sim.frame()
+        sim.carriedReps = 1
+        sim.reps = 2
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(5_500)
         assertEquals(1, sim.fired)
     }
 

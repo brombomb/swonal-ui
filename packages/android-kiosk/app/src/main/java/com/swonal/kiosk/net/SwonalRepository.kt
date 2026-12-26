@@ -3417,13 +3417,19 @@ class SwonalRepository(
             // for the rep cue below.
             val repsBefore = setRepTracker.setReps
             val generationBefore = setRepTracker.generation
-            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui), frame.weightEnabled) else setRepTracker.setReps
+            // A routine set paused before its target goes on from its held count at the same load; no target
+            // (Free Lift, or a step already logged), and a later engagement's count replaces it.
+            val setReps = if (live) setRepTracker.onFrame(
+                frame.repCount, setKeyOf(ui), frame.weightEnabled, repCueTarget(ui),
+                frame.targetWeightLb, frame.profileMode, frame.modifierPct
+            ) else setRepTracker.setReps
             if (live) {
                 val clock = assistedRepClockForTest
                 assistedRepTracker.onFrame(
                     frame.weightEnabled, frame.linkLost, frame.targetWeightLb, frame.profileMode,
                     frame.motorBaseWeightLb, frame.spottedWeightLb, setRepTracker.countedReps,
-                    setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock()
+                    setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock(),
+                    setRepTracker.carriedReps
                 )
             }
             // The count and the lifter's correction in it together (a later engagement's first rep
@@ -3772,7 +3778,8 @@ class SwonalRepository(
             now, frame, keys.first, keys.second, seconds,
             repCount = setRepTracker.countedReps,
             heldReps = setRepTracker.setReps,
-            setGeneration = setRepTracker.generation
+            setGeneration = setRepTracker.generation,
+            carriedReps = setRepTracker.carriedReps
         )
         val countdown = autoCompleteTimer.countdown
 
@@ -4096,8 +4103,8 @@ class SwonalRepository(
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
 
     /**
-     * The target the rep cues count toward ([RepCuePolicy]): the routine step's, as for the weight-off
-     * auto-log. None in Free Lift, nor on a step whose set is already logged and waiting to advance
+     * The target the rep cues count toward ([RepCuePolicy]), and below which a paused set goes on from its
+     * held count ([SetRepTracker.onFrame]): the routine step's, as for the weight-off auto-log. None in Free Lift, nor on a step whose set is already logged and waiting to advance
      * (reps there are not for that set). Called under [telemetryLock].
      */
     private fun repCueTarget(ui: KioskUiState): Int? {
@@ -8954,7 +8961,8 @@ class SwonalRepository(
             it.session == localEngine.getSessionState().activeSessionId && it.user == activeLifterKey()
         }
         repsCountedThisLift = false
-        // A new engagement's count replaces the held one: a logged lift's reps no longer in it
+        // A new engagement's count replaces the held one ([SetRepTracker.noteLogged]: also below the step's
+        // target): a logged lift's reps no longer in it
         consumedRepsGeneration = -1L
         if (launchRestoreSawWeightOff) markLaunchRestoreTakenOver()
     }
@@ -9126,6 +9134,8 @@ class SwonalRepository(
         fullReps: Int? = null
     ): RememberedLift? {
         val engagedLiftLogged = at.engaged && at.lifterId == lifterId && at.exerciseId == exercise.id
+        // Saved, whether or not this log ends the set: reps after the next re-grip never add to them
+        if (setRepTracker.generation == setGenerationAtLog) setRepTracker.noteLogged()
         val lift = when {
             loggedLift != null -> loggedLift.copy(reps = reps, logged = true, adjustReps = fullReps)
             at.liftId == 0L -> null

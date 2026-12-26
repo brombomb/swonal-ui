@@ -210,6 +210,8 @@ class AutoCompleteSetTimer {
     private var repBaseline: Int = 0
     /** The caller's set ([onFrame]'s `setGeneration`) on the previous frame; null before the first. */
     private var lastSetGeneration: Long? = null
+    /** [onFrame]'s `carriedReps` on the previous frame. */
+    private var lastCarriedReps: Int = 0
     /**
      * The weight last turned off with reps held only by hand (added by the lifter, none counted by
      * the board for this set): that set arms the weight-off countdown ([onFrame]'s `heldReps`)
@@ -313,6 +315,10 @@ class AutoCompleteSetTimer {
      * @param setGeneration the caller's set ([SetRepTracker.generation]): a change (a log, a reset,
      *   a lifter, step or exercise change) is a fresh set, as a drop of [repCount] is, so a set
      *   counted only by hand ends too (a ✕ or a fire no longer holds the next one off).
+     * @param carriedReps the reps of [repCount] from before the weight was last turned back on, when a
+     *   paused set counts on ([SetRepTracker.carriedReps]). When it rises, the cable ranges start over,
+     *   as they do when a later engagement's count replaces the held one: the lifter may stand
+     *   differently now, and an old bottom must not make a hold look like rest.
      * @return `true` exactly once, when the countdown runs out.
      */
     fun onFrame(
@@ -323,7 +329,8 @@ class AutoCompleteSetTimer {
         durationSec: Int,
         repCount: Int = frame.repCount,
         heldReps: Int = repCount,
-        setGeneration: Long = 0L
+        setGeneration: Long = 0L,
+        carriedReps: Int = 0
     ): Boolean {
         val reps = repCount
         val duration = normalizeSeconds(durationSec)
@@ -352,6 +359,13 @@ class AutoCompleteSetTimer {
             stopCountdown()
             suppressed = false
             generation++
+        }
+        // 1b. A paused set counts on: its reps stay, its cable ranges are from before the pause.
+        val resumed = !setEnded && carriedReps > lastCarriedReps
+        lastCarriedReps = carriedReps
+        if (resumed) {
+            left.reset()
+            right.reset()
         }
 
         // 2. A different lifter or exercise: forget the cable ranges, and don't let reps that
@@ -399,10 +413,13 @@ class AutoCompleteSetTimer {
             right.track(r.position)
         }
 
-        // 4. A new rep re-arms (and restarts) the timer and closes the rep cycle.
+        // 4. A new rep re-arms (and restarts) the timer and closes the rep cycle (not the one a paused set
+        // counts on with: its cycle started before the ranges did, so it says nothing about the bottom).
         if (reps > lastRepCount) {
-            left.newRep(l.position, weightOn)
-            right.newRep(r.position, weightOn)
+            if (!resumed) {
+                left.newRep(l.position, weightOn)
+                right.newRep(r.position, weightOn)
+            }
             stopCountdown()
             suppressed = false
             generation++
