@@ -4453,7 +4453,9 @@ class MotorBridge:
             else:
                 self._off_write_boundary = _rx_mark(ctrl)
 
-    async def _enable_resistance_unlocked(self) -> None:
+    async def _enable_resistance_unlocked(self, from_button: bool = False) -> None:
+        """``from_button``: a Smart Handle / Bar press asked for it, so the app holds
+        (_check_button_engage_allowed()) are checked again right before the enable is sent."""
         if self._link_lost and not self.mock_mode:
             raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
         self._refuse_engage_while_lock_unread()
@@ -4494,6 +4496,10 @@ class MotorBridge:
             # begin): check it again, so an enable that passed the first check isn't sent into a
             # switch.
             self._check_engage_block()
+            # Nor does an app's hold (an off-Tonal step shown meanwhile): a button press it holds
+            # now isn't engaged either. An app's own enable is never held.
+            if from_button:
+                self._check_button_engage_allowed()
             if self._profile_echo.state == PROFILE_ECHO_MISMATCH:
                 # Report only (see _ProfileEchoTracker): the engage goes ahead.
                 logger.warning(
@@ -5420,8 +5426,46 @@ class MotorBridge:
                         held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
                         raise
                 self._refuse_enable_after_weight_off(epoch)
-                await self._enable_resistance_unlocked()
+                try:
+                    await self._enable_resistance_unlocked(from_button)
+                except ButtonEngageHeld as held:
+                    # Held while the enable's profile write ran: nothing was engaged.
+                    held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
+                    raise
             return self.weight_enabled
+
+    async def answer_debounced_press(self) -> None:
+        """A Smart Handle / Bar press inside the debounce window (MCB_BUTTON_DEBOUNCE_SEC) with no
+        mode switch holding engages: never a toggle, and it never engages. While an app holds
+        button engages (_button_engage_held_now()) and the weight is off, the board may have
+        latched on by itself for it, so it is answered as any held press: the disengage is sent and
+        confirmed under the lock, then the hold is raised (ButtonEngageHeld, off_not_confirmed as
+        in toggle_resistance()). One that comes while an earlier held press still confirms its
+        disengage joins that confirmation with one more WEIGHT OFF, as a press outside the window
+        does, and raises nothing: the earlier press reports the outcome. Otherwise (no hold, or the
+        weight on) nothing is sent, as before the holds.
+        """
+        if self._link_lost and not self.mock_mode:
+            return  # the reconnect disengages first
+        # First, whatever the holds say now: the hold may have cleared while the earlier press still
+        # confirms, and this one's latch would fail that confirmation.
+        if self._held_press_confirming and self._can_preempt_bring_up():
+            await self._disengage_during_bring_up()
+            return
+        held = self._button_engage_held_now()
+        if held is None:
+            return
+        # Whether the weight is on is read under the lock only: a WEIGHT OFF still being written reads
+        # on until its write returns, and the board can latch on for this press after it.
+        async with self._cmd_lock:
+            # As in toggle_resistance(): a switch that began meanwhile answers it, and the hold
+            # that applies now is reported (the one it met if that has cleared since).
+            self._check_engage_block()
+            if self.weight_enabled and self.state != "FAULT":
+                return  # turned on while this waited: never undone here
+            held = self._button_engage_held_now() or held
+            held.off_not_confirmed = await self._disengage_after_held_press_unlocked()
+        raise held
 
     async def disengage_after_refused_press(self) -> bool:
         """Answer a Smart Handle / Bar press whose engage was refused with a disengage.

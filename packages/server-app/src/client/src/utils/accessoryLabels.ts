@@ -1,7 +1,7 @@
 import { AccessoryType } from '../types';
 
 /** Attachments the lifter can select on the Kiosk's attachment row (BODYWEIGHT is not one). */
-export const ATTACHMENT_BUTTONS: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS'];
+export const ATTACHMENT_BUTTONS: AccessoryType[] = ['BAR', 'HANDLES', 'ROPE', 'ANKLE_STRAPS'];
 
 /**
  * Display text for an accessory value: underscores become spaces ("ANKLE STRAPS"). `short` gives

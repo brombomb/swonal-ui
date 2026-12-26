@@ -391,7 +391,7 @@ export async function getWorkoutHistory(params: {
       template: true,
       setLogs: {
         where: { deletedAtMs: null },
-        include: { exercise: { select: { name: true, accessory: true, sides: true, unilateral: true } } },
+        include: { exercise: { select: { name: true, accessory: true, sides: true, unilateral: true, place: true } } },
       },
     },
   });

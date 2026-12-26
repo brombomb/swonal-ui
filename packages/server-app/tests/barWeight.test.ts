@@ -21,6 +21,7 @@ import {
   unitLabel,
   MAX_BAR_TOTAL_LB,
 } from '../src/client/src/utils/barWeight';
+import { isBarMove as isServerBarMove } from '../src/server/utils/exerciseFields';
 import { KG_TO_LB, setMachineMaxFromHealth, stepDisplayWeight, type WeightUnit } from '../src/client/src/utils/units';
 import {
   executeCoachSuggestedAction,
@@ -62,6 +63,12 @@ describe('Smart Bar weight helpers (web)', () => {
     expect(isBarMove({ accessory: null as unknown as Exercise['accessory'], unilateral: false })).toBe(false);
     expect(isBarMove(null)).toBe(false);
     expect(isBarMove(undefined)).toBe(false);
+    // Off the Tonal: a barbell's weight as picked up and logged, never doubled.
+    expect(isBarMove({ ...bar, place: 'off-tonal' })).toBe(false);
+    expect(isBarMove({ ...bar, place: 'tonal' })).toBe(true);
+    const row = { accessory: 'BAR', sides: null, unilateral: false };
+    expect(isServerBarMove({ ...row, place: 'off-tonal' })).toBe(false);
+    expect(isServerBarMove({ ...row, place: null })).toBe(true);
   });
 
   it('looks a move up by id; an id not in the library is not a bar move', () => {
