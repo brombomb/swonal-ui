@@ -247,7 +247,9 @@ export const KioskLook: React.FC<Props> = (props) => {
     setWeightEnabled(false);
   }, [setWeightEnabled]);
   const turnOn = () => {
-    if (known && !swonal.safetyEvent) setWeightEnabled(true);
+    // A bar tilt is normal use: turning the weight back on is the answer to it. Any other cutout is acknowledged first.
+    const cutout = swonal.safetyEvent;
+    if (known && (!cutout || cutout.reason === 'BAR_TILT_CUTOUT')) setWeightEnabled(true);
   };
   const onDown = (e: React.PointerEvent) => {
     const [dx, dy] = at(e);
