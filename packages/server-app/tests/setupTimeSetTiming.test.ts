@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest';
+import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
+import type { WorkoutBlock } from '../src/client/src/types';
+import { WorkoutBlockSchema } from '../src/server/mcp/mcpServer';
+import { parseSetTiming, storedSetTiming } from '../src/server/setTiming';
+import { flattenPlanSteps } from '../src/server/services/workoutHistory';
+
+const item = (exerciseId: string, sets: number) => ({ exerciseId, sets, targetReps: 10, targetWeightLb: 30, mode: 'standard' as const, modifierPct: 0 });
+const A = 'cdaf42b0-2893-4bb0-8a0b-18db673a34cb';
+const B = 'f35bcddc-2893-4bb0-8a0b-18db673a34cb';
+
+describe('setup time in routine blocks', () => {
+  it('keeps the setup time a plan sends', () => {
+    const block = {
+      blockType: 'STRAIGHT_SET',
+      restSeconds: 45,
+      setupSeconds: 60,
+      items: [item(A, 2)],
+    };
+    expect(WorkoutBlockSchema.parse(block)).toMatchObject(block);
+    expect(WorkoutBlockSchema.safeParse({ ...block, setupSeconds: -1 }).success).toBe(false);
+  });
+
+  it('setup time replaces the rest after the block before, as on the kiosk', () => {
+    const blocks = [
+      { blockType: 'STRAIGHT_SET', restSeconds: 45, setupSeconds: 60, items: [item(A, 2)] },
+      { blockType: 'SUPERSET', restSeconds: 30, setupSeconds: 90, items: [item(A, 1), item(B, 1)] },
+      { blockType: 'STRAIGHT_SET', restSeconds: 20, items: [item(B, 1)] },
+    ];
+    const web = flattenTemplateBlocks(blocks as WorkoutBlock[]);
+    expect(web.map((s) => s.restSeconds)).toEqual([45, 90, 30, 30, 20]);
+    expect(web.map((s) => s.setupSeconds ?? 0)).toEqual([60, 0, 90, 0, 0]);
+    expect(flattenPlanSteps(blocks).map((s) => s.restSeconds)).toEqual([45, 90, 30, 30, 20]);
+  });
+});
+
+describe('set timing', () => {
+  it('stores what reads as timing, else nothing', () => {
+    const json = '{"workSec":32,"pausedSec":null,"breakSec":48.5,"breakKind":"rest"}';
+    expect(parseSetTiming(json)).toMatchObject({ workSec: 32, breakSec: 48.5 });
+    expect(parseSetTiming(storedSetTiming(json))).toEqual(parseSetTiming(json));
+    for (const bad of [null, undefined, '', 'nope', '[]', '{"workSec":-1}', '{"breakKind":"nap"}', `{"a":"${'x'.repeat(5000)}"}`]) {
+      expect(storedSetTiming(bad)).toBeNull();
+    }
+  });
+});

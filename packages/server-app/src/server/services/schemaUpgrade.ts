@@ -91,6 +91,7 @@ const SET_LOG_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> =
   ['revisionMs', 'REAL'],
   ['assistedReps', 'INTEGER'],
   ['assistedVolumeLb', 'REAL'],
+  ['timingJson', 'TEXT'],
 ];
 
 /** Adds any missing SetLog column from [SET_LOG_COLUMNS]. Returns the columns added. */

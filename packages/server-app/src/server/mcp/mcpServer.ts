@@ -106,6 +106,8 @@ export const WorkoutItemSchema = z.object({
 export const WorkoutBlockSchema = z.object({
   blockType: z.enum(['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT']),
   restSeconds: z.number().int().min(0).max(3600000).default(60),
+  setupSeconds: z.number().int().min(0).max(600).nullish()
+    .describe('Time to change equipment before this block\'s first set. Replaces the rest after the block before; restSeconds stays between this block\'s own sets.'),
   items: z.array(WorkoutItemSchema).min(1),
 });
 
@@ -117,7 +119,8 @@ const WORKOUT_ITEM_TOOL_NOTE =
   'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
   'spotter and burnout are motor-firmware assists that ignore modifierPct; one of them can be added to eccentric, chains or smart_flex (e.g. chains+burnout, modifierPct as for chains). Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
-  'Read resource swonal://modes for details.';
+  'Read resource swonal://modes for details. ' +
+  'A block\'s setupSeconds is the time to change equipment before it: when you send back blocks you read, keep it.';
 
 type McpToolTextResult = {
   content: Array<{ type: 'text'; text: string }>;
@@ -395,7 +398,7 @@ export class ProgramTargetsEditError extends Error {}
 // normalized execution fields and the ordered prescription are exactly preserved.
 function sameProgramPrescription(previous: string, next: string): boolean {
   const signature = (json: string) => (JSON.parse(json) as WorkoutBlockInput[]).map(block => [
-    block.blockType, block.restSeconds,
+    block.blockType, block.restSeconds, block.setupSeconds ?? null,
     block.items.map(item => [
       item.exerciseId, item.sets, item.targetReps, item.targetSeconds ?? null, item.mode, item.modifierPct,
       item.targetWeightLb, item.accessory ?? null, item.autoWeight === true, item.programLoadPct ?? null,

@@ -2024,7 +2024,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             >
               <div>
                 <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                  Rest Timer
+                  {currentStep?.setupSeconds ? 'Setup Time' : 'Rest Timer'}
                 </p>
                 <p
                   className="font-mono tabular-nums text-4xl font-black"

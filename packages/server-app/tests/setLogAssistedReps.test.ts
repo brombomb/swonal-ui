@@ -7,6 +7,7 @@ import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
+import { getWorkoutHistory } from '../src/server/services/workoutHistory';
 import { ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
 import {
   assistedColumns,
@@ -185,6 +186,20 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds } } });
     await srv.close();
     await prisma.$disconnect();
+  });
+
+  it('keeps a pushed set\'s timing and gives it back, junk as not measured', async () => {
+    const sid = await newSession();
+    const light = { weightLb: 5, repsCompleted: 1, volumeLb: 5 }; // no record for the tests after it
+    const timingJson = JSON.stringify({ workSec: 32, breakSec: 48.5, plannedBreakSec: 45, breakKind: 'rest' });
+    await push([syncSet(`${sid}-t1`, sid, { ...light, timingJson }), syncSet(`${sid}-t2`, sid, { ...light, timingJson: 'junk' }), syncSet(`${sid}-t3`, sid, light)], sid);
+    const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    const pulled = ((await res.json()) as { setLogs: Array<{ id: string; timingJson: string | null }> }).setLogs;
+    const of = (n: number) => pulled.find((l) => l.id === `${sid}-t${n}`)?.timingJson;
+    expect(JSON.parse(of(1)!)).toMatchObject({ workSec: 32, breakSec: 48.5, plannedBreakSec: 45, breakKind: 'rest' });
+    expect([of(2), of(3)]).toEqual([null, null]);
+    const history = await getWorkoutHistory({ userId, limit: 50 });
+    expect(JSON.stringify(history)).toContain('"timing":{"workSec":32,"breakSec":48.5,"plannedBreakSec":45,"breakKind":"rest"}');
   });
 
   it('saves lighter reps apart, counts their volume, and keeps the record on full reps', async () => {

@@ -4,6 +4,7 @@ import { effectiveSides, isBarMove } from '../utils/exerciseFields';
 import { PER_ARM_READ_NOTE } from '../mcp/resistanceModes';
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
+import { parseSetTiming } from '../setTiming';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
 import {
   computeOverloadSuggestion,
@@ -113,7 +114,11 @@ const NOTES = {
     'routine-unreadable (the stored routine is not valid or too large to expand), none (Free Lift).',
   timing:
     'medianSecondsBetweenSetLogs is the time from one logged set to the next, so it includes the set itself ' +
-    'and any setup, not just rest. plannedRestSeconds is the routine\'s rest.',
+    'and any setup, not just rest. plannedRestSeconds is the routine\'s rest. ' +
+    'timing on a set is what the machine measured, in seconds: workSec (weight on to off, without pausedSec, the weight ' +
+    'off mid-set), repsSec (first counted rep to last), breakSec (weight off after the set before to weight on), ' +
+    'plannedBreakSec and breakKind (setup = equipment change before a new group, else rest). ' +
+    'No timing = not measured.',
   repsInReserve:
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
   sides:
@@ -155,6 +160,7 @@ interface RawItem {
 interface RawBlock {
   blockType?: unknown;
   restSeconds?: unknown;
+  setupSeconds?: unknown;
   items?: unknown;
 }
 
@@ -189,6 +195,9 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
   blocks.forEach((rawBlock: RawBlock, blockIndex) => {
     const items = itemsOf(rawBlock);
     if (items.length === 0) return;
+    // A block's setup time takes the place of the rest after the block before
+    const setup = num(rawBlock.setupSeconds);
+    if (setup !== null && steps.length > 0) steps[steps.length - 1].restSeconds = setup;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
     const restSeconds = num(rawBlock.restSeconds);
     const step = (item: RawItem, setNumber: number): PlanStep => {
@@ -473,6 +482,7 @@ export async function getWorkoutHistory(params: {
       rpe?: number;
       rir?: number;
       likelyBothSides?: true;
+      timing?: Record<string, unknown>;
     };
     const perSet = sets.map((s) => {
       const step = matches.get(s.id);
@@ -492,6 +502,8 @@ export async function getWorkoutHistory(params: {
       if (rir !== null) o.rir = rir;
       const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps);
       if (bothSides) o.likelyBothSides = true;
+      const timing = parseSetTiming(s.timingJson);
+      if (timing) o.timing = Object.fromEntries(Object.entries(timing).filter(([, v]) => v != null));
       return { row: s, step, targetReps, targetWeightLb, bothSides, out: o };
     });
     const planSource: PlanSource | 'mixed' =

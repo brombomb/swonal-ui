@@ -32,6 +32,7 @@ import {
   sessionRevisionMs,
   setRevisionMs,
 } from '../services/historyEdits';
+import { storedSetTiming } from '../setTiming';
 import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armPositions';
 import {
   parseMuscleGroups,
@@ -241,6 +242,7 @@ const SyncSetLogSchema = z.object({
   // Bounded when stored (setVolume.ts); a value that isn't a number is stored as null, never failing the push.
   assistedReps: z.number().int().nullable().optional().catch(null),
   assistedVolumeLb: z.number().nullable().optional().catch(null),
+  timingJson: z.string().nullable().optional().catch(null),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
@@ -925,6 +927,7 @@ export async function applySyncBundle(
             repsCompleted: log.repsCompleted,
             volumeLb: log.volumeLb,
             ...syncedAssistedColumns(log),
+            timingJson: storedSetTiming(log.timingJson),
             rpe: log.rpe ?? null,
             ...setPlanColumns(log),
             timestamp: toSafeDate(null, log.timestamp),
@@ -1308,6 +1311,7 @@ export async function buildPullPayload(
       rpe: l.rpe,
       assistedReps: l.assistedReps,
       assistedVolumeLb: l.assistedVolumeLb,
+      timingJson: l.timingJson,
       targetReps: l.targetReps,
       targetWeightLb: l.targetWeightLb,
       blockIndex: l.blockIndex,

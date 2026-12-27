@@ -2542,6 +2542,7 @@ class MainActivity : AppCompatActivity() {
         val restSec = ui.restSecondsRemaining
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
+            binding.tvRestLabel.text = if (ui.restIsSetup) "SETUP" else "REST"
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
         }
 

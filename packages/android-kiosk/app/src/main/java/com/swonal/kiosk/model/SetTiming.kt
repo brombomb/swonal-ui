@@ -1,0 +1,142 @@
+package com.swonal.kiosk.model
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+
+/**
+ * How long a set really took, saved with it (set_logs `timing_json`) for reviewing a plan afterwards. Every field
+ * may be missing: a set logged without lifting on the cables has none, and nothing is filled in by guessing.
+ */
+@Serializable
+data class SetTiming(
+    /** Weight on to weight off, without [pausedSec]. */
+    val workSec: Double? = null,
+    /** Weight off in the middle of the set. */
+    val pausedSec: Double? = null,
+    /** First counted rep to the last. */
+    val repsSec: Double? = null,
+    /** Weight off after the set before to weight on for this one. */
+    val breakSec: Double? = null,
+    val plannedBreakSec: Int? = null,
+    /** What the break was planned as: "setup" before a group's first set, else "rest". */
+    val breakKind: String? = null
+) {
+    fun toJson(): String = SwonalJson.encodeToString(this)
+
+    companion object {
+        const val SETUP = "setup"
+        const val REST = "rest"
+        const val MAX_JSON = 4_000
+
+        fun parse(json: String?): SetTiming? =
+            json?.takeIf { it.length <= MAX_JSON }?.let { runCatching { SwonalJson.decodeFromString<SetTiming>(it) }.getOrNull() }
+    }
+}
+
+/**
+ * Times the set [SetRepTracker] counts, from live frames. Only engagements that counted a rep belong to a set, so
+ * trying the weight during a break is still the break. Allocates nothing per frame. Not thread-safe:
+ * SwonalRepository calls it under its telemetry lock.
+ */
+class SetTimingTracker {
+    private var generation = Long.MIN_VALUE
+    private var weightWasOn = false
+    private var engagedAt = NONE
+    private var lastCounted = 0
+    private var firstOn = NONE
+    private var lastOff = NONE
+    private var pausedMs = 0L
+    private var firstRep = NONE
+    private var lastRep = NONE
+    private var repsThisEngagement = false
+    private var countId = Long.MIN_VALUE
+    /** When the weight went off after the last set. */
+    private var previousEnd = NONE
+    /** The last set was logged with the weight still on: its end moves to when that goes off. */
+    private var endsAtRelease = false
+
+    fun onFrame(weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long) {
+        if (setGeneration != generation) {
+            val lifted = firstOn != NONE
+            generation = setGeneration
+            countId = setCountId
+            if (lifted) {
+                endsAtRelease = weightWasOn && repsThisEngagement
+                previousEnd = if (endsAtRelease) nowMs else lastOff
+            }
+            clear(0)
+            if (weightOn && weightWasOn) engagedAt = nowMs
+        } else if (setCountId != countId) {
+            // A count started over without a log: only the new one is timed
+            countId = setCountId
+            clear(0)
+        }
+        if (weightOn && !weightWasOn) {
+            engagedAt = nowMs
+            repsThisEngagement = false
+        }
+        if (countedReps > lastCounted && engagedAt != NONE) {
+            endsAtRelease = false
+            if (!repsThisEngagement) {
+                repsThisEngagement = true
+                if (firstOn == NONE) firstOn = engagedAt else if (lastOff != NONE) pausedMs += (engagedAt - lastOff).coerceAtLeast(0L)
+            }
+            if (firstRep == NONE) firstRep = nowMs
+            lastRep = nowMs
+        }
+        lastCounted = countedReps
+        if (!weightOn && weightWasOn) {
+            if (repsThisEngagement) lastOff = nowMs else if (endsAtRelease) previousEnd = nowMs
+            endsAtRelease = false
+        }
+        weightWasOn = weightOn
+    }
+
+    /** A workout started: what came before isn't its first set's break. */
+    fun startWorkout() {
+        previousEnd = NONE
+        endsAtRelease = false
+        clear(lastCounted)
+    }
+
+    /** The first set's setup time starts, with no set before it. */
+    fun startBreak(nowMs: Long) {
+        if (previousEnd == NONE) previousEnd = nowMs
+    }
+
+    /** A set done off the Tonal was logged: it isn't timed, and the next set's break starts here. */
+    fun setDoneOffTonal(nowMs: Long) {
+        previousEnd = nowMs
+        endsAtRelease = false
+        clear(lastCounted)
+    }
+
+    /** The set under way or just released; null if none was lifted. */
+    fun take(setGeneration: Long, nowMs: Long): SetTiming? {
+        if (setGeneration != generation || firstOn == NONE) return null
+        val end = if (weightWasOn && repsThisEngagement) nowMs else lastOff
+        if (end == NONE) return null
+        return SetTiming(
+            workSec = seconds(end - firstOn - pausedMs),
+            pausedSec = seconds(pausedMs).takeIf { it > 0.0 },
+            repsSec = seconds(lastRep - firstRep),
+            breakSec = if (previousEnd == NONE) null else seconds(firstOn - previousEnd)
+        )
+    }
+
+    private fun clear(counted: Int) {
+        firstOn = NONE
+        lastOff = NONE
+        firstRep = NONE
+        lastRep = NONE
+        pausedMs = 0L
+        repsThisEngagement = false
+        lastCounted = counted
+    }
+
+    private fun seconds(ms: Long) = Math.round(ms.coerceAtLeast(0L) / 100.0) / 10.0
+
+    private companion object {
+        const val NONE = Long.MIN_VALUE
+    }
+}

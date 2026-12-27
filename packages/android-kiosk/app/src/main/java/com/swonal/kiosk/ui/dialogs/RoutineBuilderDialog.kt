@@ -42,6 +42,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     private data class DraftBlock(
         var blockType: String = "STRAIGHT_SET",
         var restSeconds: Int = 60,
+        var setupSeconds: Int = 0,
         val items: MutableList<RoutineStepDraft> = mutableListOf()
     )
 
@@ -95,6 +96,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 draftBlocks += DraftBlock(
                     blockType = blk.blockType,
                     restSeconds = blk.restSeconds,
+                    setupSeconds = blk.setupSeconds ?: 0,
                     items = blk.items.map { RoutineStepDraft.fromSaved(it) }.toMutableList()
                 )
             }
@@ -317,6 +319,16 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 textSize = 10.5f
                 contentDescription =
                     typeNumberDescription("Rest", if (blk.restSeconds <= 0) "Off" else "${blk.restSeconds} seconds")
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+                    marginEnd = dp(6)
+                }
+            })
+            topRow.addView(makePillButton(if (blk.setupSeconds <= 0) "Setup Off" else "Setup ${blk.setupSeconds}s", mono = true) {
+                openKeypad(RoutineStepField.SETUP, bIdx, RoutineStepKeypad.NO_ITEM_INDEX, null, blockName)
+            }.apply {
+                textSize = 10.5f
+                contentDescription =
+                    typeNumberDescription("Setup time", if (blk.setupSeconds <= 0) "Off" else "${blk.setupSeconds} seconds")
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)).apply {
                     marginEnd = dp(6)
                 }
@@ -550,6 +562,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             RoutineStepField.SETS -> item?.sets?.toDouble()
             RoutineStepField.REPS -> item?.targetReps?.toDouble()
             RoutineStepField.REST -> draftBlocks.getOrNull(bIdx)?.restSeconds?.coerceAtLeast(0)?.toDouble()
+            RoutineStepField.SETUP -> draftBlocks.getOrNull(bIdx)?.setupSeconds?.toDouble()
         } ?: return
         if (repo.isWeightCurrentlyEngaged()) {
             Toast.makeText(requireContext(), RoutineStepKeypad.weightOnMessage(field), Toast.LENGTH_SHORT).show()
@@ -593,12 +606,14 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 draftUnit = draftUnit
             )
         ) {
-            val what = if (result.field == RoutineStepField.REST) "block" else "step"
+            val what = if (result.field.ofBlock) "block" else "step"
             Toast.makeText(requireContext(), "That $what changed, so the new value wasn't used", Toast.LENGTH_SHORT).show()
             return
         }
         if (result.field == RoutineStepField.REST) {
             (block ?: return).restSeconds = result.value.toInt()
+        } else if (result.field == RoutineStepField.SETUP) {
+            (block ?: return).setupSeconds = result.value.toInt()
         } else {
             val step = item ?: return
             when (result.field) {
@@ -613,7 +628,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         Toast.makeText(requireContext(), BAR_STATUS_CHANGED_MESSAGE, Toast.LENGTH_SHORT).show()
                     }
                 }
-                RoutineStepField.REST -> Unit // handled above
+                RoutineStepField.REST, RoutineStepField.SETUP -> Unit // handled above
             }
         }
         renderBlocks()
@@ -725,7 +740,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             // Each step's per-arm lb as it is held: saving never reads the library, so a move that became, or
             // stopped being, a bar move since a weight was shown can't change what is saved ([RoutineStepDraft]).
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { it.toBlockItem() }
-            if (validItems.isEmpty()) null else WorkoutBlock(blk.blockType, blk.restSeconds, validItems)
+            if (validItems.isEmpty()) null else WorkoutBlock(
+                blk.blockType, blk.restSeconds, validItems, setupSeconds = blk.setupSeconds.takeIf { it > 0 }
+            )
         }
         if (blocks.isEmpty()) {
             Toast.makeText(requireContext(), "Add at least one exercise", Toast.LENGTH_SHORT).show()

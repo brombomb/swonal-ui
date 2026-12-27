@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -27,6 +28,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -212,6 +215,60 @@ class LoggedLiftWeightTest {
         assertEquals(8, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(55.0, set.weightLb())
         assertEquals(BENCH, set["exerciseId"]!!.jsonPrimitive.content)
+    }
+
+    /** Seconds until the running countdown ends; 0 without one. */
+    private fun restLeft(): Long =
+        repo.localEngine.getSessionState().restTimerEndsAt?.let { (it - System.currentTimeMillis()) / 1000 } ?: 0
+
+    private fun startBench(targetReps: Int, sets: Int = 2) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-test", userId = "u-alex", name = "Test",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = targetReps, targetWeightLb = 50.0))))
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+    }
+
+    @Test
+    fun `a routine set is saved with its times and the break the plan gave it`() {
+        startBench(targetReps = 4)
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("first set logged") { loggedSets.size == 1 }
+        awaitTrue("second set up") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("second set logged") { loggedSets.size == 2 }
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 2) }.sortedBy { it.setNumber }
+        assertNotNull(stored[0].timing?.workSec)
+        assertNull(stored[0].timing?.breakKind, "nothing came before the first set")
+        assertEquals(SetTiming.REST, stored[1].timing?.breakKind)
+        assertEquals(60, stored[1].timing?.plannedBreakSec)
+        assertNotNull(stored[1].timing?.breakSec)
+    }
+
+    @Test
+    fun `setup time runs before the first set and in place of the rest before the next block`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-setup", userId = "u-alex", name = "Setup",
+                blocks = listOf(
+                    WorkoutBlock(restSeconds = 45, items = listOf(item), setupSeconds = 90),
+                    WorkoutBlock(restSeconds = 45, items = listOf(item), setupSeconds = 120)
+                )
+            )
+        )
+        awaitTrue("setup counts down") { restLeft() in 80..90 }
+        assertTrue(repo.uiStateFlow.value.restIsSetup)
+        repo.skipRestTimer()
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("next block's setup") { restLeft() in 110..120 }
+        assertTrue(repo.uiStateFlow.value.restIsSetup)
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 1) }.single()
+        assertEquals(SetTiming.SETUP, stored.timing?.breakKind)
+        assertEquals(90, stored.timing?.plannedBreakSec)
+        assertNotNull(stored.timing?.breakSec)
     }
 
     @Test

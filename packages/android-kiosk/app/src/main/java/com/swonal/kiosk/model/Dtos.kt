@@ -325,7 +325,9 @@ data class WorkoutBlockItem(
 data class WorkoutBlock(
     val blockType: String = "STRAIGHT_SET",
     val restSeconds: Int = 60,
-    val items: List<WorkoutBlockItem> = emptyList()
+    val items: List<WorkoutBlockItem> = emptyList(),
+    /** Time to change equipment before this block's first set, in place of the rest after the block before. Null: no setup time. */
+    val setupSeconds: Int? = null
 )
 
 @Serializable
@@ -364,7 +366,9 @@ data class RoutineStep(
     val sourceSet: String? = null,
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
-    val note: String? = null
+    val note: String? = null,
+    /** The block's setup time, on its first step only; 0 = none. */
+    val setupSeconds: Int = 0
 ) {
     // Reduced and timed steps still load personalized weights, but don't train the saved
     // rep-goal weight or use up this exercise's First Set Only allowance.
@@ -442,6 +446,8 @@ data class SetLog(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** How long the set and the break before it took; null = not measured. */
+    val timing: SetTiming? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null

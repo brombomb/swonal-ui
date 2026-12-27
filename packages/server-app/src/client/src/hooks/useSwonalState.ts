@@ -208,6 +208,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
 
   blocks.forEach((block, blockIndex) => {
     if (!block.items || block.items.length === 0) return;
+    const start = steps.length;
 
     const append = (item: WorkoutBlock['items'][number], setNumber: number) => {
       const target = item.setTargets?.length === item.sets ? item.setTargets[setNumber - 1] : undefined;
@@ -241,6 +242,11 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
       for (const item of block.items) {
         for (let set = 1; set <= item.sets; set += 1) append(item, set);
       }
+    }
+    if (block.setupSeconds != null && steps.length > start) {
+      steps[start].setupSeconds = block.setupSeconds;
+      // The block before is over: its last set is followed by this block's setup, not by a rest
+      if (start > 0) steps[start - 1].restSeconds = block.setupSeconds;
     }
   });
 
