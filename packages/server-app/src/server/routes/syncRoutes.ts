@@ -865,6 +865,7 @@ export async function applySyncBundle(
             timestamp: true,
             assistedReps: true,
             assistedVolumeLb: true,
+            timingJson: true,
           },
         });
         if (exists) {
@@ -901,6 +902,14 @@ export async function applySyncBundle(
             await tx.setLog.updateMany({
               where: { id: log.id, userId: null, sessionId: log.sessionId },
               data: { userId: lifter },
+            });
+          }
+          // Its timing too: a set that came through a server without the column has none
+          const timing = exists.timingJson == null && exists.sessionId === log.sessionId ? storedSetTiming(log.timingJson) : null;
+          if (timing) {
+            await tx.setLog.updateMany({
+              where: { id: log.id, timingJson: null, sessionId: log.sessionId },
+              data: { timingJson: timing },
             });
           }
           continue;

@@ -21,6 +21,10 @@ data class SetTiming(
     /** What the break was planned as: "setup" before a group's first set, else "rest". */
     val breakKind: String? = null
 ) {
+    private fun isValid(): Boolean =
+        listOf(workSec, pausedSec, repsSec, breakSec).all { it == null || it >= 0.0 } &&
+            (plannedBreakSec ?: 0) >= 0 && (breakKind == null || breakKind == SETUP || breakKind == REST)
+
     fun toJson(): String = SwonalJson.encodeToString(this)
 
     companion object {
@@ -30,6 +34,7 @@ data class SetTiming(
 
         fun parse(json: String?): SetTiming? =
             json?.takeIf { it.length <= MAX_JSON }?.let { runCatching { SwonalJson.decodeFromString<SetTiming>(it) }.getOrNull() }
+                ?.takeIf { it.isValid() }
     }
 }
 
@@ -50,6 +55,9 @@ class SetTimingTracker {
     private var lastRep = NONE
     private var repsThisEngagement = false
     private var countId = Long.MIN_VALUE
+    /** The set's count before the one held, and its time: a log of it can run after the next count started. */
+    private var replacedCountId = Long.MIN_VALUE
+    private var replaced: SetTiming? = null
     /** When the weight went off after the last set. */
     private var previousEnd = NONE
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
@@ -60,6 +68,8 @@ class SetTimingTracker {
             val lifted = firstOn != NONE
             generation = setGeneration
             countId = setCountId
+            replaced = null
+            replacedCountId = Long.MIN_VALUE
             if (lifted) {
                 endsAtRelease = weightWasOn && repsThisEngagement
                 previousEnd = if (endsAtRelease) nowMs else lastOff
@@ -68,8 +78,12 @@ class SetTimingTracker {
             if (weightOn && weightWasOn) engagedAt = nowMs
         } else if (setCountId != countId) {
             // A count started over without a log: only the new one is timed
+            replaced = timing(lastOff)
+            replacedCountId = countId
             countId = setCountId
             clear(0)
+            // Started over with the weight still on: the new count's work starts here
+            if (weightOn && weightWasOn) engagedAt = nowMs
         }
         if (weightOn && !weightWasOn) {
             engagedAt = nowMs
@@ -111,11 +125,16 @@ class SetTimingTracker {
         clear(lastCounted)
     }
 
-    /** The set under way or just released; null if none was lifted. */
-    fun take(setGeneration: Long, nowMs: Long): SetTiming? {
-        if (setGeneration != generation || firstOn == NONE) return null
-        val end = if (weightWasOn && repsThisEngagement) nowMs else lastOff
-        if (end == NONE) return null
+    /** The set under way or just released, as counted in [setCountId]; null if none was lifted. */
+    fun take(setGeneration: Long, setCountId: Long, nowMs: Long): SetTiming? = when {
+        setGeneration != generation -> null
+        setCountId == countId -> timing(if (weightWasOn && repsThisEngagement) nowMs else lastOff)
+        setCountId == replacedCountId -> replaced
+        else -> null
+    }
+
+    private fun timing(end: Long): SetTiming? {
+        if (firstOn == NONE || end == NONE) return null
         return SetTiming(
             workSec = seconds(end - firstOn - pausedMs),
             pausedSec = seconds(pausedMs).takeIf { it > 0.0 },

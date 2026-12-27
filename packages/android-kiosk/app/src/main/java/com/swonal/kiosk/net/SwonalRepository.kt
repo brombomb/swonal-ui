@@ -12518,7 +12518,8 @@ class SwonalRepository(
                     setTimingTracker.setDoneOffTonal(monotonicNowMs())
                     null
                 } else {
-                    setTimingTracker.take(genAtLog, monotonicNowMs())
+                    // A release log can run after a later engagement started its own count: the time of the count it saves
+                    setTimingTracker.take(genAtLog, if (countSinceSnapshot) current.countId else liftAtLog.countId, monotonicNowMs())
                 }
             }?.let { t ->
                 val before = step?.let { loggedSteps.getOrNull(loggedIdx - 1) }
@@ -13623,6 +13624,7 @@ class SwonalRepository(
                     it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
                 }
                 engineTook = localEngine.takeActiveSessionIf(sessionId)
+                if (uiHad) synchronized(telemetryLock) { setTimingTracker.startWorkout() }
                 // Found nothing to take because an earlier finish of it, still in progress, took it: carry
                 // on what that one took (and its epoch), or both writes failing would leave the open
                 // workout active nowhere. The earlier one no longer puts back.
@@ -13823,6 +13825,8 @@ class SwonalRepository(
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
             // Held first, until completed below: a pull in between treats it as in progress.
             sessionId?.let { localEngine.holdSession(it); localEngine.clearActiveSessionIf(it) }
+            // The time until the next workout is no break
+            synchronized(telemetryLock) { setTimingTracker.startWorkout() }
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -13916,7 +13920,13 @@ class SwonalRepository(
             frozenRest=(frozenRest+extraSec).coerceIn(1,3600)
             return
         }
-        val total = (_uiStateFlow.value.restSecondsRemaining + extraSec).coerceAtLeast(1)
+        startRest((_uiStateFlow.value.restSecondsRemaining + extraSec).coerceAtLeast(1))
+    }
+
+    @Synchronized
+    private fun startRest(total: Int) {
+        if (_uiStateFlow.value.authRequired) return
+        frozenRest = 0
         val nextState = localEngine.startRestTimerSeconds(total)
         _uiStateFlow.update { it.copy(sessionState = nextState) }
         sendWs(
@@ -13932,11 +13942,14 @@ class SwonalRepository(
         val seconds = steps.first().setupSeconds
         if (seconds <= 0) return
         val on = runCatchingCancellable { localEngine.getRestTimerPrefs(uid).enabled }.getOrDefault(true)
-        val ui = _uiStateFlow.value
-        // The lifter may already be on their way: nothing counts down over a set or another step
-        if (ui.routineSteps !== steps || ui.currentStepIdx != 0 || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
-        synchronized(telemetryLock) { setTimingTracker.startBreak(monotonicNowMs()) }
-        if (on && ui.restSecondsRemaining <= 0) addRestSeconds(seconds)
+        synchronized(telemetryLock) {
+            val ui = _uiStateFlow.value
+            // The lifter may already be on their way: nothing counts down over a set or another step
+            if (ui.routineSteps !== steps || ui.currentStepIdx != 0 || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
+            setTimingTracker.startBreak(monotonicNowMs())
+        }
+        // In place of a rest still running from before the routine
+        if (on) startRest(seconds)
     }
 
     @Synchronized

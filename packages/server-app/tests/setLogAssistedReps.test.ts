@@ -198,6 +198,11 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     const of = (n: number) => pulled.find((l) => l.id === `${sid}-t${n}`)?.timingJson;
     expect(JSON.parse(of(1)!)).toMatchObject({ workSec: 32, breakSec: 48.5, plannedBreakSec: 45, breakKind: 'rest' });
     expect([of(2), of(3)]).toEqual([null, null]);
+    // Sent again: fills one stored without, never replaces one
+    const later = JSON.stringify({ workSec: 20 });
+    await push([syncSet(`${sid}-t1`, sid, { ...light, timingJson: later }), syncSet(`${sid}-t3`, sid, { ...light, timingJson: later })], sid);
+    const stored = await prisma.setLog.findMany({ where: { sessionId: sid }, orderBy: { id: 'asc' }, select: { timingJson: true } });
+    expect(stored.map((s) => (s.timingJson ? JSON.parse(s.timingJson).workSec : null))).toEqual([32, null, 20]);
     const history = await getWorkoutHistory({ userId, limit: 50 });
     expect(JSON.stringify(history)).toContain('"timing":{"workSec":32,"breakSec":48.5,"plannedBreakSec":45,"breakKind":"rest"}');
   });

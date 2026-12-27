@@ -42,7 +42,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     private data class DraftBlock(
         var blockType: String = "STRAIGHT_SET",
         var restSeconds: Int = 60,
-        var setupSeconds: Int = 0,
+        /** Null: none, the block before keeps its rest. 0 (from the API): no break at all. */
+        var setupSeconds: Int? = null,
         val items: MutableList<RoutineStepDraft> = mutableListOf()
     )
 
@@ -96,7 +97,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 draftBlocks += DraftBlock(
                     blockType = blk.blockType,
                     restSeconds = blk.restSeconds,
-                    setupSeconds = blk.setupSeconds ?: 0,
+                    setupSeconds = blk.setupSeconds,
                     items = blk.items.map { RoutineStepDraft.fromSaved(it) }.toMutableList()
                 )
             }
@@ -323,12 +324,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     marginEnd = dp(6)
                 }
             })
-            topRow.addView(makePillButton(if (blk.setupSeconds <= 0) "Setup Off" else "Setup ${blk.setupSeconds}s", mono = true) {
+            topRow.addView(makePillButton(if (blk.setupSeconds == null) "Setup Off" else "Setup ${blk.setupSeconds}s", mono = true) {
                 openKeypad(RoutineStepField.SETUP, bIdx, RoutineStepKeypad.NO_ITEM_INDEX, null, blockName)
             }.apply {
                 textSize = 10.5f
                 contentDescription =
-                    typeNumberDescription("Setup time", if (blk.setupSeconds <= 0) "Off" else "${blk.setupSeconds} seconds")
+                    typeNumberDescription("Setup time", if (blk.setupSeconds == null) "Off" else "${blk.setupSeconds} seconds")
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(30)).apply {
                     marginEnd = dp(6)
                 }
@@ -562,7 +563,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             RoutineStepField.SETS -> item?.sets?.toDouble()
             RoutineStepField.REPS -> item?.targetReps?.toDouble()
             RoutineStepField.REST -> draftBlocks.getOrNull(bIdx)?.restSeconds?.coerceAtLeast(0)?.toDouble()
-            RoutineStepField.SETUP -> draftBlocks.getOrNull(bIdx)?.setupSeconds?.toDouble()
+            RoutineStepField.SETUP -> draftBlocks.getOrNull(bIdx)?.let { (it.setupSeconds ?: 0).toDouble() }
         } ?: return
         if (repo.isWeightCurrentlyEngaged()) {
             Toast.makeText(requireContext(), RoutineStepKeypad.weightOnMessage(field), Toast.LENGTH_SHORT).show()
@@ -613,7 +614,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         if (result.field == RoutineStepField.REST) {
             (block ?: return).restSeconds = result.value.toInt()
         } else if (result.field == RoutineStepField.SETUP) {
-            (block ?: return).setupSeconds = result.value.toInt()
+            // A 0 the routine came with stays a 0; one never set stays unset
+            (block ?: return).let { b -> b.setupSeconds = result.value.toInt().takeIf { it > 0 || b.setupSeconds != null } }
         } else {
             val step = item ?: return
             when (result.field) {
@@ -741,7 +743,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             // stopped being, a bar move since a weight was shown can't change what is saved ([RoutineStepDraft]).
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { it.toBlockItem() }
             if (validItems.isEmpty()) null else WorkoutBlock(
-                blk.blockType, blk.restSeconds, validItems, setupSeconds = blk.setupSeconds.takeIf { it > 0 }
+                blk.blockType, blk.restSeconds, validItems, setupSeconds = blk.setupSeconds
             )
         }
         if (blocks.isEmpty()) {

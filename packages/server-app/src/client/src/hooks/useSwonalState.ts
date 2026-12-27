@@ -244,9 +244,10 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
       }
     }
     if (block.setupSeconds != null && steps.length > start) {
-      steps[start].setupSeconds = block.setupSeconds;
+      const setupSeconds = Math.min(600, Math.max(0, block.setupSeconds));
+      steps[start].setupSeconds = setupSeconds;
       // The block before is over: its last set is followed by this block's setup, not by a rest
-      if (start > 0) steps[start - 1].restSeconds = block.setupSeconds;
+      if (start > 0) steps[start - 1].restSeconds = setupSeconds;
     }
   });
 
@@ -1504,6 +1505,10 @@ export function useSwonalState() {
     } catch { /* memory only */ }
   }
 
+  // Setup time waits for the lifter: nothing counts them in
+  const inSetupRef = useRef(false);
+  inSetupRef.current = (routineSteps[currentStepIdx]?.setupSeconds ?? 0) > 0;
+
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
     const updateTimer = () => {
@@ -1516,10 +1521,10 @@ export function useSwonalState() {
       setRestSecondsRemaining(rem);
       if (rem > 0 && rem <= 3 && rem !== prevCountdownTickRef.current) {
         prevCountdownTickRef.current = rem;
-        soundEngine.playCountdownTick(false);
+        if (!inSetupRef.current) soundEngine.playCountdownTick(false);
       } else if (rem === 0 && prevCountdownTickRef.current > 0) {
         prevCountdownTickRef.current = 0;
-        soundEngine.playCountdownTick(true);
+        if (!inSetupRef.current) soundEngine.playCountdownTick(true);
         sendWs({ type: 'skip_rest_timer' });
       }
     };

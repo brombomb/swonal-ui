@@ -139,6 +139,20 @@ class HistoryEditSyncDbTest {
     }
 
     @Test
+    fun `a pulled set's timing fills one stored without, and never replaces one`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val rec = f.records().second.getValue(set)
+        fun work() = f.db.double("SELECT json_extract(timing_json, '$.workSec') FROM set_logs WHERE id = ?", set)
+        f.pull(sets = listOf(rec.copy(timingJson = """{"workSec":32.0}""")))
+        assertEquals(32.0, work())
+        f.pull(sets = listOf(rec.copy(timingJson = """{"workSec":20.0}""")))
+        f.pull(sets = listOf(rec.copy(timingJson = null)))
+        assertEquals(32.0, work())
+        f.db.close()
+    }
+
+    @Test
     fun `a row from an older server (no revision) never changes an edit or a mark`() = runBlocking {
         val f = fixture()
         val edited = f.log(100.0, 5)

@@ -1326,7 +1326,8 @@ suspend fun SwonalDatabase.applyPulledSync(
                     THEN ?13 ELSE set_logs.user_id END,
                 user_id_inferred = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
                         AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
-                    THEN 0 ELSE set_logs.user_id_inferred END
+                    THEN 0 ELSE set_logs.user_id_inferred END,
+                timing_json = COALESCE(set_logs.timing_json, CASE WHEN set_logs.session_id = ?2 THEN ?21 END)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)

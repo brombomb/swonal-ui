@@ -32,12 +32,38 @@ describe('setup time in routine blocks', () => {
     expect(web.map((s) => s.setupSeconds ?? 0)).toEqual([60, 0, 90, 0, 0]);
     expect(flattenPlanSteps(blocks).map((s) => s.restSeconds)).toEqual([45, 90, 30, 30, 20]);
   });
+
+  it('keeps a stored setup time within 0 to 600, as the kiosk does', () => {
+    for (const [setupSeconds, used] of [[900, 600], [-60, 0]]) {
+      const blocks = [
+        { blockType: 'STRAIGHT_SET', restSeconds: 45, items: [item(A, 1)] },
+        { blockType: 'STRAIGHT_SET', restSeconds: 45, setupSeconds, items: [item(B, 1)] },
+      ];
+      expect(flattenTemplateBlocks(blocks as WorkoutBlock[]).map((s) => s.restSeconds)).toEqual([used, 45]);
+      expect(flattenPlanSteps(blocks).map((s) => s.restSeconds)).toEqual([used, 45]);
+    }
+  });
+
+  it('a block without sets leaves the rest before it alone', () => {
+    const blocks = [
+      { blockType: 'STRAIGHT_SET', restSeconds: 45, items: [item(A, 1)] },
+      { blockType: 'STRAIGHT_SET', restSeconds: 45, setupSeconds: 90, items: [item(B, 0)] },
+    ];
+    expect(flattenTemplateBlocks(blocks as WorkoutBlock[]).map((s) => s.restSeconds)).toEqual([45]);
+    expect(flattenPlanSteps(blocks).map((s) => s.restSeconds)).toEqual([45]);
+  });
 });
 
 describe('set timing', () => {
+  it('nothing measured is stored as none, but a 0 is a measurement', () => {
+    for (const json of ['{}', '{"other":1}', '{"workSec":null,"breakKind":null}']) expect(storedSetTiming(json)).toBeNull();
+    expect(parseSetTiming('{"breakSec":0}')).toMatchObject({ breakSec: 0 });
+  });
+
   it('stores what reads as timing, else nothing', () => {
     const json = '{"workSec":32,"pausedSec":null,"breakSec":48.5,"breakKind":"rest"}';
     expect(parseSetTiming(json)).toMatchObject({ workSec: 32, breakSec: 48.5 });
+    expect(parseSetTiming('{"workSec":32,"breakSec":90000}')).toMatchObject({ workSec: 32, breakSec: 90000 });
     expect(parseSetTiming(storedSetTiming(json))).toEqual(parseSetTiming(json));
     for (const bad of [null, undefined, '', 'nope', '[]', '{"workSec":-1}', '{"breakKind":"nap"}', `{"a":"${'x'.repeat(5000)}"}`]) {
       expect(storedSetTiming(bad)).toBeNull();

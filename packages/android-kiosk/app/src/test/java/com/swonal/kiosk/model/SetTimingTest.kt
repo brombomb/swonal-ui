@@ -12,7 +12,7 @@ class SetTimingTest {
     private fun at(sec: Double, on: Boolean, reps: Int = 0) =
         tracker.onFrame(on, reps, generation, count, (sec * 1000).toLong())
 
-    private fun take(sec: Double) = tracker.take(generation, (sec * 1000).toLong())
+    private fun take(sec: Double) = tracker.take(generation, count, (sec * 1000).toLong())
 
     private fun firstSet() {
         at(0.0, on = false)
@@ -35,6 +35,37 @@ class SetTimingTest {
         at(93.0, on = true, reps = 1)
         at(100.0, on = false, reps = 1)
         assertEquals(48.0, take(100.0)?.breakSec)
+    }
+
+    @Test
+    fun `a log that runs after the next count started keeps its own time`() {
+        firstSet()
+        val logged = count++
+        at(50.0, on = true, reps = 0)
+        at(52.0, on = true, reps = 1)
+        assertEquals(32.0, tracker.take(generation, logged, 53_000L)?.workSec)
+        assertEquals(3.0, take(53.0)?.workSec)
+        assertNull(tracker.take(generation, logged - 1, 53_000L))
+    }
+
+    @Test
+    fun `a count started over with the weight on is timed from there`() {
+        at(0.0, on = false)
+        at(10.0, on = true)
+        at(20.0, on = true, reps = 3)
+        count++
+        at(30.0, on = true)
+        at(33.0, on = true, reps = 1)
+        at(40.0, on = false, reps = 1)
+        assertEquals(10.0, take(41.0)?.workSec)
+    }
+
+    @Test
+    fun `only what reads as timing is kept`() {
+        assertEquals(SetTiming(workSec = 90_000.0), SetTiming.parse("""{"workSec":90000}"""))
+        assertNull(SetTiming.parse("""{"workSec":-1}"""))
+        assertNull(SetTiming.parse("""{"plannedBreakSec":-1}"""))
+        assertNull(SetTiming.parse("""{"workSec":3,"breakKind":"other"}"""))
     }
 
     @Test
@@ -86,7 +117,7 @@ class SetTimingTest {
         at(5.0, on = false)
         assertNull(take(6.0))
         firstSet()
-        assertNull(tracker.take(generation + 1, 50_000L))
+        assertNull(tracker.take(generation + 1, count, 50_000L))
         generation++
         at(50.0, on = false)
         tracker.startWorkout()

@@ -250,6 +250,7 @@ class LoggedLiftWeightTest {
     @Test
     fun `setup time runs before the first set and in place of the rest before the next block`() {
         val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
+        repo.addRestSeconds(10) // a rest from before the routine: the setup takes its place
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "t-setup", userId = "u-alex", name = "Setup",
