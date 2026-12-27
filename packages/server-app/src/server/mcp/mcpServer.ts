@@ -107,7 +107,7 @@ export const WorkoutBlockSchema = z.object({
   blockType: z.enum(['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT']),
   restSeconds: z.number().int().min(0).max(3600000).default(60),
   setupSeconds: z.number().int().min(0).max(600).nullish()
-    .describe('Time to change equipment before this block\'s first set. Replaces the rest after the block before; restSeconds stays between this block\'s own sets.'),
+    .describe('Time to change equipment before this block\'s first set. Replaces the rest after the block before; restSeconds stays between this block\'s own sets, so a superset can rest 30 seconds inside and take 90 to set up. 0 or null: no setup time.'),
   items: z.array(WorkoutItemSchema).min(1),
 });
 

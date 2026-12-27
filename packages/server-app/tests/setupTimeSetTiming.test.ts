@@ -33,8 +33,8 @@ describe('setup time in routine blocks', () => {
     expect(flattenPlanSteps(blocks).map((s) => s.restSeconds)).toEqual([45, 90, 30, 30, 20]);
   });
 
-  it('keeps a stored setup time within 0 to 600, as the kiosk does', () => {
-    for (const [setupSeconds, used] of [[900, 600], [-60, 0]]) {
+  it('keeps a stored setup time within 600, and 0 or less is no setup time, as on the kiosk', () => {
+    for (const [setupSeconds, used] of [[900, 600], [-60, 45], [0, 45]]) {
       const blocks = [
         { blockType: 'STRAIGHT_SET', restSeconds: 45, items: [item(A, 1)] },
         { blockType: 'STRAIGHT_SET', restSeconds: 45, setupSeconds, items: [item(B, 1)] },

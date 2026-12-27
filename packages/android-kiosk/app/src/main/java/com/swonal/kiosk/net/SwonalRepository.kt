@@ -3261,6 +3261,7 @@ class SwonalRepository(
                 serverSession != ui.sessionState.activeSessionId
             ) {
                 resetSetRepsLocked()
+                setTimingTracker.startWorkout()
             }
             if (switchTo != null && serverExerciseHeldNow()) {
                 _uiStateFlow.update { it.copy(sessionState = state) }
@@ -13490,6 +13491,7 @@ class SwonalRepository(
                     // step: the set shown ends (held reps dropped, an open rep prompt closed), and a
                     // weight a refusal left owed for it no longer goes out, as with the kiosk's Finish.
                     resetSetRepsLocked()
+                    setTimingTracker.startWorkout()
                     bumpWeightIntent()
                 } else {
                     // A client's first Free Lift set for the lifter shown: the held reps are still
@@ -13942,14 +13944,15 @@ class SwonalRepository(
         val seconds = steps.first().setupSeconds
         if (seconds <= 0) return
         val on = runCatchingCancellable { localEngine.getRestTimerPrefs(uid).enabled }.getOrDefault(true)
-        synchronized(telemetryLock) {
+        // One step with the check, so another start or a lift can't come in between. Same lock order as [tickInterval].
+        synchronized(this) { synchronized(telemetryLock) {
             val ui = _uiStateFlow.value
             // The lifter may already be on their way: nothing counts down over a set or another step
             if (ui.routineSteps !== steps || ui.currentStepIdx != 0 || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
             setTimingTracker.startBreak(monotonicNowMs())
-        }
-        // In place of a rest still running from before the routine
-        if (on) startRest(seconds)
+            // In place of a rest still running from before the routine
+            if (on) startRest(seconds)
+        } }
     }
 
     @Synchronized

@@ -357,9 +357,8 @@ object Units {
             } else {
                 block.items.forEachIndexed { i, item -> for (s in 1..item.sets) append(i, item, s) }
             }
-            val setup = block.setupSeconds
-            if (setup != null && result.size > start) {
-                val seconds = RestTimerSettings.normalizeSeconds(setup)
+            val seconds = RestTimerSettings.normalizeSeconds(block.setupSeconds ?: 0)
+            if (seconds > 0 && result.size > start) {
                 result[start] = result[start].copy(setupSeconds = seconds)
                 // The block before is over: its last set is followed by this block's setup, not by a rest
                 if (start > 0) result[start - 1] = result[start - 1].copy(restSeconds = seconds)

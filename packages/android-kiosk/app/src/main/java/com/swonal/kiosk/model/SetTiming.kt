@@ -78,7 +78,7 @@ class SetTimingTracker {
             if (weightOn && weightWasOn) engagedAt = nowMs
         } else if (setCountId != countId) {
             // A count started over without a log: only the new one is timed
-            replaced = timing(lastOff)
+            replaced = timing(if (weightWasOn && repsThisEngagement) nowMs else lastOff)
             replacedCountId = countId
             countId = setCountId
             clear(0)

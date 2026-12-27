@@ -243,8 +243,9 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
         for (let set = 1; set <= item.sets; set += 1) append(item, set);
       }
     }
-    if (block.setupSeconds != null && steps.length > start) {
-      const setupSeconds = Math.min(600, Math.max(0, block.setupSeconds));
+    // 0 is the same as none: the rest after the block before stays
+    const setupSeconds = Math.min(600, Math.max(0, block.setupSeconds ?? 0));
+    if (setupSeconds > 0 && steps.length > start) {
       steps[start].setupSeconds = setupSeconds;
       // The block before is over: its last set is followed by this block's setup, not by a rest
       if (start > 0) steps[start - 1].restSeconds = setupSeconds;
@@ -2496,6 +2497,8 @@ export function useSwonalState() {
         if (!asked) showMotorNotice(LOAD_NOT_SENT);
         sendWs({ type: 'reset_reps' });
         resetSetReps();
+        // The first block's setup has no set before it to start its countdown
+        if (firstStep.setupSeconds) sendWs({ type: 'start_rest_timer', seconds: firstStep.setupSeconds });
       }
       return 'started';
     },

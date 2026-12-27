@@ -326,7 +326,7 @@ data class WorkoutBlock(
     val blockType: String = "STRAIGHT_SET",
     val restSeconds: Int = 60,
     val items: List<WorkoutBlockItem> = emptyList(),
-    /** Time to change equipment before this block's first set, in place of the rest after the block before. Null: no setup time. */
+    /** Time to change equipment before this block's first set, in place of the rest after the block before. Null or 0: no setup time. */
     val setupSeconds: Int? = null
 )
 

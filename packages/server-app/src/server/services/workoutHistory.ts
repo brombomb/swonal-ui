@@ -196,7 +196,7 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
     const items = itemsOf(rawBlock);
     if (items.length === 0) return;
     // A block's setup time takes the place of the rest after the block before
-    const setup = num(rawBlock.setupSeconds);
+    const setup = Math.min(600, Math.max(0, num(rawBlock.setupSeconds) ?? 0));
     const start = steps.length;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
     const restSeconds = num(rawBlock.restSeconds);
@@ -225,7 +225,7 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
     } else {
       for (const c of counted) for (let s = 1; s <= c.sets; s += 1) steps.push(step(c.item, s));
     }
-    if (setup !== null && start > 0 && steps.length > start) steps[start - 1].restSeconds = Math.min(600, Math.max(0, setup));
+    if (setup > 0 && start > 0 && steps.length > start) steps[start - 1].restSeconds = setup;
   });
   return steps;
 }

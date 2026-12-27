@@ -97,7 +97,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 draftBlocks += DraftBlock(
                     blockType = blk.blockType,
                     restSeconds = blk.restSeconds,
-                    setupSeconds = blk.setupSeconds,
+                    setupSeconds = blk.setupSeconds?.takeIf { it > 0 },
                     items = blk.items.map { RoutineStepDraft.fromSaved(it) }.toMutableList()
                 )
             }
@@ -614,8 +614,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         if (result.field == RoutineStepField.REST) {
             (block ?: return).restSeconds = result.value.toInt()
         } else if (result.field == RoutineStepField.SETUP) {
-            // A 0 the routine came with stays a 0; one never set stays unset
-            (block ?: return).let { b -> b.setupSeconds = result.value.toInt().takeIf { it > 0 || b.setupSeconds != null } }
+            // 0 = no setup time: the rest after the block before stays
+            (block ?: return).setupSeconds = result.value.toInt().takeIf { it > 0 }
         } else {
             val step = item ?: return
             when (result.field) {

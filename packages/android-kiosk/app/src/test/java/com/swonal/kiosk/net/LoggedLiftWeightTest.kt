@@ -6,6 +6,7 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -270,6 +271,33 @@ class LoggedLiftWeightTest {
         assertEquals(SetTiming.SETUP, stored.timing?.breakKind)
         assertEquals(90, stored.timing?.plannedBreakSec)
         assertNotNull(stored.timing?.breakSec)
+    }
+
+    @Test
+    fun `a workout started from a phone does not take over the break of the one before`() {
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("counted") { repo.setRepCountFlow.value == 4 }
+        val started = runBlocking {
+            val blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0))))
+            repo.createSessionUnlessLoaded("u-alex", repo.localEngine.db.createTemplate("u-alex", "Phone", null, blocks).id)
+        }
+        assertTrue(started is SwonalRepository.RemoteStart.Created, "$started")
+        runBlocking { repo.refreshAppState() }
+        liftAndRelease(50.0, reps = 4)
+        val id = logSet(reps = 4)["id"]!!.jsonPrimitive.content
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 5) }.single { it.id == id }
+        assertNotNull(stored.timing?.workSec)
+        assertNull(stored.timing?.breakSec)
+    }
+
+    @Test
+    fun `a zero setup time keeps the rest after the block before`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
+        val steps = Units.flattenTemplateBlocks(listOf(
+            WorkoutBlock(restSeconds = 45, items = listOf(item)), WorkoutBlock(restSeconds = 30, items = listOf(item), setupSeconds = 0)
+        ))
+        assertEquals(listOf(45, 30), steps.map { it.restSeconds })
+        assertEquals(0, steps[1].setupSeconds)
     }
 
     @Test

@@ -112,6 +112,16 @@ class SetTimingTest {
     }
 
     @Test
+    fun `a count started over with the weight on keeps the time of the one before`() {
+        at(0.0, on = true)
+        at(3.0, on = true, reps = 1)
+        at(20.0, on = true, reps = 8)
+        count++
+        at(21.0, on = true, reps = 1)
+        assertEquals(21.0, tracker.take(generation, count - 1, 22_000L)?.workSec)
+    }
+
+    @Test
     fun `nothing lifted, another set or a new workout is not measured`() {
         at(0.0, on = true)
         at(5.0, on = false)
