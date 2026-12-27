@@ -91,6 +91,9 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
 import com.swonal.kiosk.server.TrainerCameraPreview
 import com.swonal.kiosk.theme.FontRole
+import android.widget.ImageView
+import androidx.media3.ui.PlayerView
+import com.swonal.kiosk.ui.look.WorkoutLook
 import com.swonal.kiosk.ui.views.FloatingTrainerCamera
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -136,6 +139,12 @@ class MainActivity : AppCompatActivity() {
         open = ::showProgram) }
     private lateinit var floatingTrainerCamera: FloatingTrainerCamera
     private lateinit var app: SwonalApp
+
+    /** The new look over the classic screen, or null with it off ([com.swonal.kiosk.net.SwonalPreferences.newLook]). */
+    private var look: WorkoutLook? = null
+    private val shownDial: View get() = look?.dial ?: binding.loadDialView
+    private val demoPlayer: PlayerView get() = look?.clip?.player ?: binding.pvFormDemo
+    private val demoImage: ImageView get() = look?.clip?.image ?: binding.ivFormDemo
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
 
@@ -293,13 +302,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         app = application as SwonalApp
-        screenSleepController = ScreenSleepController(this).also { it.attach() }
+        screenSleepController = ScreenSleepController(this) { look?.onSleep() }.also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        if (app.prefs.newLook) {
+            look = WorkoutLook(this, binding, app, openLibrary = { tab ->
+                if (!app.repository.isWeightCurrentlyEngaged() && !app.repository.uiStateFlow.value.authRequired) {
+                    showDialogOnce("library") { WorkoutLibraryDialog().apply { arguments = Bundle().apply { putInt("tab", tab) } } }
+                }
+            }, voiceOn = { inlineVoiceActive })
+        }
         val cameraPanel = binding.trainerCameraPanel
         cameraPanel.trainerCameraLive.isSelected = true
         floatingTrainerCamera = FloatingTrainerCamera(
-            binding.rootContainer, cameraPanel.root, cameraPanel.trainerCameraDragHandle, binding.loadDialView
+            binding.rootContainer, cameraPanel.root, cameraPanel.trainerCameraDragHandle, shownDial
         ) { app.repository.workoutScreenMayChange() }
         audioPopup = AudioControlsPopup(
             dock = binding.musicDock,
@@ -315,7 +331,7 @@ class MainActivity : AppCompatActivity() {
         )
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
         // auth-lock scrim so a locked kiosk shows nothing.
-        prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
+        prCelebration = PrCelebrationOverlay(this, if (look != null) listOf(shownDial) else listOf(binding.loadDialView, binding.restTimerOverlay))
             .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
 
         handleLaunchIntent(intent)
@@ -752,6 +768,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateVoiceButtonStyle() {
+        look?.onVoiceChanged()
         val p = currentPalette
         val d = resources.displayMetrics.density
         binding.btnVoiceControl.background = if (inlineVoiceActive && !inlineVoiceLoading) {
@@ -1684,6 +1701,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { programStrip.observe() }
+                look?.observe(this)
                 // 0. Main-thread watchdog heartbeat (stops automatically if UI thread freezes or stops)
                 launch {
                     while (isActive) {
@@ -1706,7 +1724,7 @@ class MainActivity : AppCompatActivity() {
                         loggedExerciseIds = { BarHistoryQueries.loggedExerciseIds(repo.localDb, it) }
                     )
                     val card = barTotalNoticeCard ?: BarTotalNoticeCard(
-                        binding.rootContainer, binding.exerciseHeaderCard, binding.mediaStageOverlay
+                        binding.rootContainer, look?.noteAnchor ?: binding.exerciseHeaderCard, binding.mediaStageOverlay
                     ).also { barTotalNoticeCard = it }
                     repo.uiStateFlow
                         .map { ui -> BarNoticeKey(ui.activeUser?.id, ui.activeExercise?.id, ui.activeBarMove, ui.authRequired, ui.activeUnit) }
@@ -2042,6 +2060,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
         binding.loadDialView.setMotorStatusUnknown(unreachable)
+        look?.setMotorUnknown(unreachable)
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
         renderStartPointNotice(app.repository.telemetryFlow.value)
@@ -2273,6 +2292,7 @@ class MainActivity : AppCompatActivity() {
         )
         renderAutoCompleteCountdown(ui)
         renderOverloadPillVisibility(ui, frame)
+        look?.onTelemetry(frame)
     }
 
     /**
@@ -2357,6 +2377,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderVbtHotPath(vbt: VbtMetrics, ui: KioskUiState) {
+        look?.onVbt(vbt)
         if (binding.telemetryStrip.visibility != View.VISIBLE) return
         val unit = ui.activeUnit
         val sym = vbt.symmetry
@@ -2686,6 +2707,7 @@ class MainActivity : AppCompatActivity() {
                 ui.activeAutoAdjustSetting
             )
         )
+        look?.onState(ui)
         renderTelemetryHotPath(telemetry, ui)
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
@@ -2707,6 +2729,7 @@ class MainActivity : AppCompatActivity() {
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        look?.setOn(engagedNow)
         // The local daemon's frames can report the weight before (or without) one on telemetryFlow.
         if (armGuidesBlocked(engagedNow) != armGuideWeightOn) {
             renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
@@ -2966,6 +2989,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.leftArmGuide.show(phase)
         binding.rightArmGuide.show(phase)
+        look?.showGuides(guide, phase)
         binding.leftCableBar.armSet = readingsLive && guide?.left?.matched == true
         binding.rightCableBar.armSet = readingsLive && guide?.right?.matched == true
     }
@@ -3233,6 +3257,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPaletteToAllViews(p: SwonalPalette) {
+        look?.setPalette(p)
         val d = resources.displayMetrics.density
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
         binding.authLockScrim.setBackgroundColor(p.bgCanvas)
@@ -3614,11 +3639,11 @@ class MainActivity : AppCompatActivity() {
         lastMediaUrl = fullUrl
         val isVideo = fullUrl.matches(Regex(".*\\.(mp4|webm)(\\?.*)?$", RegexOption.IGNORE_CASE))
         if (isVideo) {
-            binding.ivFormDemo.visibility = View.GONE
-            binding.pvFormDemo.visibility = View.VISIBLE
+            demoImage.visibility = View.GONE
+            demoPlayer.visibility = View.VISIBLE
             val player = exoPlayer ?: ExoPlayer.Builder(this).build().also {
                 exoPlayer = it
-                binding.pvFormDemo.player = it
+                demoPlayer.player = it
                 it.repeatMode = Player.REPEAT_MODE_ONE
                 it.volume = 0f
             }
@@ -3637,9 +3662,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             // Pause any active ExoPlayer WITHOUT resetting lastMediaUrl (prevents Coil reload loop!)
             exoPlayer?.pause()
-            binding.pvFormDemo.visibility = View.GONE
-            binding.ivFormDemo.visibility = View.VISIBLE
-            binding.ivFormDemo.load(fullUrl) {
+            demoPlayer.visibility = View.GONE
+            demoImage.visibility = View.VISIBLE
+            demoImage.load(fullUrl) {
                 crossfade(true)
             }
         }
@@ -3647,7 +3672,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun releaseFormDemoVideo() {
         lastMediaUrl = null
-        binding.pvFormDemo.player = null
+        demoPlayer.player = null
         exoPlayer?.release()
         exoPlayer = null
     }

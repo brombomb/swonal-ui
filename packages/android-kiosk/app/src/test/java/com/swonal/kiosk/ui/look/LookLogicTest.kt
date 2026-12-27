@@ -1,0 +1,198 @@
+package com.swonal.kiosk.ui.look
+
+import com.swonal.kiosk.model.Exercise
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class LookLogicTest {
+
+    // --- Which screen shows
+
+    @Test
+    fun `the weight on brings the dial up from every screen, and it stays once off`() {
+        LookScreen.values().forEach { from ->
+            val place = LookPlace()
+            place.go(from)
+            place.onWeight(true)
+            assertEquals(LookScreen.LIFT, place.shown, "from $from")
+            place.onWeight(false)
+            assertEquals(LookScreen.LIFT, place.shown, "from $from")
+        }
+    }
+
+    @Test
+    fun `logging out with the weight on does nothing`() {
+        val place = LookPlace()
+        place.logIn()
+        place.onWeight(true)
+        place.logOut()
+        assertEquals(LookScreen.LIFT, place.shown)
+        place.onWeight(false)
+        assertEquals(LookScreen.LIFT, place.shown)
+    }
+
+    @Test
+    fun `a workout opening shows the dial and ending goes Home`() {
+        val place = LookPlace()
+        place.logIn()
+        assertEquals(LookScreen.HOME, place.shown)
+        place.onWorkout(true)
+        assertEquals(LookScreen.LIFT, place.shown)
+        place.onWorkout(true)
+        place.onWorkout(false)
+        assertEquals(LookScreen.HOME, place.shown)
+    }
+
+    @Test
+    fun `logged out, a workout opening waits for someone to log in`() {
+        val place = LookPlace()
+        place.onWorkout(true)
+        assertEquals(LookScreen.WHO, place.shown)
+        place.logIn()
+        assertEquals(LookScreen.LIFT, place.shown)
+    }
+
+    @Test
+    fun `stepping away keeps the workout to come back to`() {
+        val place = LookPlace()
+        place.logIn()
+        place.onWorkout(true)
+        place.logOut()
+        assertEquals(LookScreen.WHO, place.shown)
+        place.logIn()
+        assertEquals(LookScreen.LIFT, place.shown)
+    }
+
+    // --- The dial
+
+    @Test
+    fun `weight on, a touch anywhere on the dial turns it off at once`() {
+        listOf(0f, 60f, 84f, 108f, 129f).forEach { assertTrue(DialTouch.offOnTouch(it, weightOn = true, statusUnknown = false), "at $it") }
+        assertFalse(DialTouch.offOnTouch(140f, weightOn = true, statusUnknown = false))
+    }
+
+    @Test
+    fun `status unknown, a touch only ever turns the weight off`() {
+        listOf(0f, 84f, 108f).forEach { r ->
+            assertTrue(DialTouch.offOnTouch(r, weightOn = false, statusUnknown = true))
+            assertFalse(DialTouch.engages(beganOnCenter = true, endDist = r, statusUnknown = true, msSinceOff = 10_000L))
+        }
+    }
+
+    @Test
+    fun `weight off, touching down never does anything by itself`() {
+        assertFalse(DialTouch.offOnTouch(0f, weightOn = false, statusUnknown = false))
+    }
+
+    @Test
+    fun `only a tap that starts and ends on the centre turns the weight on`() {
+        assertTrue(DialTouch.engages(true, 10f, false, 10_000L))
+        assertFalse(DialTouch.engages(false, 10f, false, 10_000L), "began on the ring")
+        assertFalse(DialTouch.engages(true, 108f, false, 10_000L), "slid off to the ring")
+    }
+
+    @Test
+    fun `the second tap of a double tap can't turn the weight back on`() {
+        assertFalse(DialTouch.engages(true, 0f, false, 300L))
+        assertTrue(DialTouch.engages(true, 0f, false, DialTouch.REENGAGE_WAIT_MS + 1))
+    }
+
+    @Test
+    fun `touching the ring keeps the weight until the finger turns`() {
+        val drag = RingDrag(startShown = 45.0, min = 5.0, max = 100.0, step = 1.0, startAngle = 170f)
+        assertFalse(drag.moveTo(171f))
+        assertFalse(drag.moved)
+        assertEquals(45.0, drag.value)
+        assertTrue(drag.moveTo(190f))
+        assertTrue(drag.value > 45.0)
+    }
+
+    @Test
+    fun `turning past the top never wraps from the most to the least`() {
+        val up = RingDrag(95.0, 5.0, 100.0, 1.0, -100f)
+        listOf(-60f, -20f, 20f, 60f).forEach { up.moveTo(it) }
+        assertEquals(100.0, up.value)
+        val down = RingDrag(10.0, 5.0, 100.0, 1.0, -60f)
+        listOf(-100f, -140f, 170f).forEach { down.moveTo(it) }
+        assertEquals(5.0, down.value)
+    }
+
+    @Test
+    fun `crossing from 179 to minus 179 degrees is a small turn`() {
+        val drag = RingDrag(50.0, 5.0, 100.0, 1.0, 175f)
+        drag.moveTo(-175f)
+        assertEquals(53.0, drag.value)
+    }
+
+    @Test
+    fun `the ring stops on the unit's own steps`() {
+        val kg = RingDrag(20.0, 2.5, 45.0, 0.5, 0f)
+        kg.moveTo(17f)
+        assertEquals(0.0, kg.value % 0.5)
+        assertEquals(22.0, kg.value)
+    }
+
+    // --- The graphs
+
+    private fun rep(t: SetTrace, n: Int, right: Double = 30.0) {
+        for (i in 0..20) t.add(10 + i * 1.5, 10 + i * right / 20, 25.0, 20.0, n)
+        for (i in 20 downTo 0) t.add(10 + i * 1.5, 10 + i * right / 20, -25.0, -20.0, n)
+    }
+
+    @Test
+    fun `range is measured from where the arm rests, for both arms on one scale`() {
+        val t = SetTrace()
+        rep(t, 0, right = 24.0)
+        assertEquals(30f, t.peakRange, 1.6f)
+        assertTrue((0 until t.size).all { t.leftRange[it] >= 0f && t.rightRange[it] >= 0f })
+        assertEquals(24f, (0 until t.size).maxOf { t.rightRange[it] }, 1.3f)
+    }
+
+    @Test
+    fun `speed counts the pull, not the way back`() {
+        val t = SetTrace()
+        rep(t, 0)
+        assertEquals(25f, t.peakSpeed)
+        assertEquals(0f, t.leftSpeed[t.size - 1])
+    }
+
+    @Test
+    fun `a long set keeps its shape in a fixed size`() {
+        val t = SetTrace()
+        repeat(100) { rep(t, it) }
+        assertTrue(t.size in SetTrace.CAP / 2..SetTrace.CAP)
+        assertEquals(30f, t.peakRange, 0.01f)
+        assertTrue(t.span >= t.size)
+        t.reset()
+        assertEquals(0, t.size)
+        assertEquals(0f, t.peakSpeed)
+    }
+
+    // --- Free Lift
+
+    private fun ex(name: String, group: String, groups: List<String> = listOf(group)) =
+        Exercise(id = name, name = name, muscleGroup = group, muscleGroups = groups)
+
+    private val all = listOf(
+        ex("Bench Press", "Chest", listOf("Chest", "Arms")), ex("Seated Row", "Back"), ex("Biceps Curl", "Arms"),
+        ex("Triceps Pushdown", "Arms"), ex("Goblet Squat", "Legs"), ex("Romanian Deadlift", "Legs / Posterior"), ex("Pallof Press", "Core"), ex("Face Pull", "Shoulders")
+    )
+
+    @Test
+    fun `movements split push from pull, arms by what they train`() {
+        fun names(m: String) = LiftFilter.pick(all, m, null, "").map { it.name }
+        assertEquals(listOf("Bench Press", "Triceps Pushdown"), names("Push"))
+        assertEquals(listOf("Biceps Curl", "Face Pull", "Seated Row"), names("Pull"))
+        assertEquals(listOf("Goblet Squat", "Romanian Deadlift"), names("Legs"))
+        assertEquals(listOf("Pallof Press"), names("Core"))
+    }
+
+    @Test
+    fun `a body part finds moves that also work it, and search narrows further`() {
+        assertEquals(listOf("Bench Press", "Biceps Curl", "Triceps Pushdown"), LiftFilter.pick(all, null, "Arms", "").map { it.name })
+        assertEquals(listOf("Bench Press"), LiftFilter.pick(all, null, "Arms", " press BEN ").map { it.name })
+        assertEquals(all.size, LiftFilter.pick(all, null, null, " ").size)
+    }
+}

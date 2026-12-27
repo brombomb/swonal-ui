@@ -1,0 +1,258 @@
+package com.swonal.kiosk.ui.look
+
+import com.swonal.kiosk.model.Exercise
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** The new look's screens. [LIFT] is the only one with the load dial. */
+internal enum class LookScreen { WHO, HOME, FREE, SHARE, LIFT }
+
+/**
+ * Which screen of the new look shows. Kiosk-local: logging out only puts "Who's lifting?" in front, the lifter and an
+ * open workout stay as they are underneath.
+ */
+internal class LookPlace(private var workoutOpen: Boolean = false) {
+    var chosen: LookScreen = LookScreen.WHO
+        private set
+    private var weightOn = false
+
+    /** The dial's screen whenever the weight is (or may be) on, whatever was chosen. */
+    val shown: LookScreen get() = if (weightOn) LookScreen.LIFT else chosen
+
+    /** The weight on: its screen stays once it is off again, so a set started from the handle ends beside the dial. */
+    fun onWeight(on: Boolean) {
+        weightOn = on
+        if (on) chosen = LookScreen.LIFT
+    }
+
+    /** A workout that opens (here or from a phone) goes to the dial; one that ends goes Home. Logged out, neither shows. */
+    fun onWorkout(open: Boolean) {
+        if (open == workoutOpen) return
+        workoutOpen = open
+        if (chosen == LookScreen.WHO) return
+        chosen = if (open) LookScreen.LIFT else LookScreen.HOME
+    }
+
+    fun logOut() {
+        if (!weightOn) chosen = LookScreen.WHO
+    }
+
+    fun logIn() {
+        chosen = if (workoutOpen) LookScreen.LIFT else LookScreen.HOME
+    }
+
+    fun go(screen: LookScreen) {
+        chosen = screen
+    }
+
+    fun home() {
+        chosen = if (workoutOpen) LookScreen.LIFT else LookScreen.HOME
+    }
+}
+
+/** Where a touch on the dial lands, in design units from its centre. */
+internal enum class DialZone { CENTER, GAP, RING, OUTSIDE }
+
+internal object DialTouch {
+    /** Weight on: a touch anywhere out to here turns it off. */
+    const val OFF_R = 130f
+    private const val CENTER_R = 80f
+    private const val RING_IN_R = 90f
+
+    fun zone(dist: Float): DialZone = when {
+        dist <= CENTER_R -> DialZone.CENTER
+        dist < RING_IN_R -> DialZone.GAP
+        dist <= OFF_R -> DialZone.RING
+        else -> DialZone.OUTSIDE
+    }
+
+    /** What a finger going down does at once: only ever WEIGHT OFF. Turning it on waits for the finger to lift. */
+    fun offOnTouch(dist: Float, weightOn: Boolean, statusUnknown: Boolean): Boolean =
+        dist <= OFF_R && (weightOn || statusUnknown)
+
+    /**
+     * Whether a finished press turns the weight on: it began and ended on the centre with the weight off and its
+     * status known, and not right after the weight went off (a second tap of a quick double tap).
+     */
+    fun engages(beganOnCenter: Boolean, endDist: Float, statusUnknown: Boolean, msSinceOff: Long): Boolean =
+        beganOnCenter && !statusUnknown && endDist <= RING_IN_R && msSinceOff > REENGAGE_WAIT_MS
+
+    const val REENGAGE_WAIT_MS = 700L
+}
+
+/** Turning the ring: the weight follows the finger's turn, never jumps to where it touched. */
+internal class RingDrag(startShown: Double, private val min: Double, private val max: Double, private val step: Double, startAngle: Float) {
+    private var raw = startShown
+    private var last = startAngle
+    private var turned = 0f
+    var value: Double = startShown
+        private set
+    val moved: Boolean get() = turned > START_DEG
+
+    /** [angle] in degrees; true when the snapped weight changed. */
+    fun moveTo(angle: Float): Boolean {
+        var d = angle - last
+        while (d > 180f) d -= 360f
+        while (d < -180f) d += 360f
+        last = angle
+        turned = max(turned, 0f) + kotlin.math.abs(d)
+        raw = (raw + d / 360.0 * max).coerceIn(min, max)
+        val next = ((raw / step).roundToInt() * step).coerceIn(min, max)
+        if (!moved || next == value) return false
+        value = next
+        return true
+    }
+
+    companion object {
+        const val START_DEG = 3f
+        fun angleOf(dx: Float, dy: Float): Float = (atan2(dy, dx) * 180.0 / PI).toFloat()
+    }
+}
+
+/**
+ * How far and how fast each arm pulled through the set, for the two graphs. Fixed size: it holds the whole set by
+ * halving its detail when full, so a frame never allocates. On screen only, never saved.
+ */
+internal class SetTrace {
+    val leftRange = FloatArray(CAP)
+    val rightRange = FloatArray(CAP)
+    val leftSpeed = FloatArray(CAP)
+    val rightSpeed = FloatArray(CAP)
+    var size = 0
+        private set
+    private var perPoint = 2
+    private var held = 0
+    private var baseL = Float.NaN
+    private var baseR = Float.NaN
+    private var prevL = 0f
+    private var prevR = 0f
+    private var sL = 0f
+    private var sR = 0f
+    var peakRange = 0f
+        private set
+    var peakSpeed = 0f
+        private set
+    private var repL = 0f
+    private var repR = 0f
+    private var reps = 0
+
+    /** Each arm's fastest pull in the last finished rep, cm/s. */
+    var lastRepLeft = 0f
+        private set
+    var lastRepRight = 0f
+        private set
+
+    /** Points the graph's full width stands for: ten seconds at least, so the first rep isn't stretched across it. */
+    val span: Int get() = max(size, FRAMES_MIN / perPoint)
+
+    fun reset() {
+        size = 0
+        perPoint = 2
+        held = 0
+        baseL = Float.NaN
+        baseR = Float.NaN
+        sL = 0f
+        sR = 0f
+        peakRange = 0f
+        peakSpeed = 0f
+        repL = 0f
+        repR = 0f
+        reps = 0
+        lastRepLeft = 0f
+        lastRepRight = 0f
+    }
+
+    fun add(left: Double, right: Double, leftVel: Double, rightVel: Double, repCount: Int) {
+        val l = left.toFloat()
+        val r = right.toFloat()
+        if (baseL.isNaN()) {
+            baseL = l
+            baseR = r
+            prevL = l
+            prevR = r
+            reps = repCount
+        }
+        baseL = minOf(baseL, l)
+        baseR = minOf(baseR, r)
+        // The pull only: the way back is left at zero, so a rep is one hump.
+        val vl = if (l > prevL + STILL) kotlin.math.abs(leftVel).toFloat() else 0f
+        val vr = if (r > prevR + STILL) kotlin.math.abs(rightVel).toFloat() else 0f
+        prevL = l
+        prevR = r
+        sL = max(sL, vl)
+        sR = max(sR, vr)
+        repL = max(repL, vl)
+        repR = max(repR, vr)
+        if (repCount != reps) {
+            if (repCount > reps) {
+                lastRepLeft = repL
+                lastRepRight = repR
+            }
+            reps = repCount
+            repL = 0f
+            repR = 0f
+        }
+        if (++held < perPoint) return
+        held = 0
+        if (size == CAP) halve()
+        leftRange[size] = l - baseL
+        rightRange[size] = r - baseR
+        leftSpeed[size] = sL
+        rightSpeed[size] = sR
+        peakRange = max(peakRange, max(leftRange[size], rightRange[size]))
+        peakSpeed = max(peakSpeed, max(sL, sR))
+        size++
+        sL = 0f
+        sR = 0f
+    }
+
+    private fun halve() {
+        for (i in 0 until CAP / 2) {
+            leftRange[i] = max(leftRange[2 * i], leftRange[2 * i + 1])
+            rightRange[i] = max(rightRange[2 * i], rightRange[2 * i + 1])
+            leftSpeed[i] = max(leftSpeed[2 * i], leftSpeed[2 * i + 1])
+            rightSpeed[i] = max(rightSpeed[2 * i], rightSpeed[2 * i + 1])
+        }
+        size = CAP / 2
+        perPoint *= 2
+    }
+
+    companion object {
+        const val CAP = 300
+        private const val FRAMES_MIN = 300
+        private const val STILL = 0.15f
+    }
+}
+
+/** Free Lift's left column: movements first, then body parts. */
+internal object LiftFilter {
+    val MOVEMENTS = listOf("Push", "Pull", "Legs", "Core")
+
+    /** A move belongs to a movement by its main body part; an arm move by what its name says it trains. */
+    fun movementOf(ex: Exercise): String {
+        val name = ex.name.lowercase()
+        return when (ex.muscleGroup) {
+            "Chest", "Shoulders" -> if ("rear delt" in name || "face pull" in name || "reverse fly" in name) "Pull" else "Push"
+            "Back" -> "Pull"
+            "Core" -> "Core"
+            "Legs", "Legs / Posterior" -> "Legs"
+            "Arms" -> if ("curl" in name || "bicep" in name) "Pull" else "Push"
+            else -> ""
+        }
+    }
+
+    fun bodyParts(all: List<Exercise>): List<String> =
+        all.map { it.muscleGroup }.filter { it.isNotBlank() }.distinct().sorted()
+
+    /** [movement], [part] and [query] narrow the list together; null or blank leaves that one open. */
+    fun pick(all: List<Exercise>, movement: String?, part: String?, query: String): List<Exercise> {
+        val words = query.trim().lowercase().split(' ').filter { it.isNotEmpty() }
+        return all.filter { ex ->
+            (movement == null || movementOf(ex) == movement) &&
+                (part == null || ex.muscleGroup == part || part in ex.muscleGroups) &&
+                words.all { it in ex.name.lowercase() }
+        }.sortedBy { it.name }
+    }
+}

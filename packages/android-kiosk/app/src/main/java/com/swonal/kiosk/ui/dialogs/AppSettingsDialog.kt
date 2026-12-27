@@ -890,6 +890,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "Workout Screen — ${activeUser?.name ?: "Active Lifter"}",
             "Show, shrink or hide the optional cards. WEIGHT OFF, the cable bars, ±weight, rest timer, safety banners, Complete & Log Set and the modes always stay. Changes show once the weight is off."
         ))
+        val (lookRow, lookValTv) = makeLargeToggleRow("New Look (Beta)", if (app.prefs.newLook) "On" else "Off")
+        lookRow.setOnClickListener {
+            // The whole screen is rebuilt, so only while the weight is known to be off.
+            if (!repo.workoutScreenMayChange()) {
+                android.widget.Toast.makeText(requireContext(), "Turn the weight off first", android.widget.Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            app.prefs.newLook = !app.prefs.newLook
+            lookValTv.text = if (app.prefs.newLook) "On" else "Off"
+            val host = requireActivity()
+            dismiss()
+            host.window.decorView.post { if (!host.isFinishing && !host.isDestroyed) host.recreate() }
+        }
+        screenCard.addView(lookRow)
+        screenCard.addView(makeRowNote("One screen for each part of a workout, around a dial that never moves. With it on, the cards below don't apply. For everyone on this Tonal."))
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")
         demoRow.setOnClickListener {
             localDemoPip = !localDemoPip
