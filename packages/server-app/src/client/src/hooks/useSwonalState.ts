@@ -31,6 +31,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
+import { rotationTarget } from '../utils/armPositions';
 import {
   AccessoryDeclaration,
   heldButtonEngageNotice,
@@ -2150,8 +2151,8 @@ export function useSwonalState() {
           accessory: resolveAccessory(exercise.accessory, step?.accessory),
           height_left: exercise.recommendedHeight,
           height_right: exercise.recommendedHeight,
-          rot_left: exercise.recommendedRotation,
-          rot_right: exercise.recommendedRotation,
+          rot_left: rotationTarget(exercise),
+          rot_right: rotationTarget(exercise),
           angle_left: exercise.recommendedAngle,
           angle_right: exercise.recommendedAngle,
         }),

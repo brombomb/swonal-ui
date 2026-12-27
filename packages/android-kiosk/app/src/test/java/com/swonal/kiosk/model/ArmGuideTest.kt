@@ -1,0 +1,235 @@
+package com.swonal.kiosk.model
+
+import com.swonal.kiosk.model.ArmGuideVisibility.Phase
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ArmGuideTest {
+
+    private fun frame(
+        h: Pair<Int, Int>,
+        r: Pair<Int, Int>,
+        a: Pair<Int, Int>,
+        leftUnlocked: Boolean = false,
+        rightUnlocked: Boolean = false,
+        accessory: String = "HANDLES"
+    ) = TelemetryFrame(
+        accessory = accessory,
+        armPositions = ArmPositions(
+            height = ArmAxis(h.first, h.second),
+            rotation = ArmAxis(r.first, r.second, leftUnlocked = leftUnlocked, rightUnlocked = rightUnlocked),
+            angle = ArmAxis(a.first, a.second)
+        )
+    )
+
+    private val row = Exercise(
+        id = "ex-row",
+        name = "Seated Row",
+        muscleGroup = "Back",
+        accessory = "HANDLES",
+        recommendedHeight = 4,
+        recommendedRotation = 4,
+        recommendedAngle = 2,
+        allowedHeights = listOf(3, 4, 5, 6),
+        allowedRotations = listOf(4, 5)
+    )
+
+    private fun ArmGuideArm.statuses() = listOf(heightStatus, rotationStatus, angleStatus)
+
+    @Test
+    fun `every allowed value is a target`() {
+        val s = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row)
+        assertEquals(listOf(3, 4, 5, 6), s.heights)
+        assertEquals(listOf(4, 5), s.rotations)
+        assertEquals(listOf(2), s.angles)
+    }
+
+    @Test
+    fun `both arms inside the allowed sets are matched, whatever the attachment`() {
+        val s = ArmGuide.build(frame(5 to 3, 5 to 4, 2 to 2, accessory = "BAR"), row)
+        assertTrue((s.left.statuses() + s.right.statuses()).all { it == ArmPartStatus.IN_SET })
+        assertTrue(s.left.matched && s.right.matched && s.allMatched)
+    }
+
+    @Test
+    fun `each setting is judged on its own`() {
+        val s = ArmGuide.build(frame(4 to 8, 6 to 4, 2 to 3), row)
+        assertEquals(listOf(ArmPartStatus.IN_SET, ArmPartStatus.ADJUST, ArmPartStatus.IN_SET), s.left.statuses())
+        assertEquals(listOf(ArmPartStatus.ADJUST, ArmPartStatus.IN_SET, ArmPartStatus.ADJUST), s.right.statuses())
+        assertFalse(s.left.matched || s.right.matched || s.allMatched)
+        assertEquals("Left arm: move rotation to 4–5", ArmGuide.describe(s, isLeft = true))
+        assertEquals("Right arm: move height to 3–6, angle to 2", ArmGuide.describe(s, isLeft = false))
+    }
+
+    @Test
+    fun `an unlocked arm in position still has to be locked`() {
+        val s = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2, rightUnlocked = true), row)
+        assertTrue(s.right.needsLock)
+        assertFalse(s.right.matched || s.allMatched)
+        assertTrue(s.left.matched)
+        assertEquals("Right arm: lock it", ArmGuide.describe(s, isLeft = false))
+        // Unlocked and still on its way: moving comes first
+        assertFalse(ArmGuide.build(frame(4 to 8, 4 to 4, 2 to 2, rightUnlocked = true), row).right.needsLock)
+    }
+
+    @Test
+    fun `a one-arm move guides the arm that is set or closer, both on a tie`() {
+        val ex = row.copy(unilateral = true)
+        val left = ArmGuide.build(frame(4 to 9, 4 to 1, 2 to 0), ex)
+        assertTrue(left.left.used && left.left.matched && left.allMatched)
+        assertFalse(left.right.used || left.right.matched)
+        assertTrue(left.right.statuses().all { it == ArmPartStatus.IDLE })
+
+        // An idle arm that is unlocked and moving doesn't matter
+        assertTrue(ArmGuide.build(frame(2 to 5, 0 to 5, 1 to 2, leftUnlocked = true), ex).allMatched)
+
+        val closer = ArmGuide.build(frame(4 to 9, 4 to 1, 4 to 0), ex)
+        assertTrue(closer.left.used && !closer.right.used && !closer.allMatched)
+
+        val tie = ArmGuide.build(frame(9 to 9, 1 to 1, 0 to 0), ex)
+        assertTrue(tie.left.used && tie.right.used && !tie.allMatched)
+
+        val both = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), ex)
+        assertTrue(both.left.matched && both.right.matched && both.allMatched)
+    }
+
+    @Test
+    fun `an alternating move guides both arms until both are set`() {
+        val ex = row.copy(unilateral = true, sides = ExerciseFields.SIDES_ALTERNATING)
+        val left = ArmGuide.build(frame(4 to 9, 4 to 1, 2 to 0), ex)
+        assertTrue(left.left.matched && left.right.used && !left.right.matched && !left.allMatched)
+        val both = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), ex)
+        assertTrue(both.left.used && both.right.used && both.allMatched)
+    }
+
+    @Test
+    fun `between notches the pointer stays at the last notch and is never in the set`() {
+        val set = ArmGuide.build(frame(5 to 5, 5 to 5, 2 to 2), row)
+        val moving = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, set)
+        assertEquals(5 to 5, moving.left.height to moving.left.rotation)
+        assertEquals(ArmPartStatus.ADJUST, moving.left.heightStatus)
+        assertEquals(ArmPartStatus.ADJUST, moving.left.rotationStatus)
+        val still = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, moving)
+        assertEquals(5 to 5, still.left.height to still.left.rotation)
+        val fresh = ArmGuide.build(frame(0 to 5, 0 to 5, 2 to 2), row)
+        assertEquals(1 to 2, fresh.left.height to fresh.left.rotation)
+    }
+
+    @Test
+    fun `SAFETY a stored arm (rotation 1) is never set, even if the exercise asks for it`() {
+        val ex = row.copy(recommendedRotation = 1, allowedRotations = emptyList())
+        val stored = ArmGuide.build(frame(4 to 4, 1 to 2, 2 to 2), ex)
+        assertEquals(listOf(2), stored.rotations, "the nearest position that locks")
+        assertTrue(stored.left.stored && !stored.left.matched && !stored.allMatched)
+        assertEquals(ArmPartStatus.ADJUST, stored.left.rotationStatus)
+        assertEquals("Left arm: not latched, move rotation to 2", ArmGuide.describe(stored, isLeft = true))
+        assertTrue(stored.right.matched && !stored.right.stored)
+
+        val either = ArmGuide.build(frame(4 to 4, 1 to 1, 2 to 2), row.copy(recommendedRotation = 3, allowedRotations = listOf(1, 2, 3)))
+        assertEquals(listOf(2, 3), either.rotations)
+        assertFalse(either.left.matched || either.right.matched || either.allMatched)
+
+        // Dropping the 1 must not let in a 2 nobody asked for
+        assertEquals(listOf(4, 5), ArmPositionSets.rotationSet(row.copy(allowedRotations = listOf(1, 4, 5))))
+    }
+
+    @Test
+    fun `simulated arms go to a rotation that counts as in position`() {
+        assertEquals(4, ArmPositionSets.rotationTarget(row))
+        assertEquals(2, ArmPositionSets.rotationTarget(row.copy(recommendedRotation = 1, allowedRotations = emptyList())))
+        assertEquals(4, ArmPositionSets.rotationTarget(row.copy(recommendedRotation = 1, allowedRotations = listOf(1, 4, 5))))
+    }
+
+    @Test
+    fun `a rotation reading past 6 is out of place, not stored`() {
+        // The daemon passes detents 1 to 7 through
+        val s = ArmGuide.build(frame(4 to 4, 7 to 4, 2 to 2), row)
+        assertFalse(s.left.stored || s.left.matched)
+        assertEquals("Left arm: move rotation to 4–5", ArmGuide.describe(s, isLeft = true))
+    }
+
+    @Test
+    fun `the rail grows past 9 only when a reading or target needs it`() {
+        assertEquals(9, ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row).railTop)
+        assertEquals(10, ArmGuide.build(frame(10 to 4, 4 to 4, 2 to 2), row).railTop)
+        assertEquals(12, ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row.copy(recommendedHeight = 12, allowedHeights = emptyList())).railTop)
+    }
+
+    // --- When the guides are up ---
+
+    @Test
+    fun `the guides come up when an arm has to move and go once it is set`() {
+        val v = ArmGuideVisibility()
+        assertEquals(Phase.SHOWN, v.update("a", allMatched = false, live = true))
+        assertEquals(Phase.SET, v.update("a", allMatched = true, live = true))
+        // Later frames don't cut the fade short
+        assertEquals(Phase.SET, v.update("a", allMatched = true, live = true))
+        // An arm knocked out of place brings them back
+        assertEquals(Phase.SHOWN, v.update("a", allMatched = false, live = true))
+    }
+
+    @Test
+    fun `arms already in position show nothing`() {
+        val v = ArmGuideVisibility()
+        assertEquals(Phase.HIDDEN, v.update("a", allMatched = true, live = true))
+        assertEquals(Phase.HIDDEN, v.update(null, allMatched = false, live = true))
+        // The next exercise needs a move, the one after it doesn't
+        assertEquals(Phase.SHOWN, v.update("b", allMatched = false, live = true))
+        assertEquals(Phase.HIDDEN, v.update("c", allMatched = true, live = true))
+    }
+
+    @Test
+    fun `SAFETY weight on or stale readings hide the guides in every state`() {
+        listOf(false, true).forEach { matched ->
+            listOf(0, 1, 2).forEach { taps ->
+                val v = ArmGuideVisibility()
+                v.update("a", matched, live = true)
+                repeat(taps) {
+                    v.toggle()
+                    v.update("a", matched, live = true)
+                }
+                assertEquals(Phase.HIDDEN, v.update("a", matched, live = false), "matched=$matched taps=$taps")
+                // A tap while the weight is on does nothing, now or later
+                v.toggle()
+                assertEquals(Phase.HIDDEN, v.update("a", matched, live = false))
+            }
+        }
+        val fading = ArmGuideVisibility()
+        fading.update("a", allMatched = false, live = true)
+        fading.update("a", allMatched = true, live = true)
+        assertEquals(Phase.HIDDEN, fading.update("a", allMatched = true, live = false))
+        assertEquals(Phase.HIDDEN, fading.update("a", allMatched = true, live = true))
+    }
+
+    @Test
+    fun `hiding the guides lasts for the exercise`() {
+        val v = ArmGuideVisibility()
+        v.update("a", allMatched = false, live = true)
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", allMatched = false, live = true))
+        v.update("a", allMatched = false, live = false)
+        assertEquals(Phase.HIDDEN, v.update("a", allMatched = false, live = true))
+        assertEquals(Phase.SHOWN, v.update("b", allMatched = false, live = true))
+    }
+
+    @Test
+    fun `guides brought back by hand still fade once the arms are set, and not over the next set`() {
+        val v = ArmGuideVisibility()
+        v.update("a", allMatched = false, live = true)
+        repeat(2) {
+            v.toggle()
+            v.update("a", allMatched = false, live = true)
+        }
+        assertEquals(Phase.SHOWN, v.phase)
+        assertEquals(Phase.SET, v.update("a", allMatched = true, live = true))
+
+        // Shown with the arms already set: up until the weight goes on
+        v.toggle()
+        assertEquals(Phase.SHOWN, v.update("a", allMatched = true, live = true))
+        assertEquals(Phase.SHOWN, v.update("a", allMatched = true, live = true))
+        assertEquals(Phase.HIDDEN, v.update("a", allMatched = true, live = false))
+        assertEquals(Phase.HIDDEN, v.update("a", allMatched = true, live = true))
+    }
+}

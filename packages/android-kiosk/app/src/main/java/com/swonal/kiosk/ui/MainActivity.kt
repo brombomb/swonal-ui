@@ -51,19 +51,21 @@ import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
+import com.swonal.kiosk.model.ArmGuide
+import com.swonal.kiosk.model.ArmGuideState
+import com.swonal.kiosk.model.ArmGuideVisibility
 import com.swonal.kiosk.model.BarTotalNotice
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.db.history.BarHistoryQueries
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
-import com.swonal.kiosk.model.ArmPositions
-import com.swonal.kiosk.model.ArmSetupDiagram
-import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
+import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
@@ -126,9 +128,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
-
-/** [MainActivity.renderArmAlignmentBadgeIfChanged] target key while there is no active exercise. */
-private const val NO_ARM_TARGET_KEY = "no-exercise"
 
 class MainActivity : AppCompatActivity() {
 
@@ -200,11 +199,22 @@ class MainActivity : AppCompatActivity() {
     /** The −1 / +1 buttons' last rendered state (see [renderRepAdjust]); null forces a render. */
     private var lastRepAdjustButtons: RepAdjustPolicy.Buttons? = null
     private var lastWeightCenterInfo: String = ""
-    private var lastArmSyncKey: String = ""
     private var lastArmExerciseId: String? = null
     private var lastArmStatus: ArmAlignmentStatus? = null
-    private var lastArmDiagram: ArmSetupDiagramState? = null
-    private var lastArmDiagramArms: ArmPositions? = null
+    private var lastArmGuide: ArmGuideState? = null
+    private var lastArmGuideExercise: Exercise? = null
+    private var lastArmGuideArms: ArmPositions? = null
+    private val armGuideVisibility = ArmGuideVisibility()
+    /** Weight on by any telemetry, or asked for and not yet answered, at the last [renderArmGuides]; [onWeightObserved] renders again when it changes. */
+    private var armGuideWeightOn = false
+
+    /**
+     * Renders the arm guides again while a Weight On request is unanswered: if it is refused, the frames
+     * don't change, so no telemetry would bring the guides back.
+     */
+    private val armGuideRecheck = Runnable {
+        if (!isFinishing && !isDestroyed) renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
+    }
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
@@ -312,6 +322,16 @@ class MainActivity : AppCompatActivity() {
 
         binding.leftCableBar.label = "LEFT"
         binding.rightCableBar.label = "RIGHT"
+        binding.rightArmGuide.isLeft = false
+        // The guides use the space outside the cable bars, whatever the dial's size leaves of it
+        val gap = 6f * resources.displayMetrics.density
+        binding.leftCableBar.addOnLayoutChangeListener { bar, _, _, _, _, _, _, _, _ ->
+            binding.leftArmGuide.availableWidth = (bar.left + binding.leftCableBar.trackLeft - gap).toInt()
+        }
+        binding.rightCableBar.addOnLayoutChangeListener { bar, _, _, _, _, _, _, _, _ ->
+            val rowWidth = (bar.parent as View).width
+            binding.rightArmGuide.availableWidth = (rowWidth - bar.left - binding.rightCableBar.trackRight - gap).toInt()
+        }
         applyTypographyAndClipping()
         wireClickListeners()
         installDeviceMuteTouchTarget()
@@ -920,7 +940,6 @@ class MainActivity : AppCompatActivity() {
             binding.btnAccBar,
             binding.btnAccRope,
             binding.btnAccStraps,
-            binding.tvModifierModeLabel,
             binding.btnModifierMinus,
             binding.tvModifierValue,
             binding.btnModifierPlus
@@ -1017,6 +1036,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnModeSmartFlex
         ).forEach { it.typeface = sansExtraBold }
         binding.tvModeHeader.typeface = sansBold
+        binding.tvAttachmentHeader.typeface = sansBold
         binding.tvAssistHeader.typeface = sansBold
     }
 
@@ -1157,7 +1177,13 @@ class MainActivity : AppCompatActivity() {
                 liveTelemetryProvider = { repo.telemetryFlow.value }
             )
         }
-        binding.btnArmSync.setOnClickListener { openArmGuide(binding.btnArmInfo) }
+        listOf(binding.leftCableBar, binding.rightCableBar).forEach { bar ->
+            bar.contentDescription = "${bar.label} cable: show or hide the arm guides"
+            bar.setOnClickListener {
+                armGuideVisibility.toggle()
+                renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
+            }
+        }
         binding.btnArmInfo.setOnClickListener { anchor -> openArmGuide(anchor) }
         val confirmAttachment: (String) -> Unit = { acc ->
             val curUi = repo.uiStateFlow.value
@@ -1180,7 +1206,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnRestoreFormDemo.setOnClickListener { repo.setShowDemoPip(true) }
 
         // Load Dial Interactions
-        binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
+        binding.loadDialView.onToggleWeight = {
+            repo.toggleWeight()
+            // A Weight On request hides the arm guides now, not with the next frame.
+            renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value)
+        }
         // The dial shows no motor status (the motor software isn't answering): a tap is WEIGHT OFF.
         binding.loadDialView.onWeightOff = { repo.disableWeight(reportIfUnanswered = true) }
         binding.loadDialView.onEditWeightClick = {
@@ -1437,7 +1467,6 @@ class MainActivity : AppCompatActivity() {
             binding.btnDismissBootMotorNotice,
             binding.btnWorkoutLibrary,
             binding.btnTodayRoutine,
-            binding.btnArmSync,
             binding.btnArmInfo,
             binding.btnAccHandles,
             binding.btnAccBar,
@@ -1764,6 +1793,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1a. A Weight On request from anywhere takes the arm guides down now, not at the next frame.
+                launch {
+                    repo.engageRequestFlow.collect { renderArmGuides(repo.telemetryFlow.value, repo.uiStateFlow.value) }
+                }
+
                 // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
@@ -2011,6 +2045,7 @@ class MainActivity : AppCompatActivity() {
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
         renderStartPointNotice(app.repository.telemetryFlow.value)
+        renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
     }
 
     /**
@@ -2106,7 +2141,6 @@ class MainActivity : AppCompatActivity() {
         lastRepCount = Int.MIN_VALUE
         lastRepAdjustButtons = null
         lastWeightCenterInfo = ""
-        lastArmSyncKey = ""
         lastAccessory = ""
         lastModeKey = ""
         lastSymStatus = null
@@ -2227,7 +2261,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        renderArmAlignmentBadgeIfChanged(frame, ui)
+        renderArmGuides(frame, ui)
         renderAccessoryButtonsIfChanged(frame.accessory)
         renderDynamicModeButtonsIfChanged(
             frame.profileMode,
@@ -2669,10 +2703,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
+     * Per telemetry frame: hides the arm guides and closes the audio popup while the weight is on, applies a held layout (or
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        // The local daemon's frames can report the weight before (or without) one on telemetryFlow.
+        if (armGuidesBlocked(engagedNow) != armGuideWeightOn) {
+            renderArmGuides(app.repository.telemetryFlow.value, app.repository.uiStateFlow.value)
+        }
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
         if (!engagedNow) applyHeldThemeStyle()
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
@@ -2863,14 +2901,27 @@ class MainActivity : AppCompatActivity() {
         binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
     }
 
-    private fun renderArmAlignmentBadgeIfChanged(frame: TelemetryFrame, ui: KioskUiState) {
-        // No exercise (e.g. a routine step whose exercise is missing): the diagram drops the previous
-        // movement's target and shows the live arms in neutral colours.
+    /**
+     * Whether the weight keeps the arm guides down: it is on, or a Weight On request is unanswered
+     * ([com.swonal.kiosk.net.SwonalRepository.loadBlockedNow]). Once down for that, they come back only when this
+     * Tonal's own telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]):
+     * a frame the server relays from another Tonal must not.
+     */
+    private fun armGuidesBlocked(engagedNow: Boolean): Boolean {
+        val repo = app.repository
+        return engagedNow || repo.loadBlockedNow() || (armGuideWeightOn && !repo.workoutScreenMayChange())
+    }
+
+    /**
+     * The arm guides beside the cable bars ([ArmGuideVisibility]), the ticks once an arm is set, and the chime.
+     * Never up while the weight is on by any telemetry, while a Weight On request is unanswered
+     * ([armGuidesBlocked]), or while the arm readings may be stale. Shows only: it sends the motor nothing.
+     */
+    private fun renderArmGuides(frame: TelemetryFrame, ui: KioskUiState) {
         // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
-        // A move done off the Tonal has no arm target: treated as none (no badge colour, no chime).
+        // A move done off the Tonal has no arm target: treated as none (no guides, no ticks, no chime).
         val ex = ui.activeExercise?.takeUnless { OffTonal.isOffTonal(it) }?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
         val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
-        val arms = frame.armPositions
 
         // Reset chime transition state & attachment confirmation whenever the active exercise changes
         if (ex == null || alignment == null) {
@@ -2891,31 +2942,32 @@ class MainActivity : AppCompatActivity() {
             lastArmStatus = alignment.status
         }
 
-        val key = if (ex == null) NO_ARM_TARGET_KEY else "${ArmSetupDiagram.targetKey(ex)}|${alignment?.status}"
-        if (key == lastArmSyncKey && arms == lastArmDiagramArms) return
-        lastArmSyncKey = key
-
-        val diagram = ArmSetupDiagram.build(frame, ex, lastArmDiagram)
-        lastArmDiagram = diagram
-        lastArmDiagramArms = arms
-        binding.armSetupDiagram.update(diagram)
-
-        val p = currentPalette
-        val d = resources.displayMetrics.density
-        when {
-            alignment?.status == ArmAlignmentStatus.UNLOCKED -> {
-                binding.btnArmSync.background = p.warningPillDrawable(d, 10f, interactive = true)
-                binding.btnArmInfo.setColorFilter(p.warningText)
-            }
-            diagram.allMatched -> {
-                binding.btnArmSync.background = p.successPillDrawable(d, 10f, interactive = true)
-                binding.btnArmInfo.setColorFilter(p.successText)
-            }
-            else -> {
-                binding.btnArmSync.background = p.elevatedPillDrawable(d, 10f, interactive = true)
-                binding.btnArmInfo.setColorFilter(p.textMuted)
-            }
+        val repo = app.repository
+        val readingsLive = !frame.placeholder && !frame.snapshot && !frame.linkLost && !repo.motorUnreachableFlow.value
+        if (ex != lastArmGuideExercise || frame.armPositions != lastArmGuideArms) {
+            lastArmGuideExercise = ex
+            lastArmGuideArms = frame.armPositions
+            lastArmGuide = ex?.let { ArmGuide.build(frame, it, lastArmGuide) }
         }
+        val guide = lastArmGuide
+        armGuideWeightOn = armGuidesBlocked(frame.weightEnabled)
+        binding.root.removeCallbacks(armGuideRecheck)
+        if (armGuideWeightOn && !frame.weightEnabled && !repo.isWeightCurrentlyEngaged()) {
+            binding.root.postDelayed(armGuideRecheck, ARM_GUIDE_RECHECK_MS)
+        }
+        val phase = armGuideVisibility.update(
+            exerciseKey = ex?.id,
+            allMatched = guide?.allMatched == true,
+            live = readingsLive && !armGuideWeightOn
+        )
+        if (guide != null) {
+            binding.leftArmGuide.update(guide)
+            binding.rightArmGuide.update(guide)
+        }
+        binding.leftArmGuide.show(phase)
+        binding.rightArmGuide.show(phase)
+        binding.leftCableBar.armSet = readingsLive && guide?.left?.matched == true
+        binding.rightCableBar.armSet = readingsLive && guide?.right?.matched == true
     }
 
     private fun renderAccessoryButtonsIfChanged(activeAccessory: String) {
@@ -3045,8 +3097,8 @@ class MainActivity : AppCompatActivity() {
             val modifierLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
             // On a bar move the added load is shown on the bar too: twice the per-arm amount, "LB TOTAL".
             val modifierDisp = BarWeight.compact(modifierLb, unit, barTotal)
-            binding.tvModifierModeLabel.text = ModeWording.modifierLabel(norm)
             binding.tvModifierValue.text = ModeWording.modifierValue(norm, effPct, modifierDisp, BarWeight.unitLabel(unit, barTotal))
+            binding.tvModifierValue.contentDescription = "${ModeWording.modifierLabel(norm)} ${binding.tvModifierValue.text}"
         }
         binding.tvModeDescription.text = ModeWording.description(norm, effPct)
     }
@@ -3189,7 +3241,9 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
         binding.symmetrySliderView.applyPalette(p)
-        binding.armSetupDiagram.applyPalette(p)
+        binding.leftArmGuide.applyPalette(p)
+        binding.rightArmGuide.applyPalette(p)
+        binding.btnArmInfo.setColorFilter(p.textMuted)
         binding.velocityGaugeView.applyPalette(p)
 
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)
@@ -3401,9 +3455,9 @@ class MainActivity : AppCompatActivity() {
         binding.tvUpNextMeta.setTextColor(p.accentInk)
         binding.deckDivider.setBackgroundColor(p.borderSubtle)
         binding.tvModeHeader.setTextColor(p.textMuted)
+        binding.tvAttachmentHeader.setTextColor(p.textMuted)
         binding.tvAssistHeader.setTextColor(p.textMuted)
         binding.tvModeDescription.setTextColor(p.textMuted)
-        binding.tvModifierModeLabel.setTextColor(p.textMuted)
         binding.btnModifierMinus.background = p.elevatedPillDrawable(d, 9f)
         binding.btnModifierMinus.setTextColor(p.textPrimary)
         binding.tvModifierValue.setTextColor(p.accentInk)
@@ -4123,6 +4177,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        /** How often the arm guides look again while a Weight On request is unanswered. */
+        private const val ARM_GUIDE_RECHECK_MS = 250L
+
         const val SUMMARY_TAG = "summary"
         /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
         const val MIN_TOUCH_TARGET_DP = 48f

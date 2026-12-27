@@ -442,7 +442,7 @@ object KioskPopups {
 
         listOf(
             "H (Height): Rail notch (1 bottom – 9 top)",
-            "R (Rotation): Arm swing latch (2 – 6, 1 = stowed)",
+            "R (Rotation): Arm swing latch (2 – 6 lock, 1 = storage)",
             "A (Angle): Arm pivot (1 down – 5 up, 0 = folded)"
         ).forEach { line ->
             root.addView(TextView(context).apply {

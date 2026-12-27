@@ -459,8 +459,8 @@ class SwonalApiClient(
             put("accessory", exercise.accessory)
             put("height_left", exercise.recommendedHeight)
             put("height_right", exercise.recommendedHeight)
-            put("rot_left", exercise.recommendedRotation)
-            put("rot_right", exercise.recommendedRotation)
+            put("rot_left", ArmPositionSets.rotationTarget(exercise))
+            put("rot_right", ArmPositionSets.rotationTarget(exercise))
             put("angle_left", exercise.recommendedAngle)
             put("angle_right", exercise.recommendedAngle)
         }

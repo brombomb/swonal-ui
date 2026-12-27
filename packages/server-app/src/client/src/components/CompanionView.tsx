@@ -80,7 +80,7 @@ import {
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
-import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
+import { acceptedPositions, acceptedRotations, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
   getContrastTextColor,
@@ -1490,7 +1490,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         {activeExercise && (() => {
           const arms = telemetry.arm_positions;
           const okH = acceptedPositions(activeExercise.allowedHeights, activeExercise.recommendedHeight);
-          const okR = acceptedPositions(activeExercise.allowedRotations, activeExercise.recommendedRotation);
+          const okR = acceptedRotations(activeExercise);
           const okA = acceptedPositions(activeExercise.allowedAngles, activeExercise.recommendedAngle);
           const target = formatArmTarget(activeExercise);
           const lH = Math.round(arms?.height?.left ?? 0);
