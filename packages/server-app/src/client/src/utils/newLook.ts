@@ -1,0 +1,197 @@
+import type { Exercise } from '../types';
+
+/**
+ * The new look's decisions, kept apart from its drawing so they can be tested. Same as the kiosk's `LookLogic.kt`:
+ * change both together.
+ */
+
+export type LookScreen = 'who' | 'home' | 'free' | 'share' | 'lift';
+
+/** Which screen shows. The weight on always means the dial's, and nothing leaves it until the weight is off. */
+export interface LookPlace {
+  chosen: LookScreen;
+  weightOn: boolean;
+  workoutOpen: boolean;
+}
+
+export type LookMove =
+  | { type: 'weight'; on: boolean }
+  | { type: 'workout'; open: boolean }
+  | { type: 'go'; screen: LookScreen }
+  | { type: 'logIn' }
+  | { type: 'logOut' };
+
+export const shownScreen = (p: LookPlace): LookScreen => (p.weightOn ? 'lift' : p.chosen);
+
+export function movePlace(p: LookPlace, move: LookMove): LookPlace {
+  switch (move.type) {
+    case 'weight':
+      if (move.on === p.weightOn) return p;
+      // Stays on the dial once the weight is off again: that is where the lifter is.
+      return { ...p, weightOn: move.on, chosen: move.on ? 'lift' : p.chosen };
+    case 'workout':
+      if (move.open === p.workoutOpen) return p;
+      if (p.chosen === 'who') return { ...p, workoutOpen: move.open };
+      return { ...p, workoutOpen: move.open, chosen: move.open ? 'lift' : 'home' };
+    case 'go':
+      return p.weightOn ? p : { ...p, chosen: move.screen };
+    case 'logIn':
+      return { ...p, chosen: p.workoutOpen || p.weightOn ? 'lift' : 'home' };
+    case 'logOut':
+      return p.weightOn ? p : { ...p, chosen: 'who' };
+  }
+}
+
+export const DIAL_CENTER_R = 80;
+export const DIAL_RING_IN_R = 90;
+export const DIAL_OFF_R = 130;
+export const REENGAGE_WAIT_MS = 700;
+
+/** A press going down turns the weight off anywhere on the dial; it never turns it on. */
+export const offOnTouch = (dist: number, weightOn: boolean) => weightOn && dist <= DIAL_OFF_R;
+
+/** A finished press turns the weight on: it began and ended on the centre, and not right after the weight went off. */
+export const engages = (beganOnCenter: boolean, endDist: number, msSinceOff: number) =>
+  beganOnCenter && endDist <= DIAL_RING_IN_R && msSinceOff > REENGAGE_WAIT_MS;
+
+export const angleOf = (dx: number, dy: number) => (Math.atan2(dy, dx) * 180) / Math.PI;
+
+/** Turning the ring: the weight follows the turn, and never jumps to where the ring was touched. */
+export class RingDrag {
+  private raw: number;
+  private turned = 0;
+  value: number;
+
+  constructor(
+    start: number,
+    private readonly min: number,
+    private readonly max: number,
+    private readonly step: number,
+    private last: number
+  ) {
+    this.raw = start;
+    this.value = start;
+  }
+
+  get moved() {
+    return this.turned > 3;
+  }
+
+  /** True when the weight, on the unit's own steps, changed. */
+  moveTo(angle: number): boolean {
+    let d = angle - this.last;
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    this.last = angle;
+    this.turned += Math.abs(d);
+    this.raw = Math.min(this.max, Math.max(this.min, this.raw + (d / 360) * this.max));
+    const next = Math.min(this.max, Math.max(this.min, Math.round(this.raw / this.step) * this.step));
+    if (!this.moved || next === this.value) return false;
+    this.value = next;
+    return true;
+  }
+}
+
+type Cable = { position: number; velocity: number };
+type Point = { l: number; r: number; vl: number; vr: number };
+
+/** How far and how fast each arm pulled through the set: on screen only, never saved. */
+export class SetTrace {
+  static readonly CAP = 300;
+  points: Point[] = [];
+  private base: { l: number; r: number } | null = null;
+  private prev = { l: 0, r: 0 };
+  peakRange = 0;
+  peakSpeed = 0;
+
+  reset() {
+    this.points = [];
+    this.base = null;
+    this.peakRange = 0;
+    this.peakSpeed = 0;
+  }
+
+  add(left: Cable, right: Cable) {
+    const l = left.position;
+    const r = right.position;
+    if (!this.base) {
+      this.base = { l, r };
+      this.prev = { l, r };
+    }
+    this.base = { l: Math.min(this.base.l, l), r: Math.min(this.base.r, r) };
+    const p: Point = {
+      l: l - this.base.l,
+      r: r - this.base.r,
+      // The pull only: the way back stays at zero, so a rep is one hump.
+      vl: l > this.prev.l + 0.15 ? Math.abs(left.velocity) : 0,
+      vr: r > this.prev.r + 0.15 ? Math.abs(right.velocity) : 0,
+    };
+    this.prev = { l, r };
+    this.peakRange = Math.max(this.peakRange, p.l, p.r);
+    this.peakSpeed = Math.max(this.peakSpeed, p.vl, p.vr);
+    this.points.push(p);
+    if (this.points.length > SetTrace.CAP) this.halve();
+  }
+
+  private halve() {
+    const half: Point[] = [];
+    for (let i = 0; i + 1 < this.points.length; i += 2) {
+      const a = this.points[i];
+      const b = this.points[i + 1];
+      half.push({ l: Math.max(a.l, b.l), r: Math.max(a.r, b.r), vl: Math.max(a.vl, b.vl), vr: Math.max(a.vr, b.vr) });
+    }
+    this.points = half;
+  }
+
+  /** An SVG path of one arm across [w] x [h]; the width is at least 150 points, so a first rep isn't stretched. */
+  path(key: keyof Point, w: number, h: number): string {
+    const top = key === 'l' || key === 'r' ? this.peakRange : this.peakSpeed;
+    if (this.points.length < 2 || top <= 0) return '';
+    const dx = w / (Math.max(this.points.length, 150) - 1);
+    return this.points
+      .map((p, i) => `${i ? 'L' : 'M'}${(i * dx).toFixed(1)} ${(h - 1.5 - (p[key] / top) * (h - 3)).toFixed(1)}`)
+      .join('');
+  }
+}
+
+export const MOVEMENTS = ['Push', 'Pull', 'Legs', 'Core'] as const;
+
+export function movementOf(ex: Pick<Exercise, 'name' | 'muscleGroup'>): string {
+  const name = ex.name.toLowerCase();
+  switch (ex.muscleGroup) {
+    case 'Chest':
+    case 'Shoulders':
+      return /rear delt|face pull|reverse fly/.test(name) ? 'Pull' : 'Push';
+    case 'Back':
+      return 'Pull';
+    case 'Core':
+      return 'Core';
+    case 'Legs':
+    case 'Legs / Posterior':
+      return 'Legs';
+    case 'Arms':
+      return /curl|bicep/.test(name) ? 'Pull' : 'Push';
+    default:
+      return '';
+  }
+}
+
+export const bodyParts = (all: Array<Pick<Exercise, 'muscleGroup'>>) =>
+  Array.from(new Set(all.map((e) => e.muscleGroup).filter(Boolean))).sort();
+
+export function pickExercises<T extends Pick<Exercise, 'name' | 'muscleGroup' | 'muscleGroups'>>(
+  all: T[],
+  movement: string | null,
+  part: string | null,
+  query: string
+): T[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return all
+    .filter(
+      (e) =>
+        (!movement || movementOf(e) === movement) &&
+        (!part || e.muscleGroup === part || !!e.muscleGroups?.includes(part)) &&
+        words.every((w) => e.name.toLowerCase().includes(w))
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+}

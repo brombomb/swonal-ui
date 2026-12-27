@@ -1,0 +1,96 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  engages, type LookPlace, movePlace, movementOf, offOnTouch, pickExercises, RingDrag, SetTrace, shownScreen,
+} from '../src/client/src/utils/newLook';
+
+const at = (p: Partial<LookPlace>): LookPlace => ({ chosen: 'home', weightOn: false, workoutOpen: false, ...p });
+const cable = (position: number, velocity = 0) => ({ position, velocity });
+
+describe('which screen the new look shows', () => {
+  it('SAFETY: the weight on brings up the dial from any screen, and nothing leaves it', () => {
+    for (const chosen of ['who', 'home', 'free', 'share'] as const) {
+      const on = movePlace(at({ chosen }), { type: 'weight', on: true });
+      expect(shownScreen(on)).toBe('lift');
+      expect(shownScreen(movePlace(on, { type: 'go', screen: 'home' }))).toBe('lift');
+      expect(shownScreen(movePlace(on, { type: 'logOut' }))).toBe('lift');
+      expect(shownScreen(movePlace(on, { type: 'weight', on: false }))).toBe('lift');
+    }
+  });
+
+  it('goes to the dial as a workout opens and home as it ends, but not past who is lifting', () => {
+    const lifting = movePlace(at({}), { type: 'workout', open: true });
+    expect(lifting.chosen).toBe('lift');
+    expect(movePlace(lifting, { type: 'workout', open: false }).chosen).toBe('home');
+    const locked = movePlace(at({ chosen: 'who' }), { type: 'workout', open: true });
+    expect(locked.chosen).toBe('who');
+    expect(movePlace(locked, { type: 'logIn' }).chosen).toBe('lift');
+  });
+});
+
+describe('the dial', () => {
+  it('SAFETY: a press turns the weight off anywhere on it, and one press never does both', () => {
+    expect(offOnTouch(0, true)).toBe(true);
+    expect(offOnTouch(125, true)).toBe(true);
+    expect(offOnTouch(135, true)).toBe(false);
+    expect(offOnTouch(0, false)).toBe(false);
+    expect(engages(true, 10, 700)).toBe(false);
+    expect(engages(true, 10, 701)).toBe(true);
+    expect(engages(false, 10, 5000)).toBe(false);
+    expect(engages(true, 100, 5000)).toBe(false);
+  });
+
+  it('turns from the weight it had, whichever way it is touched, within its limits', () => {
+    const d = new RingDrag(50, 5, 200, 1, 170);
+    expect(d.value).toBe(50);
+    expect(d.moveTo(171)).toBe(false);
+    d.moveTo(-172); // 18 degrees on, across the end of the circle
+    expect(d.value).toBe(60);
+    for (let a = -172; a > -900; a -= 20) d.moveTo(a);
+    expect(d.value).toBe(5);
+  });
+});
+
+describe('the graphs', () => {
+  it('counts from the lowest point and shows speed only on the pull', () => {
+    const t = new SetTrace();
+    t.add(cable(10), cable(12));
+    t.add(cable(40, 50), cable(32, 40));
+    t.add(cable(20, 60), cable(15, 60));
+    expect(t.peakRange).toBe(30);
+    expect(t.peakSpeed).toBe(50);
+    expect(t.points[2].vl).toBe(0);
+    expect(t.path('l', 100, 40)).toMatch(/^M0\.0 /);
+  });
+
+  it('keeps a long set to a fixed size with its peaks', () => {
+    const t = new SetTrace();
+    for (let i = 0; i < 5000; i++) t.add(cable(i === 100 ? 90 : i % 30), cable(0));
+    expect(t.points.length).toBeLessThanOrEqual(SetTrace.CAP);
+    expect(Math.max(...t.points.map((p) => p.l))).toBe(90);
+  });
+});
+
+describe('Free Lift', () => {
+  const list = [
+    { name: 'Bench Press', muscleGroup: 'Chest', muscleGroups: ['Chest', 'Arms'] },
+    { name: 'Biceps Curl', muscleGroup: 'Arms' },
+    { name: 'Face Pull', muscleGroup: 'Shoulders' },
+  ];
+  it('finds by movement, body part and words', () => {
+    expect(list.map(movementOf)).toEqual(['Push', 'Pull', 'Pull']);
+    expect(pickExercises(list, 'Pull', null, '').map((e) => e.name)).toEqual(['Biceps Curl', 'Face Pull']);
+    expect(pickExercises(list, null, 'Arms', '').map((e) => e.name)).toEqual(['Bench Press', 'Biceps Curl']);
+    expect(pickExercises(list, null, null, 'press ben').map((e) => e.name)).toEqual(['Bench Press']);
+  });
+});
+
+describe('the screen itself', () => {
+  const look = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskLook.tsx'), 'utf8');
+  it('SAFETY: turns the weight off by WEIGHT OFF, never a toggle', () => {
+    expect(look).not.toContain('toggleWeight');
+    expect(look).toContain('setWeightEnabled(false)');
+    expect(look.match(/setWeightEnabled\(true\)/g)).toHaveLength(1);
+  });
+});

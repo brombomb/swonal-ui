@@ -1007,9 +1007,7 @@ class EmbeddedSwonalServer(
                     if (!enabled) {
                         repo.setPartnerMode(false)
                     } else if (expected != null) {
-                        if (ids?.size == 2 && ids.first() == expected) {
-                            repo.setPartnerMode(true, ids[1], expected)
-                        }
+                        if (ids?.firstOrNull() == expected) repo.startTurns(ids)
                     } else {
                         if (repo.isWeightCurrentlyEngaged()) return
                         repo.localEngine.setPartnerMode(true, ids)

@@ -25,6 +25,7 @@ import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.ui.StreakFlame
 import com.swonal.kiosk.ui.dialogs.AppSettingsDialog
 import kotlinx.coroutines.CancellationException
@@ -39,7 +40,7 @@ import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
 
-/** The new look's screens before a set: who is lifting, Home, Free Lift's list and two people sharing. */
+/** The new look's screens before a set: who is lifting, Home, Free Lift's list and people taking turns. */
 internal class LookHome(private val look: WorkoutLook) {
     private val repo = look.repo
     private lateinit var k: LookKit
@@ -69,7 +70,9 @@ internal class LookHome(private val look: WorkoutLook) {
         private set
     private var movement: String? = null
     private var part: String? = null
-    private var second: String? = null
+
+    /** Who takes turns, in the order they were tapped. */
+    private val turns = mutableListOf<String>()
     private var key = ""
 
     fun build(kit: LookKit) {
@@ -82,7 +85,7 @@ internal class LookHome(private val look: WorkoutLook) {
         buildWho()
         homeBox = k.place(home, k.column(8f), 70f, 366f, 300f, LookKit.WRAP)
         buildFree()
-        shareBox = k.place(share, k.column(8f), 70f, 230f, 300f, LookKit.WRAP)
+        shareBox = k.place(share, k.column(8f), 30f, 170f, 380f, LookKit.WRAP)
         key = ""
     }
 
@@ -122,7 +125,7 @@ internal class LookHome(private val look: WorkoutLook) {
         if (!::k.isInitialized) return
         val ui = look.ui
         // Redrawn only when something it shows changed: state arrives every second while a timer runs.
-        val next = "${look.place.shown}|${ui.users.hashCode()}|${ui.activeUser?.id}|${ui.templates.hashCode()}|${ui.activeTemplateName}|${ui.exercises.size}|${ui.prs.hashCode()}|${ui.activeUnit}|${plan?.id}|${plan?.completed}|$second|$movement|$part"
+        val next = "${look.place.shown}|${ui.users.hashCode()}|${ui.activeUser?.id}|${ui.templates.hashCode()}|${ui.activeTemplateName}|${ui.exercises.size}|${ui.prs.hashCode()}|${ui.activeUnit}|${plan?.id}|${plan?.completed}|$turns|$movement|$part"
         if (next == key) return
         key = next
         when (look.place.shown) {
@@ -185,7 +188,7 @@ internal class LookHome(private val look: WorkoutLook) {
             people.addView(row, k.lp(LookKit.MATCH, LookKit.WRAP))
         }
         if (ui.users.size > 1 && ui.sessionState.activeSessionId == null) {
-            people.addView(k.pill("Two people lifting", 14f, 20f, 40f) { startSharing() }, k.lp(LookKit.WRAP, 40f))
+            people.addView(k.pill("Take turns", 14f, 20f, 40f) { startSharing() }, k.lp(LookKit.WRAP, 40f))
         }
         val working = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
         open.text = if (working) "${ui.activeUser?.name ?: "A lifter"}'s workout is still open" else ""
@@ -220,10 +223,9 @@ internal class LookHome(private val look: WorkoutLook) {
         val mine = ui.templates.count { it.archivedAt == null && it.userId == ui.activeUser?.id }
         val weeks = plan?.takeIf { today != null }?.name ?: "Plans by the week"
         tiles("Programs" to weeks to { look.openLibrary(2) }, "Routines" to "$mine saved" to { look.openLibrary(0) })
-        val sharing = ui.sessionState.partnerModeEnabled
         tiles(
             "Free Lift" to "Pick an exercise" to { openFree(fromLift = false) },
-            "Two people" to (if (sharing) "Taking turns" else "Take turns") to { startSharing() }
+            "Just Lift" to "Nothing is saved" to { justLift() }
         )
     }
 
@@ -274,6 +276,12 @@ internal class LookHome(private val look: WorkoutLook) {
                 repo.startWorkoutTemplateIfCurrent(now, generation)
             }
         }
+    }
+
+    private fun justLift() {
+        if (repo.isWeightCurrentlyEngaged()) return
+        repo.selectJustLift()
+        look.go(LookScreen.LIFT)
     }
 
     // ---------------------------------------------------------------- free lift
@@ -409,51 +417,88 @@ internal class LookHome(private val look: WorkoutLook) {
         }
     }
 
-    // ---------------------------------------------------------------- two people
+    // ---------------------------------------------------------------- taking turns
+
+    /** Take turns was picked on "Who's lifting?", so Back goes there. */
+    var shareFromWho = false
+        private set
+
+    private fun workoutOpen(ui: KioskUiState) = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
 
     fun startSharing() {
         val ui = look.ui
-        if (ui.users.size < 2) openAppSettings() else look.go(LookScreen.SHARE)
+        if (ui.users.size < 2) {
+            openAppSettings()
+            return
+        }
+        shareFromWho = look.place.shown == LookScreen.WHO
+        turns.clear()
+        // A lifter who is already in goes first; from "Who's lifting?" nobody is in yet.
+        if (!shareFromWho) ui.activeUser?.let { turns += it.id }
+        look.go(LookScreen.SHARE)
+    }
+
+    private fun tapTurn(id: String) {
+        val ui = look.ui
+        // An open workout is the active lifter's: they stay first.
+        if (workoutOpen(ui) && id == ui.activeUser?.id) return
+        if (!turns.remove(id)) turns += id
+        val first = turns.firstOrNull()
+        if (first != null && first != ui.activeUser?.id) repo.switchUser(first)
+        redrawFree()
     }
 
     private fun drawShare() {
         val ui = look.ui
         val c = k.c
-        val first = ui.activeUser ?: return
-        val others = ui.users.filter { it.id != first.id }
-        val other = others.firstOrNull { it.id == second } ?: ui.partnerUser ?: others.firstOrNull() ?: return
+        turns.retainAll(ui.users.map { it.id }.toSet())
         shareBox.removeAllViews()
-        shareBox.addView(k.text(22f, 800, c.text, "Two people lifting").apply { gravity = Gravity.CENTER }, k.lp(LookKit.MATCH, 34f))
-        val pair = k.row(8f).apply { gravity = Gravity.CENTER }
-        pair.addView(person("${first.name} first", face(first)) {}, k.lp(104f, LookKit.WRAP))
-        pair.addView(k.pill("Swap", 13.5f, 14f, 36f) {
-            second = first.id
-            repo.switchUser(other.id)
-        }, k.lp(LookKit.WRAP, 36f))
-        pair.addView(person("${other.name} second", face(other)) {
-            second = others[(others.indexOf(other) + 1) % others.size].id
-            redrawFree()
-        }, k.lp(104f, LookKit.WRAP))
-        shareBox.addView(pair, k.lp(LookKit.MATCH, 94f))
-        shareBox.addView(k.text(13f, 400, c.muted, "What are you sharing?").apply { gravity = Gravity.CENTER }, k.lp(LookKit.MATCH, 24f).apply { gravity = Gravity.CENTER })
-        fun share(then: () -> Unit): () -> Unit = {
-            if (!repo.isWeightCurrentlyEngaged()) {
-                repo.setPartnerMode(true, other.id, first.id)
-                then()
+        shareBox.addView(k.text(24f, 800, c.text, "Who's taking turns?").apply { gravity = Gravity.CENTER_HORIZONTAL }, k.lp(LookKit.MATCH, 48f))
+        ui.users.chunked(4).forEach { some ->
+            val row = k.row(14f).apply { gravity = Gravity.CENTER }
+            some.forEach { u ->
+                val at = turns.indexOf(u.id)
+                val face = FrameLayout(k.ctx)
+                face.addView(face(u).apply { alpha = if (at < 0) 0.4f else 1f }, FrameLayout.LayoutParams(k.u(FACE), k.u(FACE)))
+                if (at >= 0) {
+                    val badge = k.text(13f, 800, ColorMath.getContrastTextColor(c.accent), "${at + 1}").apply {
+                        gravity = Gravity.CENTER
+                        background = k.box(c.accent, 11f)
+                    }
+                    face.addView(badge, FrameLayout.LayoutParams(k.u(22f), k.u(22f), Gravity.END or Gravity.BOTTOM))
+                }
+                val who = person(u.name, face) { tapTurn(u.id) }
+                who.contentDescription = if (at < 0) "${u.name}, not taking turns" else "${u.name}, number ${at + 1}"
+                row.addView(who, k.lp(80f, LookKit.WRAP))
             }
+            shareBox.addView(row, k.lp(LookKit.MATCH, LookKit.WRAP))
         }
-        val working = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
-        if (working) {
-            shareBox.addView(tile("This workout", ui.activeTemplateName ?: "Free Lift", 54f, share { look.go(LookScreen.LIFT) }), k.lp(LookKit.MATCH, 54f))
+        // The first lifter becomes the active one a moment after the tap; the choices need them.
+        val ready = turns.size >= 2 && turns.first() == ui.activeUser?.id
+        val words = if (ready) "What are we doing?" else "Tap two or more, in the order you'll lift"
+        shareBox.addView(k.text(13.5f, 400, c.muted, words).apply { gravity = Gravity.CENTER }, k.lp(LookKit.MATCH, 26f))
+        if (!ready) return
+        fun choice(name: String, note: String, then: () -> Unit) {
+            val onTap = {
+                if (!repo.isWeightCurrentlyEngaged()) {
+                    repo.startTurns(turns.toList())
+                    then()
+                }
+            }
+            shareBox.addView(tile(name, note, 54f, onTap), k.lp(300f, 54f).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        }
+        if (workoutOpen(ui)) {
+            choice("This workout", ui.activeTemplateName ?: "Free Lift") { look.go(LookScreen.LIFT) }
             return
         }
+        val first = ui.activeUser ?: return
         val program = programTemplate(ui.templates)
         val today = program ?: scheduledToday(ui.templates, first.id)
         if (today != null) {
-            shareBox.addView(tile("${first.name}'s workout", "${today.name}, today", 54f, share { start(today, fromProgram = program != null) }), k.lp(LookKit.MATCH, 54f))
+            choice("${first.name}'s workout", "${today.name}, today") { start(today, fromProgram = program != null) }
         }
-        shareBox.addView(tile("A routine", "Pick from the saved ones", 54f, share { look.openLibrary(0) }), k.lp(LookKit.MATCH, 54f))
-        shareBox.addView(tile("One exercise", "Free Lift, taking turns", 54f, share { openFree(fromLift = false) }), k.lp(LookKit.MATCH, 54f))
+        choice("A routine", "Pick from the saved ones") { look.openLibrary(0) }
+        choice("One exercise", "Free Lift, taking turns") { openFree(fromLift = false) }
     }
 
     private companion object {

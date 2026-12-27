@@ -232,7 +232,7 @@ internal class WorkoutLook(
         add15 = k.pill("+15 s", 13.5f, 13f, 38f) { repo.addRestSeconds(15) }
         cancelAuto = k.roundIcon(LookIcon.CLOSE, 38f, "Don't log this set yet") { repo.cancelAutoComplete() }
         act = k.pill("Skip rest", 14.5f, 17f, 38f, lit = true) {
-            if (seen.moment == Moment.REST) repo.skipRestTimer() else repo.logCompletedSet()
+            if (seen.moment == Moment.REST) repo.skipRestTimer() else if (ui.justLift) repo.resetReps() else repo.logCompletedSet()
         }
         bigButtons.addView(add15, k.lp(LookKit.WRAP, 38f))
         bigButtons.addView(cancelAuto, k.lp(38f, 38f))
@@ -481,6 +481,10 @@ internal class WorkoutLook(
     }
 
     internal fun logIn(userId: String?) {
+        // Logging in alone ends turns left over from before; an open workout keeps them.
+        if (ui.sessionState.partnerModeEnabled && ui.sessionState.activeSessionId == null && ui.routineSteps.isEmpty()) {
+            repo.setPartnerMode(false)
+        }
         if (userId != null && userId != ui.activeUser?.id) repo.switchUser(userId)
         place.logIn()
         loggedIn = true
@@ -520,7 +524,7 @@ internal class WorkoutLook(
         header.removeAllViews()
         val screen = place.shown
         val user = ui.activeUser
-        if (screen != LookScreen.WHO && user != null) {
+        if (screen != LookScreen.WHO && screen != LookScreen.SHARE && user != null) {
             val who = k.row(10f)
             who.addView(k.avatar(user.name, ColorMath.parseHexColor(user.accentColor, c.accent), 36f), k.lp(36f, 36f))
             val turns = ui.sessionState.partnerModeEnabled && screen == LookScreen.LIFT
@@ -531,7 +535,7 @@ internal class WorkoutLook(
         val row = k.row(8f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         when (screen) {
             LookScreen.LIFT -> {
-                val name = k.pill((ui.activeTemplateName ?: "Free Lift"), 13.5f, 14f, 36f) { openWorkoutMenu() }
+                val name = k.pill((ui.activeTemplateName ?: if (ui.justLift) "Just Lift" else "Free Lift"), 13.5f, 14f, 36f) { openWorkoutMenu() }
                 name.maxWidth = k.u(130f)
                 row.addView(name, k.lp(LookKit.WRAP, 36f))
                 off(name)
@@ -550,7 +554,7 @@ internal class WorkoutLook(
         k.place(header, row, 176f, 22f, 238f, 40f)
     }
 
-    private fun backFrom(screen: LookScreen) = if (screen == LookScreen.FREE && home.freeFromLift || ui.routineSteps.isNotEmpty()) LookScreen.LIFT else LookScreen.HOME
+    private fun backFrom(screen: LookScreen) = if (screen == LookScreen.SHARE && home.shareFromWho) LookScreen.WHO else if (screen == LookScreen.FREE && home.freeFromLift || ui.routineSteps.isNotEmpty()) LookScreen.LIFT else LookScreen.HOME
 
     /** Dims and disables what can't be used while the weight is on. */
     private fun off(v: View) {
@@ -571,11 +575,12 @@ internal class WorkoutLook(
         val step = ui.currentStep
         val rest = seen.moment == Moment.REST
         val sides = SidesLabel.sidesOf(ex)
-        title.text = if (rest) "Rest" else ex?.name ?: "Pick an exercise"
+        title.text = if (rest) "Rest" else ex?.name ?: if (ui.justLift) "Just Lift" else "Pick an exercise"
         title.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, kit.s * if (title.text.length > 20) 20f else if (title.text.length > 15) 24f else 29f)
         val line = when {
             step != null -> SidesLabel.setLine(step, sides).replace(" • Target ", " · ").replace(" • ", " · ")
             ex != null -> "Free Lift · tap the name for another"
+            ui.justLift -> "Nothing is saved"
             else -> "Tap here to choose"
         }
         sub.text = if (rest && ex != null) "Next: ${ex.name}" + (step?.let { ", set ${it.setNumber} of ${it.totalSetsInItem}" } ?: "") else line
@@ -623,11 +628,14 @@ internal class WorkoutLook(
         show(liveGraphs.view, lifting && showData)
         show(spotter, s.spotter)
         listOf(big, bigButtons).forEach { show(it, below) }
-        listOf(prev, next).forEach { off(it) }
+        listOf(prev, next).forEach {
+            show(it, !ui.justLift)
+            off(it)
+        }
         guideTaps.forEach { it.isClickable = !lifting }
         show(add15, s.moment == Moment.REST)
         show(cancelAuto, s.moment == Moment.SET && s.auto >= 0)
-        act.text = if (s.moment == Moment.REST) "Skip rest" else if (s.auto >= 0) "Logging in ${s.auto}" else "Log set"
+        act.text = if (s.moment == Moment.REST) "Skip rest" else if (ui.justLift) "Start over" else if (s.auto >= 0) "Logging in ${s.auto}" else "Log set"
         minus.isEnabled = s.minus
         plus.isEnabled = s.plus
         minus.setTextColor(if (s.minus) kit.c.text else ColorMath.withAlpha(kit.c.muted, 0.4f))
@@ -758,7 +766,7 @@ internal class WorkoutLook(
             item(box, "Calendar", LookIcon.CALENDAR) { binding.btnCalendar.performClick() }
             item(box, "History and awards", LookIcon.CUP) { binding.btnHistory.performClick() }
             val sharing = ui.sessionState.partnerModeEnabled
-            item(box, if (sharing) "Stop taking turns" else "Add a second lifter", LookIcon.ADD_PERSON) {
+            item(box, if (sharing) "Stop taking turns" else "Take turns", LookIcon.ADD_PERSON) {
                 if (sharing) repo.setPartnerMode(false) else home.startSharing()
             }
             item(box, "Friends", LookIcon.PEOPLE) { binding.btnSwocial.performClick() }
@@ -782,8 +790,8 @@ internal class WorkoutLook(
     private fun openWorkoutMenu() = openMenu(262f) { box ->
         val step = ui.currentStep
         item(box, "Keep lifting", note = ui.activeExercise?.let { "Back to ${it.name}" }, lit = true) {}
-        if (step == null) item(box, "Another exercise") { home.openFree(fromLift = true) }
-        item(box, "Log a set by hand") { repo.logCompletedSet() }
+        if (step == null) item(box, if (ui.justLift) "Pick an exercise" else "Another exercise") { home.openFree(fromLift = true) }
+        if (!ui.justLift) item(box, "Log a set by hand") { repo.logCompletedSet() }
         val open = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
         if (open) {
             item(box, "Step away", note = "Logs you out. Your place stays") { logOut() }

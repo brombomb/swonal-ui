@@ -342,6 +342,9 @@ data class KioskUiState(
         return after.takeIf { it != before }
     }
 
+    /** [SwonalRepository.selectJustLift] was the last pick: no exercise, and nothing is logged. */
+    val justLift: Boolean get() = currentStep == null && activeExerciseId == JUST_LIFT_ID
+
     val activeExercise: Exercise?
         get() {
             val stepExId = currentStep?.exerciseId
@@ -397,6 +400,9 @@ const val MISSING_EXERCISE_TITLE = "Exercise not found"
 const val MISSING_EXERCISE_HINT = "This movement was deleted or isn't on this Tonal. Skip this step or edit the routine."
 const val MISSING_EXERCISE_NOT_LOGGED = "Set not logged: this movement was deleted or isn't on this Tonal."
 const val NO_EXERCISE_NOT_LOGGED = "Set not logged: select a movement first."
+
+/** The exercise id shown while just lifting ([SwonalRepository.selectJustLift]): it matches no exercise, on purpose. */
+internal const val JUST_LIFT_ID = "just-lift"
 /** A step, exercise or workout change couldn't confirm the weight off, so nothing changed. */
 const val WEIGHT_ON_NOT_CHANGED = "Turn the weight off first, then try again."
 /** A routine set was logged, but the weight couldn't be confirmed off to show the next step. */
@@ -10640,7 +10646,18 @@ class SwonalRepository(
         return "$routine:${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
-    fun setPartnerMode(enabled: Boolean, partnerId: String? = null, expectedActiveUserId: String? = null) {
+    /** Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. */
+    fun startTurns(ids: List<String>) {
+        val order = ids.distinct()
+        if (order.size >= 2) setPartnerMode(true, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
+    }
+
+    fun setPartnerMode(
+        enabled: Boolean,
+        partnerId: String? = null,
+        expectedActiveUserId: String? = null,
+        partnerIds: List<String>? = null
+    ) {
         synchronized(telemetryLock) {
             val ui = _uiStateFlow.value
             if (ui.authRequired || (enabled && ui.sessionState.partnerModeEnabled)) return
@@ -10662,8 +10679,10 @@ class SwonalRepository(
                 ) return
                 if (expectedActiveUserId != null && active.id != expectedActiveUserId) return
                 val others = ui.users.filter { it.id != active.id }
-                val partner = if (partnerId == null) others.singleOrNull() else others.find { it.id == partnerId }
-                listOf(active.id, partner?.id ?: return)
+                val wanted = partnerIds ?: partnerId?.let { listOf(it) }
+                val partners = if (wanted == null) listOfNotNull(others.singleOrNull()?.id) else wanted
+                if (partners.isEmpty() || partners.any { id -> others.none { it.id == id } }) return
+                listOf(active.id) + partners
             } else null
             // A legacy enable can already be in the engine while the screen still shows Work In off.
             if (!enabled) {
@@ -11685,6 +11704,22 @@ class SwonalRepository(
                     scope.launch { refreshOverload(uid, exercise.id) }
                 }
             }
+        )
+    }
+
+    /**
+     * Just Lift: no exercise and no routine. Reps count, but with no exercise a set can't be logged, by hand or by
+     * the Auto-Complete timer. The attachment and weight stay as they are; like any other change, never under load.
+     */
+    fun selectJustLift() {
+        if (_uiStateFlow.value.authRequired) return
+        changeExerciseWhenWeightOff(
+            change = {
+                it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = JUST_LIFT_ID)
+            },
+            send = { MotorSend.SENT },
+            onApplied = { reducedProgramSet = null },
+            afterChange = { resetReps() }
         )
     }
 

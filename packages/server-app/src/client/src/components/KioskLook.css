@@ -1,0 +1,50 @@
+/* The new look: one screen per part of a workout around a dial that never moves. Drawn in a 440 x 796 frame, like the
+   kiosk's own (ui/look), and scaled up to the 1080 x 1920 page. */
+.look-bg { position: absolute; inset: 0; background: linear-gradient(#0d1730, #111d38 12%, #0b1428 38%, #080d1a 62%, #05080f); }
+.look-bg.look-light { background: linear-gradient(#fff, #eef2f8 45%, #e4e9f1); }
+.look { position: absolute; left: 9px; top: 0; width: 440px; height: 796px; transform: scale(2.412); transform-origin: 0 0;
+  color: var(--text-primary); --soft: color-mix(in srgb, var(--text-primary) 72%, transparent);
+  --mute: color-mix(in srgb, var(--text-primary) 58%, transparent); --over: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --left: #39dff2; --right: #ff8a5c; --amber: #ffcb6b; --set: #34d399; --adjust: #fbbf24; --floor: #080d1a; --menu: #1c2948; }
+.look.look-light { --left: #0284a5; --right: #c2501b; --amber: #b45309; --set: #059669; --adjust: #d97706; --floor: #eef2f8; --menu: #fff; }
+.look button { min-height: 0; line-height: 1.15; }
+.look button:disabled { opacity: .3; }
+.look-at { position: absolute; }
+.look-row { display: flex; align-items: center; gap: 8px; }
+.look-cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.look-pill { background: var(--over); border-radius: 99px; padding: 0 14px; height: 36px; font-weight: 600; font-size: 13.5px; white-space: nowrap; }
+.look-lit { background: var(--accent-primary) !important; color: var(--look-ink) !important; font-weight: 700; }
+.look-on { background: color-mix(in srgb, var(--accent-primary) 18%, transparent); box-shadow: inset 0 0 0 1.2px var(--accent-primary) !important; color: var(--accent-ink) !important; }
+.look-round { width: 36px; height: 36px; border-radius: 50%; background: var(--over); display: flex; align-items: center; justify-content: center; flex: none; }
+.look-face { position: relative; width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 800; flex: none; }
+.look-face.big { width: 58px; height: 58px; font-size: 23px; }
+.look-badge { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+.look-people { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px 14px; }
+.look-person { width: 80px; display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; }
+.look-clip { left: 56px; top: 112px; width: 384px; height: 234px; pointer-events: none; transition: opacity .3s;
+  -webkit-mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent), linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent), linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  -webkit-mask-composite: source-in; mask-composite: intersect; }
+.look-clip > * { width: 100%; height: 100%; object-fit: contain; }
+.look-card { background: var(--over); border-radius: 16px; padding: 9px 14px; }
+.look-bar { left: 28px; width: 384px; display: flex; align-items: center; font-size: 12.5px; }
+.look-bar > span { width: 46px; color: var(--mute); flex: none; }
+.look-segs { flex: 1; height: 100%; display: flex; background: var(--over); border-radius: 13px; padding: 2px; }
+.look-segs > * { flex: 1 1 auto; border-radius: 11px; font-weight: 600; color: var(--soft); white-space: nowrap; padding: 0 4px; display: flex; align-items: center; justify-content: center; }
+.look-segs .look-amber { background: var(--amber); color: var(--floor); }
+.look-adds { flex: 1; height: 100%; display: flex; gap: 8px; }
+.look-adds > button { flex: 1; border-radius: 99px; font-weight: 600; color: var(--soft); box-shadow: inset 0 0 0 .8px color-mix(in srgb, var(--text-primary) 22%, transparent); }
+.look-menu { background: var(--menu); border-radius: 17px; padding: 5px 6px; top: 64px; z-index: 5; box-shadow: 0 8px 28px rgba(0,0,0,.45), inset 0 0 0 .8px var(--over); }
+.look-menu button { width: 100%; min-height: 32px; padding: 4px 10px; border-radius: 12px; display: block; text-align: left; font-size: 14.5px; font-weight: 600; }
+.look-menu small, .look-tile small { display: block; font-size: 11.5px; font-weight: 400; opacity: .72; }
+.look-tile { flex: 1; min-width: 0; width: 100%; height: 56px; border-radius: 15px; background: var(--over); padding: 0 12px; text-align: left; font-size: 15px; font-weight: 700; }
+.look-tile:hover, .look-pill:hover { filter: brightness(1.12); }
+.look-scroll { overflow-y: auto; scrollbar-width: none; }
+.look-choice { display: block; width: 100%; height: 33px; padding: 0 10px; border-radius: 10px; text-align: left; font-size: 13.5px; font-weight: 600; }
+.look-move { display: flex; width: 100%; height: 41px; align-items: center; justify-content: space-between; gap: 8px; border-bottom: .5px solid var(--over); font-size: 14.5px; font-weight: 600; text-align: left; }
+.look-move span:last-child { font-size: 13px; font-weight: 400; color: var(--mute); }
+.look-dial { touch-action: none; user-select: none; }
+.look-dial:focus-visible { outline: 2px solid var(--accent-ink); border-radius: 50%; }
+.look-guide { transition: opacity .25s; pointer-events: none; }
+.look-guide.gone { opacity: 0; transition: opacity .5s 1s; }
+.look-guide.hidden-now { visibility: hidden; opacity: 0; transition: none; }

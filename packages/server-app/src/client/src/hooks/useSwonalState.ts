@@ -338,6 +338,9 @@ function createAccessoryDeclaration(daemonLinkId: () => string | null): Declarat
   return { declaration, ownerId };
 }
 
+/** The exercise id shown while just lifting: it matches no exercise, on purpose. */
+const JUST_LIFT_ID = 'just-lift';
+
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [serverMode, setServerMode] = useState<'sync-hub' | 'kiosk'>('kiosk');
@@ -773,7 +776,10 @@ export function useSwonalState() {
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
   const missingExerciseId = useMemo(
-    () => findMissingExerciseId(exercises, currentStep?.exerciseId || selectedExerciseId, exercisesLoaded),
+    () => {
+      const id = currentStep?.exerciseId || selectedExerciseId;
+      return id === JUST_LIFT_ID ? null : findMissingExerciseId(exercises, id, exercisesLoaded);
+    },
     [exercises, exercisesLoaded, currentStep, selectedExerciseId]
   );
   // The attachment the active exercise uses: the current routine item's pick, else the exercise's own.
@@ -2347,6 +2353,22 @@ export function useSwonalState() {
     [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice, telemetry.profile_mode]
   );
 
+  /**
+   * Just Lift: no exercise and no routine. Reps count, but with no exercise a set can't be logged. The attachment and
+   * weight stay as they are. Same as the kiosk's `selectJustLift`.
+   */
+  const selectJustLift = useCallback(() => {
+    if (telemetry.weight_enabled) return;
+    workoutStartSeqRef.current += 1;
+    unverifiedSession.current = null;
+    installedSession.current = null;
+    setRoutineSessionId(null);
+    setActiveTemplateName(null);
+    setRoutineSteps([]);
+    setCurrentStepIdx(0);
+    setSelectedExerciseId(JUST_LIFT_ID);
+  }, [telemetry.weight_enabled]);
+
   const startWorkoutTemplate = useCallback(
     async (
       template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string },
@@ -3324,6 +3346,7 @@ export function useSwonalState() {
     setShowDemoPip,
     activeExercise,
     missingExerciseId,
+    justLift: !currentStep && selectedExerciseId === JUST_LIFT_ID,
     activeExercisePr,
     overloadSuggestion,
     vbtMetrics,
@@ -3374,6 +3397,7 @@ export function useSwonalState() {
     deleteUser,
     togglePartnerMode,
     selectFreeExercise,
+    selectJustLift,
     selectExercise: selectFreeExercise,
     startWorkoutTemplate,
     stepRoutine,
