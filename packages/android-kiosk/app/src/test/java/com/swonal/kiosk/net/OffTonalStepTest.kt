@@ -1007,6 +1007,65 @@ class OffTonalStepTest {
     }
 
     @Test
+    fun `a bar tilt needs no acknowledging and is over once the weight is back on`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        motor.enabled = true
+        awaitTrue("weight on") { repo.latestTelemetryFrame().weightEnabled }
+        daemonSends("""{"type":"safety_event","reason":"BAR_TILT_CUTOUT","delta":14.2,"timestamp":1}""")
+        awaitTrue("the notice shows") { repo.uiStateFlow.value.safetyEvent?.isBarTilt == true }
+        delay(200)
+        assertTrue(repo.uiStateFlow.value.safetyEvent != null, "stays while the weight the bar tilted under goes off")
+        motor.enabled = false
+        awaitTrue("weight off") { repo.weightOffConfirmedForTest() }
+        assertTrue(repo.uiStateFlow.value.safetyEvent != null, "stays with the weight off")
+        delay(400) // past the engage debounce
+        repo.toggleWeight()
+        awaitTrue("the dial turns it back on") { commands("enable_weight").isNotEmpty() && motor.enabled }
+        awaitTrue("and the notice is gone") { repo.uiStateFlow.value.safetyEvent == null }
+    }
+
+    @Test
+    fun `a bar tilt whose weight-off frame came first is over once the weight is back on too`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        motor.enabled = true
+        awaitTrue("weight on") { repo.latestTelemetryFrame().weightEnabled }
+        motor.enabled = false
+        awaitTrue("weight off") { repo.weightOffConfirmedForTest() }
+        daemonSends("""{"type":"safety_event","reason":"BAR_TILT_CUTOUT","delta":14.2,"timestamp":1}""")
+        awaitTrue("the notice shows") { repo.uiStateFlow.value.safetyEvent?.isBarTilt == true }
+        motor.enabled = true
+        awaitTrue("and is gone") { repo.uiStateFlow.value.safetyEvent == null }
+    }
+
+    @Test
+    fun `a bar tilt never replaces a cutout to acknowledge`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        daemonSends("""{"type":"safety_event","reason":"WATCHDOG_TIMEOUT","timestamp":2}""")
+        daemonSends("""{"type":"safety_event","reason":"BAR_TILT_CUTOUT","delta":14.2,"timestamp":3}""")
+        awaitTrue("the cutout shows") { repo.uiStateFlow.value.safetyEvent?.reason == "WATCHDOG_TIMEOUT" }
+        delay(200)
+        assertEquals("WATCHDOG_TIMEOUT", repo.uiStateFlow.value.safetyEvent?.reason)
+        assertTrue(repo.uiStateFlow.value.cutoutHoldsEngage)
+    }
+
+    @Test
+    fun `any other cutout still has to be acknowledged`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        daemonSends("""{"type":"safety_event","reason":"WATCHDOG_TIMEOUT","timestamp":1}""")
+        awaitTrue("the cutout shows") { repo.uiStateFlow.value.safetyEvent != null }
+        awaitTrue("weight off") { repo.weightOffConfirmedForTest() }
+        clearCommands()
+        delay(400)
+        assertEquals(listOf("Acknowledge safety cutout banner before re-engaging"), messagesFrom { repo.setWeightEnabled(true) })
+        assertEquals(emptyList<JsonObject>(), commands("enable_weight"))
+        motor.enabled = true
+        awaitTrue("a handle turned the weight on") { repo.latestTelemetryFrame().weightEnabled }
+        assertTrue(repo.uiStateFlow.value.safetyEvent != null, "never clears by itself")
+        repo.acknowledgeSafetyEvent()
+        assertNull(repo.uiStateFlow.value.safetyEvent)
+    }
+
+    @Test
     fun `a refused press's own latch the daemon is still confirming off plays no engage or weight-off cue`() = withRepo {
         // tonal-dsx.180: the board latches a refused handle press on by itself; while the daemon confirms it off its
         // frames read FAULT marked held_press_confirming. Only the press's notice follows: no cue, no cutout.

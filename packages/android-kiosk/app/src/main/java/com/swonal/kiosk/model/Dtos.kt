@@ -791,7 +791,17 @@ data class SafetyEvent(
     val reason: String = "SAFETY_CUTOUT",
     val delta: Double? = null,
     val timestamp: Double = 0.0
-)
+) {
+    /**
+     * The bar wasn't level, so the daemon turned the weight off: normal use, not a fault. It needs no
+     * acknowledging first: turning the weight back on is allowed, and clears it.
+     */
+    val isBarTilt: Boolean get() = reason == BAR_TILT
+
+    companion object {
+        const val BAR_TILT = "BAR_TILT_CUTOUT"
+    }
+}
 
 @Serializable
 data class HandleEvent(

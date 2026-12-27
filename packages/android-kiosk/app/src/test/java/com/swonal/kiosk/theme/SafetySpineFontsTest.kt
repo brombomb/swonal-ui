@@ -188,7 +188,10 @@ class SafetySpineFontsTest {
         }
         // Banner backgrounds, anywhere in MainActivity: a safety drawable, or (in applyPaletteToAllViews,
         // where `banner` is checked below) the palette with today's corners. Nothing else sets or tints them.
+        // styleSafetyBanner: the same corners for a bar tilt, which is a plain notice.
         val paint = body(activity, "applyPaletteToAllViews")
+        val calmPaint = body(activity, "styleSafetyBanner")
+        assertTrue(calmPaint.contains("val banner = p.standardCorners()"))
         for (id in spineIds) {
             Regex("""binding\.$id\.background\s*=(.*)""").findAll(activity).forEach { m ->
                 val fn = enclosing(activity, m.range.first)
@@ -197,7 +200,7 @@ class SafetySpineFontsTest {
                 assertTrue(call != null, "$id background in $fn is${m.groupValues[1]}")
                 val (receiver, drawable) = call!!.destructured
                 assertTrue(
-                    (receiver == "banner" && fn == "applyPaletteToAllViews") || drawable == "criticalBannerDrawable" || drawable == "warningPillDrawable",
+                    (receiver == "banner" && fn in setOf("applyPaletteToAllViews", "styleSafetyBanner")) || drawable == "criticalBannerDrawable" || drawable == "warningPillDrawable",
                     "$id background in $fn is $receiver.$drawable"
                 )
             }

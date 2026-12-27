@@ -265,7 +265,9 @@ class MainActivity : AppCompatActivity() {
     private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
     private var stockHandoffInProgress: Boolean = false
     private var lastObservedWeightEngaged: Boolean = false
-    private var lastMotorFaultBannerMode: Int = 0 // 0=none, 1=fault, 2=link_lost
+    private var lastMotorFaultBannerMode: Int = 0 // 0=none, 1=fault, 2=link_lost, 3=bar tilt with the weight still on
+    /** Whether [renderSafetyAndFaultBanner]'s banner is drawn as a plain notice (a bar tilt), not as a fault. */
+    private var safetyBannerCalm = false
     private var lastObservedAuthRequired: Boolean = false
 
     /**
@@ -2213,6 +2215,11 @@ class MainActivity : AppCompatActivity() {
         // A refused handle press's provisional FAULT isn't shown: its own safety_event follows (TelemetryFrame.faultShown).
         val inFault = frame.faultShown
         val linkLost = frame.linkLost
+        val barTilt = safety?.isBarTilt == true && !inFault && !linkLost
+        if (barTilt != safetyBannerCalm) {
+            safetyBannerCalm = barTilt
+            styleSafetyBanner(currentPalette, resources.displayMetrics.density)
+        }
         when {
             linkLost -> {
                 binding.safetyCutoutBanner.visibility = View.VISIBLE
@@ -2229,6 +2236,15 @@ class MainActivity : AppCompatActivity() {
                     "Motor controller is locked in a safety fault. Ensure cables are clear, then tap Recover Motor."
                 binding.btnAckSafety.text = "Recover Motor"
             }
+            barTilt -> {
+                binding.safetyCutoutBanner.visibility = View.VISIBLE
+                binding.tvSafetyTitle.text = "Bar tilted"
+                // Never says the weight is off before the motor does
+                binding.tvSafetyBody.text =
+                    if (frame.weightEnabled) "The bar wasn't level, so the weight is turning off."
+                    else "The bar wasn't level, so the weight turned off. Level it and turn the weight back on."
+                binding.btnAckSafety.text = "OK"
+            }
             safety != null -> {
                 binding.safetyCutoutBanner.visibility = View.VISIBLE
                 binding.tvSafetyTitle.text = "SAFETY CUTOUT: ${safety.reason}"
@@ -2241,6 +2257,33 @@ class MainActivity : AppCompatActivity() {
                 binding.safetyCutoutBanner.visibility = View.GONE
             }
         }
+    }
+
+    /** The warnings float over the cards and their fills are see-through: an opaque surface goes behind. */
+    private fun overCards(fill: Drawable, p: SwonalPalette, d: Float): Drawable {
+        val opaque = GradientDrawable().apply {
+            setColor(p.bgSurfaceSolid or 0xFF000000.toInt())
+            cornerRadius = 14f * d
+        }
+        return LayerDrawable(arrayOf(opaque, fill))
+    }
+
+    /** A fault or cutout in red; a bar tilt ([safetyBannerCalm]) like any other notice. */
+    private fun styleSafetyBanner(p: SwonalPalette, d: Float) {
+        val calm = safetyBannerCalm
+        if (calm) {
+            val banner = p.standardCorners()
+            binding.safetyCutoutBanner.background = overCards(banner.surfaceCardDrawable(d, 14f), p, d)
+            binding.btnAckSafety.background = banner.elevatedPillDrawable(d, 10f)
+        } else {
+            binding.safetyCutoutBanner.background = overCards(p.criticalBannerDrawable(d, 14f), p, d)
+            binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
+        }
+        binding.ivSafetyIcon.setImageResource(if (calm) R.drawable.ic_info else R.drawable.ic_alert_triangle)
+        binding.ivSafetyIcon.setColorFilter(if (calm) p.accentInk else p.criticalBorder)
+        binding.tvSafetyTitle.setTextColor(if (calm) p.textPrimary else p.criticalText)
+        binding.tvSafetyBody.setTextColor(if (calm) p.textPrimary else p.criticalText)
+        binding.btnAckSafety.setTextColor(p.textPrimary)
     }
 
     private fun renderHardwareStatusPill(ui: KioskUiState) {
@@ -2359,6 +2402,7 @@ class MainActivity : AppCompatActivity() {
         val faultBannerMode = when {
             frame.linkLost -> 2
             frame.faultShown -> 1
+            frame.weightEnabled && ui.safetyEvent?.isBarTilt == true -> 3
             else -> 0
         }
         if (faultBannerMode != lastMotorFaultBannerMode) {
@@ -3586,34 +3630,21 @@ class MainActivity : AppCompatActivity() {
         binding.btnStartQueued.background = banner.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
 
-        // The warnings float over the cards and their fills are see-through: an opaque surface goes behind
-        fun overCards(fill: Drawable): Drawable {
-            val opaque = GradientDrawable().apply {
-                setColor(p.bgSurfaceSolid or 0xFF000000.toInt())
-                cornerRadius = 14f * d
-            }
-            return LayerDrawable(arrayOf(opaque, fill))
-        }
-        binding.safetyCutoutBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
-        binding.ivSafetyIcon.setColorFilter(p.criticalBorder)
-        binding.tvSafetyTitle.setTextColor(p.criticalText)
-        binding.tvSafetyBody.setTextColor(p.criticalText)
-        binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
-        binding.btnAckSafety.setTextColor(p.textPrimary)
+        styleSafetyBanner(p, d)
 
-        binding.motorUnreachableBanner.background = overCards(p.criticalBannerDrawable(d, 14f))
+        binding.motorUnreachableBanner.background = overCards(p.criticalBannerDrawable(d, 14f), p, d)
         binding.ivMotorUnreachableIcon.setColorFilter(p.criticalBorder)
         binding.tvMotorUnreachableTitle.setTextColor(p.criticalText)
         binding.tvMotorUnreachableBody.setTextColor(p.criticalText)
 
-        binding.bootMotorNoticeBanner.background = overCards(p.warningPillDrawable(d, 14f))
+        binding.bootMotorNoticeBanner.background = overCards(p.warningPillDrawable(d, 14f), p, d)
         binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
         binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
         binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
         binding.btnDismissBootMotorNotice.background = banner.elevatedPillDrawable(d, 10f)
         binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
 
-        binding.startPointBanner.background = overCards(banner.accentMutedDrawable(d, 14f, 1f, interactive = false))
+        binding.startPointBanner.background = overCards(banner.accentMutedDrawable(d, 14f, 1f, interactive = false), p, d)
         tintStartPointBanner(p)
 
         // Top Bar Icon Pills

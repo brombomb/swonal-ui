@@ -287,6 +287,9 @@ export interface SafetyEvent {
   timestamp: number;
 }
 
+/** The bar wasn't level, so the weight turned off: normal use, not a fault. Turning the weight back on clears it. */
+export const isBarTilt = (event: SafetyEvent | null): boolean => event?.reason === 'BAR_TILT_CUTOUT';
+
 export interface QueuedWorkout {
   userId: string;
   templateId: string;
