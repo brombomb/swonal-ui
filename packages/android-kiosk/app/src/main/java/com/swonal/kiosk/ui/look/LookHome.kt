@@ -125,7 +125,7 @@ internal class LookHome(private val look: WorkoutLook) {
         if (!::k.isInitialized) return
         val ui = look.ui
         // Redrawn only when something it shows changed: state arrives every second while a timer runs.
-        val next = "${look.place.shown}|${ui.users.hashCode()}|${ui.activeUser?.id}|${ui.templates.hashCode()}|${ui.activeTemplateName}|${ui.exercises.size}|${ui.prs.hashCode()}|${ui.activeUnit}|${plan?.id}|${plan?.completed}|$turns|$movement|$part"
+        val next = "${look.place.shown}|${ui.users.hashCode()}|${ui.activeUser?.id}|${ui.templates.hashCode()}|${ui.activeTemplateName}|${System.identityHashCode(ui.exercises)}|${ui.prs.hashCode()}|${ui.activeUnit}|${plan?.id}|${plan?.completed}|$turns|$movement|$part"
         if (next == key) return
         key = next
         when (look.place.shown) {

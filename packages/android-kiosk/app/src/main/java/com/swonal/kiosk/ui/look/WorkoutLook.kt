@@ -93,6 +93,10 @@ internal class WorkoutLook(
     private var lastTime: String? = null
     private var lastSet: SetLog? = null
     private val trace = SetTrace()
+    /** Whether [trace] is of the set counted now, not of the one before a set counted by hand. */
+    private var traceOfSet = false
+    /** Picked on "Who's lifting?" but not switched to yet: their Home waits for them. */
+    private var loggingIn: String? = null
     private var showData = false
     private var dataUser: String? = null
 
@@ -213,7 +217,7 @@ internal class WorkoutLook(
         progress = k.place(lift, LookProgress(activity, k), 26f, 70f, 388f, 4f)
         title = k.place(lift, k.text(29f, 800), 26f, 86f, 284f, 36f)
         title.gravity = Gravity.CENTER_VERTICAL
-        title.setOnClickListener { if (!on && !ui.justLift && ui.routineSteps.isEmpty()) go(LookScreen.FREE) }
+        title.setOnClickListener { if (!on && !ui.justLift && ui.routineSteps.isEmpty()) home.openFree(fromLift = true) }
         sub = k.place(lift, k.text(14.5f, 400, c.soft), 26f, 122f, 290f, 19f)
         sub2 = k.place(lift, k.text(13f, 400, c.muted), 26f, 141f, 290f, 17f)
         prev = k.place(lift, k.roundIcon(LookIcon.BACK, 42f, "Back one") { binding.btnPrevExercise.performClick() }, 321f, 84f, 42f, 42f)
@@ -380,6 +384,7 @@ internal class WorkoutLook(
             // Coming back to this screen, or into a workout already open: no need to ask who it is.
             if (open || loggedIn) place.logIn()
         }
+        if (loggingIn != null && loggingIn == next.activeUser?.id) finishLogIn()
         loggedIn = place.chosen != LookScreen.WHO
         val user = next.activeUser?.id
         if (user != dataUser) {
@@ -433,7 +438,9 @@ internal class WorkoutLook(
         place.onWeight(next)
         if (next) {
             closeMenu()
+            loggingIn = null
             if (repo.setRepCountFlow.value == 0) trace.reset()
+            traceOfSet = true
         } else {
             cardGraphs.show(trace)
         }
@@ -442,6 +449,7 @@ internal class WorkoutLook(
 
     fun onSleep() {
         closeMenu()
+        loggingIn = null
         place.logOut()
         loggedIn = place.chosen != LookScreen.WHO
         refresh()
@@ -452,6 +460,7 @@ internal class WorkoutLook(
         val f = repo.telemetryFlow.value
         val timed = ui.currentStep?.targetSeconds != null
         val held = repo.setRepHeldFlow.value || repo.setRepCountFlow.value > 0
+        if (!on && !held) traceOfSet = false
         val off = repo.offTonalShown(ui)
         if (on || held || ui.sessionState.activeSessionId == null) restOver.end()
         over = restOver.see(ui.restSecondsRemaining, android.os.SystemClock.elapsedRealtime())
@@ -493,6 +502,7 @@ internal class WorkoutLook(
 
     internal fun go(screen: LookScreen) {
         closeMenu()
+        loggingIn = null
         place.go(screen)
         loggedIn = place.chosen != LookScreen.WHO
         refresh()
@@ -503,14 +513,24 @@ internal class WorkoutLook(
         if (ui.sessionState.partnerModeEnabled && ui.sessionState.activeSessionId == null && ui.routineSteps.isEmpty()) {
             repo.setPartnerMode(false)
         }
-        if (userId != null && userId != ui.activeUser?.id) repo.switchUser(userId)
+        if (userId != null && userId != ui.activeUser?.id) {
+            loggingIn = userId
+            repo.switchUser(userId)
+            return
+        }
+        finishLogIn()
+        refresh()
+    }
+
+    private fun finishLogIn() {
+        loggingIn = null
         place.logIn()
         loggedIn = true
-        refresh()
     }
 
     internal fun logOut() {
         closeMenu()
+        loggingIn = null
         place.logOut()
         loggedIn = place.chosen != LookScreen.WHO
         refresh()
@@ -683,7 +703,8 @@ internal class WorkoutLook(
     private fun drawCard() {
         if (!::card.isInitialized) return
         val s = seen
-        val last = lastSet
+        // Never one of a workout before this one
+        val last = lastSet?.takeIf { it.sessionId == ui.sessionState.activeSessionId }
         val rest = s.moment == Moment.REST
         val shown = rest && last != null || s.moment == Moment.SET
         card.visibility = if (shown) View.VISIBLE else View.GONE
@@ -696,7 +717,7 @@ internal class WorkoutLook(
             "Last set: ${last.repsCompleted} × ${BarWeight.compact(last.weightLb, ui.activeUnit, bar)} ${ui.activeUnit.lowercase(Locale.US)}"
         } else "This set"
         best.visibility = if (rest && !ui.lastPrBanner.isNullOrBlank()) View.VISIBLE else View.GONE
-        cardGraphs.view.visibility = if (showData && trace.size > 1) View.VISIBLE else View.GONE
+        cardGraphs.view.visibility = if (showData && trace.size > 1 && (rest || traceOfSet)) View.VISIBLE else View.GONE
         cardGraphs.show(trace)
     }
 

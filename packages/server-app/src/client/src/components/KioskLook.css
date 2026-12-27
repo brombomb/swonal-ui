@@ -43,6 +43,9 @@
 .look-choice { display: block; width: 100%; height: 33px; padding: 0 10px; border-radius: 10px; text-align: left; font-size: 13.5px; font-weight: 600; }
 .look-move { display: flex; width: 100%; height: 41px; align-items: center; justify-content: space-between; gap: 8px; border-bottom: .5px solid var(--over); font-size: 14.5px; font-weight: 600; text-align: left; }
 .look-move span:last-child { font-size: 13px; font-weight: 400; color: var(--mute); }
+/* A menu's tap-to-close layer goes under the dial and the Weight off button: weight off always takes one tap */
+.look-scrim { inset: 0; z-index: 3; }
+.look-dial, .look-off { z-index: 4; }
 .look-dial, .look-dial:focus { touch-action: none; user-select: none; outline: none; }
 .look-dial:focus-visible { outline: 2px solid var(--accent-ink); border-radius: 50%; }
 .look-guide { transition: opacity .25s; pointer-events: none; }

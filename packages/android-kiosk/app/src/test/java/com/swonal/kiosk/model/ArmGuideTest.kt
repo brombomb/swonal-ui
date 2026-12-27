@@ -153,7 +153,9 @@ class ArmGuideTest {
     @Test
     fun `the rail grows past 9 only when a reading or target needs it`() {
         assertEquals(9, ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row).railTop)
-        assertEquals(10, ArmGuide.build(frame(10 to 4, 4 to 4, 2 to 2), row).railTop)
+        val high = ArmGuide.build(frame(10 to 4, 4 to 4, 2 to 2), row)
+        assertEquals(10, high.railTop)
+        assertEquals(10, ArmGuide.build(frame(0 to 4, 4 to 4, 2 to 2), row, high).railTop, "between notches")
         assertEquals(12, ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row.copy(recommendedHeight = 12, allowedHeights = emptyList())).railTop)
     }
 

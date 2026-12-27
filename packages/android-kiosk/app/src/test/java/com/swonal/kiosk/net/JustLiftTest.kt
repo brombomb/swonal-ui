@@ -31,6 +31,7 @@ class JustLiftTest {
     fun `picking Just Lift shows no exercise and sends no weight and no weight on`() = withCoachRepo(seed = seed) {
         justLift()
         assertNull(repo.uiStateFlow.value.activeExercise)
+        assertNull(repo.uiStateFlow.value.missingExerciseId, "not an exercise gone missing")
         assertTrue(commands().none { "set_weight" in it || "enable_weight" in it }, commands().toString())
     }
 

@@ -225,6 +225,16 @@ export const KioskLook: React.FC<Props> = (props) => {
     drag.current = null;
     setTurned(null);
   }, [on, activeUser?.id, ex?.id, unit, bar, telemetry.target_weight_lb]);
+  // A weight let go of that the motor never took: back to the one it has.
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => {
+      setWaiting(false);
+      if (!drag.current) setTurned(null);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [waiting]);
   const range = bar ? barPerArmLimits({ minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb }) : { minLb: MIN_WEIGHT_LB, maxLb: machineMaxLb };
   const top = shown(range.maxLb);
   const at = (e: React.PointerEvent) => {
@@ -263,7 +273,10 @@ export const KioskLook: React.FC<Props> = (props) => {
     const d = drag.current;
     press.current = false;
     drag.current = null;
-    if (d?.moved && !on && known) swonal.setWeight(perArmFromShown(d.value, unit, bar, range));
+    if (d?.moved && !on && known) {
+      swonal.setWeight(perArmFromShown(d.value, unit, bar, range));
+      setWaiting(true);
+    } else if (d?.moved) setTurned(null);
     else if (!on && engages(began, Math.hypot(dx, dy), performance.now() - offAt.current)) turnOn();
   };
   const cancel = () => {
@@ -280,6 +293,8 @@ export const KioskLook: React.FC<Props> = (props) => {
     return Array.isArray(list) ? (list as Plan[]) : [];
   }, []);
   const userId = activeUser?.id;
+  const latest = useRef({ userId, on });
+  latest.current = { userId, on };
   useEffect(() => {
     if (!userId || (screen !== 'home' && screen !== 'share')) return;
     let live = true;
@@ -304,6 +319,7 @@ export const KioskLook: React.FC<Props> = (props) => {
         if (list) setPlans({ user: userId, list });
         return;
       }
+      if (latest.current.userId !== userId || latest.current.on) return;
     }
     void swonal.startWorkoutTemplate(tpl);
   };
@@ -752,7 +768,7 @@ export const KioskLook: React.FC<Props> = (props) => {
 
         {/* ---- weight off from any other screen, until the motor says it is off */}
         {screen !== 'lift' && (!known || on) && (
-          <button type="button" className="look-at look-pill" style={{ left: 57, width: 326, top: 703, height: 40, background: 'var(--adjust)', color: '#1a1204' }} onClick={turnOff}>
+          <button type="button" className="look-at look-pill look-off" style={{ left: 57, width: 326, top: 703, height: 40, background: 'var(--adjust)', color: '#1a1204' }} onClick={turnOff}>
             Weight off
           </button>
         )}
@@ -773,7 +789,7 @@ export const KioskLook: React.FC<Props> = (props) => {
 
         {menu && (
           <>
-            <div className="look-at" style={{ inset: 0 }} onClick={() => setMenu(null)} />
+            <div className="look-at look-scrim" onClick={() => setMenu(null)} />
             <div className="look-at look-menu" style={{ right: 26, width: 224 }}>
               {menu === 'settings' && (
                 <>

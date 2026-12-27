@@ -135,9 +135,9 @@ export class SetTrace {
 
   private halve() {
     const half: Point[] = [];
-    for (let i = 0; i + 1 < this.points.length; i += 2) {
+    for (let i = 0; i < this.points.length; i += 2) {
       const a = this.points[i];
-      const b = this.points[i + 1];
+      const b = this.points[i + 1] ?? a; // an odd one out is kept as it is
       half.push({ l: Math.max(a.l, b.l), r: Math.max(a.r, b.r), vl: Math.max(a.vl, b.vl), vr: Math.max(a.vr, b.vr) });
     }
     this.points = half;

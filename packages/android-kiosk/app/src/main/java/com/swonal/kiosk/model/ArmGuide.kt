@@ -101,19 +101,22 @@ object ArmGuide {
             )
         }
 
+        val left = arm(
+            arms.height.left, arms.rotation.left, arms.angle.left,
+            alignment.leftUnlocked, leftUsed, alignment.leftMatched, previous?.left
+        )
+        val right = arm(
+            arms.height.right, arms.rotation.right, arms.angle.right,
+            alignment.rightUnlocked, rightUsed, alignment.rightMatched, previous?.right
+        )
         return ArmGuideState(
             heights = heights,
             rotations = ArmPositionSets.rotationSet(ex),
             angles = ArmPositionSets.angleSet(ex),
-            left = arm(
-                arms.height.left, arms.rotation.left, arms.angle.left,
-                alignment.leftUnlocked, leftUsed, alignment.leftMatched, previous?.left
-            ),
-            right = arm(
-                arms.height.right, arms.rotation.right, arms.angle.right,
-                alignment.rightUnlocked, rightUsed, alignment.rightMatched, previous?.right
-            ),
-            railTop = (heights + arms.height.left + arms.height.right + RAIL_TOP_V1).max()
+            left = left,
+            right = right,
+            // The heights drawn, so the rail doesn't jump between notches either
+            railTop = (heights + left.height + right.height + RAIL_TOP_V1).max()
                 .coerceAtMost(ArmPositionSets.HEIGHT_RANGE.last),
             allMatched = alignment.armsMatched
         )

@@ -2367,7 +2367,9 @@ export function useSwonalState() {
     setRoutineSteps([]);
     setCurrentStepIdx(0);
     setSelectedExerciseId(JUST_LIFT_ID);
-  }, [telemetry.weight_enabled]);
+    // A load still owed was for the step or exercise before
+    owedLoadDropped(owedStepLoad.clear(), false);
+  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad]);
 
   const startWorkoutTemplate = useCallback(
     async (

@@ -69,6 +69,10 @@ describe('the graphs', () => {
     for (let i = 0; i < 5000; i++) t.add(cable(i === 100 ? 90 : i % 30), cable(0));
     expect(t.points.length).toBeLessThanOrEqual(SetTrace.CAP);
     expect(Math.max(...t.points.map((p) => p.l))).toBe(90);
+    // The newest sample survives the thinning
+    const last = new SetTrace();
+    for (let i = 0; i <= SetTrace.CAP; i++) last.add(cable(i === SetTrace.CAP ? 90 : 0), cable(0));
+    expect(last.points.at(-1)?.l).toBe(90);
   });
 });
 

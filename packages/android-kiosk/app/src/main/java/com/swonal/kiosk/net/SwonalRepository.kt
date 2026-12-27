@@ -366,7 +366,7 @@ data class KioskUiState(
         get() {
             if (exercises.isEmpty() && !exercisesLoaded) return null
             val targetId = currentStep?.exerciseId ?: activeExerciseId ?: return null
-            return targetId.takeIf { id -> exercises.none { it.id == id } }
+            return targetId.takeIf { id -> id != JUST_LIFT_ID && exercises.none { it.id == id } }
         }
 
     val nextExercise: Exercise?
@@ -11717,8 +11717,12 @@ class SwonalRepository(
             change = {
                 it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = JUST_LIFT_ID)
             },
-            send = { MotorSend.SENT },
-            onApplied = { reducedProgramSet = null },
+            send = { if (_uiStateFlow.value.authRequired) MotorSend.REFUSED else MotorSend.SENT },
+            // It sends no weight of its own, so one still owed for the step or exercise before ends here
+            onApplied = {
+                bumpWeightIntent()
+                reducedProgramSet = null
+            },
             afterChange = { resetReps() }
         )
     }
