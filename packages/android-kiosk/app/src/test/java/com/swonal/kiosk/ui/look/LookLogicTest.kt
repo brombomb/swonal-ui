@@ -195,4 +195,26 @@ class LookLogicTest {
         assertEquals(listOf("Bench Press"), LiftFilter.pick(all, null, "Arms", " press BEN ").map { it.name })
         assertEquals(all.size, LiftFilter.pick(all, null, null, " ").size)
     }
+
+    @Test
+    fun `a rest that runs out counts up until the next lift`() {
+        val rest = RestOver()
+        assertEquals(-1, rest.see(0, 0L))
+        assertEquals(-1, rest.see(2, 1_000L))
+        assertEquals(-1, rest.see(1, 2_000L))
+        assertEquals(0, rest.see(0, 3_000L))
+        assertEquals(75, rest.see(0, 78_400L))
+        rest.end()
+        assertEquals(-1, rest.see(0, 80_000L))
+    }
+
+    @Test
+    fun `a skipped rest doesn't count up, and a new rest starts over`() {
+        val rest = RestOver()
+        rest.see(40, 0L)
+        assertEquals(-1, rest.see(0, 1_000L))
+        rest.see(1, 2_000L)
+        assertEquals(0, rest.see(0, 3_000L))
+        assertEquals(-1, rest.see(60, 9_000L))
+    }
 }

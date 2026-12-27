@@ -154,6 +154,25 @@ export class SetTrace {
   }
 }
 
+/** The rest clock past zero: how long over the planned rest it is, until the next lift. A rest skipped early has no "over". */
+export class RestOver {
+  private left = 0;
+  private since: number | null = null;
+
+  /** Seconds over, or -1 while resting or with no rest behind it. [remaining] is the rest left now. */
+  see(remaining: number, nowMs: number): number {
+    if (remaining > 0) this.since = null;
+    else if (this.left > 0 && this.left <= 2) this.since = nowMs;
+    this.left = remaining;
+    return this.since === null ? -1 : Math.floor((nowMs - this.since) / 1000);
+  }
+
+  end() {
+    this.left = 0;
+    this.since = null;
+  }
+}
+
 export const MOVEMENTS = ['Push', 'Pull', 'Legs', 'Core'] as const;
 
 export function movementOf(ex: Pick<Exercise, 'name' | 'muscleGroup'>): string {

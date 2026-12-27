@@ -256,3 +256,32 @@ internal object LiftFilter {
         }.sortedBy { it.name }
     }
 }
+
+/** The rest clock past zero: how long over the planned rest it is, until the next lift. A rest skipped early has no "over". */
+class RestOver {
+    private var left = 0
+    private var sinceMs: Long? = null
+
+    /** Seconds over, or -1 while resting or with no rest behind it. [remaining] is the rest left now. */
+    fun see(remaining: Int, nowMs: Long): Int {
+        if (remaining > 0) {
+            sinceMs = null
+        } else if (left in 1..LAST_SECONDS) {
+            sinceMs = nowMs
+        }
+        left = remaining
+        val since = sinceMs ?: return -1
+        return ((nowMs - since) / 1000L).toInt()
+    }
+
+    /** The next lift, "Done" or a skip: the rest is over with. */
+    fun end() {
+        left = 0
+        sinceMs = null
+    }
+
+    private companion object {
+        /** A countdown seen this close to zero ran out; one that vanished from higher up was skipped. */
+        const val LAST_SECONDS = 2
+    }
+}

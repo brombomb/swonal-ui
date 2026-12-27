@@ -150,6 +150,11 @@ class ScreenSleepController(
                     }
                 } finally {
                     stopGeneration++
+                    // The power button stops the kiosk before the next tick could see the dark screen.
+                    if (screenWasOn && !isScreenOn()) {
+                        screenWasOn = false
+                        onSleep()
+                    }
                     dismissWarning()
                     wake()
                     ScreenBacklight.stopped()

@@ -110,7 +110,9 @@ internal class WorkoutLook(
     private lateinit var liveGraphs: Graphs
     private lateinit var big: TextView
     private lateinit var bigButtons: LinearLayout
-    private lateinit var add15: TextView
+    private val restOver = RestOver()
+    private var over = -1
+    private val overTick = Runnable { refresh() }
     private lateinit var act: TextView
     private lateinit var cancelAuto: LookIcon
     private lateinit var card: LinearLayout
@@ -137,7 +139,7 @@ internal class WorkoutLook(
     private data class Seen(
         val moment: Moment = Moment.READY, val on: Boolean = false, val reps: Int = -1, val lighter: String = "",
         val minus: Boolean = false, val plus: Boolean = false, val auto: Int = -1, val offered: Boolean = false,
-        val mode: String = "", val pct: Int = -1, val accessory: String = "", val spotter: Boolean = false, val screen: LookScreen? = null
+        val mode: String = "", val pct: Int = -1, val accessory: String = "", val spotter: Boolean = false, val screen: LookScreen? = null, val over: Int = -1
     )
 
     init {
@@ -154,7 +156,12 @@ internal class WorkoutLook(
             (v.parent as? ViewGroup)?.removeView(v)
             stack.addView(v, LinearLayout.LayoutParams(-1, -2))
         }
-        notices.addView(stack, FrameLayout.LayoutParams(-1, -2))
+        // Drawn half as big again: they are read from across the room.
+        stack.pivotX = 0f
+        stack.pivotY = 0f
+        stack.scaleX = NOTICE_SCALE
+        stack.scaleY = NOTICE_SCALE
+        notices.addView(stack, FrameLayout.LayoutParams((408f * scale / NOTICE_SCALE).toInt(), -2))
         dial.onToggle = { binding.loadDialView.onToggleWeight?.invoke() }
         dial.onWeightOff = { binding.loadDialView.onWeightOff?.invoke() }
         dial.onType = { binding.loadDialView.onEditWeightClick?.invoke() }
@@ -176,7 +183,10 @@ internal class WorkoutLook(
         dial.setColors(colors)
         clip.setDark(p.isDark)
         val k = kit
-        k.place(frame, clip, 56f, 112f, 416f, 234f)
+        // Below the exercise's own lines, so the text never sits on the clip.
+        k.place(frame, clip, 56f, 160f, 416f, 186f)
+        clip.pivotX = k.u(208f).toFloat()
+        clip.pivotY = k.u(186f).toFloat()
         lift = k.place(frame, FrameLayout(activity), 0f, 0f, LookKit.MATCH, LookKit.MATCH).also { it.clipChildren = false }
         header = k.place(frame, FrameLayout(activity), 0f, 0f, LookKit.MATCH, 66f)
         buildLift(k)
@@ -203,7 +213,7 @@ internal class WorkoutLook(
         progress = k.place(lift, LookProgress(activity, k), 26f, 70f, 388f, 4f)
         title = k.place(lift, k.text(29f, 800), 26f, 86f, 284f, 36f)
         title.gravity = Gravity.CENTER_VERTICAL
-        title.setOnClickListener { if (!on && ui.routineSteps.isEmpty()) go(LookScreen.FREE) }
+        title.setOnClickListener { if (!on && !ui.justLift && ui.routineSteps.isEmpty()) go(LookScreen.FREE) }
         sub = k.place(lift, k.text(14.5f, 400, c.soft), 26f, 122f, 290f, 19f)
         sub2 = k.place(lift, k.text(13f, 400, c.muted), 26f, 141f, 290f, 17f)
         prev = k.place(lift, k.roundIcon(LookIcon.BACK, 42f, "Back one") { binding.btnPrevExercise.performClick() }, 321f, 84f, 42f, 42f)
@@ -229,12 +239,14 @@ internal class WorkoutLook(
             else if (ui.currentStep?.targetSeconds != null) repo.toggleInterval()
         }
         bigButtons = k.row(8f).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
-        add15 = k.pill("+15 s", 13.5f, 13f, 38f) { repo.addRestSeconds(15) }
         cancelAuto = k.roundIcon(LookIcon.CLOSE, 38f, "Don't log this set yet") { repo.cancelAutoComplete() }
         act = k.pill("Skip rest", 14.5f, 17f, 38f, lit = true) {
-            if (seen.moment == Moment.REST) repo.skipRestTimer() else if (ui.justLift) repo.resetReps() else repo.logCompletedSet()
+            if (seen.moment == Moment.REST) {
+                restOver.end()
+                if (ui.restSecondsRemaining > 0) repo.skipRestTimer()
+                refresh()
+            } else if (ui.justLift) repo.resetReps() else repo.logCompletedSet()
         }
-        bigButtons.addView(add15, k.lp(LookKit.WRAP, 38f))
         bigButtons.addView(cancelAuto, k.lp(38f, 38f))
         bigButtons.addView(act, k.lp(LookKit.WRAP, 38f))
         k.place(lift, bigButtons, 214f, 156f, 200f, 38f)
@@ -441,11 +453,17 @@ internal class WorkoutLook(
         val timed = ui.currentStep?.targetSeconds != null
         val held = repo.setRepHeldFlow.value || repo.setRepCountFlow.value > 0
         val off = repo.offTonalShown(ui)
+        if (on || held || ui.sessionState.activeSessionId == null) restOver.end()
+        over = restOver.see(ui.restSecondsRemaining, android.os.SystemClock.elapsedRealtime())
+        frame.removeCallbacks(overTick)
+        if (over >= 0) frame.postDelayed(overTick, 1_000L)
         val moment = when {
             on -> Moment.ON
             held -> Moment.SET
             ui.restSecondsRemaining > 0 -> Moment.REST
+            // A timed step or one off the Tonal needs its own buttons as soon as the rest is up.
             off || timed -> Moment.SET
+            over >= 0 -> Moment.REST
             else -> Moment.READY
         }
         val b = RepAdjustPolicy.buttons(
@@ -459,9 +477,9 @@ internal class WorkoutLook(
         val offPillShown = screen != LookScreen.LIFT && !repo.isWeightConfirmedOff()
         if ((offPill.visibility == View.VISIBLE) != offPillShown) offPill.visibility = if (offPillShown) View.VISIBLE else View.GONE
         if (s.screen == screen && s.moment == moment && s.on == on && s.reps == full && s.lighter == lighter && s.minus == b.minus && s.plus == b.plus &&
-            s.auto == auto && s.offered == offered && s.mode == f.profileMode && s.pct == f.modifierPct && s.accessory == f.accessory && s.spotter == slow
+            s.auto == auto && s.offered == offered && s.mode == f.profileMode && s.pct == f.modifierPct && s.accessory == f.accessory && s.spotter == slow && s.over == over
         ) return
-        val now = Seen(moment, on, full, lighter, b.minus, b.plus, auto, offered, f.profileMode, f.modifierPct, f.accessory, slow, screen)
+        val now = Seen(moment, on, full, lighter, b.minus, b.plus, auto, offered, f.profileMode, f.modifierPct, f.accessory, slow, screen, over)
         seen = now
         if (now.screen != s.screen) drawScreen(screen)
         if (now.mode != s.mode || now.pct != s.pct || now.on != s.on) drawModes(f)
@@ -507,6 +525,10 @@ internal class WorkoutLook(
         dial.visibility = if (lifting) View.VISIBLE else View.GONE
         drawClip()
         clip.translationX = if (lifting) 0f else -kit.u(44f).toFloat()
+        // Home has no text up there, so the clip fills the space.
+        val size = if (lifting) 1f else 234f / 186f
+        clip.scaleX = size
+        clip.scaleY = size
         closeMenu()
         home.showScreen(screen)
         drawHeader()
@@ -593,12 +615,14 @@ internal class WorkoutLook(
         val step = ui.currentStep
         val timer = step?.targetSeconds?.let { target -> Units.formatCountdown(ui.intervalSeconds ?: target) }
         when (seen.moment) {
-            Moment.REST -> big.text = Units.formatCountdown(ui.restSecondsRemaining)
+            Moment.REST -> big.text = if (over >= 0) "+" + Units.formatCountdown(over) else Units.formatCountdown(ui.restSecondsRemaining)
             Moment.SET -> big.text = timer ?: if (full == 1) "1 rep" else "$full reps"
             else -> Unit
         }
+        big.setTextColor(if (seen.moment == Moment.REST && over >= 0) kit.c.amber else kit.c.text)
         big.alpha = if (seen.moment == Moment.REST && ui.restPaused || seen.moment == Moment.SET && ui.intervalPaused) 0.5f else 1f
         big.contentDescription = when {
+            seen.moment == Moment.REST && over >= 0 -> "${Units.formatCountdown(over)} over the planned rest"
             seen.moment == Moment.REST -> "${big.text} of rest left. Tap to ${if (ui.restPaused) "go on" else "pause"}"
             timer != null -> "$timer. Tap to start or pause"
             else -> "$full reps"
@@ -633,9 +657,8 @@ internal class WorkoutLook(
             off(it)
         }
         guideTaps.forEach { it.isClickable = !lifting }
-        show(add15, s.moment == Moment.REST)
         show(cancelAuto, s.moment == Moment.SET && s.auto >= 0)
-        act.text = if (s.moment == Moment.REST) "Skip rest" else if (ui.justLift) "Start over" else if (s.auto >= 0) "Logging in ${s.auto}" else "Log set"
+        act.text = if (s.moment == Moment.REST) (if (s.over >= 0) "Done" else "Skip rest") else if (ui.justLift) "Start over" else if (s.auto >= 0) "Logging in ${s.auto}" else "Log set"
         minus.isEnabled = s.minus
         plus.isEnabled = s.plus
         minus.setTextColor(if (s.minus) kit.c.text else ColorMath.withAlpha(kit.c.muted, 0.4f))
@@ -933,6 +956,7 @@ internal class WorkoutLook(
     companion object {
         /** The dial's centre: a line only its size and nothing else may ever depend on. */
         private const val DIAL_Y = 444f
+        private const val NOTICE_SCALE = 1.5f
         private const val BAR_X = 28f
         private const val BAR_W = 384f
         private const val MENU_LIFTERS = 5

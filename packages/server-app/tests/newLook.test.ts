@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  engages, type LookPlace, movePlace, movementOf, offOnTouch, pickExercises, RingDrag, SetTrace, shownScreen,
+  engages, type LookPlace, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen,
 } from '../src/client/src/utils/newLook';
 
 const at = (p: Partial<LookPlace>): LookPlace => ({ chosen: 'home', weightOn: false, workoutOpen: false, ...p });
@@ -69,6 +69,19 @@ describe('the graphs', () => {
     for (let i = 0; i < 5000; i++) t.add(cable(i === 100 ? 90 : i % 30), cable(0));
     expect(t.points.length).toBeLessThanOrEqual(SetTrace.CAP);
     expect(Math.max(...t.points.map((p) => p.l))).toBe(90);
+  });
+});
+
+describe('the rest clock', () => {
+  it('counts up once a rest runs out, but not after a skip', () => {
+    const rest = new RestOver();
+    expect(rest.see(1, 0)).toBe(-1);
+    expect(rest.see(0, 1000)).toBe(0);
+    expect(rest.see(0, 76_400)).toBe(75);
+    rest.end();
+    expect(rest.see(0, 80_000)).toBe(-1);
+    rest.see(40, 81_000);
+    expect(rest.see(0, 82_000)).toBe(-1);
   });
 });
 

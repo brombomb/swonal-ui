@@ -1239,9 +1239,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           listening={isListening}
           onLibrary={openLibrary}
           onKeypad={() => {
-            setWeightInputDraft(
-              activeUnit === 'KG' ? displayWeight.toFixed(1).replace(/\.0$/, '') : String(Math.round(displayWeight))
-            );
+            const currentShown =
+              activeUnit === 'KG' ? displayWeight.toFixed(1).replace(/\.0$/, '') : String(Math.round(displayWeight));
+            setWeightInputDraft(currentShown);
             setWeightReplaceNext(true);
             setWeightKeypadBar(activeBar);
             setWeightKeypadNotice(null);

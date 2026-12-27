@@ -19,6 +19,7 @@ import {
   movePlace,
   offOnTouch,
   pickExercises,
+  RestOver,
   RingDrag,
   SetTrace,
   shownScreen,
@@ -206,7 +207,9 @@ export const KioskLook: React.FC<Props> = (props) => {
     });
   }, [subscribeLiveTelemetry]);
   const lastSet = useRef<{ reps: number; lb: number; bar: boolean } | null>(null);
+  // The load is only known while the weight is on; the last rep can still be counted just after.
   if (on && reps > 0) lastSet.current = { reps, lb: telemetry.applied_resistance_lb, bar };
+  else if (reps > 0 && lastSet.current) lastSet.current.reps = reps;
 
   // ---- the dial
   const shown = (lb: number, exact = false) => shownWeight(lb, unit, bar, exact);
@@ -338,8 +341,26 @@ export const KioskLook: React.FC<Props> = (props) => {
   const armed = !!ex && ex.place !== 'off-tonal' && known && !!telemetry.arm_positions?.height;
   const guide = !armed || on ? 'hidden-now' : armsMatchExercise(ex, telemetry.arm_positions) ? 'gone' : '';
 
-  const moment = on ? 'lifting' : rest > 0 ? 'rest' : reps > 0 ? 'set' : 'ready';
   const timed = !!step?.targetSeconds;
+  // Past zero the rest clock counts up until the next lift. A timed step needs its own button as soon as the rest is up.
+  const restOver = useRef(new RestOver());
+  const [over, setOver] = useState(-1);
+  const restDone = on || reps > 0 || timed || !sessionState.activeSessionId;
+  useEffect(() => {
+    if (restDone) restOver.current.end();
+    const tick = () => setOver(restOver.current.see(rest, performance.now()));
+    tick();
+    if (rest > 0 || restDone) return;
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [rest, restDone]);
+  const endRest = () => {
+    restOver.current.end();
+    setOver(-1);
+    if (rest > 0) swonal.skipRestTimer();
+  };
+  const isOver = rest <= 0 && over >= 0;
+  const moment = on ? 'lifting' : reps > 0 ? 'set' : rest > 0 || isOver ? 'rest' : 'ready';
   const time = clock(swonal.interval.remaining ?? step?.targetSeconds ?? 0);
   const media = ex?.mediaUrl && swonal.showDemoPip ? ex.mediaUrl : null;
   const clipOpacity = moment === 'ready' ? 1 : on ? (showData ? 0.26 : 0.72) : showData ? 0.2 : 0.4;
@@ -352,10 +373,12 @@ export const KioskLook: React.FC<Props> = (props) => {
   const bump = moment === 'rest' && swonal.overloadSuggestion?.ready ? swonal.overloadSuggestion.recommendedBumpLb : null;
   const speed = (v: number) => (unit === 'KG' ? `${Math.round(v)} cm/s` : `${(v / 2.54).toFixed(0)} in/s`);
   const far = (v: number) => (unit === 'KG' ? `${Math.round(v)} cm` : `${(v / 2.54).toFixed(0)} in`);
-  const graphs = (h: number) => (
+  const graphs = (h: number, beside = false) => (
     <>
+      <div style={beside ? { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 } : undefined}>
       <Graph title="Range" peak={`up to ${far(trace.current.peakRange)}`} height={h} paths={[trace.current.path('l', 230, h), trace.current.path('r', 230, h)]} />
       <Graph title="Lifting speed" peak={`up to ${speed(trace.current.peakSpeed)}`} height={h} paths={[trace.current.path('vl', 230, h), trace.current.path('vr', 230, h)]} />
+      </div>
       <div className="look-row" style={{ fontSize: 11.5, gap: 12 }}>
         <span style={{ color: 'var(--left)' }}>━ Left</span>
         <span style={{ color: 'var(--right)' }}>━ Right</span>
@@ -404,7 +427,7 @@ export const KioskLook: React.FC<Props> = (props) => {
       <div className={`look-bg ${light ? 'look-light' : ''}`} aria-hidden="true" />
       <div className={`look ${light ? 'look-light' : ''}`} style={{ '--look-ink': getContrastTextColor(activeUser?.accentColor ?? '#00F0FF') } as React.CSSProperties}>
         {(screen === 'lift' || screen === 'home') && media && (
-          <div className="look-at look-clip" style={{ opacity: screen === 'home' ? 0.6 : clipOpacity, left: screen === 'home' ? 28 : undefined }}>
+          <div className="look-at look-clip" style={{ opacity: screen === 'home' ? 0.6 : clipOpacity, left: screen === 'home' ? 28 : undefined, transform: screen === 'home' ? 'scale(1.26)' : undefined }}>
             {/\.(mp4|webm|mov|m4v)(\?|$)/i.test(media) ? (
               <video key={media} src={media} autoPlay loop muted playsInline />
             ) : (
@@ -544,7 +567,7 @@ export const KioskLook: React.FC<Props> = (props) => {
               <div style={{ margin: '10px 10px 4px', fontSize: 11.5, color: 'var(--mute)' }}>Body part</div>
               {parts.map((p) => (
                 <button key={p} type="button" className={`look-choice look-cut ${part === p ? 'look-lit' : ''}`} onClick={() => { setPart(part === p ? null : p); setMovement(null); }}>
-                  {p}
+                  {p.replace('Legs / ', '')}
                 </button>
               ))}
             </div>
@@ -552,7 +575,7 @@ export const KioskLook: React.FC<Props> = (props) => {
               {found.map((e) => (
                 <button key={e.id} type="button" className="look-move" onClick={() => { if (!on && swonal.selectFreeExercise(e)) go('lift'); }}>
                   <span className="look-cut">{e.name}</span>
-                  <span>{e.muscleGroup}</span>
+                  <span>{e.muscleGroup.replace('Legs / ', '')}</span>
                 </button>
               ))}
               {found.length === 0 && <p style={{ color: 'var(--mute)', fontSize: 14 }}>No exercise matches.</p>}
@@ -597,16 +620,13 @@ export const KioskLook: React.FC<Props> = (props) => {
 
             {(moment === 'rest' || moment === 'set') && (
               <>
-                <button type="button" className="look-at" style={{ left: 26, top: 142, fontSize: 54, fontWeight: 800, lineHeight: '58px', fontVariantNumeric: 'tabular-nums', opacity: moment === 'rest' && swonal.pausedRest ? 0.5 : 1 }}
-                  onClick={moment === 'rest' ? swonal.toggleRestPause : undefined} aria-label={moment === 'rest' ? `${clock(rest)} of rest left. Tap to pause or go on` : undefined}>
-                  {moment === 'rest' ? clock(rest) : `${reps} ${reps === 1 ? 'rep' : 'reps'}`}
+                <button type="button" className="look-at" style={{ left: 26, top: 142, fontSize: 54, fontWeight: 800, lineHeight: '58px', fontVariantNumeric: 'tabular-nums', opacity: moment === 'rest' && !isOver && swonal.pausedRest ? 0.5 : 1, color: isOver ? 'var(--amber)' : undefined }}
+                  onClick={moment === 'rest' && !isOver ? swonal.toggleRestPause : undefined} aria-label={isOver ? `${clock(over)} over the planned rest` : moment === 'rest' ? `${clock(rest)} of rest left. Tap to pause or go on` : undefined}>
+                  {isOver ? `+${clock(over)}` : moment === 'rest' ? clock(rest) : `${reps} ${reps === 1 ? 'rep' : 'reps'}`}
                 </button>
                 <div className="look-at look-row" style={{ right: 26, top: 156 }}>
                   {moment === 'rest' ? (
-                    <>
-                      <button type="button" className="look-pill" onClick={() => swonal.extendRestTimer(15)}>+15 sec</button>
-                      <button type="button" className="look-pill look-lit" onClick={swonal.skipRestTimer}>Skip rest</button>
-                    </>
+                    <button type="button" className="look-pill look-lit" onClick={endRest}>{isOver ? 'Done' : 'Skip rest'}</button>
                   ) : justLift ? (
                     <button type="button" className="look-pill look-lit" onClick={swonal.resetReps}>Start over</button>
                   ) : (
@@ -619,7 +639,7 @@ export const KioskLook: React.FC<Props> = (props) => {
                       <span>{moment === 'set' || !lastSet.current ? 'This set' : `That set: ${lastSet.current.reps} × ${compact(shownWeight(lastSet.current.lb, unit, lastSet.current.bar))} ${u}`}</span>
                       {moment === 'rest' && swonal.lastPrBanner && <span style={{ color: 'var(--set)' }}>New best</span>}
                     </div>
-                    {showData && trace.current.points.length > 1 && <div style={{ marginTop: 4 }}>{graphs(24)}</div>}
+                    {showData && trace.current.points.length > 1 && <div style={{ marginTop: 4 }}>{graphs(40, true)}</div>}
                   </div>
                 )}
               </>
@@ -763,7 +783,6 @@ export const KioskLook: React.FC<Props> = (props) => {
                     : item('Take turns', openTurns))}
                   {item('Friends', props.onFriends)}
                   {item('Phone', props.onPhone)}
-                  {item(swonal.showDemoPip ? 'Hide the form clip' : 'Show the form clip', () => swonal.setShowDemoPip(!swonal.showDemoPip))}
                   {item('Colors and lifters', props.onProfiles)}
                   {item('Classic screen', props.onClassic)}
                   {item('All settings', () => window.location.assign('/settings'))}
@@ -775,6 +794,7 @@ export const KioskLook: React.FC<Props> = (props) => {
                   {!step && item(justLift ? 'Pick an exercise' : 'Another exercise', () => go('free'))}
                   {!justLift && ex && item('Log a set by hand', () => void swonal.completeSet())}
                   {item('Another workout', () => props.onLibrary('routines'))}
+                  {ex && item(swonal.showDemoPip ? 'Hide the form clip' : 'Show the form clip', () => swonal.setShowDemoPip(!swonal.showDemoPip))}
                   {item('Step away', () => go('home'), open ? 'It stays open' : undefined)}
                   {open && <button type="button" onClick={() => (stepsLeft > 0 ? setMenu('end') : (setMenu(null), void swonal.finishActiveWorkout()))}>End workout</button>}
                 </>

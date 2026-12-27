@@ -21,7 +21,7 @@
 .look-badge { position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%; font-size: 13px; display: flex; align-items: center; justify-content: center; }
 .look-people { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px 14px; }
 .look-person { width: 80px; display: flex; flex-direction: column; align-items: center; gap: 7px; font-size: 14px; font-weight: 600; }
-.look-clip { left: 56px; top: 112px; width: 384px; height: 234px; pointer-events: none; transition: opacity .3s;
+.look-clip { left: 56px; top: 160px; width: 384px; height: 186px; transform-origin: 50% 100%; pointer-events: none; transition: opacity .3s;
   -webkit-mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent), linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
   mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent), linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
   -webkit-mask-composite: source-in; mask-composite: intersect; }
@@ -35,7 +35,7 @@
 .look-adds { flex: 1; height: 100%; display: flex; gap: 8px; }
 .look-adds > button { flex: 1; border-radius: 99px; font-weight: 600; color: var(--soft); box-shadow: inset 0 0 0 .8px color-mix(in srgb, var(--text-primary) 22%, transparent); }
 .look-menu { background: var(--menu); border-radius: 17px; padding: 5px 6px; top: 64px; z-index: 5; box-shadow: 0 8px 28px rgba(0,0,0,.45), inset 0 0 0 .8px var(--over); }
-.look-menu button { width: 100%; min-height: 32px; padding: 4px 10px; border-radius: 12px; display: block; text-align: left; font-size: 14.5px; font-weight: 600; }
+.look-menu button { width: 100%; min-height: 30px; padding: 3px 10px; border-radius: 12px; display: block; text-align: left; font-size: 14.5px; font-weight: 600; }
 .look-menu small, .look-tile small { display: block; font-size: 11.5px; font-weight: 400; opacity: .72; }
 .look-tile { flex: 1; min-width: 0; width: 100%; height: 56px; border-radius: 15px; background: var(--over); padding: 0 12px; text-align: left; font-size: 15px; font-weight: 700; }
 .look-tile:hover, .look-pill:hover { filter: brightness(1.12); }
@@ -43,7 +43,7 @@
 .look-choice { display: block; width: 100%; height: 33px; padding: 0 10px; border-radius: 10px; text-align: left; font-size: 13.5px; font-weight: 600; }
 .look-move { display: flex; width: 100%; height: 41px; align-items: center; justify-content: space-between; gap: 8px; border-bottom: .5px solid var(--over); font-size: 14.5px; font-weight: 600; text-align: left; }
 .look-move span:last-child { font-size: 13px; font-weight: 400; color: var(--mute); }
-.look-dial { touch-action: none; user-select: none; }
+.look-dial, .look-dial:focus { touch-action: none; user-select: none; outline: none; }
 .look-dial:focus-visible { outline: 2px solid var(--accent-ink); border-radius: 50%; }
 .look-guide { transition: opacity .25s; pointer-events: none; }
 .look-guide.gone { opacity: 0; transition: opacity .5s 1s; }
