@@ -323,6 +323,7 @@ class ProgramDeletionTest {
     fun `a paused run stays paused after the active one is deleted`() = withDb { db ->
         val user = db.createUser("Lifter")
         val first = db.program(user.id, "First", db.routine(user.id))
+        Thread.sleep(5) // started within a millisecond of each other, the first run also keeps a sliver of the second
         val second = db.program(user.id, "Second", db.routine(user.id, "Lower"))
         suspend fun shown() = db.listPrograms(user.id).single { it.id == first.id }
         val before = shown()
