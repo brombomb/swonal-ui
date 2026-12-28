@@ -213,14 +213,16 @@ class RoutineProgressStripView @JvmOverloads constructor(
             drawBanner(canvas, left, right, dp(COMPACT_BANNER_INSET), height - dp(COMPACT_BANNER_INSET))
             return
         }
+        val text = pr.compactLabel
+        val textLeft = right - stepPaint.measureText(text) - dp(14f)
         var barLeft = left
         if (side != null) {
-            barLeft += drawSide(canvas, side, left, midY, dp(9f), dp(SIDE_TEXT), (right - left) * 0.5f) + dp(14f)
+            val room = min((right - left) * 0.5f, max(0f, textLeft - left))
+            barLeft += drawSide(canvas, side, left, midY, dp(9f), dp(SIDE_TEXT), room) + dp(14f)
         }
         stepPaint.color = palette.textPrimary
-        val text = pr.compactLabel
         canvas.drawText(text, right, midY - (stepPaint.descent() + stepPaint.ascent()) * 0.5f, stepPaint)
-        drawBlockBar(canvas, pr, barLeft, right - stepPaint.measureText(text) - dp(14f), midY)
+        drawBlockBar(canvas, pr, barLeft, textLeft, midY)
     }
 
     private fun drawBlockBar(canvas: Canvas, pr: RoutineProgress, left: Float, right: Float, midY: Float) {

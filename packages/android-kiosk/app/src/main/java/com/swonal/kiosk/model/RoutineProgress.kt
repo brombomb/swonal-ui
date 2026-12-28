@@ -232,7 +232,7 @@ data class RoutineProgress(
          * The side facts of the step at [currentIndex], or null when it isn't a per-side step. A side is
          * done when [loggedSteps] holds its step (anyone's set, as for the card's marks).
          * [SideStatus.awaitingSwitch] goes by [ownLoggedSteps], the lifter's on screen: after a lifter
-         * change the step still asks them for Side 1.
+         * change the step still asks them for Side 1, and another lifter's Side 2 isn't theirs.
          */
         fun sideStatus(
             steps: List<RoutineStep>,
@@ -251,11 +251,12 @@ data class RoutineProgress(
             fun done(i: Int) = loggedSteps != null && i in loggedSteps
             val here = done(currentIndex)
             val there = paired && done(other)
+            fun own(i: Int) = ownLoggedSteps != null && i in ownLoggedSteps
             return SideStatus(
                 side = side,
                 side1Done = if (side == 1) here else there,
                 side2Done = if (side == 1) there else here,
-                awaitingSwitch = side == 1 && paired && !there && ownLoggedSteps?.contains(currentIndex) == true
+                awaitingSwitch = side == 1 && paired && own(currentIndex) && !own(other)
             )
         }
 

@@ -2519,9 +2519,12 @@ class MainActivity : AppCompatActivity() {
         } else if (!shownAwaitingSwitch) {
             binding.tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.lineCount.coerceIn(1, 2)
         }
-        shownAwaitingSwitch = awaitingSwitch
-        shownPerSide = sideStatus != null
-        styleSideViews(currentPalette, shownPerSide, awaitingSwitch)
+        val perSide = sideStatus != null
+        if (perSide != shownPerSide || awaitingSwitch != shownAwaitingSwitch) {
+            shownPerSide = perSide
+            shownAwaitingSwitch = awaitingSwitch
+            styleSideViews(currentPalette, perSide, awaitingSwitch) // applyTheme covers the start and a theme change
+        }
         binding.tvExerciseSubtitle.text = if (exerciseMissing) {
             MISSING_EXERCISE_HINT
         } else if (awaitingSwitch) {
