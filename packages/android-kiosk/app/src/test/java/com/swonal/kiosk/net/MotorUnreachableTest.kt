@@ -187,6 +187,8 @@ class MotorUnreachableTest {
                 if (disableUnacknowledged.get() && (path == "/api/motor/disable" || path == "/api/mock/ble-event")) {
                     return MockResponse().setResponseCode(503)
                 }
+                // Outside --mock the daemon refuses its mock endpoints, the WEIGHT OFF fallback included.
+                if (path == "/api/mock/ble-event") return MockResponse().setResponseCode(403)
                 val answer = MockResponse().setResponseCode(200).setBody("{}")
                 if (path == "/api/motor/disable") answer.setHeadersDelay(disableTakesMs.get(), TimeUnit.MILLISECONDS)
                 return answer

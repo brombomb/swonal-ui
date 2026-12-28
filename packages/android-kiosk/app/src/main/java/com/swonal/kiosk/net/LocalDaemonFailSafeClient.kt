@@ -623,7 +623,9 @@ class LocalDaemonFailSafeClient(
         repeat(3) { attempt ->
             sendIfOpen(buildJsonObject { put("type", "disable_weight") })
             // A sleeping motor is woken first, and the answer comes only then: the first attempt waits for it.
-            val asleep = attempt == 0 && _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING
+            // Only while its socket is up: a last frame from a daemon since gone says nothing about this one.
+            val asleep = attempt == 0 && _connected.value &&
+                _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING
             if (postEmergencyDisableHttp(if (asleep) wakeHttpClient else emergencyHttpClient)) return true
             if (attempt < 2) delay(80L)
         }
