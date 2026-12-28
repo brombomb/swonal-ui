@@ -11,21 +11,58 @@ class LookLogicTest {
     // --- Which screen shows
 
     @Test
-    fun `the weight on brings the dial up from every screen, and it stays once off`() {
+    fun `a refused handle press, on for a moment, moves no screen`() {
         LookScreen.values().forEach { from ->
             val place = LookPlace()
+            place.onConfirmedOff()
             place.go(from)
             place.onWeight(true)
-            assertEquals(LookScreen.LIFT, place.shown, "from $from")
+            assertEquals(from, place.shown, "from $from")
             place.onWeight(false)
-            assertEquals(LookScreen.LIFT, place.shown, "from $from")
+            assertEquals(from, place.shown, "from $from")
+            assertEquals(from, place.chosen, "from $from")
         }
+    }
+
+    @Test
+    fun `a weight that stays on brings the dial up from every screen until it is off`() {
+        LookScreen.values().forEach { from ->
+            val place = LookPlace()
+            place.onConfirmedOff()
+            place.go(from)
+            place.onWeight(true)
+            assertEquals(from != LookScreen.LIFT, place.waiting, "from $from")
+            place.onWeightStays()
+            assertEquals(LookScreen.LIFT, place.shown, "from $from")
+            assertEquals(from, place.chosen, "from $from")
+            place.onWeight(false)
+            assertEquals(from, place.shown, "from $from")
+        }
+    }
+
+    @Test
+    fun `a weight already on as the look opens shows the dial at once`() {
+        val place = LookPlace()
+        place.onWeight(true)
+        assertEquals(LookScreen.LIFT, place.shown)
+    }
+
+    @Test
+    fun `a workout ended with the weight on leaves the dial once it is off`() {
+        val place = LookPlace()
+        place.logIn()
+        place.onWorkout(true)
+        place.onWeight(true)
+        place.onWorkout(false)
+        assertEquals(LookScreen.LIFT, place.shown)
+        place.onWeight(false)
+        assertEquals(LookScreen.HOME, place.shown)
     }
 
     @Test
     fun `logging out with the weight on does nothing`() {
         val place = LookPlace()
-        place.logIn()
+        place.go(LookScreen.LIFT)
         place.onWeight(true)
         place.logOut()
         assertEquals(LookScreen.LIFT, place.shown)

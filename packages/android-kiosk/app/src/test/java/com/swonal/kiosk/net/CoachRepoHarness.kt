@@ -125,6 +125,12 @@ internal class CoachRepoHarness(
         assertTrue(repo.isWeightCurrentlyEngaged(), "the kiosk never read the weight on")
     }
 
+    /** The daemon refused a handle press while the kiosk holds them ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
+    fun sendHeldPress() {
+        val payload = """{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"held"}"""
+        synchronized(daemonSockets) { daemonSockets.forEach { it.send(payload) } }
+    }
+
     /** Sends a weight-off telemetry frame from the mock local daemon socket. */
     fun sendLocalFrame(lb: Double, mode: String = "standard", pct: Int = 0) {
         val payload = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"profile_mode":"$mode","modifier_pct":$pct}"""

@@ -17,8 +17,8 @@ describe('what a free lift starts at', () => {
 
   it('SAFETY: an exercise picked, another lifter and Just Lift all start there, but a routine step keeps its own weight', () => {
     expect(hook).toMatch(/newLookOn\(\)\s*\? lowestLoad\(MIN_WEIGHT_LB\)\s*: loadForExercise\(exercise, suggested/);
-    expect(hook).toMatch(/load = routineStepLoad\(currentStep\);\s*\} else if \(newLookOn\(\)\) \{\s*load = lowestLoad\(MIN_WEIGHT_LB\);/);
-    expect(hook).toContain('if (newLookOn()) sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id);');
+    expect(hook).toMatch(/load = routineStepLoad\(currentStep\);\s*\} else if \(startsLow \|\| !activeExercise\) \{\s*load = lowestLoad\(MIN_WEIGHT_LB\);/);
+    expect(hook).toContain('if (newLookOn() && !sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id)) showMotorNotice(LOAD_NOT_SENT);');
   });
 });
 
@@ -29,7 +29,7 @@ describe('which screen the new look shows', () => {
       expect(shownScreen(on)).toBe('lift');
       expect(shownScreen(movePlace(on, { type: 'go', screen: 'home' }))).toBe('lift');
       expect(shownScreen(movePlace(on, { type: 'logOut' }))).toBe('lift');
-      expect(shownScreen(movePlace(on, { type: 'weight', on: false }))).toBe('lift');
+      expect(shownScreen(movePlace(on, { type: 'weight', on: false }))).toBe(chosen === 'who' ? 'who' : 'lift');
     }
   });
 

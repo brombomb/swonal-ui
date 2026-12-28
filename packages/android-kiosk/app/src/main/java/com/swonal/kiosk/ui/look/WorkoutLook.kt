@@ -120,6 +120,12 @@ internal class WorkoutLook(
     private val restOver = RestOver()
     private var over = -1
     private val overTick = Runnable { refresh() }
+    private val weightStays = Runnable {
+        place.onWeightStays()
+        dialCameUp()
+        refresh()
+    }
+    private var dialChosen = false
     private lateinit var act: TextView
     private lateinit var cancelAuto: LookIcon
     private lateinit var card: LinearLayout
@@ -439,15 +445,23 @@ internal class WorkoutLook(
         if (next == on) return
         on = next
         place.onWeight(next)
+        frame.removeCallbacks(weightStays)
+        if (place.waiting) frame.postDelayed(weightStays, LookPlace.BLIP_MS)
         if (next) {
             closeMenu()
-            loggingIn = null
+            if (!place.waiting) dialCameUp()
             if (repo.setRepCountFlow.value == 0) trace.reset()
             traceOfSet = true
         } else {
             cardGraphs.show(trace)
         }
         if (paletteShown != null) refresh()
+    }
+
+    private fun dialCameUp() {
+        if (place.shown != LookScreen.LIFT) return
+        closeMenu()
+        loggingIn = null
     }
 
     fun onSleep() {
@@ -493,8 +507,14 @@ internal class WorkoutLook(
         val offered = !on && repo.overloadPillOffered(ui, f)
         val slow = on && binding.btnEnableSpotterAlert.visibility == View.VISIBLE
         val s = seen
+        val confirmedOff = repo.isWeightConfirmedOff()
+        if (confirmedOff) place.onConfirmedOff()
         val screen = place.shown
-        val offPillShown = screen != LookScreen.LIFT && !repo.isWeightConfirmedOff()
+        if ((place.chosen == LookScreen.LIFT) != dialChosen) {
+            dialChosen = !dialChosen
+            onScreenChanged?.invoke()
+        }
+        val offPillShown = screen != LookScreen.LIFT && !confirmedOff
         if ((offPill.visibility == View.VISIBLE) != offPillShown) offPill.visibility = if (offPillShown) View.VISIBLE else View.GONE
         if (s.screen == screen && s.moment == moment && s.on == on && s.reps == full && s.lighter == lighter && s.minus == b.minus && s.plus == b.plus &&
             s.auto == auto && s.offered == offered && s.mode == f.profileMode && s.pct == f.modifierPct && s.accessory == f.accessory && s.spotter == slow && s.over == over
@@ -909,7 +929,7 @@ internal class WorkoutLook(
             logOut()
             logIn(id)
         } else {
-            repo.switchUser(id)
+            repo.logInAs(id)
         }
     }
 

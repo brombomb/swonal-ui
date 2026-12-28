@@ -35,8 +35,9 @@ export function movePlace(p: LookPlace, move: LookMove): LookPlace {
   switch (move.type) {
     case 'weight':
       if (move.on === p.weightOn) return p;
-      // Stays on the dial once the weight is off again: that is where the lifter is.
-      return { ...p, weightOn: move.on, chosen: move.on ? 'lift' : p.chosen };
+      // Stays on the dial once the weight is off again: that is where the lifter is. With nobody logged in, back to
+      // "Who's lifting?": a handle press refused at the machine reads as on for a moment.
+      return { ...p, weightOn: move.on, chosen: move.on && p.chosen !== 'who' ? 'lift' : p.chosen };
     case 'workout':
       if (move.open === p.workoutOpen) return p;
       if (p.chosen === 'who') return { ...p, workoutOpen: move.open };

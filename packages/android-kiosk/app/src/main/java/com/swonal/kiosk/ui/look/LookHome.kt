@@ -31,6 +31,7 @@ import com.swonal.kiosk.ui.StreakFlame
 import com.swonal.kiosk.ui.dialogs.AppSettingsDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -102,8 +103,8 @@ internal class LookHome(private val look: WorkoutLook) {
     }
 
     /** The lifter's program, read off the main thread when the lifter, their sets, the day or this screen changes. */
-    suspend fun observe() {
-        look.launch {
+    suspend fun observe(): Unit = coroutineScope {
+        launch {
             repo.heldWorkouts.collect {
                 key = ""
                 render()

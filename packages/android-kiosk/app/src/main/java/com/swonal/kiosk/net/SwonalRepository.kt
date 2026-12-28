@@ -4312,6 +4312,8 @@ class SwonalRepository(
             // press with a weight off). Not a cutout (no banner to acknowledge, no cutout cue, the countdown keeps
             // running); just say so. A held press whose weight off the daemon couldn't confirm comes as
             // HELD_PRESS_NOT_CONFIRMED_OFF, which is no held press: a cutout.
+            // Away from the dial a press is only ignored: there is no step it could be about
+            if (dialHidden && event.reason == STEP_LOAD_PENDING) return
             val now = System.currentTimeMillis()
             if (now - heldPressShownAtMs > 1_000L || heldMessage != heldPressShownMessage) {
                 heldPressShownAtMs = now
@@ -10585,6 +10587,9 @@ class SwonalRepository(
                         // Until a load moves the dial (or they have none), it still shows the previous lifter's: the
                         // weight buttons wait ([switchLoadWait]), until this switch's coroutine ends at the latest.
                         switchLoadWait = SwitchLoadWait(user.name, monotonicNowMs() + switchLoadWaitMs, dialLoadSeq.get())
+                        // Their own weight follows once their records are read. Until then the lowest, so turning the
+                        // weight on meanwhile never starts them at the last lifter's.
+                        if (prefs.startsLow && workInWeight == null && !isWeightCurrentlyEngaged()) sendLowest(owedIfLinkLost = true)
                     }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
@@ -11593,7 +11598,8 @@ class SwonalRepository(
             fun mayResume(): Boolean {
                 val ui=_uiStateFlow.value
                 // A held workout can go on with another of its lifters' sets than the one who logged in
-                return (ui.activeUser?.id==uid || held?.isFor(ui.activeUser?.id)==true) && !ui.authRequired && !ui.sessionState.partnerModeEnabled &&
+                return (held == null || synchronized(telemetryLock) { isWaitingLocked(held) }) &&
+                    (ui.activeUser?.id==uid || held?.isFor(ui.activeUser?.id)==true) && !ui.authRequired && !ui.sessionState.partnerModeEnabled &&
                     ui.sessionState.activeSessionId==null && ui.routineSteps.isEmpty() && workoutScreenMayChange()
             }
             var initialIndex=0
@@ -13605,6 +13611,13 @@ class SwonalRepository(
         }
     }
 
+    /** Sessions of held workouts being ended now: not to be resumed, nor ended twice. Guarded by [telemetryLock]. */
+    private val endingHeld = HashSet<String>()
+
+    /** Under [telemetryLock]: whether [held] still waits to be picked up. */
+    private fun isWaitingLocked(held: HeldWorkout): Boolean =
+        held.sessionId !in endingHeld && _heldWorkouts.value.any { it.sessionId == held.sessionId }
+
     /**
      * Stepping away: the routine shown is put aside at its set, for whoever was lifting, and nothing of it runs on: not
      * its rest, its voice or its weight. Nothing changes while the weight is (or may be) on, or with no routine shown.
@@ -13614,7 +13627,9 @@ class SwonalRepository(
         if (!prefs.startsLow || ui.authRequired || ui.routineSteps.isEmpty() || isWeightCurrentlyEngaged()) return
         val lifter = ui.activeUser?.id
         holding = scope.launch {
-            finishWorkoutInternal(hold = true, holdFor = lifter)
+            // A set being logged now is saved, and the routine moved on, first
+            logSetMutex.withLock { }
+            finishWorkoutInternal(hold = true, holdFor = lifter, holdRun = ui.routineSteps)
             startLowForNextLifter()
         }
     }
@@ -13633,19 +13648,41 @@ class SwonalRepository(
     /** Ends [held] without picking it up: saved with the sets it has, or removed with them. */
     fun endHeldWorkout(held: HeldWorkout, save: Boolean) {
         if (_uiStateFlow.value.authRequired) return
+        synchronized(telemetryLock) {
+            if (!isWaitingLocked(held)) return
+            endingHeld += held.sessionId
+        }
         scope.launch {
-            changeHeld { all -> all.filter { it.sessionId != held.sessionId } }
-            if (save) saveHeld(held) else deleteEndedWorkout(held.sessionId)
+            try {
+                // It leaves the list only once it is ended, so one that couldn't be isn't lost
+                val ended = if (save) saveHeld(held) else deleteEndedWorkout(held.sessionId)
+                if (ended) changeHeld { all -> all.filter { it.sessionId != held.sessionId } }
+                else if (save) _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't end the workout. It is still paused."))
+            } finally {
+                synchronized(telemetryLock) { endingHeld -= held.sessionId }
+            }
         }
     }
 
-    private suspend fun saveHeld(held: HeldWorkout) {
-        val session = runCatching { localEngine.db.getSessionWithLogs(held.sessionId) }.getOrNull() ?: return
-        // Nothing was done in it: no empty workout in History
-        if (session.setLogs.isEmpty()) runCatching { localEngine.deleteHistoryWorkout(held.sessionId) }
-        else if (session.completedAt == null) runCatching { localEngine.completeSession(held.sessionId) }
-        runCatching { refreshAfterHistoryEdit() }
+    /** Returns whether it is ended: saved, or gone. */
+    private suspend fun saveHeld(held: HeldWorkout): Boolean {
+        val ended = runCatching {
+            val session = localEngine.db.getSessionWithLogs(held.sessionId)
+            when {
+                session == null || session.completedAt != null -> true
+                // Nothing was done in it: no empty workout in History
+                session.setLogs.isEmpty() -> localEngine.deleteHistoryWorkout(held.sessionId).status.let {
+                    it == HistoryEditStatus.DONE || it == HistoryEditStatus.NOT_FOUND
+                }
+                else -> localEngine.completeSession(held.sessionId) != null
+            }
+        }.getOrDefault(false)
+        if (ended) runCatching { refreshAfterHistoryEdit() }
+        return ended
     }
+
+    /** Counts the logins asked for ([logInAs]): only the latest goes ahead. */
+    private val loginSeq = AtomicLong()
 
     /**
      * [userId] logs in. A Free Lift someone else left open is saved first, so their sets and the new lifter's don't end up
@@ -13656,32 +13693,39 @@ class SwonalRepository(
             switchUser(userId)
             return
         }
+        val login = loginSeq.incrementAndGet()
         scope.launch {
             holding?.join()
+            if (loginSeq.get() != login) return@launch
             val ui = _uiStateFlow.value
             val turns = ui.sessionState.partnerModeEnabled && userId in ui.sessionState.partnerUserIds
             val left = ui.sessionState.activeSessionId
             if (left != null && !turns && ui.routineSteps.isEmpty() && !ui.authRequired && !isWeightCurrentlyEngaged()) {
                 finishWorkoutInternal(expectedSessionId = left, quiet = true)
             }
-            switchUser(userId)
+            synchronized(telemetryLock) { if (loginSeq.get() == login) switchUser(userId) }
         }
     }
 
-    /** Once the finish let go of [sessionId]. Returns whether it is gone. */
+    /** Once the finish let go of [sessionId]. Returns whether it is ended: gone, or else saved. */
     private suspend fun deleteEndedWorkout(sessionId: String): Boolean = withContext(NonCancellable) {
         val status = runCatching { localEngine.deleteHistoryWorkout(sessionId).status }.getOrNull()
         val gone = status == HistoryEditStatus.DONE || status == HistoryEditStatus.NOT_FOUND
         if (gone) {
             heartRateRecorder.clearSession(sessionId)
             runCatching { refreshAfterHistoryEdit() }
-        } else {
-            runCatching { localEngine.completeSession(sessionId, keepLive = true) }
         }
+        val saved = !gone && runCatching { localEngine.completeSession(sessionId, keepLive = true) }.getOrNull() != null
         _effectsFlow.tryEmit(
-            KioskEffect.ShowMessage(if (gone) "Workout ended. Nothing was saved." else "Couldn't remove the workout, so it was saved. Delete it in History.")
+            KioskEffect.ShowMessage(
+                when {
+                    gone -> "Workout ended. Nothing was saved."
+                    saved -> "Couldn't remove the workout, so it was saved. Delete it in History."
+                    else -> "Couldn't remove the workout. Delete it in History."
+                }
+            )
         )
-        gone
+        gone || saved
     }
 
     /** Under telemetryLock, serialize session publication with attachment and weight delivery. */
@@ -14039,7 +14083,7 @@ class SwonalRepository(
      * dropped.
      */
     private suspend fun finishWorkoutInternal(expectedStep: KioskUiState? = null, expectedSessionId: String? = null, discard: Boolean = false,
-        hold: Boolean = false, holdFor: String? = null, quiet: Boolean = false
+        hold: Boolean = false, holdFor: String? = null, holdRun: List<RoutineStep>? = null, quiet: Boolean = false
     ) {
         // Leave the routine first, then complete its session. Checking the expected step, reading
         // the session and leaving the routine are one unit under telemetryLock (shared with step,
@@ -14052,18 +14096,25 @@ class SwonalRepository(
         // telemetryLock) until its completion is written: History can't delete it in between.
         var finishHold: ActiveWorkoutGuard.Hold? = null
         var gaveWay = emptyList<HeldWorkout>()
+        // False for a [hold] of a routine whose last set is already logged: that one is done, and saved.
+        var aside = hold
         val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (hold) {
-                // Checked again here: the weight can have come on, or the workout ended, since it was asked for
+                // Checked again here: the weight can have come on, or the workout ended or given way to another, since it
+                // was asked for
                 val step = cur.currentStep
                 val id = cur.sessionState.activeSessionId
-                val lifter = holdFor ?: cur.activeUser?.id
-                if (step == null || lifter == null || isWeightCurrentlyEngaged()) return@synchronized false
-                if (id != null) {
+                // Taking turns, a set logged meanwhile passes it on: whoever is up now
+                val lifter = holdFor?.takeUnless { cur.sessionState.partnerModeEnabled } ?: cur.activeUser?.id
+                if (step == null || lifter == null || cur.routineSteps !== holdRun || isWeightCurrentlyEngaged()) return@synchronized false
+                // Its set logged already, only not moved on from: the next one is up, never the same set again
+                val next = cur.currentStepIdx + if (loggedAwaitingAdvance?.isShownFor(cur, lifter) == true) 1 else 0
+                aside = next <= cur.routineSteps.lastIndex
+                if (id != null && aside) {
                     val turns = cur.sessionState.partnerUserIds.takeIf { cur.sessionState.partnerModeEnabled }.orEmpty()
                     val new = HeldWorkout(
-                        id, runningTemplateId, cur.activeTemplateName ?: "Workout", cur.routineSteps, cur.currentStepIdx, lifter, turns
+                        id, runningTemplateId, cur.activeTemplateName ?: "Workout", cur.routineSteps, next, lifter, turns
                     )
                     changeHeld { all -> HeldWorkout.add(all, new).also { gaveWay = it.second }.first }
                 }
@@ -14122,13 +14173,13 @@ class SwonalRepository(
         cancelAutoComplete()
         val completed = try {
             // Its summary takes the PR read its completion (below) starts.
-            if (!discard && !hold) sessionId?.let { awaitSummaryPrRead(it) }
+            if (!discard && !aside) sessionId?.let { awaitSummaryPrRead(it) }
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
             // deleted it since; finishing brings it back in the same transaction, unless another
             // finish (a phone's) completed it first (see SwonalDatabase.markSessionCompleted).
-            sessionId?.takeUnless { discard || hold }?.let { id ->
+            sessionId?.takeUnless { discard || aside }?.let { id ->
                 beforeFinishCompletionForTest?.invoke()
                 runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull()
             }
@@ -14148,7 +14199,8 @@ class SwonalRepository(
         if (discard) sessionId?.let { deleteEndedWorkout(it) }
         if (hold) {
             if (_uiStateFlow.value.sessionState.partnerModeEnabled) setPartnerMode(false)
-            gaveWay.forEach { saveHeld(it) }
+            // One that couldn't be saved stays paused too
+            gaveWay.forEach { if (!saveHeld(it)) changeHeld { all -> all + it } }
         }
         // Its completion failed: the session left is put away. A started queued workout whose own
         // admission failed on it no longer waits for that session's admission (it stays queued).
@@ -14168,7 +14220,7 @@ class SwonalRepository(
             // Its PRs: those of the sets its completion saved.
             beforeSummaryPrReadForTest?.invoke(completed)
             val prs = completedWorkoutPrHits(completed)
-            if (!quiet) _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prs))
+            if (!quiet && !hold) _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prs))
         }
         afterFinishWorkoutForTest?.invoke()
     }

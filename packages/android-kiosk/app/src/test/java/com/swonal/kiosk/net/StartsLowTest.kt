@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.HeldWorkout
 import com.swonal.kiosk.model.SwonalJson
@@ -136,7 +137,7 @@ class StartsLowTest {
         repo.switchUser("u-blake")
         until("sent") { weights().isNotEmpty() }
         settle()
-        assertEquals(listOf(5.0), weights())
+        assertEquals(setOf(5.0), weights().toSet())
         assertEquals("u-blake", repo.uiStateFlow.value.activeUser?.id)
     }
 
@@ -172,9 +173,10 @@ class StartsLowTest {
         assertEquals(listOf(40.0), weights())
         motorAt(30.0)
         repo.switchUser("u-blake")
-        until("sent") { weights().isNotEmpty() }
+        until("sent") { 40.0 in weights() }
         settle()
-        assertEquals(listOf(40.0), weights())
+        // The lowest as they are shown, then the step's own once their records are read
+        assertEquals(listOf(5.0, 40.0), weights())
     }
 
     @Test
@@ -300,12 +302,121 @@ class StartsLowTest {
         assertEquals(listOf(first), repo.prefs.heldWorkouts)
         repo.endHeldWorkout(first, save = false)
         awaitMessage("Workout ended. Nothing was saved.")
-        assertTrue(repo.heldWorkouts.value.isEmpty())
+        until("off the list") { repo.heldWorkouts.value.isEmpty() }
         assertTrue(repo.localEngine.listSessions("u-alex").isEmpty())
         val second = paused()
         repo.endHeldWorkout(second, save = true)
         until("saved") { runBlocking { repo.localEngine.db.getSessionWithLogs(second.sessionId)?.completedAt != null } }
-        assertTrue(repo.prefs.heldWorkouts.isEmpty())
+        until("off the list") { repo.prefs.heldWorkouts.isEmpty() }
+    }
+
+    private suspend fun CoachRepoHarness.heldAfterSet(next: Int): HeldWorkout {
+        motorAt(5.0)
+        startRoutine()
+        doSet(next = next)
+        repo.holdWorkout()
+        until("held") { repo.heldWorkouts.value.size == 1 && repo.uiStateFlow.value.routineSteps.isEmpty() }
+        settle()
+        return repo.heldWorkouts.value.single()
+    }
+
+    @Test
+    fun `ending a paused workout that was picked up meanwhile leaves it running`() = low {
+        val held = heldAfterSet(next = 1)
+        motorAt(5.0)
+        repo.resumeHeldWorkout(held)
+        until("resumed") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+        repo.endHeldWorkout(held, save = false)
+        repo.endHeldWorkout(held, save = true)
+        settle()
+        assertEquals(held.sessionId, repo.localEngine.getSessionState().activeSessionId)
+        val session = repo.localEngine.db.getSessionWithLogs(held.sessionId)!!
+        assertNull(session.completedAt)
+        assertEquals(1, session.setLogs.size)
+    }
+
+    @Test
+    fun `a paused workout that can't be saved stays paused`() = low {
+        val held = heldAfterSet(next = 1)
+        repo.localEngine.db.withDb {
+            it.execSQL("CREATE TRIGGER no_finish BEFORE UPDATE ON workout_sessions BEGIN SELECT RAISE(ABORT, 'no'); END")
+        }
+        repo.endHeldWorkout(held, save = true)
+        awaitMessage("Couldn't end the workout. It is still paused.")
+        assertEquals(listOf(held), repo.heldWorkouts.value)
+        repo.localEngine.db.withDb { it.execSQL("DROP TRIGGER no_finish") }
+        until("ended") {
+            repo.endHeldWorkout(held, save = true)
+            repo.heldWorkouts.value.isEmpty()
+        }
+        assertTrue(repo.localEngine.db.getSessionWithLogs(held.sessionId)!!.completedAt != null)
+    }
+
+    /** A phone logs the set shown; the kiosk stays on it until its lifter moves on. */
+    private suspend fun CoachRepoHarness.logFromPhone(set: Int) {
+        val session = repo.localEngine.getSessionState().activeSessionId!!
+        repo.logRemoteSet(session, "ex-row", "u-alex", setNumber = set) {
+            repo.localEngine.logSet(
+                sessionId = session, userId = it!!, exerciseId = "ex-row", setNumber = set,
+                weightLb = 40.0, repsCompleted = 5, remote = true
+            )
+        }.getOrThrow()
+    }
+
+    @Test
+    fun `a set logged but not moved on from isn't due again after a pause`() = low {
+        motorAt(5.0)
+        startRoutine()
+        logFromPhone(set = 1)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
+        motorAt(40.0)
+        repo.holdWorkout()
+        until("held") { repo.heldWorkouts.value.size == 1 }
+        assertEquals(1, repo.heldWorkouts.value.single().stepIdx)
+    }
+
+    @Test
+    fun `stepping away after the last set saves the workout`() = low {
+        motorAt(5.0)
+        startRoutine()
+        doSet(next = 1)
+        doSet(next = 2)
+        val session = repo.localEngine.getSessionState().activeSessionId!!
+        logFromPhone(set = 3)
+        repo.holdWorkout()
+        until("done") { repo.uiStateFlow.value.routineSteps.isEmpty() }
+        until("saved") { runBlocking { repo.localEngine.db.getSessionWithLogs(session)?.completedAt != null } }
+        assertTrue(repo.heldWorkouts.value.isEmpty())
+        assertEquals(3, repo.localEngine.db.getSessionWithLogs(session)!!.setLogs.size)
+    }
+
+    @Test
+    fun `of two logins in a row, the last one stands`() = low {
+        motorAt(5.0)
+        startRoutine()
+        repo.holdWorkout()
+        repo.logInAs("u-blake")
+        repo.logInAs("u-alex")
+        until("put aside") { repo.uiStateFlow.value.routineSteps.isEmpty() }
+        settle()
+        assertEquals("u-alex", repo.localEngine.getSessionState().activeUserId)
+        assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
+    }
+
+    @Test
+    fun `the next lifter's weight is the lowest from the moment they are shown`() = low {
+        pick("ex-row")
+        motorAt(80.0)
+        var atPublish = emptyList<Double>()
+        repo.afterSwitchPublishedForTest = {
+            // The rest of the switch waits here, so what is sent now went out with the lifter's name
+            val end = System.nanoTime() + 2_000_000_000L
+            while (weights().isEmpty() && System.nanoTime() < end) Thread.sleep(10)
+            atPublish = weights()
+        }
+        repo.switchUser("u-blake")
+        until("published") { atPublish.isNotEmpty() }
+        assertEquals(listOf(5.0), atPublish)
     }
 
     @Test
@@ -434,6 +545,21 @@ class StartsLowTest {
         online()
         repo.toggleWeight()
         awaitCommand("enable_weight")
+    }
+
+    @Test
+    fun `a handle press away from the dial is ignored without a word`() = low {
+        online()
+        repo.setDialOnScreen(true)
+        sendHeldPress()
+        awaitMessage(STEP_LOAD_SENDING_MESSAGE)
+        repo.setDialOnScreen(false)
+        val said = messages().size
+        delay(1_100)
+        sendHeldPress()
+        settle()
+        assertEquals(said, messages().size, "${messages()}")
+        assertNull(repo.uiStateFlow.value.safetyEvent)
     }
 
     @Test

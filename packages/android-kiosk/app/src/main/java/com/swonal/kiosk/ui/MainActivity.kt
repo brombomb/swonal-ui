@@ -556,7 +556,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncDialOnScreen() {
         val look = look
         app.repository.setDialOnScreen(
-            onScreen && overDial.isEmpty() && (look == null || look.place.shown == com.swonal.kiosk.ui.look.LookScreen.LIFT)
+            onScreen && overDial.isEmpty() && (look == null || look.place.chosen == com.swonal.kiosk.ui.look.LookScreen.LIFT)
         )
     }
 

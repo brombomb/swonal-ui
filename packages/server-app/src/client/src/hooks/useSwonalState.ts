@@ -2198,17 +2198,19 @@ export function useSwonalState() {
       const target = users.find((u) => u.id === userId);
       // Never substitute a Free Lift suggestion while the installed routine is hidden.
       if (installedSession.current && (!currentStep || installedSession.current !== sharedSessionIdRef.current)) return;
-      if (target && activeExercise) {
+      // Just Lift has no exercise, but in the new look the next lifter starts at the lowest there too.
+      const startsLow = !currentStep && newLookOn();
+      if (target && (activeExercise || (startsLow && selectedExerciseId === JUST_LIFT_ID))) {
         // In a routine, the step's own load for this lifter, as Next and Prev load it (its weight, mode and %, or
         // their AUTO weight on a kiosk); in a free lift, 85% of their best on the exercise, in the mode shown.
         let load: WeightLoad | null = null;
-        if (currentStep && !canLoadExercise(activeExercise, currentStep.accessory)) {
+        if (currentStep && activeExercise && !canLoadExercise(activeExercise, currentStep.accessory)) {
           showMotorNotice(LOAD_NOT_SENT);
           return;
         }
         if (currentStep) {
           load = routineStepLoad(currentStep);
-        } else if (newLookOn()) {
+        } else if (startsLow || !activeExercise) {
           load = lowestLoad(MIN_WEIGHT_LB);
         } else {
           const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
@@ -2265,6 +2267,7 @@ export function useSwonalState() {
       refreshUserHistory,
       users,
       activeExercise,
+      selectedExerciseId,
       currentStep,
       sendStepIntent,
       showMotorNotice,
@@ -2359,8 +2362,8 @@ export function useSwonalState() {
   );
 
   /**
-   * Just Lift: no exercise and no routine. Reps count, but with no exercise a set can't be logged. The attachment and
-   * weight stay as they are. Same as the kiosk's `selectJustLift`.
+   * Just Lift: no exercise and no routine. Reps count, but with no exercise a set can't be logged. The attachment
+   * stays as it is, and so does the weight, unless the new look starts it at the lowest. Same as the kiosk's `selectJustLift`.
    */
   const selectJustLift = useCallback(() => {
     if (telemetry.weight_enabled) return;
@@ -2374,8 +2377,8 @@ export function useSwonalState() {
     setSelectedExerciseId(JUST_LIFT_ID);
     // A load still owed was for the step or exercise before
     owedLoadDropped(owedStepLoad.clear(), false);
-    if (newLookOn()) sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id);
-  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, activeUser?.id]);
+    if (newLookOn() && !sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id)) showMotorNotice(LOAD_NOT_SENT);
+  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, showMotorNotice, activeUser?.id]);
 
   const startWorkoutTemplate = useCallback(
     async (

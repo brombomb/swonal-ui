@@ -17,14 +17,33 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
     var chosen: LookScreen = LookScreen.WHO
         private set
     private var weightOn = false
+    private var dialUp = false
+    private var seenOff = false
 
-    /** The dial's screen whenever the weight is (or may be) on, whatever was chosen. */
-    val shown: LookScreen get() = if (weightOn) LookScreen.LIFT else chosen
+    /** What was chosen, or the dial's screen while the weight is (or may be) on for more than a refused press. */
+    val shown: LookScreen get() = if (weightOn && dialUp) LookScreen.LIFT else chosen
 
-    /** The weight on: its screen stays once it is off again, so a set started from the handle ends beside the dial. */
+    /** The weight is on beside another screen, for now: [onWeightStays] follows if it is still on after [BLIP_MS]. */
+    val waiting: Boolean get() = weightOn && !dialUp
+
+    /**
+     * Away from the dial a handle press is refused, but the motor board turns the weight on by itself until the daemon
+     * turns it off again. That moment changes no screen (the "Weight off" button shows meanwhile). A weight already on
+     * as this look opens brings the dial up at once.
+     */
     fun onWeight(on: Boolean) {
         weightOn = on
-        if (on) chosen = LookScreen.LIFT
+        dialUp = on && (chosen == LookScreen.LIFT || !seenOff)
+    }
+
+    /** The motor itself read off: from here on a weight coming on is a new one. */
+    fun onConfirmedOff() {
+        seenOff = true
+    }
+
+    /** It wasn't a refused press: the dial until the weight is off, then back to what was chosen. */
+    fun onWeightStays() {
+        if (weightOn) dialUp = true
     }
 
     /** A workout that opens (here or from a phone) goes to the dial; one that ends goes Home. Logged out, neither shows. */
@@ -49,6 +68,11 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
 
     fun home() {
         chosen = if (workoutOpen) LookScreen.LIFT else LookScreen.HOME
+    }
+
+    companion object {
+        /** The daemon turns a refused press off, and confirms it, within 3 s. */
+        const val BLIP_MS = 4_000L
     }
 }
 
