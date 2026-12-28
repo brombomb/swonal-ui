@@ -1425,7 +1425,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1 min-w-[200px] flex-1">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h3 className="min-w-0 break-words text-base font-black tracking-tight">{tmpl.name}</h3>
                               {owner && (
                                 <span

@@ -21,6 +21,7 @@ describe('saved routine cards on a phone', () => {
     const buttons = actions.split('<button').slice(1);
     expect(buttons).toHaveLength(5);
     for (const button of buttons) expect(button).toMatch(/className="[^"]*min-h-\[44px\]/);
+    expect(buttons[4]).toMatch(/className="[^"]*min-w-\[44px\]/); // only an icon
   });
 
   it('breaks a name with no spaces instead of pushing past the card', () => {

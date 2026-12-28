@@ -13,8 +13,9 @@ export interface LandingDevice {
  * window, so rotating the phone or resizing a desktop window changes nothing.
  */
 export function landingPath(pathname: string, device: LandingDevice): string {
-  const isPhone =
-    device.maxTouchPoints > 0 && Math.min(device.screenWidth, device.screenHeight) < KIOSK_MIN_SHORT_SIDE;
+  const shortSide = Math.min(device.screenWidth, device.screenHeight);
+  // 0: a web view that doesn't know its screen yet. That is no phone.
+  const isPhone = device.maxTouchPoints > 0 && shortSide > 0 && shortSide < KIOSK_MIN_SHORT_SIDE;
   return pathname === '/' && isPhone ? '/companion' : pathname;
 }
 

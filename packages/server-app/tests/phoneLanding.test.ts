@@ -19,6 +19,8 @@ describe('where the bare address lands', () => {
     expect(landingPath('/', { screenWidth: 1920, screenHeight: 1080, maxTouchPoints: 0 })).toBe('/');
     // no touch: a small or zoomed-in desktop screen
     expect(landingPath('/', { screenWidth: 960, screenHeight: 540, maxTouchPoints: 0 })).toBe('/');
+    // a web view that doesn't know its screen size yet
+    expect(landingPath('/', { screenWidth: 0, screenHeight: 0, maxTouchPoints: 10 })).toBe('/');
   });
 
   it('leaves every path that was asked for', () => {
