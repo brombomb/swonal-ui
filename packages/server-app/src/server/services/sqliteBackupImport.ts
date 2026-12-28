@@ -172,24 +172,45 @@ function parseWeekStart(v: unknown): number | null {
   return n !== null && n >= 1 && n <= 7 ? n : null;
 }
 
+async function hardenUntrustedSqlite(client: PrismaClient): Promise<void> {
+  // Prevent untrusted schema expressions, triggers, or virtual tables from executing during import.
+  await client.$queryRawUnsafe(`PRAGMA trusted_schema = OFF`);
+  await client.$queryRawUnsafe(`PRAGMA query_only = ON`);
+  const check = await client.$queryRawUnsafe<Array<Record<string, unknown>>>(`PRAGMA quick_check(1)`);
+  const firstVal = check[0] ? Object.values(check[0])[0] : null;
+  if (typeof firstVal !== 'string' || firstVal.toLowerCase() !== 'ok') {
+    throw new SqliteBackupImportError('Uploaded SQLite database failed integrity check.');
+  }
+}
+
 async function listTables(client: PrismaClient): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown }>>(
-    `SELECT name FROM sqlite_master WHERE type = 'table'`
+  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown; sql?: unknown }>>(
+    `SELECT name, sql FROM sqlite_master WHERE type = 'table'`
   );
   const out = new Set<string>();
   for (const r of rows) {
-    if (typeof r.name === 'string') out.add(r.name);
+    if (typeof r.name !== 'string') continue;
+    if (typeof r.sql === 'string' && /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(r.sql)) {
+      throw new SqliteBackupImportError(`Untrusted SQLite backup contains virtual table "${r.name}".`);
+    }
+    out.add(r.name);
   }
   return out;
 }
 
 async function listColumns(client: PrismaClient, table: string): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown }>>(
-    `PRAGMA table_info("${table}")`
+  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown; hidden?: unknown }>>(
+    `PRAGMA table_xinfo("${table}")`
   );
   const out = new Set<string>();
   for (const r of rows) {
-    if (typeof r.name === 'string') out.add(r.name);
+    const hidden = Number(r.hidden ?? 0);
+    if (hidden === 2 || hidden === 3) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup table "${table}" contains generated columns.`
+      );
+    }
+    if (typeof r.name === 'string' && hidden === 0) out.add(r.name);
   }
   return out;
 }
@@ -751,6 +772,7 @@ export async function extractRestoreBundleFromSqlite(
       datasources: { db: { url: `file:${tmpPath}` } },
     });
 
+    await hardenUntrustedSqlite(sourcePrisma);
     const tables = await listTables(sourcePrisma);
     const isAndroidKiosk =
       tables.has('users') &&

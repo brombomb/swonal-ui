@@ -400,7 +400,14 @@ const PUBLIC_USER_SELECT = {
         exercises,
         templates: templates.map((t) => ({
           ...t,
-          blocks: JSON.parse(t.blocksJson),
+          blocks: (() => {
+            try {
+              const parsed = JSON.parse(t.blocksJson);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })(),
           scheduleDays: parseScheduleDays(t.scheduleDays),
         })),
         heartRate: liveHeartRate.getFresh(),
@@ -819,7 +826,14 @@ const PUBLIC_USER_SELECT = {
       res.json(
         templates.map((t) => ({
           ...t,
-          blocks: JSON.parse(t.blocksJson),
+          blocks: (() => {
+            try {
+              const parsed = JSON.parse(t.blocksJson);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })(),
           scheduleDays: parseScheduleDays(t.scheduleDays),
         }))
       );
@@ -924,8 +938,16 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Template not found' });
         return;
       }
-      const userId =
-        typeof req.body?.userId === 'string' ? req.body.userId : template.userId;
+      const rawUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      const userId = rawUserId || template.userId;
+      const userExists = await prisma.user.findFirst({
+        where: { id: userId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!userExists) {
+        res.status(404).json({ error: `User not found: ${userId}` });
+        return;
+      }
       const queued = await queueWorkoutForSession({ userId, templateId: template.id });
       res.json({ status: 'queued', ...queued });
     } catch (err) {
@@ -965,6 +987,24 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions', async (req, res, next) => {
     try {
       const parsed = CreateSessionSchema.parse(req.body);
+      const userExists = await prisma.user.findFirst({
+        where: { id: parsed.userId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!userExists) {
+        res.status(404).json({ error: `User not found: ${parsed.userId}` });
+        return;
+      }
+      if (parsed.templateId) {
+        const tplExists = await prisma.workoutTemplate.findFirst({
+          where: { id: parsed.templateId, deletedAt: null },
+          select: { id: true },
+        });
+        if (!tplExists) {
+          res.status(404).json({ error: `Template not found: ${parsed.templateId}` });
+          return;
+        }
+      }
       const supportsTargets = req.get('X-Swonal-Program-Targets') === '1';
       const session = await prisma.$transaction(async tx => {
         if (parsed.templateId && !supportsTargets) {
