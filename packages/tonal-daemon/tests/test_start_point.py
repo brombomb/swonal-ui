@@ -244,6 +244,18 @@ async def test_the_cutoff_fires_45_s_after_the_last_movement_across_a_shift(cuto
     assert cutoff.fired and 45.0 <= cutoff.fired[0] - start <= 45.2
 
 
+@pytest.mark.parametrize("gaps", [1, 3], ids=["one-gap", "three-gaps"])
+async def test_telemetry_gaps_after_a_shift_do_not_restart_the_cutoff(cutoff, gaps):
+    """No velocity is worked out across a gap over 0.5 s, so the jump's part of it doesn't fade then."""
+    start = cutoff.clock.now
+    await cutoff.hold(209.0, 205.0, 29.4)
+    await cutoff.hold(0.4, -0.2, 0.08)
+    await cutoff.hold(0.4, -0.2, 0.6 * gaps, dt=0.6)
+    await cutoff.hold(0.4, -0.2, 60.0)
+    assert cutoff.bridge._start_point.moved
+    assert cutoff.fired and 45.0 <= cutoff.fired[0] - start <= 45.7
+
+
 @pytest.mark.parametrize(
     "wait, to",
     [(0.2, (-20.0, -20.0)), (0.2, (0.4, 20.0)), (1.6, (-3.0, -3.0))],

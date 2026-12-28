@@ -2236,6 +2236,8 @@ class MotorBridge:
         self._start_point: Optional[StartPointWatch] = StartPointWatch()
         # What a start-point jump added to _smoothed_cable_vel, fading with it.
         self._start_point_spike: tuple[float, float] = (0.0, 0.0)
+        # Whether this frame's velocity was smoothed: not across a telemetry gap.
+        self._velocity_smoothed = False
         # Until when the hands springing out after a jump is no activity to the inactivity cutoff.
         self._start_point_spring_until = 0.0
         # Whether the last frame's velocities are the board's own speeds, not derived from positions.
@@ -7535,8 +7537,9 @@ class MotorBridge:
             self._start_point_spike = self._smoothed_cable_vel
             frame.left_cable.velocity = frame.right_cable.velocity = 0.1
             return
-        left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
-        self._start_point_spike = (left, right)
+        if self._velocity_smoothed:  # fades with _smoothed_cable_vel, so only when that did
+            left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
+            self._start_point_spike = (left, right)
         for cable, spike, board_speed in zip(
             (frame.left_cable, frame.right_cable), self._start_point_spike, self._board_speeds
         ):
@@ -7606,6 +7609,7 @@ class MotorBridge:
         arm_positions = self._read_swolectl_arm_positions()
         motor_t = getattr(ctrl, "telemetry", None) if ctrl is not None else None
         self._frame_sample = motor_t
+        self._velocity_smoothed = False
         if motor_t is not None:
             left_pos = round(
                 float(getattr(motor_t, "left_cable_position", 0.0))
@@ -7636,6 +7640,7 @@ class MotorBridge:
                     if sm_r < 1.0:
                         sm_r = 0.0
                     self._smoothed_cable_vel = (sm_l, sm_r)
+                    self._velocity_smoothed = True
                     if abs(left_vel) < 0.1 and sm_l >= 1.5:
                         left_vel = round(sm_l, 1)
                     if abs(right_vel) < 0.1 and sm_r >= 1.5:
