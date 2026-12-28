@@ -2816,7 +2816,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             className="w-2.5 h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: owner?.accentColor ?? 'var(--accent-primary)' }}
                           />
-                          <p className="font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
+                          <p className="min-w-0 font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
                         </div>
                         <p className="text-xs opacity-70 truncate mt-0.5">
                           {owner?.name} • {tpl.blocks.length} blocks
@@ -2922,7 +2922,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <select
                           value={block.blockType}
                           onChange={(e) =>
