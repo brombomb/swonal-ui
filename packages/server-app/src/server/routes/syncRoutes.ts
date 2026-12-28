@@ -1409,7 +1409,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         programClocksEpoch,
       });
     } catch (err) {
-      await recordKioskPushFailed(err);
+      await recordKioskPushFailed(req.headers, err);
       next(err);
     }
   });
@@ -1418,10 +1418,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     try {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
-      // The kiosk pulls only after its pushes were accepted, so its data is all here now.
-      await recordKioskSynced();
+      const arrivedAt = new Date();
       await recoverCatalogForSync(notifyCatalogExercises);
       const payload = await buildPullPayload(sinceMs, sinceMs > 0, req.get('X-Swonal-Program-Targets') === '1');
+      // The kiosk pulls only after its pushes were accepted, so its data was all here on arrival.
+      await recordKioskSynced(arrivedAt);
       res.json({ ...payload, programCatalogSha256: programCatalogFingerprint() });
     } catch (err) {
       next(err);

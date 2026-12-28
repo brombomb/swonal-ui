@@ -10,6 +10,8 @@ import { getDefaultBackupDir, newestBackupAgeMs } from './backupService';
 const KEY_SYNCED = 'health_kiosk_synced_at';
 /** ISO time of the first set or workout the kiosk reported since then. */
 const KEY_UNSYNCED = 'health_kiosk_unsynced_since';
+/** ISO time of the latest one, so a set reported while a pull was being answered is not lost. */
+const KEY_LAST_SAVED = 'health_kiosk_last_saved_at';
 /** JSON [KioskSyncError] of the latest refused or failed push. */
 const KEY_ERROR = 'health_kiosk_sync_error';
 
@@ -27,6 +29,8 @@ export interface KioskSyncError {
   at: string;
   kind: 'refused' | 'failed';
   message: string;
+  /** For 'failed': the first of the run of failed pushes this one belongs to. */
+  since?: string;
 }
 
 export interface HealthWarning {
@@ -65,7 +69,13 @@ export function healthWarnings(facts: HealthFacts): HealthWarning[] {
   const warnings: HealthWarning[] = [];
   const overdue = (ms: number | null) => ms !== null && nowMs - ms >= KIOSK_SYNC_STALE_MS;
 
-  // An error counts only for a kiosk that has synced before, and only if nothing arrived since.
+  const failing = (message: string, last: string): HealthWarning => ({
+    code: 'kiosk_sync_failing',
+    message: `Sync from the Tonal is failing. ${last} Error: ${message}`,
+  });
+
+  // With an earlier sync, an error counts only if nothing arrived since. Without one, only failed
+  // pushes count (anyone on the network can cause a refusal), once they have gone on for two hours.
   if (error && overdue(syncedAtMs) && Date.parse(error.at) > syncedAtMs!) {
     const last = `The last successful sync was ${ago(nowMs - syncedAtMs!)} ago.`;
     warnings.push(
@@ -74,12 +84,11 @@ export function healthWarnings(facts: HealthFacts): HealthWarning[] {
             code: 'kiosk_sync_refused',
             message: `The Tonal's sync is being refused because its API token is missing or wrong. ${last} Check the token in the Tonal's sync settings.`,
           }
-        : {
-            code: 'kiosk_sync_failing',
-            message: `Sync from the Tonal is failing. ${last} Error: ${error.message}`,
-          }
+        : failing(error.message, last)
     );
-  } else if (overdue(unsyncedSinceMs)) {
+  } else if (error?.kind === 'failed' && syncedAtMs === null && overdue(Date.parse(error.since ?? error.at))) {
+    warnings.push(failing(error.message, 'No sync has succeeded yet.'));
+  } else if (overdue(unsyncedSinceMs) && (syncedAtMs === null || unsyncedSinceMs! > syncedAtMs)) {
     warnings.push({
       code: 'kiosk_sync_stale',
       message: `The Tonal saved a workout ${ago(nowMs - unsyncedSinceMs!)} ago that has not synced to this server. Check that the Tonal is on and check its sync status.`,
@@ -124,35 +133,66 @@ async function writeSetting(key: string, value: string, overwrite = true): Promi
   await prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: overwrite ? { value } : {} });
 }
 
-/** Health bookkeeping must never fail or delay a sync's outcome. */
-async function quietly(what: string, write: () => Promise<unknown>): Promise<void> {
-  try {
-    await write();
-  } catch (err) {
-    console.warn(`[Health] Could not record ${what}:`, err);
-  }
+let writes = Promise.resolve();
+
+/**
+ * Health bookkeeping must never fail a sync. Writes run one at a time, in the order they were asked
+ * for, so a set reported just before a pull can't be written after the pull has cleared it.
+ */
+function quietly(what: string, write: () => Promise<unknown>): Promise<void> {
+  writes = writes.then(async () => {
+    try {
+      await write();
+    } catch (err) {
+      console.warn(`[Health] Could not record ${what}:`, err);
+    }
+  });
+  return writes;
 }
 
-/** The kiosk pulled, so every push of that round was accepted. `at` is when the pull arrived. */
+function upsertSetting(key: string, value: string, overwrite = true) {
+  return prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: overwrite ? { value } : {} });
+}
+
+async function readSetting(key: string): Promise<string | undefined> {
+  return (await prisma.appSetting.findUnique({ where: { key } }))?.value;
+}
+
+/** Sync requests from the kiosk carry this header. Others say nothing about the Tonal. */
+function isKioskSync(headers: Record<string, unknown>): boolean {
+  return headers['x-swonal-program-targets'] === '1';
+}
+
+/** A pull was answered, so every push of that round was accepted. `at` is when the pull arrived. */
 export function recordKioskSynced(at = new Date()): Promise<void> {
   return quietly('the kiosk sync time', async () => {
-    await writeSetting(KEY_SYNCED, at.toISOString());
     // ISO strings compare in time order. A set reported after the pull arrived stays unsynced.
-    await prisma.appSetting.deleteMany({ where: { key: KEY_UNSYNCED, value: { lte: at.toISOString() } } });
+    const arrived = at.toISOString();
+    const lastSaved = await readSetting(KEY_LAST_SAVED);
+    await prisma.$transaction([
+      upsertSetting(KEY_SYNCED, arrived),
+      prisma.appSetting.deleteMany({ where: { key: KEY_UNSYNCED, value: { lte: arrived } } }),
+      ...(lastSaved && lastSaved > arrived ? [upsertSetting(KEY_UNSYNCED, lastSaved, false)] : []),
+    ]);
   });
 }
 
 export function recordKioskSessionEvent(eventType: string, at = new Date()): Promise<void> {
   if (!SAVED_EVENTS.has(eventType)) return Promise.resolve();
-  return quietly('unsynced kiosk activity', () => writeSetting(KEY_UNSYNCED, at.toISOString(), false));
+  const iso = at.toISOString();
+  return quietly('unsynced kiosk activity', () =>
+    prisma.$transaction([upsertSetting(KEY_UNSYNCED, iso, false), upsertSetting(KEY_LAST_SAVED, iso)])
+  );
 }
 
-function recordSyncError(error: Omit<KioskSyncError, 'at'>, at: Date): Promise<void> {
-  return quietly('the sync error', () => writeSetting(KEY_ERROR, JSON.stringify({ at: at.toISOString(), ...error })));
-}
-
-export function recordKioskPushFailed(err: unknown, at = new Date()): Promise<void> {
-  return recordSyncError({ kind: 'failed', message: describeSyncError(err) }, at);
+export function recordKioskPushFailed(headers: Record<string, unknown>, err: unknown, at = new Date()): Promise<void> {
+  if (!isKioskSync(headers)) return Promise.resolve();
+  return quietly('the sync error', async () => {
+    const previous = parseSyncError(await readSetting(KEY_ERROR));
+    const since = previous?.kind === 'failed' ? (previous.since ?? previous.at) : at.toISOString();
+    const error: KioskSyncError = { at: at.toISOString(), kind: 'failed', message: describeSyncError(err), since };
+    await upsertSetting(KEY_ERROR, JSON.stringify(error));
+  });
 }
 
 /**
@@ -163,11 +203,16 @@ export function recordKioskPushFailed(err: unknown, at = new Date()): Promise<vo
 export function createRejectionRecorder(): (headers: Record<string, unknown>, at?: Date) => Promise<void> {
   let lastMs = -Infinity;
   return (headers, at = new Date()) => {
-    if (headers['x-swonal-program-targets'] !== '1' || at.getTime() - lastMs < REJECTION_INTERVAL_MS) {
+    if (!isKioskSync(headers) || at.getTime() - lastMs < REJECTION_INTERVAL_MS) {
       return Promise.resolve();
     }
     lastMs = at.getTime();
-    return recordSyncError({ kind: 'refused', message: 'Sync request refused: missing or wrong token.' }, at);
+    const error: KioskSyncError = {
+      at: at.toISOString(),
+      kind: 'refused',
+      message: 'Sync request refused: missing or wrong token.',
+    };
+    return quietly('the sync error', () => upsertSetting(KEY_ERROR, JSON.stringify(error)));
   };
 }
 

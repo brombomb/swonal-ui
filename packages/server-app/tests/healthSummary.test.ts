@@ -62,10 +62,30 @@ describe('health warning rules', () => {
     expect(codes({ syncedAtMs: NOW - 4 * HOUR, unsyncedSinceMs: NOW - HOUR })).toEqual([]);
     expect(codes({ syncedAtMs: NOW - 4 * HOUR, unsyncedSinceMs: NOW - 3 * HOUR })).toEqual(['kiosk_sync_stale']);
     expect(codes({ syncedAtMs: null, unsyncedSinceMs: NOW - 3 * HOUR })).toEqual(['kiosk_sync_stale']);
-    const [warning] = healthWarnings({ ...healthy, unsyncedSinceMs: NOW - 29 * HOUR });
+    const [warning] = healthWarnings({ ...healthy, syncedAtMs: NOW - 30 * HOUR, unsyncedSinceMs: NOW - 29 * HOUR });
     expect(warning.message).toBe(
       'The Tonal saved a workout 29 hours ago that has not synced to this server. Check that the Tonal is on and check its sync status.'
     );
+  });
+
+  it('never says sets are missing when a sync came after them', () => {
+    expect(codes({ syncedAtMs: NOW - HOUR, unsyncedSinceMs: NOW - 3 * HOUR })).toEqual([]);
+    expect(codes({ syncedAtMs: NOW - 3 * HOUR, unsyncedSinceMs: NOW - 3 * HOUR })).toEqual([]);
+  });
+
+  it('warns about a kiosk whose first pushes have kept failing for two hours', () => {
+    const since = (ms: number) => ({ ...errorAt(NOW - 60_000, 'failed'), since: new Date(ms).toISOString() });
+    expect(codes({ syncedAtMs: null, error: since(NOW - HOUR) })).toEqual([]);
+    expect(codes({ syncedAtMs: null, error: errorAt(NOW - 3 * HOUR, 'failed') })).toEqual(['kiosk_sync_failing']);
+    // It names the error rather than the sets that are waiting.
+    const [warning, ...rest] = healthWarnings({
+      ...healthy,
+      syncedAtMs: null,
+      unsyncedSinceMs: NOW - 3 * HOUR,
+      error: since(NOW - 3 * HOUR),
+    });
+    expect(rest).toEqual([]);
+    expect(warning.message).toBe('Sync from the Tonal is failing. No sync has succeeded yet. Error: boom');
   });
 
   it('warns that a sync is refused for its token, once nothing has arrived for two hours', () => {
@@ -171,6 +191,8 @@ describe('health summary on a running server', () => {
   it.each([undefined, '4321'])('tells an anonymous network caller nothing new (passcode %s)', async (passcode) => {
     if (passcode) process.env.SWONAL_AUTH_PASSCODE = passcode;
     try {
+      const status = await (await fetch(`${base}/api/auth/status`, { headers: lan })).json();
+      expect(status).toMatchObject({ enabled: Boolean(passcode), authenticated: false });
       vi.spyOn(process, 'uptime').mockReturnValue(3600);
       await recordKioskSynced(new Date(Date.now() - DAY));
       await recordKioskSessionEvent('set_logged', new Date(Date.now() - 5 * HOUR));
@@ -203,6 +225,86 @@ describe('health summary on a running server', () => {
     await recordKioskSessionEvent('set_logged');
     await recordKioskSynced(new Date(Date.now() - 1000));
     expect((await health()).kioskUnsyncedSince).not.toBeNull();
+  });
+
+  it('keeps a set reported while a pull is answered, when an older one was waiting', async () => {
+    await recordKioskSessionEvent('set_logged', new Date(Date.now() - 3 * HOUR));
+    const transaction = prisma.$transaction.bind(prisma);
+    let during = 0;
+    vi.spyOn(prisma, '$transaction').mockImplementationOnce((async (arg: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      during = Date.now();
+      await recordKioskSessionEvent('set_logged', new Date(during));
+      return transaction(arg);
+    }) as any);
+    expect((await pull()).status).toBe(200);
+    expect(await stored('health_kiosk_unsynced_since')).toBe(new Date(during).toISOString());
+    expect(Date.parse((await stored('health_kiosk_synced_at'))!)).toBeLessThan(during);
+  });
+
+  it('writes a set reported just before a pull before the pull clears it', async () => {
+    const transaction = prisma.$transaction.bind(prisma);
+    vi.spyOn(prisma, '$transaction').mockImplementationOnce((async (arg: any) => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return transaction(arg);
+    }) as any);
+    const reported = recordKioskSessionEvent('set_logged');
+    const synced = recordKioskSynced(new Date(Date.now() + 5));
+    await Promise.all([reported, synced]);
+    expect(await stored('health_kiosk_unsynced_since')).toBeNull();
+  });
+
+  it('keeps the old sync time when the mark cannot be cleared with it', async () => {
+    await recordKioskSynced(new Date(NOW));
+    await recordKioskSessionEvent('set_logged', new Date(NOW + HOUR));
+    await prisma.$executeRawUnsafe(
+      `CREATE TRIGGER health_keep_mark BEFORE DELETE ON "AppSetting" WHEN old.key = 'health_kiosk_unsynced_since'
+       BEGIN SELECT RAISE(ABORT, 'kept'); END`
+    );
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await recordKioskSynced(new Date(NOW + 2 * HOUR));
+      expect(await stored('health_kiosk_synced_at')).toBe(new Date(NOW).toISOString());
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER health_keep_mark');
+    }
+  });
+
+  it('does not count a pull that failed as a sync', async () => {
+    vi.spyOn(prisma, '$transaction').mockRejectedValueOnce(new Error('database is locked'));
+    expect((await pull()).status).toBe(500);
+    expect(await stored('health_kiosk_synced_at')).toBeNull();
+  });
+
+  it('remembers when a run of failed pushes began', async () => {
+    await push({ users: 'nope' });
+    await vi.waitFor(async () => expect(await stored('health_kiosk_sync_error')).not.toBeNull());
+    const first = JSON.parse((await stored('health_kiosk_sync_error'))!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await push({ users: 'nope' });
+    const second = JSON.parse((await stored('health_kiosk_sync_error'))!);
+    expect(second.since).toBe(first.at);
+    expect(second.at > first.at).toBe(true);
+  });
+
+  it.each([
+    ['not JSON', '{"users": ', 400, 'The upload could not be read.'],
+    ['too large', JSON.stringify({ x: 'a'.repeat(3 * 1024 * 1024) }), 413, 'The upload is too large for this server.'],
+  ])('records a push that is %s', async (_name, body, status, message) => {
+    const send = (headers: Record<string, string>) =>
+      fetch(`${base}/api/sync/push`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body });
+    // Not from a signed-in kiosk: nothing is stored.
+    expect((await send(badKiosk)).status).toBe(status);
+    expect((await send(signedIn)).status).toBe(status);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await stored('health_kiosk_sync_error')).toBeNull();
+    expect((await send(kiosk)).status).toBe(status);
+    await vi.waitFor(async () => expect((await health()).lastKioskSyncError?.message).toBe(message));
+  });
+
+  it('ignores a failed push that is not from a kiosk', async () => {
+    expect((await push({ users: 'nope' }, signedIn as typeof kiosk)).status).toBe(400);
+    expect(await stored('health_kiosk_sync_error')).toBeNull();
   });
 
   it('counts a set the kiosk reports over /ws/sync', async () => {
