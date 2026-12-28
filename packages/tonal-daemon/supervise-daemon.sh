@@ -465,9 +465,9 @@ deadman_disengage() {
     deadman_limit
     wait "$dm"
     dm_status=$?
-    dm=""
     kill "$dm_killer" 2> /dev/null
     wait "$dm_killer" 2> /dev/null
+    dm=""
     case "$dm_status" in
         0) DEADMAN_RESULT="written" ;;
         2) DEADMAN_RESULT="no-port" ;;

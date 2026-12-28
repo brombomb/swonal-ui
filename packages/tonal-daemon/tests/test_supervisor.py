@@ -1355,8 +1355,9 @@ def test_stop_during_a_stuck_deadman_write_ends_it_first(rig):
     _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
 
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
-    _wait_for(lambda: Path(str(stuck) + ".pid").exists(), what="the dead-man write to start")
-    pid = int(Path(str(stuck) + ".pid").read_text())
+    pidfile = Path(str(stuck) + ".pid")
+    _wait_for(lambda: pidfile.exists() and pidfile.read_text().strip(), what="the dead-man write to start")
+    pid = int(pidfile.read_text())
     rig.extra_pids.append(pid)
     sup.send_signal(signal.SIGTERM)
     sup.wait(timeout=5)
