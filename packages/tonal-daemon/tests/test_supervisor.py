@@ -1270,10 +1270,66 @@ def test_a_stuck_deadman_write_does_not_hold_up_the_restart(rig):
 
     rig.wait_starts(2, timeout=5)
     _wait_for(lambda: Path(str(stuck) + ".pid").exists(), what="stuck stty pid")
-    rig.extra_pids.append(int(Path(str(stuck) + ".pid").read_text()))
+    pid = int(Path(str(stuck) + ".pid").read_text())
+    rig.extra_pids.append(pid)
     assert time.monotonic() - t_kill < 2.5
-    assert "dead-man: stopped after 0.5 s (status 137, signal 9); going on without it" in rig.log_text()
+    assert "dead-man: stopped after 0.5 s (status 143, signal 15); going on without it" in rig.log_text()
     assert board.frames == []
+    # Nothing of it is left holding the port, so the next dead-man isn't skipped.
+    _wait_for(lambda: not _alive(pid), timeout=2, what="the stuck stty to be stopped")
+
+
+def test_a_slow_deadman_write_never_reaches_the_next_daemons_session(rig):
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text("#!/bin/sh\nsleep 1.5\n")
+    slow.chmod(0o755)
+    rig.set_mode("hold-port")
+    rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=0.5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+    _wait_for(lambda: board.received() == b"HELLOHELLO", timeout=3, what="second daemon on the port")
+    time.sleep(2)  # past the slow stty's end
+    assert board.received() == b"HELLOHELLO"
+    assert board.frames == []
+
+
+def test_stop_during_a_deadman_write_waits_for_it(rig):
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 1\n' % slow)
+    slow.chmod(0o755)
+    rig.set_mode("hold-port")
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    _wait_for(lambda: Path(str(slow) + ".pid").exists(), what="the dead-man write to start")
+    assert board.frames == []
+    sup.send_signal(signal.SIGTERM)
+    sup.wait(timeout=5)
+
+    # Written before the supervisor was gone, not after.
+    _wait_for(lambda: len(board.frames) == 3, timeout=0.5, what="three frames")
+
+
+def test_a_port_that_vanishes_before_the_deadman_write_leaves_no_plain_file(rig):
+    port = rig.dir / "ttyACM0"
+    os.symlink("/dev/null", port)
+    # The check for other holders is the last step before the port is opened: unplug it there.
+    shim = 'port_holders() { rm -f "$1"; }'
+    text = Path(SUPERVISOR).read_text().replace('\nchild=""\n', "\n%s\nchild=\"\"\n" % shim, 1)
+    assert shim in text
+    script = rig.dir / "supervise-vanish.sh"
+    script.write_text(text)
+    env = dict(rig.env, SWONAL_DEADMAN_PORTS=str(port))
+    out = subprocess.run(rig.shell + [str(script), "disengage"], env=env, capture_output=True, text=True, timeout=10)
+    assert out.returncode == 1, out.stderr
+    assert "could not open or write" in out.stderr
+    assert not port.exists()
 
 
 def test_a_printf_that_gets_the_bytes_wrong_disables_the_deadman_but_not_the_restart(rig):

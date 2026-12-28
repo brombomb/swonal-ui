@@ -369,6 +369,10 @@ deadman_write() {
     found=0
     held=0
     written=0
+    # Out of time (deadman_disengage sends TERM): take the write down too. Left alone it would keep the
+    # port open, so the next dead-man would skip it, or write into the next daemon's session.
+    writer=""
+    trap 'deadman_stop_writer; exit 143' TERM
     for port in $DEADMAN_PORTS; do
         [ -c "$port" ] || continue
         found=1
@@ -380,18 +384,33 @@ deadman_write() {
         fi
         # One open for both steps, so raw mode applies to this open: on a freshly re-plugged port the
         # tty would otherwise echo the board's own messages back to it while the port is open.
+        # It and its stty run in the background, because a shell only acts on TERM while it waits.
         (
+            tool=""
+            trap '[ -z "$tool" ] || kill -KILL "$tool"; exit 143' TERM
             exec 3<> "$port" || exit 1
+            # Opening creates a missing file: if the port went away since the check above, this is a
+            # new plain file in /dev, which would keep the real port from coming back.
+            if [ ! -c "$port" ]; then
+                [ ! -f "$port" ] || rm -f "$port"
+                exit 1
+            fi
             raw=0
             if [ -z "$DEADMAN_STTY" ]; then
                 raw=4
-            elif ! $DEADMAN_STTY raw -echo <&3; then
-                raw=5
+            else
+                $DEADMAN_STTY raw -echo <&3 &
+                tool=$!
+                wait "$tool" || raw=5
+                tool=""
             fi
             $DEADMAN_PRINTF "$DEADMAN_FRAME$DEADMAN_FRAME$DEADMAN_FRAME" >&3 || exit 1
             exit "$raw"
-        ) 2> /dev/null
+        ) 2> /dev/null &
+        writer=$!
+        wait "$writer"
         st=$?
+        writer=""
         at=""
         if [ -n "$DEADMAN_BB" ]; then
             at=" at $($DEADMAN_BB date +%s.%N 2> /dev/null)"
@@ -412,8 +431,16 @@ deadman_write() {
     exit 0
 }
 
-# Write the frame (see above), never taking more than DEADMAN_TIMEOUT s. Sets DEADMAN_RESULT to
-# written, failed, no-port, held or timeout.
+# Stop the write under way: TERM, so that it stops its stty as well, then KILL if it is stuck in the
+# port itself. Doesn't wait for either.
+deadman_stop_writer() {
+    [ -n "$writer" ] || return 0
+    kill -TERM "$writer" 2> /dev/null
+    (sleep 1; kill -KILL "$writer") > /dev/null 2>&1 < /dev/null &
+}
+
+# Write the frame (see above), never taking more than DEADMAN_TIMEOUT s (1 s more if TERM doesn't end
+# it). Sets DEADMAN_RESULT to written, failed, no-port, held or timeout.
 deadman_disengage() {
     if [ -z "$DEADMAN_PRINTF" ]; then
         DEADMAN_RESULT="failed"
@@ -421,12 +448,13 @@ deadman_disengage() {
         return 0
     fi
     deadman_write &
-    dm=$!
+    dm=$!   # on_signal waits for it
     # The killer's own fds point nowhere, so its leftover `sleep` holds no pipe or log open.
-    (sleep "$DEADMAN_TIMEOUT"; kill -KILL "$dm") > /dev/null 2>&1 < /dev/null &
+    (sleep "$DEADMAN_TIMEOUT"; kill -TERM "$dm"; sleep 1; kill -KILL "$dm") > /dev/null 2>&1 < /dev/null &
     dm_killer=$!
     wait "$dm"
     dm_status=$?
+    dm=""
     kill "$dm_killer" 2> /dev/null
     wait "$dm_killer" 2> /dev/null
     case "$dm_status" in
@@ -444,6 +472,7 @@ deadman_disengage() {
 
 child=""
 sleeper=""
+dm=""
 
 # SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
 on_signal() {
@@ -459,8 +488,14 @@ on_signal() {
         status=$?
         kill "$killer" 2>/dev/null
         log INFO "daemon pid $child stopped ($(describe_status "$status"))"
-        # A daemon stopped with SIGTERM has turned resistance off itself; one that needed SIGKILL has not.
+        # A daemon that handled SIGTERM has turned resistance off itself; one that needed SIGKILL, or got
+        # SIGTERM too early, has not. Its exit status doesn't tell which, and one more "off" is harmless.
         deadman_disengage
+    elif [ -n "$dm" ]; then
+        # The daemon had just died and the dead-man write is under way: let it finish (it is bounded), so
+        # that it can't reach whoever opens the port next.
+        wait "$dm" 2>/dev/null
+        kill "$dm_killer" 2>/dev/null
     fi
     clear_pidfile
     log INFO "supervisor pid $$ stopped; the daemon will not be restarted"
