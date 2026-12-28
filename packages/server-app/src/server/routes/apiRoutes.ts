@@ -556,7 +556,7 @@ const PUBLIC_USER_SELECT = {
       const { enabled } = schema.parse(req.body ?? {});
       const existing = await prisma.user.findFirst({
         where: { id: req.params.id, deletedAt: null },
-        select: { id: true },
+        select: { updatedAt: true },
       });
       if (!existing) {
         res.status(404).json({ error: 'User not found' });
@@ -565,12 +565,21 @@ const PUBLIC_USER_SELECT = {
       const saved = setDemoPipEnabled(req.params.id, enabled);
       // The setting syncs with the profile: moving its revision (after the write, so a pull never
       // reads the new revision with the old value) puts it in kiosks' delta pulls and makes it win
-      // last-write-wins over an older kiosk push, as PATCH /users/:id does.
-      await prisma.user.update({ where: { id: req.params.id }, data: { updatedAt: new Date() } });
+      // last-write-wins over an older kiosk push. Strictly forward, also within the same millisecond
+      // or after the server's clock steps back.
+      const { count } = await prisma.user.updateMany({
+        where: { id: req.params.id, deletedAt: null },
+        data: { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) },
+      });
+      if (count === 0) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
       bridge.broadcastToClients({
         type: 'demo_pip_updated',
         userId: req.params.id,
-        enabled: saved,
+        // Read again: another change may have been stored while the revision was being written.
+        enabled: getDemoPipEnabled(req.params.id),
       });
       res.json({ enabled: saved });
     } catch (err) {

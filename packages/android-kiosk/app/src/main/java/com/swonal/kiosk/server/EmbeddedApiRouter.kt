@@ -588,6 +588,9 @@ class EmbeddedApiRouter(
             } else if (m == Method.PATCH || m == Method.POST) {
                 val b = parseJsonBody(session)
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (repo.uiStateFlow.value.authRequired) {
+                    return server.jsonError(Status.FORBIDDEN, "Kiosk is locked.")
+                }
                 // The lifter in the URL, not the active one.
                 engine.findUser(uid) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
                 engine.setDemoPip(uid, enabled)

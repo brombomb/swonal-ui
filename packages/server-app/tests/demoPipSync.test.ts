@@ -1,10 +1,11 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import WebSocket from 'ws';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { invalidateRuntimeSettingsCache } from '../src/server/services/runtimeSettings';
+import { invalidateRuntimeSettingsCache, setDemoPipEnabled } from '../src/server/services/runtimeSettings';
 
 // The form demo video setting is per profile and syncs with it: a change from the phone must reach
 // the kiosks' delta pulls and win over an older kiosk copy of the profile.
@@ -73,6 +74,58 @@ describe('PATCH /api/users/:id/demo-pip and sync', () => {
     expect(push.status).toBe(200);
     const get = await fetch(`${baseUrl}/api/users/${userId}/demo-pip`);
     expect(await get.json()).toEqual({ enabled: false });
+  });
+
+  it('moves the revision past a stored one that is ahead of the clock', async () => {
+    const id = `demo-pip-ahead-${Date.now()}`;
+    const ahead = new Date(Date.now() + 60_000);
+    await prisma.user.create({ data: { id, name: 'Ahead' } });
+    await prisma.user.update({ where: { id }, data: { updatedAt: ahead } });
+    try {
+      expect((await patchDemoPip(id, false)).status).toBe(200);
+      const after = await prisma.user.findUnique({ where: { id } });
+      expect(after!.updatedAt.getTime()).toBe(ahead.getTime() + 1);
+    } finally {
+      await prisma.user.delete({ where: { id } });
+    }
+  });
+
+  it('returns 404 and broadcasts nothing when the profile is deleted while the change is made', async () => {
+    const id = `demo-pip-racing-${Date.now()}`;
+    const deleted = await prisma.user.create({ data: { id, name: 'Racing', deletedAt: new Date() } });
+    // The lookup still sees the profile live, as it would just before a concurrent delete.
+    const find = vi.spyOn(prisma.user, 'findFirst').mockResolvedValueOnce({ ...deleted, deletedAt: null });
+    try {
+      expect((await patchDemoPip(id, false)).status).toBe(404);
+      const after = await prisma.user.findUnique({ where: { id } });
+      expect(after!.updatedAt.getTime()).toBe(deleted.updatedAt.getTime());
+    } finally {
+      find.mockRestore();
+      await prisma.user.delete({ where: { id } });
+    }
+  });
+
+  it('broadcasts the stored value when a later change lands while the revision is written', async () => {
+    const id = `demo-pip-order-${Date.now()}`;
+    await prisma.user.create({ data: { id, name: 'Order' } });
+    const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`);
+    const events: Array<{ type: string; userId?: string; enabled?: boolean }> = [];
+    ws.on('message', (data) => events.push(JSON.parse(data.toString())));
+    await new Promise<void>((resolve) => ws.on('open', () => resolve()));
+    const write = prisma.user.updateMany.bind(prisma.user);
+    const update = vi.spyOn(prisma.user, 'updateMany').mockImplementationOnce(((args: Parameters<typeof write>[0]) => {
+      setDemoPipEnabled(id, true); // the second toggle, between this request's write and its broadcast
+      return write(args);
+    }) as typeof prisma.user.updateMany);
+    try {
+      expect((await patchDemoPip(id, false)).status).toBe(200);
+      await vi.waitFor(() => expect(events.some((e) => e.type === 'demo_pip_updated' && e.userId === id)).toBe(true));
+      expect(events.filter((e) => e.type === 'demo_pip_updated' && e.userId === id).map((e) => e.enabled)).toEqual([true]);
+    } finally {
+      update.mockRestore();
+      ws.close();
+      await prisma.user.delete({ where: { id } });
+    }
   });
 
   it('returns 404 for an unknown or deleted profile', async () => {

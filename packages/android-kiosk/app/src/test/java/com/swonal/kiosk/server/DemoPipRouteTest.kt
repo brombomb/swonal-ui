@@ -3,6 +3,7 @@ package com.swonal.kiosk.server
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.net.LocalDaemonFailSafeClient
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
@@ -13,6 +14,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -152,6 +155,17 @@ class DemoPipRouteTest {
             assertEquals(active, broadcasts.poll(5, TimeUnit.SECONDS)!!["userId"]!!.jsonPrimitive.content)
             runBlocking { assertFalse(repo.localEngine.getDemoPip(active)) }
             assertFalse(repo.uiStateFlow.value.showDemoPip)
+
+            // A locked kiosk refuses the change: nothing stored, shown or broadcast.
+            val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
+            @Suppress("UNCHECKED_CAST")
+            val state = field.get(repo) as MutableStateFlow<KioskUiState>
+            state.update { it.copy(authRequired = true) }
+            assertEquals(403, patch(active, true))
+            runBlocking { assertFalse(repo.localEngine.getDemoPip(active)) }
+            assertFalse(repo.uiStateFlow.value.showDemoPip)
+            assertEquals(null, broadcasts.poll(300, TimeUnit.MILLISECONDS))
+            state.update { it.copy(authRequired = false) }
 
             // An unknown or deleted profile is not found, and nothing is broadcast.
             assertEquals(404, patch("u-nobody", true))
