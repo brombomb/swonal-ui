@@ -470,6 +470,8 @@ internal class LookHome(private val look: WorkoutLook) {
         }
         shareFromWho = look.place.shown == LookScreen.WHO
         turns.clear()
+        // Turns left over from before end here, as for a login; an open workout keeps them.
+        if (ui.sessionState.partnerModeEnabled && !workoutOpen(ui)) repo.setPartnerMode(false)
         // A lifter who is already in goes first; from "Who's lifting?" nobody is in yet.
         if (!shareFromWho) ui.activeUser?.let { turns += it.id }
         look.go(LookScreen.SHARE)

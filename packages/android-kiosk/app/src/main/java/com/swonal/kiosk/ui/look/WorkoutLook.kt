@@ -179,7 +179,7 @@ internal class WorkoutLook(
         dial.onWeightOff = { binding.loadDialView.onWeightOff?.invoke() }
         dial.onType = { binding.loadDialView.onEditWeightClick?.invoke() }
         dial.onPick = { lb, bar ->
-            if (!on && !repo.isWeightCurrentlyEngaged()) repo.enterWeight(lb, forLifterId = ui.activeUser?.id, typedAsBarTotal = bar)
+            if (!on && !repo.isWeightCurrentlyEngaged()) repo.enterWeight(lb, forLifterId = ui.activeUser?.id, typedAsBarTotal = bar, offOnly = true)
         }
     }
 
@@ -341,6 +341,8 @@ internal class WorkoutLook(
     /** Every flow only this look reads. Runs while the activity is started. */
     fun observe(scope: CoroutineScope) {
         scope.launch { home.observe() }
+        // With no frames coming, nothing else would bring the "Weight off" button up
+        scope.launch { repo.motorUnreachableFlow.collect { refresh() } }
         scope.launch {
             repo.lighterRepsFlow.collect {
                 full = it.fullReps
@@ -507,7 +509,8 @@ internal class WorkoutLook(
         val offered = !on && repo.overloadPillOffered(ui, f)
         val slow = on && binding.btnEnableSpotterAlert.visibility == View.VISIBLE
         val s = seen
-        val confirmedOff = repo.isWeightConfirmedOff()
+        // A last frame that read off says nothing once the motor stopped answering
+        val confirmedOff = repo.isWeightConfirmedOff() && !repo.motorUnreachableFlow.value
         if (confirmedOff) place.onConfirmedOff()
         val screen = place.shown
         if ((place.chosen == LookScreen.LIFT) != dialChosen) {

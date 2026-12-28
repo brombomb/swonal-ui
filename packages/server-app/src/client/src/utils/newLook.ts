@@ -110,12 +110,14 @@ export class SetTrace {
   points: Point[] = [];
   private base: { l: number; r: number } | null = null;
   private prev = { l: 0, r: 0 };
+  private pull = { l: false, r: false };
   peakRange = 0;
   peakSpeed = 0;
 
   reset() {
     this.points = [];
     this.base = null;
+    this.pull = { l: false, r: false };
     this.peakRange = 0;
     this.peakSpeed = 0;
   }
@@ -128,14 +130,22 @@ export class SetTrace {
       this.prev = { l, r };
     }
     this.base = { l: Math.min(this.base.l, l), r: Math.min(this.base.r, r) };
+    // Which way is taken from the last 0.15 cm of movement, however many frames that took: a slow pull counts too.
+    if (Math.abs(l - this.prev.l) > 0.15) {
+      this.pull.l = l > this.prev.l;
+      this.prev.l = l;
+    }
+    if (Math.abs(r - this.prev.r) > 0.15) {
+      this.pull.r = r > this.prev.r;
+      this.prev.r = r;
+    }
     const p: Point = {
       l: l - this.base.l,
       r: r - this.base.r,
       // The pull only: the way back stays at zero, so a rep is one hump.
-      vl: l > this.prev.l + 0.15 ? Math.abs(left.velocity) : 0,
-      vr: r > this.prev.r + 0.15 ? Math.abs(right.velocity) : 0,
+      vl: this.pull.l ? Math.abs(left.velocity) : 0,
+      vr: this.pull.r ? Math.abs(right.velocity) : 0,
     };
-    this.prev = { l, r };
     this.peakRange = Math.max(this.peakRange, p.l, p.r);
     this.peakSpeed = Math.max(this.peakSpeed, p.vl, p.vr);
     this.points.push(p);

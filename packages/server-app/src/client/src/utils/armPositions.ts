@@ -22,6 +22,11 @@ export function rotationTarget(ex: Pick<Exercise, 'allowedRotations' | 'recommen
 }
 
 type SidePair = { left?: number; right?: number } | undefined;
+type ArmPositions = {
+  height?: SidePair;
+  rotation?: { left?: number; right?: number; left_unlocked?: boolean; right_unlocked?: boolean };
+  angle?: SidePair;
+};
 
 /**
  * Live arms vs. an exercise's accepted positions. Two-arm and alternating exercises need both arms
@@ -40,6 +45,15 @@ export function armsMatchExercise(
     okA.includes(Math.round(arms?.angle?.[side] ?? -1));
   const oneArm = ex.unilateral && sidesOf(ex) !== 'alternating';
   return oneArm ? sideOk('left') || sideOk('right') : sideOk('left') && sideOk('right');
+}
+
+/** Whether the arms that have to move are in place and locked there: an unlocked arm still needs its guide. */
+export function armsSet(ex: Exercise, arms: ArmPositions | undefined): boolean {
+  const locked = (pair: SidePair): SidePair => ({
+    left: arms?.rotation?.left_unlocked ? undefined : pair?.left,
+    right: arms?.rotation?.right_unlocked ? undefined : pair?.right,
+  });
+  return armsMatchExercise(ex, { height: locked(arms?.height), rotation: locked(arms?.rotation), angle: locked(arms?.angle) });
 }
 
 /** Compact set label: [4, 5] -> "4–5", [4, 6] -> "4,6", [3, 4, 5, 7] -> "3–5,7". */

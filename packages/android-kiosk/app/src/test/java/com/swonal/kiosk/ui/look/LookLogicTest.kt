@@ -173,6 +173,15 @@ class LookLogicTest {
 
     // --- The graphs
 
+    @Test
+    fun `a slow pull has a speed, and its way back has none`() {
+        val t = SetTrace()
+        for (i in 0..60) t.add(i * 0.07, 0.0, 2.0, 0.0, 0)
+        assertEquals(2f, t.peakSpeed)
+        for (i in 60 downTo 0) t.add(i * 0.07, 0.0, 5.0, 0.0, 0)
+        assertTrue(t.leftSpeed[t.size - 1] == 0f)
+    }
+
     private fun rep(t: SetTrace, n: Int, right: Double = 30.0) {
         for (i in 0..20) t.add(10 + i * 1.5, 10 + i * right / 20, 25.0, 20.0, n)
         for (i in 20 downTo 0) t.add(10 + i * 1.5, 10 + i * right / 20, -25.0, -20.0, n)

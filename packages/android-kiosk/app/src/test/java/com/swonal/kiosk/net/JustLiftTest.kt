@@ -46,6 +46,21 @@ class JustLiftTest {
     }
 
     @Test
+    fun `a weight turned to on the dial goes out only for a weight that is off`() = withCoachRepo(seed = seed) {
+        justLift()
+        clear()
+        repo.enterWeight(20.0, offOnly = true)
+        settle()
+        val sent = commands().filter { "set_weight" in it }
+        assertEquals(1, sent.size, commands().toString())
+        assertTrue("require_disengaged" in sent.single(), "the daemon refuses it if the weight came on meanwhile")
+        clear()
+        repo.enterWeight(25.0)
+        settle()
+        assertTrue(commands().filter { "set_weight" in it }.none { "require_disengaged" in it }, "the keypad works under load")
+    }
+
+    @Test
     fun `picking an exercise ends Just Lift`() = withCoachRepo(seed = seed) {
         justLift()
         repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first())

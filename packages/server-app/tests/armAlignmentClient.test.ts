@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { acceptedRotations, rotationTarget, armsMatchExercise, formatArmTarget } from '../src/client/src/utils/armPositions';
+import { acceptedRotations, rotationTarget, armsMatchExercise, armsSet, formatArmTarget } from '../src/client/src/utils/armPositions';
 import type { Exercise } from '../src/client/src/types';
 
 const base = {
@@ -33,6 +33,15 @@ describe('web arm alignment (sets + one-arm moves)', () => {
     expect(armsMatchExercise(single, arms([9, 1, 0], [9, 5, 4]))).toBe(true);
     expect(armsMatchExercise(single, arms([9, 4, 4], [1, 1, 0]))).toBe(true);
     expect(armsMatchExercise(single, arms([1, 1, 0], [1, 1, 0]))).toBe(false);
+  });
+
+  it('an arm that has to move is set only once it is locked', () => {
+    const both = arms([9, 4, 4], [9, 5, 4]);
+    const loose = { ...both, rotation: { ...both.rotation, left_unlocked: true } };
+    expect(armsSet(base, both)).toBe(true);
+    expect(armsSet(base, loose)).toBe(false);
+    // A one-arm move is done with the other arm
+    expect(armsSet({ ...base, unilateral: true } as Exercise, loose)).toBe(true);
   });
 
   it('alternating moves need both arms', () => {

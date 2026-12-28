@@ -659,6 +659,11 @@ class RememberedSettingsRepositoryTest {
         assertFalse(repo.uiStateFlow.value.sessionState.partnerModeEnabled)
         repo.startTurns(listOf("u-sam", third.id, "u-alex"))
         assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        // Picked again in another order: the new one counts
+        repo.startTurns(listOf("u-sam", "u-alex"))
+        assertEquals(listOf("u-sam", "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        repo.startTurns(listOf("u-sam", third.id, "u-alex"))
+        assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
         listOf(third.id, "u-alex", "u-sam").forEach { next ->
             repo.logCompletedSet(5)
             awaitTrue("next lifter active") { repo.localEngine.getSessionState().activeUserId == next }

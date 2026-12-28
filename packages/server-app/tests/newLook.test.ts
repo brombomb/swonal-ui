@@ -78,6 +78,14 @@ describe('the graphs', () => {
     expect(t.path('l', 100, 40)).toMatch(/^M0\.0 /);
   });
 
+  it('gives a slow pull a speed, and its way back none', () => {
+    const t = new SetTrace();
+    for (let i = 0; i <= 60; i++) t.add(cable(i * 0.07, 2), cable(0));
+    expect(t.peakSpeed).toBe(2);
+    for (let i = 60; i >= 0; i--) t.add(cable(i * 0.07, 5), cable(0));
+    expect(t.points.at(-1)?.vl).toBe(0);
+  });
+
   it('keeps a long set to a fixed size with its peaks', () => {
     const t = new SetTrace();
     for (let i = 0; i < 5000; i++) t.add(cable(i === 100 ? 90 : i % 30), cable(0));

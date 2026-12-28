@@ -2375,10 +2375,12 @@ export function useSwonalState() {
     setRoutineSteps([]);
     setCurrentStepIdx(0);
     setSelectedExerciseId(JUST_LIFT_ID);
+    // So was an attachment declared for that step, which would hold a handle press off
+    sendDeclaration(accessoryDeclaration.workoutEnded());
     // A load still owed was for the step or exercise before
     owedLoadDropped(owedStepLoad.clear(), false);
     if (newLookOn() && !sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id)) showMotorNotice(LOAD_NOT_SENT);
-  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, showMotorNotice, activeUser?.id]);
+  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, showMotorNotice, activeUser?.id, sendDeclaration, accessoryDeclaration]);
 
   const startWorkoutTemplate = useCallback(
     async (

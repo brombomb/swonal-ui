@@ -7324,7 +7324,8 @@ class SwonalRepository(
         command: WeightCommand,
         limits: WeightLimits = _uiStateFlow.value.weightLimits,
         askedMode: String? = null,
-        carries: Boolean = false
+        carries: Boolean = false,
+        allowWhileEngaged: Boolean = true
     ): HandChange {
         val ui = _uiStateFlow.value
         val intentBefore = weightIntentSeq.get()
@@ -7334,7 +7335,7 @@ class SwonalRepository(
             command.weightLb,
             command.mode,
             command.modifierPct,
-            allowWhileEngaged = true,
+            allowWhileEngaged = allowWhileEngaged,
             byLifter = false,
             handChange = true,
             maxPeakLb = totalLoadLb(command),
@@ -7576,13 +7577,16 @@ class SwonalRepository(
      * @param typedAsBarTotal whether the keypad showed the move as a Smart Bar move as it opened ([BarWeight]): then
      *   [weightLb] is half the bar total typed. Nothing is sent if the move is not (or no longer not) one now
      *   ([KEYPAD_MOVE_CHANGED]). By default the move shown as this is called.
+     * @param offOnly for a weight picked on a control that only works with the weight off: nothing goes out if it reads
+     *   on by now, and the daemon refuses it (require_disengaged) if it came on without a frame saying so yet.
      * @return false only when the switch wait held it: nothing sent, the lifter told to set it again in a moment (the
      *   keypad stays open on a number they typed). True otherwise, whatever came of it, as the keypad always closed.
      */
     fun enterWeight(
         weightLb: Double,
         forLifterId: String? = _uiStateFlow.value.activeUser?.id,
-        typedAsBarTotal: Boolean = _uiStateFlow.value.activeBarMove
+        typedAsBarTotal: Boolean = _uiStateFlow.value.activeBarMove,
+        offOnly: Boolean = false
     ): Boolean {
         if (_uiStateFlow.value.authRequired) return true
         synchronized(telemetryLock) {
@@ -7610,7 +7614,7 @@ class SwonalRepository(
                 if (cmd.isSameLoadAs(base) && cmd.modifierPct >= cmd.askedModifierPct && !offTonalAskedOther) null
                 else weightLb to cmd
             } ?: return true
-            sendHandChangeLocked(picked.first, picked.second, limits, carries = true)
+            sendHandChangeLocked(picked.first, picked.second, limits, carries = true, allowWhileEngaged = !offOnly)
         }
         return true
     }
@@ -10752,7 +10756,11 @@ class SwonalRepository(
     /** Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. */
     fun startTurns(ids: List<String>) {
         val order = ids.distinct()
-        if (order.size >= 2) setPartnerMode(true, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
+        if (order.size < 2) return
+        // Turns left over from before would keep their own order
+        val now = _uiStateFlow.value.sessionState
+        if (now.partnerModeEnabled && now.partnerUserIds != order) setPartnerMode(false)
+        setPartnerMode(true, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
     }
 
     fun setPartnerMode(
@@ -11844,6 +11852,8 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val startsLow = prefs.startsLow
         changeExerciseWhenWeightOff(
+            // A kiosk that locks while the weight goes off keeps what it shows
+            stillCurrent = { !it.authRequired },
             change = {
                 it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = JUST_LIFT_ID)
             },

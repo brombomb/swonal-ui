@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { BarChart3, ChevronLeft, ChevronRight, Heart, Mic, Music, SlidersHorizontal } from 'lucide-react';
+import { BarChart3, ChevronLeft, ChevronRight, Heart, Mic, Music, SlidersHorizontal, X } from 'lucide-react';
 import type { useSwonalState } from '../hooks/useSwonalState';
 import type { Exercise, UserProfile, WorkoutTemplate } from '../types';
 import { modeSupportsModifier } from '../types';
-import { acceptedPositions, acceptedRotations, armsMatchExercise } from '../utils/armPositions';
+import { acceptedPositions, acceptedRotations, armsSet } from '../utils/armPositions';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { barPerArmLimits, isBarMove, perArmFromShown, shownWeight, stepPerArm } from '../utils/barWeight';
 import { ASSISTS, WEIGHT_MODES, weightPart } from '../utils/modeCombos';
@@ -95,7 +95,7 @@ const ArmGuide: React.FC<{ ex: Exercise; arms: Swonal['telemetry']['arm_position
           const target = ok.includes(n);
           return (
             <circle key={n} cx={x(cx)} cy={cy} r={target ? 5.6 : 3.9}
-              fill={target ? (good ? 'var(--set)' : 'var(--accent-ink)') : 'color-mix(in srgb, var(--text-primary) 28%, transparent)'} />
+              fill={target ? (good ? 'var(--set)' : 'var(--accent-ink)') : 'var(--dot)'} />
           );
         })}
         {stored ? (
@@ -154,7 +154,7 @@ export const KioskLook: React.FC<Props> = (props) => {
     machineMaxLb, subscribeLiveTelemetry, setWeightEnabled,
   } = swonal;
   const on = telemetry.weight_enabled;
-  const known = swonal.wsConnected && swonal.daemonConnected && !telemetry.link_lost;
+  const known = swonal.wsConnected && swonal.daemonConnected && !telemetry.link_lost && !telemetry.snapshot; // a replayed frame says nothing about now
   const bar = isBarMove(ex);
   const open = !!sessionState.activeSessionId || routineSteps.length > 0;
 
@@ -295,8 +295,9 @@ export const KioskLook: React.FC<Props> = (props) => {
     return Array.isArray(list) ? (list as Plan[]) : [];
   }, []);
   const userId = activeUser?.id;
-  const latest = useRef({ userId, on });
-  latest.current = { userId, on };
+  const latest = useRef({ userId, on, screen, open });
+  latest.current = { userId, on, screen, open };
+  const starting = useRef(false);
   useEffect(() => {
     if (!userId || (screen !== 'home' && screen !== 'share')) return;
     let live = true;
@@ -313,15 +314,19 @@ export const KioskLook: React.FC<Props> = (props) => {
   const programDay = day ? templates.find((t) => t.id === day.id) : undefined;
   const today = programDay ?? templates.find((t) => !t.archivedAt && t.userId === userId && t.scheduleDays?.includes(new Date().getDay()));
   const start = async (tpl: WorkoutTemplate) => {
-    if (on || !userId) return;
+    if (on || !userId || starting.current) return;
     // A program's day is checked against its progress as it is now.
     if (tpl === programDay) {
+      starting.current = true;
       const list = await readPlans(userId).catch(() => null);
+      starting.current = false;
       if (!list || nextOf(list)?.id !== tpl.id) {
         if (list) setPlans({ user: userId, list });
         return;
       }
-      if (latest.current.userId !== userId || latest.current.on) return;
+      // Something else was picked while that was read: it stays.
+      const now = latest.current;
+      if (now.userId !== userId || now.on || now.screen !== screen || now.open !== open) return;
     }
     void swonal.startWorkoutTemplate(tpl);
   };
@@ -331,6 +336,8 @@ export const KioskLook: React.FC<Props> = (props) => {
   const [fromWho, setFromWho] = useState(false);
   const openTurns = () => {
     setFromWho(screen === 'who');
+    // Turns left over from before end here, as for a login; an open workout keeps them.
+    if (sessionState.partnerModeEnabled && !open) swonal.togglePartnerMode(false);
     // A lifter who is already in goes first; from "Who's lifting?" nobody is in yet.
     setTurns(screen !== 'who' && userId ? [userId] : []);
     go('share');
@@ -357,7 +364,7 @@ export const KioskLook: React.FC<Props> = (props) => {
 
   // ---- arm guides: up while an arm has to move, faded out once set, gone with the weight on
   const armed = !!ex && ex.place !== 'off-tonal' && known && !!telemetry.arm_positions?.height;
-  const guide = !armed || on ? 'hidden-now' : armsMatchExercise(ex, telemetry.arm_positions) ? 'gone' : '';
+  const guide = !armed || on ? 'hidden-now' : armsSet(ex, telemetry.arm_positions) ? 'gone' : '';
 
   const timed = !!step?.targetSeconds;
   // Past zero the rest clock counts up until the next lift. A timed step needs its own button as soon as the rest is up.
@@ -683,15 +690,15 @@ export const KioskLook: React.FC<Props> = (props) => {
             >
               <defs>
                 <radialGradient id="look-disk" cx=".5" cy=".25" r=".8">
-                  <stop offset="0" stopColor={on && known ? 'color-mix(in srgb, var(--accent-primary) 65%, white)' : light ? '#fff' : '#2b3448'} />
-                  <stop offset="1" stopColor={on && known ? 'color-mix(in srgb, var(--accent-primary) 85%, black)' : light ? '#dde3ec' : '#151c2c'} />
+                  <stop offset="0" stopColor={on && known ? 'var(--lit-in)' : light ? '#fff' : '#2b3448'} />
+                  <stop offset="1" stopColor={on && known ? 'var(--lit-out)' : light ? '#dde3ec' : '#151c2c'} />
                 </radialGradient>
               </defs>
               <circle cx={MID} cy={MID} r="108" fill="none" stroke="var(--over)" strokeWidth="14" />
-              <circle cx={MID} cy={MID} r="108" fill="none" stroke={on ? 'var(--accent-primary)' : 'color-mix(in srgb, var(--text-primary) 38%, var(--floor))'}
+              <circle cx={MID} cy={MID} r="108" fill="none" stroke={on ? 'var(--accent-primary)' : 'var(--dot)'}
                 strokeWidth="14" strokeLinecap="round" pathLength="100" strokeDasharray={`${sweep * 100} 100`} transform={`rotate(-90 ${MID} ${MID})`} />
               {on && known && <circle cx={MID} cy={MID} r="88" fill="none" stroke="var(--accent-primary)" strokeOpacity=".25" strokeWidth="16" />}
-              <circle cx={MID} cy={MID} r="78" fill="url(#look-disk)" stroke={known ? 'color-mix(in srgb, var(--text-primary) 28%, transparent)' : 'var(--amber)'} strokeWidth={known ? 1.5 : 3} />
+              <circle cx={MID} cy={MID} r="78" fill="url(#look-disk)" stroke={known ? 'var(--dot)' : 'var(--amber)'} strokeWidth={known ? 1.5 : 3} />
               <g textAnchor="middle" fill={on && known ? 'var(--look-ink)' : 'var(--text-primary)'}>
                 <text x={MID} y={MID + 12} fontSize={big.length > 3 ? 48 : 64} fontWeight="800" letterSpacing="-1.5">{known ? big : '--'}</text>
                 <text x={MID} y={MID + 30} fontSize={known ? 12.5 : 10.5} opacity=".8">{known ? `${u} ${bar ? 'total' : 'per arm'}` : 'No word from the motor'}</text>
@@ -706,7 +713,7 @@ export const KioskLook: React.FC<Props> = (props) => {
               {on && evenArms && (
                 <g>
                   <path d={`M${MID + 127 * Math.cos((-122 * Math.PI) / 180)} ${MID + 127 * Math.sin((-122 * Math.PI) / 180)}A127 127 0 0 1 ${MID + 127 * Math.cos((-58 * Math.PI) / 180)} ${MID + 127 * Math.sin((-58 * Math.PI) / 180)}`}
-                    fill="none" stroke="color-mix(in srgb, var(--text-primary) 20%, transparent)" strokeWidth="7" strokeLinecap="round" />
+                    fill="none" stroke="var(--line)" strokeWidth="7" strokeLinecap="round" />
                   <circle ref={balanceDot} cx={MID} cy={MID - 127} r="6.5" fill="var(--text-primary)" stroke="var(--floor)" strokeWidth="3" />
                 </g>
               )}
@@ -767,6 +774,14 @@ export const KioskLook: React.FC<Props> = (props) => {
             </div>
           </>
         )}
+
+        {/* ---- a motor change owed or refused, or a start that failed: above the dial, never over it */}
+        <div className={swonal.motorNotice ? 'look-at look-row look-notice' : ''}>
+          <span role="status" aria-live="polite" style={{ flex: 1 }}>{swonal.motorNotice}</span>
+          {swonal.motorNoticeDismissable && (
+            <button type="button" className="look-round" aria-label="Dismiss load notice" onClick={swonal.dismissUnconfirmedLoad}><X size={15} /></button>
+          )}
+        </div>
 
         {/* ---- weight off from any other screen, until the motor says it is off */}
         {screen !== 'lift' && (!known || on) && (
