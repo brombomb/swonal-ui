@@ -1424,6 +1424,10 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.step()
         }
     }
+
+    // 7. A lifter deleted by this pull (or earlier) takes their live routines and friends along,
+    // whichever side still had them; flagged for sync so the peer gets the deletion too.
+    sweepOrphanedLifterRowsUnlocked(c)
     check(authorized()) { "Kiosk is locked" }
 }
 

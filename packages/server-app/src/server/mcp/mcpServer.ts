@@ -47,6 +47,7 @@ import { invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
 import { configuredApiToken } from '../services/authService';
 import { assertExercisesExist } from '../services/exerciseValidation';
 import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
+import { LIVE_OWNER } from '../services/lifterRows';
 import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
@@ -265,7 +266,7 @@ export async function getUserProfileAndPrs(userId: string) {
 export async function getUserWorkouts(userId: string) {
   // Archived routines are left out (list_workout_templates with archived "only" lists them).
   const templates = await prisma.workoutTemplate.findMany({
-    where: { userId, deletedAt: null, archivedAt: null },
+    where: { userId, deletedAt: null, archivedAt: null, ...LIVE_OWNER },
     orderBy: { createdAt: 'desc' },
   });
   const archivedTemplateCount = await prisma.workoutTemplate.count({
@@ -370,7 +371,7 @@ export async function createCustomWorkoutTemplate(params: {
   blocks: WorkoutBlockInput[];
   scheduleDays?: number[];
 }) {
-  const user = await prisma.user.findUnique({ where: { id: params.userId } });
+  const user = await prisma.user.findFirst({ where: { id: params.userId, deletedAt: null } });
   if (!user) throw new Error(`User not found: ${params.userId}`);
   await assertExercisesExist(params.blocks);
   const effectiveUnit: WeightUnit =
@@ -501,6 +502,11 @@ export async function queueWorkoutForSession(params: {
     });
     if (!template) {
       throw new Error(`Workout template not found: ${params.templateId}`);
+    }
+    // Never queue a workout for a removed lifter: its session would be logged to them.
+    const user = await prisma.user.findFirst({ where: { id: params.userId, deletedAt: null }, select: { id: true } });
+    if (!user) {
+      throw new Error(`User not found: ${params.userId}`);
     }
 
     const blocks = JSON.parse(template.blocksJson);

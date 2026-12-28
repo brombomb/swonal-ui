@@ -719,6 +719,8 @@ class LocalWorkoutEngine(
         // Refuse (UnknownExerciseException -> HTTP 400) before it reaches the Tonal, like the server.
         db.requireKnownExercises(template.blocks, UnknownExerciseException.QUEUE_PREFIX)
         val uid = userIdOverride?.takeIf { it.isNotBlank() } ?: template.userId
+        // Never queue a workout for a removed lifter.
+        require(db.getUserById(uid) != null) { "User not found: $uid" }
         val payload = QueuedWorkoutPayload(
             userId = uid,
             templateId = template.id,

@@ -926,6 +926,11 @@ const PUBLIC_USER_SELECT = {
       }
       const userId =
         typeof req.body?.userId === 'string' ? req.body.userId : template.userId;
+      const user = await prisma.user.findFirst({ where: { id: userId, deletedAt: null }, select: { id: true } });
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
       const queued = await queueWorkoutForSession({ userId, templateId: template.id });
       res.json({ status: 'queued', ...queued });
     } catch (err) {

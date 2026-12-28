@@ -11116,6 +11116,13 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * [userId] if that lifter is still on this kiosk, else null. A routine (or queued workout) whose
+     * lifter was removed then runs for the active lifter: no session is logged to a deleted profile.
+     */
+    private fun liveLifterId(userId: String): String? =
+        userId.takeIf { id -> id.isNotBlank() && _uiStateFlow.value.users.any { it.id == id } }
+
     // --- Workouts, Routines, Sets & Rest Timer ---
 
     fun startWorkoutTemplate(template: WorkoutTemplate, resumeId: String? = null) {
@@ -11137,7 +11144,7 @@ class SwonalRepository(
             templateId = template.id.takeIf { it.isNotBlank() },
             templateName = template.name,
             blocks = blocks,
-            preferredUserId = template.userId.takeIf { it.isNotBlank() }, resumeId = resumeId, expectedGeneration = generation
+            preferredUserId = liveLifterId(template.userId), resumeId = resumeId, expectedGeneration = generation
         )
     }
 
@@ -11204,7 +11211,7 @@ class SwonalRepository(
             templateId = queued.templateId.takeIf { it.isNotBlank() },
             templateName = queued.templateName,
             blocks = queued.blocks,
-            preferredUserId = queued.userId.takeIf { it.isNotBlank() },
+            preferredUserId = liveLifterId(queued.userId),
             disengage = disengage,
             queued = queued
         )

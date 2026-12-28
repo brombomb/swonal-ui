@@ -1,6 +1,7 @@
 import type { WorkoutTemplate } from '@prisma/client';
 import { prisma } from '../db';
 import { LIVE_SESSION } from './historyEdits';
+import { LIVE_OWNER } from './lifterRows';
 
 /**
  * Routine list options shared by REST (`GET /api/templates`) and MCP (`list_workout_templates`).
@@ -104,7 +105,7 @@ export function countPlannedSets(blocks: unknown[]): number {
 
 export type TemplateWithLastCompleted = WorkoutTemplate & { lastCompletedAt: Date | null };
 
-/** Live (not deleted) routines with lastCompletedAt, filtered by archive state and sorted. */
+/** Live (not deleted, live lifter) routines with lastCompletedAt, filtered by archive state and sorted. */
 export async function listWorkoutTemplates(opts: {
   userId?: string;
   archived?: ArchivedFilter;
@@ -114,6 +115,8 @@ export async function listWorkoutTemplates(opts: {
   const rows = await prisma.workoutTemplate.findMany({
     where: {
       deletedAt: null,
+      // Only routines of a live lifter, even before the orphan sweep has run.
+      ...LIVE_OWNER,
       ...(opts.userId ? { userId: opts.userId } : {}),
       ...(archived === 'exclude' ? { archivedAt: null } : {}),
       ...(archived === 'only' ? { archivedAt: { not: null } } : {}),

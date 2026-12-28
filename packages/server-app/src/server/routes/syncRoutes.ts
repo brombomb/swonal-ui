@@ -17,6 +17,7 @@ import {
   clearPendingQueuedWorkout,
   getPendingQueuedWorkout,
 } from '../mcp/mcpServer';
+import { sweepOrphanedLifterRows } from '../services/lifterRows';
 import {
   commitRestoreRuntimeSettings,
   getDemoPipEnabled,
@@ -425,6 +426,7 @@ export async function applySyncBundle(
   const conflictingPrograms: string[] = [];
   const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
   const pendingDemoPip: Array<[string, boolean]> = [];
+  let sweptTemplates = 0;
   const deletedUserIds = new Set<string>();
   const restoreUpdatedAt = (updatedAtMs: number): { updatedAt?: Date } =>
     isRestore ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
@@ -1051,6 +1053,10 @@ export async function applySyncBundle(
           acceptedCounts.friends += 1;
         }
       }
+
+      // 8. A lifter this push deleted (or deleted earlier) takes their live routines and friends
+      // along, even when the pushing device still had them live.
+      sweptTemplates = (await sweepOrphanedLifterRows(tx)).templates;
     },
     { timeout: 120_000, maxWait: 30_000 }
   );
@@ -1084,7 +1090,7 @@ export async function applySyncBundle(
   const notifyRestored = () => {
     if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
     if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
-    if (acceptedCounts.templates > 0 || programsChanged) options.broadcastToClients?.({ type: 'templates_updated' });
+    if (acceptedCounts.templates + sweptTemplates > 0 || programsChanged) options.broadcastToClients?.({ type: 'templates_updated' });
     if (anyRestored) options.notifyTonalSyncPoke?.(bundle.deviceId);
   };
 
