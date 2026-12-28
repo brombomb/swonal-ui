@@ -78,7 +78,7 @@ import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from 
 import { applyCompletedSession } from '../utils/routineList';
 import { assistAddsToMode, canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
-import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
+import { autoStepFieldForLog, nextStepFieldForLog, plannedBreakForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -2498,7 +2498,7 @@ export function useSwonalState() {
         sendWs({ type: 'reset_reps' });
         resetSetReps();
         // The first block's setup has no set before it to start its countdown
-        if (firstStep.setupSeconds) sendWs({ type: 'start_rest_timer', seconds: firstStep.setupSeconds });
+        if (firstStep.setupSeconds) sendWs({ type: 'start_rest_timer', seconds: firstStep.setupSeconds, setup: true });
       }
       return 'started';
     },
@@ -2729,6 +2729,8 @@ export function useSwonalState() {
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
           ...restFieldForStep(currentStep),
+          // The break planned before this set: a kiosk saves it next to the real one.
+          ...plannedBreakForLog(currentStep, routineSteps[currentStepIdx - 1]),
           // The routine's plan for this set (all null in a free lift).
           ...setPlanForStep(currentStep, activeExercise.id),
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).

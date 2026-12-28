@@ -70,20 +70,19 @@ class SetTimingTracker {
             countId = setCountId
             replaced = null
             replacedCountId = Long.MIN_VALUE
-            if (lifted) {
-                endsAtRelease = weightWasOn && repsThisEngagement
-                previousEnd = if (endsAtRelease) nowMs else lastOff
-            }
+            if (lifted) endSet(nowMs)
             clear(0)
             if (weightOn && weightWasOn) engagedAt = nowMs
         } else if (setCountId != countId) {
-            // A count started over without a log: only the new one is timed
+            // The first rep of an engagement starts its count (its work began as the weight came on), or a count
+            // started over without a log: only the new one is timed
+            val startedOver = repsThisEngagement
             replaced = timing(if (weightWasOn && repsThisEngagement) nowMs else lastOff)
             replacedCountId = countId
             countId = setCountId
             clear(0)
             // Started over with the weight still on: the new count's work starts here
-            if (weightOn && weightWasOn) engagedAt = nowMs
+            if (startedOver && weightOn && weightWasOn) engagedAt = nowMs
         }
         if (weightOn && !weightWasOn) {
             engagedAt = nowMs
@@ -106,11 +105,31 @@ class SetTimingTracker {
         weightWasOn = weightOn
     }
 
+    /** The next set's break starts as the weight went off, or goes off if it is still on. */
+    private fun endSet(nowMs: Long) {
+        endsAtRelease = weightWasOn && repsThisEngagement
+        previousEnd = if (endsAtRelease) nowMs else lastOff
+    }
+
+    /** The set counted in [setCountId] was logged by another client, which leaves its reps held: its time is used up. */
+    fun logged(setCountId: Long, nowMs: Long) {
+        if (setCountId != countId || firstOn == NONE) return
+        endSet(nowMs)
+        clear(lastCounted)
+        if (weightWasOn) engagedAt = nowMs
+    }
+
     /** A workout started: what came before isn't its first set's break. */
     fun startWorkout() {
         previousEnd = NONE
         endsAtRelease = false
         clear(lastCounted)
+    }
+
+    /** Another workout took over with its lifter's set under way: that set stays timed, without a break. */
+    fun forgetBreak() {
+        previousEnd = NONE
+        endsAtRelease = false
     }
 
     /** The first set's setup time starts, with no set before it. */

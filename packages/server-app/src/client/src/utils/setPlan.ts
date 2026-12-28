@@ -46,6 +46,19 @@ export function restFieldForStep(step: RoutineStep | null | undefined): { restSe
   return step ? { restSeconds: step.restSeconds } : {};
 }
 
+/**
+ * The break the routine gave before [step]: its group's setup time, else the rest after the step before ([before]).
+ * None in a free lift or before a first set without setup. Mirrors the kiosk's own log; server-app ignores it.
+ */
+export function plannedBreakForLog(
+  step: RoutineStep | null | undefined,
+  before: RoutineStep | null | undefined
+): { plannedBreakSec?: number; breakKind?: 'setup' | 'rest' } {
+  if (!step) return {};
+  if (step.setupSeconds) return { plannedBreakSec: step.setupSeconds, breakKind: 'setup' };
+  return before ? { plannedBreakSec: before.restSeconds, breakKind: 'rest' } : {};
+}
+
 /** The AUTO routine step a logged set was lifted on, sent with the log for the lifter's AUTO weight memory. */
 export interface AutoStepField {
   autoStep?: {

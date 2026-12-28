@@ -8921,12 +8921,16 @@ class SwonalRepository(
     /**
      * The lift released with a held count ([SetRepTracker.countId], [lastReleasedLift]), taken with that
      * count; [lift] null when no lift was released with it (none yet, or nothing counted in its engagement).
+     * [timing] is the count's own time as it was then.
      */
-    private class CountedLift(val lift: RememberedLift?)
+    private class CountedLift(val lift: RememberedLift?, val timing: SetTiming? = null)
 
     /** Under [telemetryLock]: the lift released with the count held now. */
     private fun countedLiftLocked(): CountedLift =
-        CountedLift(lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId })
+        CountedLift(
+            lastReleasedLift?.takeIf { lastReleasedLiftCountId == setRepTracker.countId },
+            setTimingTracker.take(setRepTracker.generation, setRepTracker.countId, monotonicNowMs())
+        )
 
     /** Under [telemetryLock]: see [LiftAtLog]. [ui] is the snapshot's state. */
     private fun liftAtLogLocked(telemetry: TelemetryFrame, ui: KioskUiState, accessory: String?): LiftAtLog =
@@ -12518,8 +12522,10 @@ class SwonalRepository(
                 if (offTonalLogWeightLb != null) {
                     setTimingTracker.setDoneOffTonal(monotonicNowMs())
                     null
+                } else if (repsCount != null) {
+                    // The release's own time: later engagements can have counted since
+                    repsCount.timing
                 } else {
-                    // A release log can run after a later engagement started its own count: the time of the count it saves
                     setTimingTracker.take(genAtLog, if (countSinceSnapshot) current.countId else liftAtLog.countId, monotonicNowMs())
                 }
             }?.let { t ->
@@ -13121,6 +13127,8 @@ class SwonalRepository(
         setNumber: Int,
         partnerNextStep: PartnerNextStep? = null,
         autoStep: RoutineStep? = null,
+        companionRoutine: Boolean = false,
+        onTiming: ((SetTiming?) -> Unit)? = null,
         save: suspend (lifterId: String?) -> SetLogResponse
     ): Result<SetLogResponse> {
         // A flag, not the result: the timeout can still fire once the block has returned.
@@ -13181,6 +13189,8 @@ class SwonalRepository(
                 // one is active on it): refused, so the held-step check can't be skipped.
                 ?: return Result.failure(IllegalStateException(REMOTE_SET_NO_LIFTER))
             var liftAtLog = LiftAtLog.NONE
+            var liftedHere = false
+            var offTonal = false
             // The lift as it was in hand at the log, read with liftAtLog: by the time the set is
             // saved the lifter may have let go and dialled the next set's load.
             var liftFrameAtLog = _telemetryFlow.value
@@ -13198,6 +13208,14 @@ class SwonalRepository(
                 // the lifter who logged it, and their second log there is still refused.
                 val accessoryAtLog = ui.activeExercise?.takeIf { it.id == exerciseId }?.let { attachmentOwedFor(it, ui) }
                 liftAtLog = liftAtLogLocked(liftFrameAtLog, ui, accessoryAtLog)
+                // Lifted here if it is the set shown, or one of a routine the Companion runs (the kiosk shows no step of it)
+                liftedHere = ui.showsSet(sessionId, exerciseId, lifterId, setNumber) ||
+                    (companionRoutine && ui.routineSteps.isEmpty() && ui.sessionState.activeSessionId == sessionId && lifterId != null && ui.activeUser?.id == lifterId)
+                offTonal = OffTonal.isOffTonal(ui.exercises.find { it.id == exerciseId })
+                onTiming?.invoke(
+                    if (!liftedHere || offTonal) null
+                    else setTimingTracker.take(setRepTracker.generation, setRepTracker.countId, monotonicNowMs())
+                )
                 ui.sessionState.activeSessionId == sessionId && ui.activeExerciseId == exerciseId &&
                     (ui.routineSteps.isEmpty() || ui.currentStep?.setNumber == setNumber) &&
                     loggedAwaitingAdvance?.isShownFor(ui, lifterId) == true
@@ -13217,6 +13235,11 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
+                // Not a lift that started while it saved
+                if (liftedHere && setRepTracker.countId == liftAtLog.countId) {
+                    if (offTonal) setTimingTracker.setDoneOffTonal(monotonicNowMs())
+                    else setTimingTracker.logged(liftAtLog.countId, monotonicNowMs())
+                }
                 // Synced again: a lifter switch published but not yet applied to the tracker counts.
                 // Same generation and same workout session, the rule [isClaimCurrent] applies to
                 // queued logs (not called here, as it skips this sync).
@@ -13496,8 +13519,9 @@ class SwonalRepository(
                 } else {
                     // A client's first Free Lift set for the lifter shown: the held reps are still
                     // that set's (its log ends them), but an open rep prompt no longer matches the
-                    // session now active, so it closes.
+                    // session now active, so it closes. The break before that set isn't this workout's.
                     dismissRepPromptLocked()
+                    setTimingTracker.forgetBreak()
                 }
             }
             r
@@ -13940,15 +13964,30 @@ class SwonalRepository(
     }
 
     /** The setup time before the first set of the routine just started ([steps]); the others start as the set before is logged. */
-    private suspend fun startFirstSetup(uid: String, steps: List<RoutineStep>) {
-        val seconds = steps.first().setupSeconds
+    private suspend fun startFirstSetup(uid: String, steps: List<RoutineStep>) =
+        startSetup(uid, steps.first().setupSeconds) { it.routineSteps === steps && it.currentStepIdx == 0 }
+
+    /** [startFirstSetup] for a routine the Companion runs (the kiosk shows no step of it). */
+    fun startCompanionSetup(seconds: Int) {
+        val uid = _uiStateFlow.value.activeUser?.id ?: return
+        val sessionId = _uiStateFlow.value.sessionState.activeSessionId
+        val setsLogged = committedSetSeq.get()
+        scope.launch {
+            startSetup(uid, seconds) {
+                // Not once a set was logged: that one's rest runs now
+                committedSetSeq.get() == setsLogged && it.routineSteps.isEmpty() && it.activeUser?.id == uid && it.sessionState.activeSessionId == sessionId
+            }
+        }
+    }
+
+    private suspend fun startSetup(uid: String, seconds: Int, stillWanted: (KioskUiState) -> Boolean) {
         if (seconds <= 0) return
         val on = runCatchingCancellable { localEngine.getRestTimerPrefs(uid).enabled }.getOrDefault(true)
         // One step with the check, so another start or a lift can't come in between. Same lock order as [tickInterval].
         synchronized(this) { synchronized(telemetryLock) {
             val ui = _uiStateFlow.value
             // The lifter may already be on their way: nothing counts down over a set or another step
-            if (ui.routineSteps !== steps || ui.currentStepIdx != 0 || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
+            if (ui.authRequired || !stillWanted(ui) || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
             setTimingTracker.startBreak(monotonicNowMs())
             // In place of a rest still running from before the routine
             if (on) startRest(seconds)

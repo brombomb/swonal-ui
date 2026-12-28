@@ -290,6 +290,57 @@ class LoggedLiftWeightTest {
         assertNull(stored.timing?.breakSec)
     }
 
+    /** A set logged from the web page on the set shown, as [com.swonal.kiosk.server.EmbeddedApiRouter] logs it. */
+    private fun logFromWeb(sessionId: String, exerciseId: String = BENCH, routine: Boolean = true): SetTiming? {
+        var timing: SetTiming? = null
+        runBlocking {
+            repo.logRemoteSet(sessionId, exerciseId, "u-alex", 1, companionRoutine = routine, onTiming = { timing = it }) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = sessionId, userId = lifterId, exerciseId = exerciseId, setNumber = 1, mode = "standard", modifierPct = 0,
+                    weightLb = 50.0, repsCompleted = 4, remote = true, timing = timing
+                )
+            }.getOrThrow()
+        }
+        return timing
+    }
+
+    @Test
+    fun `a set logged from the web is timed, and another workout's first set has no break`() {
+        fun start() = runBlocking {
+            (repo.createSessionUnlessLoaded("u-alex", null) as SwonalRepository.RemoteStart.Created).session.id
+                .also { repo.refreshAppState() }
+        }
+        val first = start()
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first)?.workSec)
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first)?.breakSec)
+        // A routine run from the web: another exercise than the one shown here, then its next set
+        liftAndRelease(50.0, reps = 4)
+        assertNull(logFromWeb(first, ROW, routine = false), "a free lift of another exercise isn't this lift")
+        assertNotNull(logFromWeb(first, ROW)?.workSec)
+        assertNull(logFromWeb(first, ROW), "nothing lifted since")
+        Thread.sleep(400)
+        liftAndRelease(50.0, reps = 4)
+        assertTrue((logFromWeb(first, ROW)?.breakSec ?: 9.0) in 0.3..2.0)
+        // The same lifter's next workout starts with its first set already lifted
+        liftAndRelease(50.0, reps = 4)
+        val timing = logFromWeb(start())
+        assertNotNull(timing?.workSec)
+        assertNull(timing?.breakSec)
+    }
+
+    @Test
+    fun `a phone's routine starts its setup unless the rest timer is off`() {
+        repo.startCompanionSetup(90)
+        awaitTrue("setup counts down") { restLeft() in 80..90 }
+        repo.skipRestTimer()
+        runBlocking { repo.localEngine.setRestTimerEnabled("u-alex", false) }
+        repo.startCompanionSetup(90)
+        Thread.sleep(300)
+        assertTrue(restLeft() <= 0)
+    }
+
     @Test
     fun `a zero setup time keeps the rest after the block before`() {
         val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
@@ -472,9 +523,12 @@ class LoggedLiftWeightTest {
             try {
                 liftAndRelease(50.0, reps = 8)
                 awaitTrue("the release's auto-log waits") { busy.get() >= 1 }
-                // Meanwhile a lift at 70 counts a rep and is released
+                // Meanwhile a longer lift at 70 counts a rep and is released
                 turnDial(70.0)
-                liftAndRelease(70.0, reps = 1)
+                frame(on = true, lb = 70.0)
+                Thread.sleep(600)
+                frame(on = true, reps = 1, lb = 70.0)
+                frame(on = false, lb = 70.0)
             } finally {
                 logSetMutex.unlock()
             }
@@ -487,6 +541,8 @@ class LoggedLiftWeightTest {
         val set = loggedSets.first()
         assertEquals(8, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(50.0, set.weightLb())
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 1) }.single()
+        assertTrue(stored.timing!!.workSec!! < 0.5, "${stored.timing}")
     }
 
     @Test
@@ -749,6 +805,7 @@ class LoggedLiftWeightTest {
 
     private companion object {
         const val BENCH = "ex-bench"
+        const val ROW = "ex-row"
 
         val SEED = """
             {
@@ -757,7 +814,8 @@ class LoggedLiftWeightTest {
                 { "id": "u-sam", "name": "Sam", "avatarColor": "#F97316", "weightUnit": "LB" }
               ],
               "exercises": [
-                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+                { "id": "ex-row", "name": "Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
               ]
             }
         """.trimIndent()

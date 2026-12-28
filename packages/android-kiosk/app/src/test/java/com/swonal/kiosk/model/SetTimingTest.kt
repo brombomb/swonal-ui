@@ -37,6 +37,29 @@ class SetTimingTest {
         assertEquals(48.0, take(100.0)?.breakSec)
     }
 
+    /** The real rep counter gives each engagement's first rep a new count. */
+    @Test
+    fun `work starts as the weight comes on, not at the first rep`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int) {
+            reps.onFrame(board, "set", on)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L)
+        }
+        fun taken(sec: Int) = tracker.take(reps.generation, reps.countId, sec * 1000L)
+        frame(0, false, 0)
+        frame(10, true, 0)
+        frame(13, true, 1)
+        frame(40, true, 10)
+        frame(42, false, 0)
+        assertEquals(SetTiming(workSec = 32.0, repsSec = 27.0), taken(43))
+        reps.reset()
+        frame(43, false, 0)
+        frame(90, true, 0)
+        frame(94, true, 1)
+        frame(100, false, 0)
+        assertEquals(SetTiming(workSec = 10.0, repsSec = 0.0, breakSec = 48.0), taken(100))
+    }
+
     @Test
     fun `a log that runs after the next count started keeps its own time`() {
         firstSet()
@@ -134,6 +157,26 @@ class SetTimingTest {
         at(100.0, on = true)
         at(103.0, on = true, reps = 1)
         assertNull(take(104.0)?.breakSec)
+    }
+
+    @Test
+    fun `a set logged elsewhere with its reps still held ends there`() {
+        firstSet()
+        tracker.logged(count, 43_000L)
+        assertNull(take(44.0))
+        at(60.0, on = true, reps = 10)
+        count++
+        at(63.0, on = true, reps = 1)
+        tracker.logged(count, 65_000L) // with the weight still on
+        at(70.0, on = false, reps = 1)
+        at(90.0, on = true, reps = 1)
+        count++
+        at(92.0, on = true, reps = 1)
+        at(93.0, on = true, reps = 2)
+        at(99.0, on = false, reps = 2)
+        val t = take(99.0)
+        assertEquals(9.0, t?.workSec)
+        assertEquals(20.0, t?.breakSec)
     }
 
     @Test

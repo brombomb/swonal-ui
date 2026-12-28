@@ -869,11 +869,9 @@ export async function applySyncBundle(
           },
         });
         if (exists) {
-          if (
-            editAware &&
-            exists.sessionId === log.sessionId &&
-            isNewerRevision(log.revisionMs, setRevisionMs(exists))
-          ) {
+          const edited =
+            editAware && exists.sessionId === log.sessionId && isNewerRevision(log.revisionMs, setRevisionMs(exists));
+          if (edited) {
             await tx.setLog.update({
               where: { id: log.id },
               data: {
@@ -907,10 +905,12 @@ export async function applySyncBundle(
           // Its timing too: a set that came through a server without the column has none
           const timing = exists.timingJson == null && exists.sessionId === log.sessionId ? storedSetTiming(log.timingJson) : null;
           if (timing) {
-            await tx.setLog.updateMany({
+            const filled = await tx.setLog.updateMany({
               where: { id: log.id, timingJson: null, sessionId: log.sessionId },
               data: { timingJson: timing },
             });
+            // Counted once, so connected kiosks are told of it: not again with an edit taken above
+            if (filled.count > 0 && !edited) acceptedCounts.setLogs += 1;
           }
           continue;
         }
