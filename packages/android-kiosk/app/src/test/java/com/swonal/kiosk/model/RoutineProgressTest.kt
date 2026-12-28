@@ -264,4 +264,29 @@ class RoutineProgressTest {
         assertEquals("CIRCUIT", RoutineProgress.blockTypeLabel("CIRCUIT"))
         assertEquals("DROP SET", RoutineProgress.blockTypeLabel("DROP_SET"))
     }
+
+    /** Bench (2 sets) then a one-side move run per side (2 sets: 4 steps). */
+    private val perSideSteps = Units.flattenTemplateBlocks(
+        listOf(WorkoutBlock("STRAIGHT_SET", 60, listOf(item("bench", 2), item("pallof", 2)))),
+        isOneSide = { it == "pallof" }
+    )
+
+    @Test
+    fun `a per-side set shows as one set, current on either side, done once both sides are`() {
+        // bench 1, bench 2, pallof 1 side 1, pallof 1 side 2, pallof 2 side 1, pallof 2 side 2
+        assertEquals(listOf(null, null, 1, 2, 1, 2), perSideSteps.map { it.side })
+        val pallof = { p: RoutineProgress -> p.moves.single { it.exerciseId == "pallof" } }
+        val side1 = RoutineProgress.from(perSideSteps, 2, setOf(0, 1))!!
+        assertEquals(2, pallof(side1).sets)
+        assertEquals(listOf(CURRENT, UPCOMING), pallof(side1).marks)
+        val side2 = RoutineProgress.from(perSideSteps, 3, setOf(0, 1, 2))!!
+        assertEquals(listOf(CURRENT, UPCOMING), pallof(side2).marks)
+        val nextSet = RoutineProgress.from(perSideSteps, 4, setOf(0, 1, 2, 3))!!
+        assertEquals(listOf(DONE, CURRENT), pallof(nextSet).marks)
+        // Side 2 of set 1 stepped past with Next: the set reads skipped, not done.
+        val skipped = RoutineProgress.from(perSideSteps, 4, setOf(0, 1, 2))!!
+        assertEquals(listOf(SKIPPED, CURRENT), pallof(skipped).marks)
+        // Without set logs, everything before the current step is done.
+        assertEquals(listOf(DONE, CURRENT), pallof(RoutineProgress.from(perSideSteps, 5)!!).marks)
+    }
 }

@@ -149,8 +149,10 @@ data class RoutineProgress(
                 .map { (itemIndex, list) ->
                     val first = list.first().second
                     val sets = list.maxOf { (_, s) -> maxOf(s.totalSetsInItem, s.setNumber) }
-                    val marks = MutableList(sets) { StepMark.UPCOMING }
-                    list.forEach { (i, s) -> if (s.setNumber in 1..sets) marks[s.setNumber - 1] = markOf(i) }
+                    // A per-side set is two steps (Side 1, Side 2) with one set number: its mark is the
+                    // pair's, CURRENT on either side, DONE only once both are.
+                    val marks = list.groupBy({ (_, s) -> s.setNumber }, { (i, _) -> markOf(i) })
+                        .let { bySet -> List(sets) { n -> bySet[n + 1]?.let(::combinedMark) ?: StepMark.UPCOMING } }
                     MoveProgress(
                         itemIndex = itemIndex,
                         exerciseId = first.exerciseId,
@@ -226,6 +228,10 @@ data class RoutineProgress(
          */
         fun fillWidth(segment: Float, minimum: Float, fraction: Float): Float =
             minOf(segment, maxOf(minimum, segment * fraction))
+
+        /** One set's mark from its steps' (two for a per-side set): the first of these that any step has. */
+        private fun combinedMark(marks: List<StepMark>): StepMark =
+            listOf(StepMark.CURRENT, StepMark.SKIPPED, StepMark.PASSED, StepMark.UPCOMING, StepMark.DONE).first { it in marks }
 
         fun isInterleaved(blockType: String): Boolean = blockType == "SUPERSET" || blockType == "CIRCUIT"
 
