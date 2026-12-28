@@ -131,7 +131,7 @@ is_supervisor() {
     [ -n "$1" ] || return 1
     kill -0 "$1" 2>/dev/null || return 1
     if [ -r "/proc/$1/cmdline" ]; then
-        grep -q "supervise-daemon" "/proc/$1/cmdline" 2>/dev/null
+        tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q "supervise-daemon"
     else
         ps -p "$1" -o command= 2>/dev/null | grep -q "supervise-daemon"
     fi

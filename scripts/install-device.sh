@@ -474,7 +474,7 @@ if [[ "${SKIP_DAEMON}" -eq 0 ]]; then
   BOOT_ADBD="$(mktemp)"
   cat > "${BOOT_ADBD}" << 'EOF'
 #!/system/bin/sh
-# 00-swonal-adbd.sh - Persistent Wireless ADB & Hardware Isolation Watchdog
+# 00-swonal-adbd.sh - Persistent Wireless ADB & Boot Hardware Isolation
 
 setprop persist.adb.tcp.port 5555
 setprop service.adb.tcp.port 5555
@@ -533,21 +533,41 @@ fi
     # Add multicast route for Spotify Connect / zeroconf discovery
     ip route add 224.0.0.0/4 dev wlan0 2>/dev/null || true
 
-    # Continuous hardware serial shield
-    while true; do
-        if [ -c /dev/ttyACM0 ]; then
-            chmod 0600 /dev/ttyACM0
-            chown 0:0 /dev/ttyACM0
-        fi
-        pm disable com.riptlabs.mcb.service 2>/dev/null || true
-        am force-stop com.riptlabs.mcb.service 2>/dev/null || true
-        sleep 10
-    done
+    # Boot-only isolation: do not run a continuous pm disable / force-stop loop here.
+    # pm disable persists across reboots, tonal-daemon re-locks /dev/ttyACM* to 0:0 0600 before
+    # every open/reconnect, and a continuous loop breaks Stock Tonal UI handoff and
+    # supervise-daemon.sh's stock-ownership check.
 ) &
 EOF
   "${ADB[@]}" push "${BOOT_ADBD}" /data/local/tmp/00-swonal-adbd.sh
   rm -f "${BOOT_ADBD}"
-  "${ADB[@]}" shell "su -c 'mv /data/local/tmp/00-swonal-adbd.sh /data/adb/service.d/00-swonal-adbd.sh && chown 0:0 /data/adb/service.d/00-swonal-adbd.sh && chmod 0700 /data/adb/service.d/00-swonal-adbd.sh'"
+  "${ADB[@]}" shell "su -c '
+    had_legacy_loop=0
+    if [ -f /data/adb/service.d/00-swonal-adbd.sh ] && grep -q \"^    # Continuous hardware serial shield\$\" /data/adb/service.d/00-swonal-adbd.sh 2>/dev/null; then
+      had_legacy_loop=1
+    fi
+    mv /data/local/tmp/00-swonal-adbd.sh /data/adb/service.d/00-swonal-adbd.sh &&
+    chown 0:0 /data/adb/service.d/00-swonal-adbd.sh &&
+    chmod 0700 /data/adb/service.d/00-swonal-adbd.sh
+    # Stop any legacy continuous-watchdog subshell still running from an earlier install on this boot
+    if [ \"\$had_legacy_loop\" -eq 1 ]; then
+      for p in /proc/[0-9]*; do
+        pid=\"\${p#/proc/}\"
+        [ \"\$pid\" = \"\$\$\" ] && continue
+        [ \"\$pid\" = \"\$PPID\" ] && continue
+        cmd=\$(tr \"\\0\" \" \" < \"\$p/cmdline\" 2>/dev/null) || continue
+        case \"\$cmd\" in
+          *\" -c \"*|*\"-c \"*) continue ;;
+          /data/adb/service.d/00-swonal-adbd.sh|/data/adb/service.d/00-swonal-adbd.sh\" \"|\
+          *sh\" /data/adb/service.d/00-swonal-adbd.sh\"|*sh\" /data/adb/service.d/00-swonal-adbd.sh \")
+            kill \"\$pid\" 2>/dev/null || true
+            sleep 1
+            kill -0 \"\$pid\" 2>/dev/null && kill -9 \"\$pid\" 2>/dev/null || true
+            ;;
+        esac
+      done
+    fi
+  '"
 
   # Post-FS-Data early property setter
   BOOT_POST_FS="$(mktemp)"
