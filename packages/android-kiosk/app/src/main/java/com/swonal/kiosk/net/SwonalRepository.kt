@@ -60,6 +60,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -178,6 +180,8 @@ data class KioskUiState(
     val calibrationStatus: CalibrationStatus? = null,
     val haStatus: HomeAssistantStatus? = null,
     val recentSessions: List<WorkoutSession> = emptyList(),
+    /** The active session's set logs, for the routine progress card; see [activeSessionSets]. */
+    val sessionSets: SessionSets? = null,
     val statusToast: String? = null,
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
@@ -215,6 +219,10 @@ data class KioskUiState(
 
     val activeUnit: String
         get() = activeUser?.weightUnit ?: "LB"
+
+    /** The active session's set logs (every lifter's), or null while they haven't been read. */
+    val activeSessionSets: List<SetLog>?
+        get() = sessionSets?.takeIf { it.sessionId == sessionState.activeSessionId }?.logs
 
     /** The active lifter's workout-screen layout (today's layout unless they changed it). */
     val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
@@ -1100,6 +1108,18 @@ class SwonalRepository(
             _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(recentSessions = sessions) else it }
         }
         _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
+    }
+
+    /**
+     * Adds a set just saved to [KioskUiState.sessionSets] at once, so the routine moving on never
+     * finds the step it left without its set while the database is read again.
+     */
+    private fun noteSessionSet(setLog: SetLog) {
+        _uiStateFlow.update { st ->
+            val sets = st.sessionSets
+            if (sets == null || sets.sessionId != setLog.sessionId || sets.logs.any { it.id == setLog.id }) st
+            else st.copy(sessionSets = sets.copy(logs = sets.logs + setLog))
+        }
     }
 
     internal fun canEditProgramForActiveLifter(userId: String): Boolean {
@@ -2082,6 +2102,10 @@ class SwonalRepository(
     @Volatile
     internal var sessionMirrorForTest: ((apply: () -> Unit) -> Unit)? = null
 
+    /** Tests only: runs before each read of the active session's sets ([KioskUiState.sessionSets]). */
+    @Volatile
+    internal var beforeSessionSetsReadForTest: (suspend () -> Unit)? = null
+
     fun start() {
         if (!started.compareAndSet(false, true)) return
         motorStatusSinceMs = monotonicNowMs()
@@ -2235,6 +2259,21 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 localDaemon.localErrors.collect { errMsg ->
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(errMsg))
+                }
+            }
+
+            managedJobs += scope.launch {
+                // The active session's sets, read as soon as it is active (recentSessions only gets a
+                // new session at its first logged set or a full refresh) and again as sets change.
+                combine(
+                    _uiStateFlow.map { it.sessionState.activeSessionId }.distinctUntilChanged(),
+                    _setsLoggedFlow
+                ) { sessionId, _ -> sessionId }.collectLatest { sessionId ->
+                    if (sessionId == null) return@collectLatest
+                    beforeSessionSetsReadForTest?.invoke()
+                    val session = runCatchingCancellable { localDb.getSessionWithLogs(sessionId) }.getOrNull()
+                        ?: return@collectLatest
+                    _uiStateFlow.update { it.copy(sessionSets = SessionSets(sessionId, session.setLogs)) }
                 }
             }
 
@@ -12516,6 +12555,7 @@ class SwonalRepository(
             loggedSetKey = setKeyOf(ui)
             var savedOutcome: SwonalDatabase.DbLoggedSetOutcome? = null
             fun publishSavedSet(setLog: SetLog, newPr: Boolean, totalVolume: Double) {
+                noteSessionSet(setLog)
                 emitLocalBroadcast("set_logged") {
                     put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), setLog.copy(userId = user.id)))
                     put("newPr", newPr)
@@ -13179,6 +13219,7 @@ class SwonalRepository(
             } finally {
                 _setsLoggedFlow.update { it + 1 }
             }
+            noteSessionSet(saved.setLog)
             lifterId = saved.setLog.userId
             // Newest from its save on: a kiosk set saved before its celebration ([noteSetLoggedElsewhere]) is newer.
             awardCelebrations.noteSetSaved(saved.setLog.id)
