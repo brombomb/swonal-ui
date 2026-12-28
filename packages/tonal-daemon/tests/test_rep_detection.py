@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -776,6 +777,20 @@ def test_controller_raw_config_is_checked_structurally(payload):
         ctrl.close()
 
 
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("ext_min_speed_for_top_ips", 1e37),
+        ("ext_min_speed_for_top_ips", float("nan")),
+        ("mov_start_at_min_or_max", 1.0),
+        ("mov_is_single_or_dual", True),
+    ],
+)
+def test_encoder_refuses_odd_values_with_a_value_error(field, value):
+    with pytest.raises(ValueError):
+        RepDetectionConfig(**{field: value}).encode()
+
+
 def test_controller_typed_config_is_range_checked():
     ctrl, transport = _open_controller()
     try:
@@ -848,12 +863,45 @@ async def test_retry_never_waits_for_the_command_lock(monkeypatch):
 
 
 @pytest.mark.parametrize("state", ["FAULT", "STOCK_MODE", "DISCONNECTED"])
-async def test_no_retry_for_a_state_a_bring_up_ends(monkeypatch, state):
+async def test_declared_in_a_fault_or_stock_mode_goes_out_when_that_ends(monkeypatch, state):
     monkeypatch.delenv("REP_DETECTION_CONFIG", raising=False)
-    bridge = _bridge(RepFake(), enabled=True)
+    monkeypatch.setattr(motor_bridge_mod, "_REP_CFG_RETRY_SEC", 0.01)
+    fake = RepFake()
+    bridge = _bridge(fake, enabled=True)
     bridge.state = state
     await bridge.set_exercise(catalog_key="cable-shrug")
-    assert bridge._rep_resend_task is None
+    await asyncio.sleep(0.05)
+    assert fake.sent == []
+    bridge.state = "IDLE_WEIGHT_OFF"
+    await asyncio.wait_for(bridge._rep_resend_task, 1.0)
+    assert fake.sent == [(SHORT_M1_D2, False)]
+
+
+async def test_send_cancelled_mid_write_forgets_what_the_board_holds(monkeypatch):
+    monkeypatch.delenv("REP_DETECTION_CONFIG", raising=False)
+    fake = RepFake()
+    bridge = _bridge(fake, enabled=True)
+    assert (await bridge.set_exercise(catalog_key="bench-press", sides="together"))["sent"] is True
+    writing, finish = threading.Event(), threading.Event()
+    plain = fake.configure_rep_detection
+
+    def slow(config):
+        writing.set()
+        finish.wait(2.0)
+        plain(config)
+
+    fake.configure_rep_detection = slow
+    task = asyncio.ensure_future(bridge.set_exercise(catalog_key="cable-shrug"))
+    while not writing.is_set():
+        await asyncio.sleep(0.005)
+    task.cancel()
+    finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    fake.configure_rep_detection = plain
+    # The short one reached the board, so the bench press's own must go out again.
+    assert (await bridge.set_exercise(catalog_key="bench-press", sides="together"))["sent"] is True
+    assert [payload for payload, _ in fake.sent] == [NORMAL_P1_D2, SHORT_M1_D2, NORMAL_P1_D2]
 
 
 async def test_cold_board_keeps_its_own_settings_until_a_short_move(monkeypatch):
@@ -985,16 +1033,23 @@ def test_websocket_weight_off_after_set_exercise_during_bring_up_is_prompt(monke
                 ws.send_json({"type": "set_exercise", "catalog_key": "resisted-calf-raise"})
                 ws.send_json({"type": "disable_weight"})
                 ws.send_json({"type": "ping"})
-                state = _next_of(ws, "exercise_state")
+                replies: dict = {}  # in either order: set_exercise answers from its own task
+                for _ in range(50):
+                    msg = ws.receive_json()
+                    replies[msg.get("type")] = msg
+                    if {"exercise_state", "pong"} <= set(replies):
+                        break
+                state = replies["exercise_state"]
+                assert "pong" in replies
                 assert state["sent"] is False and state["reason"] == "BUSY"
-                _next_of(ws, "pong")
                 deadline = time.monotonic() + 1.0
                 while fake.disables == 0 and time.monotonic() < deadline:
                     time.sleep(0.01)
                 assert fake.disables == 1
         finally:
             client.portal.call(bridge._end_bring_up_offs)
-            bridge._cmd_lock.release()
+            client.portal.call(bridge._rep_resend_task.cancel)  # before the lock comes free
+            client.portal.call(bridge._cmd_lock.release)
             bridge._controller, bridge.mock_mode, bridge.rep_detection_config_enabled, bridge.state = saved
             bridge.weight_enabled = False
         assert fake.sent == []

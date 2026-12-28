@@ -506,11 +506,11 @@ def _rep_detection_config_enabled(config: dict) -> bool:
     return raw is True or env in _REP_CFG_ENV_ON
 
 
-# How often a preset that couldn't go out yet is tried again, and the reasons worth waiting out: the
-# command lock is taken, the weight is on (or was a moment ago), an update holds the motor.
+# How often a preset that couldn't go out yet is tried again, and the answers that end the trying:
+# every other one passes (the weight on, the command lock taken, a fault, Stock mode, no link).
 _REP_CFG_RETRY_SEC = 0.5
-_REP_CFG_PASSING_REASONS = frozenset(
-    {"BUSY", "ENGAGED", "LATCH_UNKNOWN", "MAINTENANCE", "STATE_ACTIVE_WEIGHT_ON"}
+_REP_CFG_FINAL_REASONS = frozenset(
+    {"DISABLED", "MOCK", "READ_ONLY", "UNSUPPORTED", "UNCHANGED", "NOT_NEEDED", "SEND_FAILED"}
 )
 
 
@@ -6383,8 +6383,8 @@ class MotorBridge:
 
         It never waits for the command lock: if anything holds it (a bring-up, a reconnect, an
         enable, a weight change) this attempt is skipped with BUSY, not queued, so it can't hold up
-        a WEIGHT OFF behind it. An attempt skipped for a reason that passes (BUSY, the weight on)
-        is made again every _REP_CFG_RETRY_SEC, each one just as unwilling to wait, until it goes
+        a WEIGHT OFF behind it. An attempt skipped for a reason that passes (BUSY, the weight on,
+        a fault) is made again every _REP_CFG_RETRY_SEC, each one just as unwilling to wait, until it goes
         out or another exercise is declared (_schedule_rep_detection_resend(), which also sends the
         current one again on a new link). A failed write is logged, not retried, and changes no
         motor state. Raises ValueError for an unknown ``rep_profile`` or ``rep_start``.
@@ -6418,9 +6418,8 @@ class MotorBridge:
 
     @staticmethod
     def _rep_detection_retry_worthwhile(result: dict) -> bool:
-        """Whether an attempt was skipped for something that passes by itself. Not for a link that
-        is down or a port in Stock mode: the bring-up that ends those sends the preset itself."""
-        return result.get("reason") in _REP_CFG_PASSING_REASONS
+        """Whether an attempt was skipped for something that passes (_REP_CFG_FINAL_REASONS)."""
+        return not result["sent"] and result.get("reason") not in _REP_CFG_FINAL_REASONS
 
     def _rep_preset_may_be_set(self, ctrl: Any) -> bool:
         """Whether the board on ``ctrl`` may hold a rep-detection preset. No after a cold start seen
@@ -6492,12 +6491,12 @@ class MotorBridge:
                 return not_sent("NOT_NEEDED")
             self._rep_preset_may_be_set(ctrl)  # decided for this link before the write below
             self._rep_preset_set = True  # also if the write fails: the board may have got it
+            # Unknown what the board holds until the write returns, also if this is cancelled
+            # meanwhile or the write fails: the next declaration then sends again.
+            self._rep_cfg_sent = None
             try:
                 await _finish_even_if_cancelled(_invoke_controller(send, config))
             except Exception as exc:  # noqa: BLE001 - optional message: log, never escalate
-                # Unknown whether the board got it: forget what was sent, so the next
-                # declaration sends again.
-                self._rep_cfg_sent = None
                 logger.warning(
                     "Rep detection config (%s) for %s failed to send: %s", profile, label, exc
                 )
@@ -7245,10 +7244,9 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
-        if disengaged and self.state == "IDLE_WEIGHT_OFF":
-            # Only after a confirmed-off reconnect: the new link's board may have reset, so the
-            # opt-in rep-detection preset goes once more (its own task; checks apply; no retry).
-            self._schedule_rep_detection_resend("after reconnect")
+        # The new link's board may have reset, so the opt-in rep-detection preset goes once more, in
+        # its own task: at once after a confirmed-off reconnect, else when the weight is known off.
+        self._schedule_rep_detection_resend("after reconnect")
         return True
 
     async def _link_recovery_step(self) -> None:

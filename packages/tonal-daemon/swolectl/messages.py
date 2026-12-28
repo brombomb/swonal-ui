@@ -242,6 +242,8 @@ def _hundredths(value: float, name: str) -> int:
     """
     if not math.isfinite(value):
         raise ValueError(f"{name} must be finite")
+    if abs(value) > 1000.0:  # far past the field; also keeps the float32 conversion from overflowing
+        raise ValueError(f"{name} {value} does not fit the int16 field (x100)")
     product = _f32(_f32(value) * 100.0)
     scaled = int(product)  # int() truncates toward zero, like fcvtzs
     if not -0x8000 <= scaled <= 0x7FFF:
@@ -325,6 +327,9 @@ class RepDetectionConfig:
     )
 
     def encode(self) -> bytes:
+        for name in ("mov_start_at_min_or_max", "mov_is_single_or_dual"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"{name} must be an integer")
         if self.mov_start_at_min_or_max not in (-1, 0, 1):
             raise ValueError("mov_start_at_min_or_max must be -1, 0 or 1")
         if self.mov_is_single_or_dual not in (0, 1, 2):
