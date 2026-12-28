@@ -828,14 +828,22 @@ async def route_motor_sleep():
     return {"status": "ok", "weight_enabled": motor.weight_enabled, "state": motor.state}
 
 
+class MotorWakeRequest(BaseModel):
+    # The caller never sent the screen-off that follows a sleep: nothing to wait for.
+    screen_stays_on: bool = False
+
+
 @app.post("/api/motor/wake")
-async def route_motor_wake():
+async def route_motor_wake(request: Optional[MotorWakeRequest] = None):
     """Wake the motor from Deep sleep and answer once the board has confirmed the weight off.
     Does nothing on a motor that isn't asleep: the reply's state says how it is."""
     if motor is None:
         raise HTTPException(status_code=503, detail="Motor bridge unavailable")
     try:
-        woke = await motor.wake_from_sleep("asked by an app")
+        woke = await motor.wake_from_sleep(
+            "asked by an app",
+            screen_stays_on=request is not None and request.screen_stays_on,
+        )
     except (RuntimeError, OSError) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {

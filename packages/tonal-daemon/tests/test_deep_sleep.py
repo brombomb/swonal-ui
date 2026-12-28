@@ -7,7 +7,9 @@ FAULT. The board, port and screen are fakes (test_bring_up_profile.ProfileBoard,
 """
 
 import asyncio
+import contextlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -56,6 +58,8 @@ class Tablet:
         self.screen_on_calls = 0
         self.screen_works = True
         self.open_error = None
+        self.opened = []
+        self.nodes = 1
         self.first = ProfileBoard("first", self.log, held_lb=80.0)
         self.boards = [ProfileBoard("second", self.log, held_lb=MIN_LB, announcement=None)]
         self.bridge = MotorBridge(
@@ -69,6 +73,8 @@ class Tablet:
         monkeypatch.setattr(mb, "SLEEP_WAKE_PORT_SETTLE_SEC", 0.0)
         monkeypatch.setattr(mb, "SLEEP_WAKE_PORT_WAIT_SEC", 0.3)
         monkeypatch.setattr(mb, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+        # raising=False: the race tests must also run against a daemon without the grace.
+        monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 0.3, raising=False)
 
     @property
     def second(self):
@@ -77,13 +83,21 @@ class Tablet:
     def open(self, port):
         if self.node is None or self.open_error is not None:
             raise self.open_error or FileNotFoundError(2, "No such file or directory", port)
-        return self.second
+        board = next(b for b in self.boards if not b.closed and not b.broken)
+        self.opened.append(board)
+        return board
 
     def screen_off(self):
+        """The screen goes off and the board's USB power with it: the port vanishes, and a link
+        open on it dies."""
         self.node = None
+        for board in self.opened:
+            if not board.closed:
+                board.break_link()
 
     def screen_on(self):
-        self.node = ("/dev/ttyACM0", 2, 1001, 0o660)  # a new node, Android's default owner
+        self.nodes += 1  # a new node, Android's default owner
+        self.node = ("/dev/ttyACM0", self.nodes, 1001, 0o660)
 
     async def turn_screen_on(self):
         self.screen_on_calls += 1
@@ -709,6 +723,107 @@ async def test_an_engage_asked_for_before_the_sleep_does_not_go_out_after_it(tab
     with pytest.raises(MotorAsleepEngageRefused):
         await tablet.bridge.toggle_resistance(from_button=True)
     assert "enable_resistance" not in _writes(tablet.log, "first")
+
+
+# ---- the screen going off right after "asleep" ---------------------------------------------------
+# The app turns the screen off only once it has the daemon's "asleep". A WEIGHT OFF or a mode switch
+# in between starts a wake, whose link the screen going off then cuts.
+
+
+def _screen_off_lands(tablet, delay=0.15):
+    """The app's screen-off, sent before the daemon was asked anything else, takes effect."""
+
+    async def land():
+        await asyncio.sleep(delay)
+        tablet.screen_off()
+
+    return asyncio.ensure_future(land())
+
+
+async def _healthy(tablet):
+    await asyncio.sleep(0.3)  # longer than a lost link takes to show
+    assert _awake(tablet.bridge) and tablet.bridge.supervised
+    assert tablet.node is not None  # the screen is on
+    assert tablet.named("MOTOR_LINK_LOST") == []
+    assert "wake_failed" not in tablet.sleep_statuses()
+
+
+async def test_weight_off_before_the_screen_goes_off_ends_awake_and_healthy(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 5.0, raising=False)
+    await tablet.asleep(screen_off=False)
+    off = _screen_off_lands(tablet)
+    await tablet.bridge.disable_resistance()
+    await off
+    await _healthy(tablet)
+    assert tablet.screen_on_calls == 1
+
+
+async def test_a_mode_switch_before_the_screen_goes_off_ends_healthy(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 5.0, raising=False)
+    await tablet.asleep(screen_off=False)
+    released = []
+
+    async def release():
+        released.append((tablet.bridge.state, tablet.node is not None))
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(tablet.bridge, "release_port", release)
+    off = _screen_off_lands(tablet)
+    await tablet.switcher.switch_to_stock()
+    await off
+    assert released == [("IDLE_WEIGHT_OFF", True)]
+    await _healthy(tablet)
+
+
+async def test_the_maintenance_lock_before_the_screen_goes_off_ends_healthy(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 5.0, raising=False)
+    await tablet.asleep(screen_off=False)
+    off = _screen_off_lands(tablet)
+    assert (await tablet.bridge.set_maintenance_lock(True))["maintenance_locked"] is True
+    await off
+    await _healthy(tablet)
+
+
+async def test_a_wake_from_an_app_that_keeps_the_screen_on_does_not_wait(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 30.0)
+    await tablet.asleep(screen_off=False)
+    assert await asyncio.wait_for(
+        tablet.bridge.wake_from_sleep("asked by an app", screen_stays_on=True), 2.0
+    )
+    await _healthy(tablet)
+    assert tablet.screen_on_calls == 0
+
+
+async def test_an_app_that_keeps_the_screen_on_ends_a_wait_already_running(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 30.0)
+    await tablet.asleep(screen_off=False)
+    off = asyncio.ensure_future(tablet.bridge.disable_resistance())
+    await asyncio.sleep(0.1)
+    assert not off.done()
+    await tablet.bridge.wake_from_sleep("asked by an app", screen_stays_on=True)
+    await asyncio.wait_for(off, 2.0)
+    await _healthy(tablet)
+
+
+async def test_a_screen_off_later_than_the_grace_still_recovers_by_itself(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 0.0, raising=False)
+    tablet.boards.append(ProfileBoard("third", tablet.log, held_lb=MIN_LB, announcement=None))
+    await tablet.asleep(screen_off=False)
+    loop = asyncio.get_running_loop()
+    hit = []
+
+    def screen_off_mid_bring_up():
+        if not hit:
+            hit.append(1)
+            loop.call_soon_threadsafe(tablet.screen_off)
+            time.sleep(0.05)
+
+    tablet.second.on_disable = screen_off_mid_bring_up
+    with contextlib.suppress(RuntimeError, OSError):
+        await tablet.bridge.disable_resistance()
+    assert await _wait_for(lambda: _awake(tablet.bridge) and not tablet.bridge._link_lost, 6.0)
+    assert tablet.node is not None
+    assert "disable_resistance" in _writes(tablet.log, "third")
 
 
 # ---- the port look and the API -------------------------------------------------------------------

@@ -45,9 +45,13 @@ class DeepSleepCoordinatorTest {
             delay(sleepTakesMs)
             return sleepReply
         }
-        override suspend fun wakeMotor(): WakeReply {
+        /** What each wake told the daemon: that no screen-off is coming. */
+        val staysOn = mutableListOf<Boolean>()
+
+        override suspend fun wakeMotor(screenStaysOn: Boolean): WakeReply {
             assertTrue(asleep, "engages are refused while waking")
             calls += "wake"
+            staysOn += screenStaysOn
             return wakeReplies.removeFirstOrNull() ?: WakeReply.Awake
         }
         override suspend fun freshWeightOff(): Boolean {
@@ -238,6 +242,48 @@ class DeepSleepCoordinatorTest {
         assertEquals(Woken.Awake, deep.wake())
         assertFalse(ops.cpuAwake)
         assertEquals(WakeReply.NothingToWake, DeepSleepPolicy.wakeReply(200, "ACTIVE_WEIGHT_ON", null))
+    }
+
+    @Test
+    fun `a wake says no screen-off is coming only while none was sent`() = runTest {
+        // No answer to the sleep request, and another app coming up meanwhile: no screen-off was sent.
+        val unanswered = FakeOps(this).apply { sleepReply = SleepReply.Unknown("timeout") }
+        DeepSleepCoordinator(unanswered).enter()
+        assertEquals(listOf(true), unanswered.staysOn)
+
+        val covered = FakeOps(this).apply { inFront += listOf(true, false) }
+        DeepSleepCoordinator(covered).enter()
+        assertEquals(listOf(true), covered.staysOn)
+
+        // A tap before the screen-off went out.
+        val early = FakeOps(this).apply { sleepTakesMs = 800L }
+        val earlyDeep = DeepSleepCoordinator(early)
+        val earlyEntered = async { earlyDeep.enter() }
+        runCurrent()
+        earlyDeep.wake()
+        earlyEntered.await()
+        assertEquals(listOf(true), early.staysOn)
+    }
+
+    @Test
+    fun `a wake after the screen-off went out lets the daemon wait for it`() = runTest {
+        // A tap once the screen is off, and one while it is still going off.
+        val asleep = FakeOps(this)
+        val deep = DeepSleepCoordinator(asleep)
+        deep.enter()
+        deep.wake()
+        assertEquals(listOf(false), asleep.staysOn)
+        // The next sleep starts afresh.
+        asleep.sleepReply = SleepReply.Unknown("timeout")
+        asleep.screenOn = true
+        deep.enter()
+        assertEquals(listOf(false, true), asleep.staysOn)
+
+        // The screen still reads on: the daemon woke the motor and turned it back on before the kiosk
+        // saw it go off, or it never went off. Either way it ends awake.
+        val stayed = FakeOps(this).apply { screenOffWorks = false }
+        assertEquals(Entered.MotorAwake("the screen stayed on"), DeepSleepCoordinator(stayed).enter())
+        assertEquals(listOf(false), stayed.staysOn)
     }
 
     @Test

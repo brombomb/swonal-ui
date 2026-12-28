@@ -63,7 +63,8 @@ class DeepSleepCoordinator(private val ops: Ops) {
         /** Whether the daemon offers deep sleep now ([DeepSleepPolicy.offered]). */
         suspend fun offered(): Boolean
         suspend fun sleepMotor(): SleepReply
-        suspend fun wakeMotor(): WakeReply
+        /** [screenStaysOn]: no screen-off was sent, so the daemon has none to wait for before it wakes. */
+        suspend fun wakeMotor(screenStaysOn: Boolean): WakeReply
         /** Whether telemetry received from now on reads the weight off. */
         suspend fun freshWeightOff(): Boolean
         /** Whether the kiosk is the app on screen: never turn the screen off over another one. */
@@ -84,6 +85,12 @@ class DeepSleepCoordinator(private val ops: Ops) {
     private val mutex = Mutex()
     private var wakeWanted = false
 
+    /**
+     * Whether this sleep's screen-off was sent. It may still be on its way when a wake starts (a WEIGHT
+     * OFF, a mode switch), so the daemon lets it happen before it brings the motor up.
+     */
+    private var screenOffSent = false
+
     /** How the last wake ended, for a caller that waited for one already running. */
     private var lastWoken: Woken = Woken.Awake
 
@@ -97,6 +104,7 @@ class DeepSleepCoordinator(private val ops: Ops) {
         mutex.withLock {
             if (phase != Phase.AWAKE) return@withLock Entered.Asleep
             wakeWanted = false
+            screenOffSent = false
             lastWoken = Woken.Awake
             enterPhase(Phase.ENTERING)
             if (!ops.offered()) return@withLock stayAwake("not offered by the daemon")
@@ -111,6 +119,7 @@ class DeepSleepCoordinator(private val ops: Ops) {
             if (!ops.isKioskInFront()) return@withLock wakeWithScreenOn(NOT_IN_FRONT)
             ops.keepCpuAwake(true)
             if (!wakeWanted) {
+                screenOffSent = true
                 ops.turnScreenOff()
                 val deadline = ops.nowMs() + SCREEN_OFF_WAIT_MS
                 // Also with a wake asked for: the command is out, so let the screen go off before it comes back.
@@ -158,7 +167,7 @@ class DeepSleepCoordinator(private val ops: Ops) {
             // The daemon says why only once: after that it is in FAULT, and may still reconnect.
             var failure: String? = null
             while (true) {
-                val reason = when (val reply = ops.wakeMotor()) {
+                val reason = when (val reply = ops.wakeMotor(screenStaysOn = !screenOffSent)) {
                     WakeReply.Awake -> if (ops.freshWeightOff()) return Woken.Awake else "the motor isn't reporting the weight off"
                     WakeReply.NothingToWake -> return Woken.Awake
                     is WakeReply.Failed -> reply.reason.also { if (failure == null) failure = it }

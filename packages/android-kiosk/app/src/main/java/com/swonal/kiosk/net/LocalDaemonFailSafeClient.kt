@@ -824,16 +824,17 @@ class LocalDaemonFailSafeClient(
     }
 
     /** Asks the daemon to wake the motor; answered once the board confirmed the weight off. */
-    suspend fun wakeMotorDirect(): DeepSleepCoordinator.WakeReply {
-        val (code, state, detail) = postMotorState("/api/motor/wake", wakeHttpClient)
+    suspend fun wakeMotorDirect(screenStaysOn: Boolean): DeepSleepCoordinator.WakeReply {
+        val body = buildJsonObject { put("screen_stays_on", screenStaysOn) }.toString()
+        val (code, state, detail) = postMotorState("/api/motor/wake", wakeHttpClient, body)
         return DeepSleepPolicy.wakeReply(code, state, detail)
     }
 
     /** POSTs to [path]: the HTTP code (null: no answer) and the reply's `state` and `detail`. */
-    private suspend fun postMotorState(path: String, client: OkHttpClient): Triple<Int?, String?, String?> =
+    private suspend fun postMotorState(path: String, client: OkHttpClient, json: String = "{}"): Triple<Int?, String?, String?> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val req = Request.Builder().url("${safeLoopbackBaseUrl()}$path").post("{}".toRequestBody(jsonMediaType)).build()
+                val req = Request.Builder().url("${safeLoopbackBaseUrl()}$path").post(json.toRequestBody(jsonMediaType)).build()
                 client.newCall(req).execute().use { resp ->
                     val body = runCatching { SwonalJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
                     fun text(key: String) = (body?.get(key) as? JsonPrimitive)?.contentOrNull

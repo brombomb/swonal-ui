@@ -20,8 +20,8 @@ class DeepSleepOps(context: Context, private val repo: SwonalRepository) : DeepS
     override suspend fun sleepMotor(): DeepSleepCoordinator.SleepReply =
         repo.localDaemon.sleepMotorDirect().also { Log.i(TAG, "Motor sleep: $it") }
 
-    override suspend fun wakeMotor(): DeepSleepCoordinator.WakeReply =
-        repo.localDaemon.wakeMotorDirect().also { Log.i(TAG, "Motor wake: $it") }
+    override suspend fun wakeMotor(screenStaysOn: Boolean): DeepSleepCoordinator.WakeReply =
+        repo.localDaemon.wakeMotorDirect(screenStaysOn).also { Log.i(TAG, "Motor wake: $it") }
 
     override suspend fun freshWeightOff(): Boolean = repo.awaitFreshWeightOff()
 
