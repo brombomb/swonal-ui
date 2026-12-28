@@ -1275,14 +1275,43 @@ def test_a_stuck_deadman_write_does_not_hold_up_the_restart(rig):
     assert time.monotonic() - t_kill < 2.5
     assert "dead-man: stopped after 0.5 s (status 143, signal 15); going on without it" in rig.log_text()
     assert board.frames == []
-    # Nothing of it is left holding the port, so the next dead-man isn't skipped.
-    _wait_for(lambda: not _alive(pid), timeout=2, what="the stuck stty to be stopped")
+    # Gone before the next daemon starts: nothing is left holding the port.
+    assert not _alive(pid)
+
+
+def test_a_stuck_deadman_printf_is_stopped_before_the_next_daemon(rig):
+    board = rig.use_board()
+    pidfile = rig.dir / "stuck-printf.pid"
+    # The shell's own printf fails the frame check, so BusyBox's is used. It hangs on the real write
+    # (three frames), as on a port that takes no more bytes.
+    busybox = rig.dir / "busybox"
+    busybox.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = printf ] && [ ${#2} -gt 200 ]; then echo $$ > "%s"; exec sleep 30; fi\n'
+        'if [ "$1" = printf ]; then shift; exec %s "$@"; fi\n'
+        'exec "$@"\n' % (pidfile, shutil.which("printf")))
+    busybox.chmod(0o755)
+    rig.env["SWONAL_BUSYBOX"] = str(busybox)
+    rig.env["SWONAL_DEADMAN_TIMEOUT"] = "0.5"
+    rig.set_mode("hold-port")
+    shim = 'printf() { command printf "%%s" BAD; }; set -- run; . %s' % SUPERVISOR
+    rig.popen(rig.shell + ["-c", shim], rig.env)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    _wait_for(pidfile.exists, what="the write to start")
+    rig.wait_starts(2, timeout=5)
+    pid = int(pidfile.read_text())
+    rig.extra_pids.append(pid)
+    assert not _alive(pid)
+    assert "going on without it" in rig.log_text()
 
 
 def test_a_slow_deadman_write_never_reaches_the_next_daemons_session(rig):
     board = rig.use_board()
     slow = rig.dir / "slow-stty"
-    slow.write_text("#!/bin/sh\nsleep 1.5\n")
+    slow.write_text("#!/bin/sh\nexec sleep 1.5\n")
     slow.chmod(0o755)
     rig.set_mode("hold-port")
     rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=0.5)
@@ -1314,6 +1343,26 @@ def test_stop_during_a_deadman_write_waits_for_it(rig):
 
     # Written before the supervisor was gone, not after.
     _wait_for(lambda: len(board.frames) == 3, timeout=0.5, what="three frames")
+
+
+def test_stop_during_a_stuck_deadman_write_ends_it_first(rig):
+    board = rig.use_board()
+    stuck = rig.dir / "stuck-stty"
+    stuck.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 30\n' % stuck)
+    stuck.chmod(0o755)
+    rig.set_mode("hold-port")
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(stuck), SWONAL_DEADMAN_TIMEOUT=1)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    _wait_for(lambda: Path(str(stuck) + ".pid").exists(), what="the dead-man write to start")
+    pid = int(Path(str(stuck) + ".pid").read_text())
+    rig.extra_pids.append(pid)
+    sup.send_signal(signal.SIGTERM)
+    sup.wait(timeout=5)
+
+    assert not _alive(pid)
+    assert board.frames == []
 
 
 def test_a_port_that_vanishes_before_the_deadman_write_leaves_no_plain_file(rig):

@@ -384,10 +384,10 @@ deadman_write() {
         fi
         # One open for both steps, so raw mode applies to this open: on a freshly re-plugged port the
         # tty would otherwise echo the board's own messages back to it while the port is open.
-        # It and its stty run in the background, because a shell only acts on TERM while it waits.
+        # It, its stty and its printf run in the background, because a shell only acts on TERM while it waits.
         (
             tool=""
-            trap '[ -z "$tool" ] || kill -KILL "$tool"; exit 143' TERM
+            trap '[ -z "$tool" ] || { kill -KILL "$tool"; wait "$tool"; }; exit 143' TERM
             exec 3<> "$port" || exit 1
             # Opening creates a missing file: if the port went away since the check above, this is a
             # new plain file in /dev, which would keep the real port from coming back.
@@ -404,7 +404,9 @@ deadman_write() {
                 wait "$tool" || raw=5
                 tool=""
             fi
-            $DEADMAN_PRINTF "$DEADMAN_FRAME$DEADMAN_FRAME$DEADMAN_FRAME" >&3 || exit 1
+            $DEADMAN_PRINTF "$DEADMAN_FRAME$DEADMAN_FRAME$DEADMAN_FRAME" >&3 &
+            tool=$!
+            wait "$tool" || exit 1
             exit "$raw"
         ) 2> /dev/null &
         writer=$!
@@ -431,27 +433,36 @@ deadman_write() {
     exit 0
 }
 
-# Stop the write under way: TERM, so that it stops its stty as well, then KILL if it is stuck in the
-# port itself. Doesn't wait for either.
+# Stop the write under way and wait until it's gone: TERM, so that it stops its stty or printf as well,
+# then KILL after 1 s if it is stuck opening the port.
 deadman_stop_writer() {
     [ -n "$writer" ] || return 0
     kill -TERM "$writer" 2> /dev/null
     (sleep 1; kill -KILL "$writer") > /dev/null 2>&1 < /dev/null &
+    writer_killer=$!
+    wait "$writer" 2> /dev/null
+    kill "$writer_killer" 2> /dev/null
 }
 
-# Write the frame (see above), never taking more than DEADMAN_TIMEOUT s (1 s more if TERM doesn't end
-# it). Sets DEADMAN_RESULT to written, failed, no-port, held or timeout.
+# Bound the write $dm: TERM after DEADMAN_TIMEOUT s (it then ends within about 1 s), KILL 2 s later.
+deadman_limit() {
+    # The killer's own fds point nowhere, so its leftover `sleep` holds no pipe or log open.
+    (sleep "$DEADMAN_TIMEOUT"; kill -TERM "$dm"; sleep 2; kill -KILL "$dm") > /dev/null 2>&1 < /dev/null &
+    dm_killer=$!
+}
+
+# Write the frame (see above), never taking more than DEADMAN_TIMEOUT + 2 s. Sets DEADMAN_RESULT to
+# written, failed, no-port, held or timeout.
 deadman_disengage() {
     if [ -z "$DEADMAN_PRINTF" ]; then
         DEADMAN_RESULT="failed"
         log ERROR "dead-man: disabled (frame check failed at start); not written"
         return 0
     fi
+    dm_killer=""
     deadman_write &
     dm=$!   # on_signal waits for it
-    # The killer's own fds point nowhere, so its leftover `sleep` holds no pipe or log open.
-    (sleep "$DEADMAN_TIMEOUT"; kill -TERM "$dm"; sleep 1; kill -KILL "$dm") > /dev/null 2>&1 < /dev/null &
-    dm_killer=$!
+    deadman_limit
     wait "$dm"
     dm_status=$?
     dm=""
@@ -473,6 +484,7 @@ deadman_disengage() {
 child=""
 sleeper=""
 dm=""
+dm_killer=""
 
 # SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
 on_signal() {
@@ -494,6 +506,7 @@ on_signal() {
     elif [ -n "$dm" ]; then
         # The daemon had just died and the dead-man write is under way: let it finish (it is bounded), so
         # that it can't reach whoever opens the port next.
+        [ -n "$dm_killer" ] || deadman_limit
         wait "$dm" 2>/dev/null
         kill "$dm_killer" 2>/dev/null
     fi
