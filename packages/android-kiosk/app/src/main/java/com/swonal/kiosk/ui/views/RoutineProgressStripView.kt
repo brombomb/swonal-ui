@@ -8,7 +8,6 @@ import android.graphics.RectF
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
-import android.util.TypedValue
 import android.view.View
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.MoveProgress
@@ -41,30 +40,29 @@ class RoutineProgressStripView @JvmOverloads constructor(
 
     private val density = context.resources.displayMetrics.density
     private fun dp(v: Float) = v * density
-    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
     private val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.interExtraBold(context)
-        textSize = sp(HEADER_SP)
+        textSize = dp(HEADER_TEXT)
         letterSpacing = 0.05f
     }
     private val roundPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoExtraBold(context)
-        textSize = sp(ROUND_SP)
+        textSize = dp(ROUND_TEXT)
         textAlign = Paint.Align.RIGHT
     }
     private val stepPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoBold(context)
-        textSize = sp(STEP_SP)
+        textSize = dp(STEP_TEXT)
         textAlign = Paint.Align.RIGHT
     }
     private val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.interBold(context)
-        textSize = sp(NAME_SP)
+        textSize = dp(NAME_TEXT)
     }
     private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoBold(context)
-        textSize = sp(META_SP)
+        textSize = dp(META_TEXT)
         textAlign = Paint.Align.RIGHT
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -177,8 +175,8 @@ class RoutineProgressStripView @JvmOverloads constructor(
         val h = dp(BAR_H)
         val r = h * 0.5f
         val track = ColorMath.withAlpha(p.textPrimary, if (p.isDark) 0.12f else 0.10f)
-        val currentTrack = ColorMath.withAlpha(p.accentPrimary, 0.22f)
-        val doneFill = ColorMath.withAlpha(p.accentPrimary, 0.55f)
+        val currentTrack = ColorMath.withAlpha(p.accentInk, 0.22f)
+        val doneFill = ColorMath.withAlpha(p.accentInk, 0.55f)
         var x = left
         blocks.forEach { b ->
             val w = minW + spare * b.stepCount / pr.stepCount
@@ -192,8 +190,8 @@ class RoutineProgressStripView @JvmOverloads constructor(
             if (b.isCurrent) {
                 // Steps of this block behind the lifter, plus the current one, in full accent.
                 val frac = (b.stepsBefore + 1).toFloat() / b.stepCount
-                rect.set(x, midY - r, x + max(h, w * frac), midY + r)
-                fillPaint.color = p.accentPrimary
+                rect.set(x, midY - r, x + RoutineProgress.fillWidth(w, h, frac), midY + r)
+                fillPaint.color = p.accentInk
                 canvas.drawRoundRect(rect, r, r, fillPaint)
             }
             x += w + gap
@@ -253,7 +251,7 @@ class RoutineProgressStripView @JvmOverloads constructor(
         if (move.isCurrent) {
             fillPaint.color = ColorMath.withAlpha(p.accentPrimary, if (p.isDark) 0.16f else 0.12f)
             canvas.drawRoundRect(rect, radius, radius, fillPaint)
-            strokePaint.color = p.accentPrimary
+            strokePaint.color = p.accentInk
             strokePaint.strokeWidth = dp(2f)
             rect.inset(dp(1f), dp(1f))
             canvas.drawRoundRect(rect, radius, radius, strokePaint)
@@ -325,10 +323,10 @@ class RoutineProgressStripView @JvmOverloads constructor(
                 canvas.drawPath(checkPath, strokePaint)
             }
             StepMark.CURRENT -> {
-                strokePaint.color = p.accentPrimary
+                strokePaint.color = p.accentInk
                 strokePaint.strokeWidth = max(dp(1.5f), r * 0.22f)
                 canvas.drawCircle(cx, cy, r - strokePaint.strokeWidth * 0.5f, strokePaint)
-                fillPaint.color = p.accentPrimary
+                fillPaint.color = p.accentInk
                 canvas.drawCircle(cx, cy, r * 0.45f, fillPaint)
             }
             StepMark.PASSED -> {
@@ -368,11 +366,11 @@ class RoutineProgressStripView @JvmOverloads constructor(
         const val MARKER_D = 20f
         const val MIN_MARKER_D = 9f
 
-        // sp
-        const val HEADER_SP = 17f
-        const val ROUND_SP = 19f
-        const val STEP_SP = 14f
-        const val NAME_SP = 17f
-        const val META_SP = 14f
+        // Text, in dp: the card's height is fixed, so the system font size must not grow it out of its rows
+        const val HEADER_TEXT = 17f
+        const val ROUND_TEXT = 19f
+        const val STEP_TEXT = 14f
+        const val NAME_TEXT = 17f
+        const val META_TEXT = 14f
     }
 }

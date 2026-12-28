@@ -219,6 +219,14 @@ data class RoutineProgress(
             return first until first + count
         }
 
+        /**
+         * How much of the current block's bar segment, [segment] wide, is filled: [fraction] of it, at
+         * least [minimum] (a round dot) and never past the segment, which a many-block routine can make
+         * narrower than that.
+         */
+        fun fillWidth(segment: Float, minimum: Float, fraction: Float): Float =
+            minOf(segment, maxOf(minimum, segment * fraction))
+
         fun isInterleaved(blockType: String): Boolean = blockType == "SUPERSET" || blockType == "CIRCUIT"
 
         /** Short label for a block type ("WARM-UP", "STRAIGHT SETS", "SUPERSET", "CIRCUIT"). */

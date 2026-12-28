@@ -222,6 +222,21 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `routine progress draws on the card in the accent's ink shade, with text that fits its fixed height`() {
+        val view = File("src/main/java/com/swonal/kiosk/ui/views/RoutineProgressStripView.kt").readText()
+        // The raw accent only fills the current move's tint and the logged disc, which has its own tick color
+        assertEquals(
+            listOf(
+                "fillPaint.color = ColorMath.withAlpha(p.accentPrimary, if (p.isDark) 0.16f else 0.12f)",
+                "fillPaint.color = p.accentPrimary"
+            ),
+            view.lines().map { it.trim() }.filter { "p.accentPrimary" in it }
+        )
+        assertTrue("strokePaint.color = p.accentTextColor" in view)
+        assertTrue("COMPLEX_UNIT_SP" !in view, "sp text grows past the card's dp rows")
+    }
+
+    @Test
     fun `the dial is measured again before the first pass, never read from a cached size`() {
         // Android may answer the load stage's height from its measure cache and leave the dial's size from an
         // earlier pass: the program strip then flickered in and out, over a squeezed dial, as the cables moved.

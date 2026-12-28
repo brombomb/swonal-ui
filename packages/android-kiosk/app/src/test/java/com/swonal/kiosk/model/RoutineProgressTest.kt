@@ -249,6 +249,14 @@ class RoutineProgressTest {
     }
 
     @Test
+    fun `the current block's fill stays inside its segment`() {
+        assertEquals(50f, RoutineProgress.fillWidth(100f, 9f, 0.5f))
+        assertEquals(9f, RoutineProgress.fillWidth(100f, 9f, 0.01f))
+        // Many blocks: the segment is narrower than the round dot
+        assertEquals(5f, RoutineProgress.fillWidth(5f, 9f, 1f))
+    }
+
+    @Test
     fun `block type labels`() {
         assertEquals("WARM-UP", RoutineProgress.blockTypeLabel("WARMUP"))
         assertEquals("STRAIGHT SETS", RoutineProgress.blockTypeLabel("STRAIGHT_SET"))

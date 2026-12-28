@@ -1115,6 +1115,8 @@ class SwonalRepository(
      * finds the step it left without its set while the database is read again.
      */
     private fun noteSessionSet(setLog: SetLog) {
+        // Counted first: a read begun before this save can't then publish over the set it adds
+        _sessionSetsNoted.update { it + 1 }
         _uiStateFlow.update { st ->
             val sets = st.sessionSets
             if (sets == null || sets.sessionId != setLog.sessionId || sets.logs.any { it.id == setLog.id }) st
@@ -1384,6 +1386,9 @@ class SwonalRepository(
      */
     private val _setsLoggedFlow = MutableStateFlow(0L)
     val setsLoggedFlow: StateFlow<Long> = _setsLoggedFlow.asStateFlow()
+
+    /** Counts [noteSessionSet]: a read of the session's sets that one overtakes is dropped and made again. */
+    private val _sessionSetsNoted = MutableStateFlow(0L)
 
     private val _effectsFlow = MutableSharedFlow<KioskEffect>(extraBufferCapacity = 32)
     val effectsFlow: SharedFlow<KioskEffect> = _effectsFlow.asSharedFlow()
@@ -2102,9 +2107,9 @@ class SwonalRepository(
     @Volatile
     internal var sessionMirrorForTest: ((apply: () -> Unit) -> Unit)? = null
 
-    /** Tests only: runs before each read of the active session's sets ([KioskUiState.sessionSets]). */
+    /** Tests only: runs after each read of the active session's sets, before it is published. */
     @Volatile
-    internal var beforeSessionSetsReadForTest: (suspend () -> Unit)? = null
+    internal var afterSessionSetsReadForTest: (suspend () -> Unit)? = null
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -2267,13 +2272,19 @@ class SwonalRepository(
                 // new session at its first logged set or a full refresh) and again as sets change.
                 combine(
                     _uiStateFlow.map { it.sessionState.activeSessionId }.distinctUntilChanged(),
-                    _setsLoggedFlow
-                ) { sessionId, _ -> sessionId }.collectLatest { sessionId ->
+                    _setsLoggedFlow,
+                    _sessionSetsNoted
+                ) { sessionId, _, noted -> sessionId to noted }.collectLatest { (sessionId, noted) ->
                     if (sessionId == null) return@collectLatest
-                    beforeSessionSetsReadForTest?.invoke()
                     val session = runCatchingCancellable { localDb.getSessionWithLogs(sessionId) }.getOrNull()
                         ?: return@collectLatest
-                    _uiStateFlow.update { it.copy(sessionSets = SessionSets(sessionId, session.setLogs)) }
+                    afterSessionSetsReadForTest?.invoke()
+                    _uiStateFlow.update {
+                        // Checked inside the update, against the state it replaces: cancelling this read can
+                        // come after it has returned
+                        if (_sessionSetsNoted.value != noted) it
+                        else it.copy(sessionSets = SessionSets(sessionId, session.setLogs))
+                    }
                 }
             }
 
