@@ -17,6 +17,8 @@ import { z } from 'zod';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
+import { isRequestAuthenticated } from '../services/authService';
+import { buildHealthSummary } from '../services/healthService';
 import { getServerMode } from '../config';
 import {
   createCustomWorkoutTemplate,
@@ -346,15 +348,27 @@ export function createApiRouter(
   const router = Router();
   const liveHeartRate = liveHeartRateStore ?? new LiveHeartRateStore();
 
-  router.get('/health', (_req, res) => {
-    res.json({
+  // Public, for liveness checks and the kiosk's version check. Sync and backup details are added only
+  // for callers the rest of /api would accept: they show when someone trains and what has failed.
+  router.get('/health', async (req, res) => {
+    const base = {
       status: 'ok',
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       programTargetsSync: true,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       timestamp: new Date().toISOString(),
-    });
+    };
+    if (!isRequestAuthenticated(req)) {
+      res.json(base);
+      return;
+    }
+    try {
+      res.json({ ...base, ...(await buildHealthSummary()) });
+    } catch (err) {
+      console.warn('[Health] Could not build the health summary:', err);
+      res.json(base);
+    }
   });
 
 const PUBLIC_USER_SELECT = {

@@ -32,6 +32,7 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
+import { HealthBanner } from './HealthBanner';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { ExerciseVideoImport } from './ExerciseVideoImport';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
@@ -1021,6 +1022,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
       </nav>
 
       <main className="relative z-10 max-w-3xl mx-auto px-4 pt-6 space-y-6">
+        <HealthBanner />
         {/* PROFILES TAB */}
         {activeTab === 'profiles' && (
           <div className="space-y-6">

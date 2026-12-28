@@ -13,6 +13,7 @@ import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { setVolumeLb, syncedAssistedColumns } from '../setVolume';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
 import { isVideoPackMedia } from '../services/exerciseVideoImport';
+import { recordKioskPushFailed, recordKioskSynced } from '../services/healthService';
 import {
   clearPendingQueuedWorkout,
   getPendingQueuedWorkout,
@@ -1408,6 +1409,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         programClocksEpoch,
       });
     } catch (err) {
+      await recordKioskPushFailed(err);
       next(err);
     }
   });
@@ -1416,6 +1418,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     try {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+      // The kiosk pulls only after its pushes were accepted, so its data is all here now.
+      await recordKioskSynced();
       await recoverCatalogForSync(notifyCatalogExercises);
       const payload = await buildPullPayload(sinceMs, sinceMs > 0, req.get('X-Swonal-Program-Targets') === '1');
       res.json({ ...payload, programCatalogSha256: programCatalogFingerprint() });

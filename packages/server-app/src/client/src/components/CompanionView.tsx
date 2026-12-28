@@ -52,6 +52,7 @@ import { flattenTemplateBlocks, hasCompleteProgramTargets, useSwonalState } from
 import { LiveRepAnalysis } from './LiveRepAnalysis';
 import { tracksLegs } from '../utils/poseOverlay';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { HealthBanner } from './HealthBanner';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
@@ -1972,6 +1973,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </div>
           </div>
         )}
+
+        <HealthBanner className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6 pt-3" />
 
         {/* Main Content */}
         <main className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6 py-4 lg:py-6 pb-6 space-y-4 lg:space-y-6">
