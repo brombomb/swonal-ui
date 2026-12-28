@@ -643,10 +643,10 @@ internal class WorkoutLook(
 
     private fun backFrom(screen: LookScreen) = if (screen == LookScreen.SHARE && home.shareFromWho) LookScreen.WHO else if (screen == LookScreen.FREE && home.freeFromLift || ui.routineSteps.isNotEmpty()) LookScreen.LIFT else LookScreen.HOME
 
-    /** Dims and disables what can't be used while the weight is on. */
+    /** Dims and disables what can't be used while the weight is on; a refused handle press is too short to dim for. */
     private fun off(v: View) {
         v.isEnabled = !on
-        v.alpha = if (on) 0.3f else 1f
+        v.alpha = if (on && !place.waiting) 0.3f else 1f
     }
 
     private fun toggleData() {
