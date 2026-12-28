@@ -23,7 +23,7 @@ import {
   getLastRestoreAtMs,
   setDemoPipEnabled,
 } from '../services/runtimeSettings';
-import { readStoredScreenPrefs, SyncScreenPrefsField, SyncScreenPrefsRevisionField, type ScreenPrefs } from '../utils/screenPrefs';
+import { readStoredScreenPrefs, SyncScreenPrefsField, SyncScreenPrefsRevisionField, toScreenPrefsRevision, type ScreenPrefs } from '../utils/screenPrefs';
 import {
   clampHistoryMs,
   isNewerRevision,
@@ -442,7 +442,8 @@ export async function applySyncBundle(
   ) => {
     if (!u.screenPrefs) return null;
     const at = u.screenPrefsUpdatedAtMs ?? 0;
-    if (current?.screenPrefsUpdatedAtMs != null && at <= current.screenPrefsUpdatedAtMs) return null;
+    const stored = toScreenPrefsRevision(current?.screenPrefsUpdatedAtMs);
+    if (stored !== undefined && at <= stored) return null;
     return { screenPrefsJson: JSON.stringify(u.screenPrefs), screenPrefsUpdatedAtMs: at, screenPrefsChangedAt: new Date() };
   };
   const noteLayoutChange = (
@@ -517,7 +518,19 @@ export async function applySyncBundle(
         acceptedCounts.users += 1;
       };
       for (const u of bundle.users) {
-        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs) && !referencedUserIds?.has(u.id)) continue;
+        // A backup's starter profile with a Workout Screen layout is restored: the layout is the lifter's.
+        const restoresLayout = isRestore && u.screenPrefs !== undefined;
+        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs) && !restoresLayout && !referencedUserIds?.has(u.id)) {
+          // Nothing of an untouched starter profile is taken but its layout, into a profile the server has.
+          if (u.screenPrefs === undefined) continue;
+          const starter = await tx.user.findUnique({ where: { id: u.id } });
+          const layout = starter && !starter.deletedAt ? newerLayout(u, starter) : null;
+          if (starter && layout) {
+            await tx.user.update({ where: { id: u.id }, data: { ...layout, updatedAt: starter.updatedAt } });
+            noteLayoutChange(u, layout, starter, false);
+          }
+          continue;
+        }
         const existing = await tx.user.findUnique({ where: { id: u.id } });
         const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
         if (!existing) {
@@ -1270,7 +1283,9 @@ export async function buildPullPayload(
     // one leaves this out and drops the field from pushes, so a kiosk sends its layouts again once it sees it.
     screenPrefsSync: true,
     users: [...users, ...lifterUsers]
-      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || !!referencedSeedUserIds?.has(u.id))
+      // A starter profile with a stored layout goes too: the layout is set without touching the profile.
+      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || u.screenPrefsJson != null ||
+        !!referencedSeedUserIds?.has(u.id))
       .map((u) => ({
       id: u.id,
       name: u.name,
@@ -1281,7 +1296,7 @@ export async function buildPullPayload(
       weightUnit: u.weightUnit,
       weekStart: u.weekStart,
       screenPrefs: readStoredScreenPrefs(u.screenPrefsJson),
-      screenPrefsUpdatedAtMs: u.screenPrefsJson ? (u.screenPrefsUpdatedAtMs ?? 0) : null,
+      screenPrefsUpdatedAtMs: u.screenPrefsJson ? (toScreenPrefsRevision(u.screenPrefsUpdatedAtMs) ?? 0) : null,
       nostrPubKeyHex: u.nostrPubKeyHex,
       nostrNpub: u.nostrNpub,
       nostrRelays: u.nostrRelays,

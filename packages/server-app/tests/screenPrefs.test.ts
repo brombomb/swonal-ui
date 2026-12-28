@@ -236,11 +236,18 @@ describe('Workout Screen layout sync and Companion routes', () => {
 
     // Several at once: each lands on its own later revision, and the last stored is one of them.
     const values = [0, 1, 2, 3, 4].map((n) => ({ v: 1, cards: { upNext: { mode: n % 2 ? 'hidden' : 'compact' }, n: { i: n } } }));
-    const results = await Promise.all(values.map((v) => patch(id, { screenPrefs: v })));
-    expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    const before = (await layoutOf(id)).at!;
+    // The clock stands still, so only the compare-and-set can give each write its own revision.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(before);
+    try {
+      const results = await Promise.all(values.map((v) => patch(id, { screenPrefs: v })));
+      expect(results.map((r) => r.status)).toEqual([200, 200, 200, 200, 200]);
+    } finally {
+      clock.mockRestore();
+    }
     const stored = await layoutOf(id);
     expect(values).toContainEqual(stored.prefs);
-    expect(stored.at!).toBeGreaterThanOrEqual(second.at! + 5);
+    expect(stored.at).toBe(before + 5);
   });
 
   it('GET and PATCH /api/users/:id/screen-prefs validate, store a new revision, and tell clients', async () => {
@@ -335,10 +342,11 @@ describe('Workout Screen layout sync and Companion routes', () => {
       expect((await route(freshId)).status).toBe(404);
       seen.length = 0;
       const deletedAtMs = Date.now();
+      const newerThanStored = (await layoutOf(freshId)).at! + 1;
       expect(
         (
           await push(
-            { screenPrefs: hidden, screenPrefsUpdatedAtMs: stamp + 100, updatedAtMs: 1, deletedAtMs },
+            { screenPrefs: hidden, screenPrefsUpdatedAtMs: newerThanStored, updatedAtMs: 1, deletedAtMs },
             freshId
           )
         ).status
@@ -397,6 +405,116 @@ describe('Workout Screen layout in backups', () => {
       const user = await prisma.user.findUniqueOrThrow({ where: { id } });
       expect(JSON.parse(user.screenPrefsJson ?? 'null'), kind).toEqual(layout);
       expect(user.screenPrefsUpdatedAtMs, kind).toBe(5_000);
+    }
+  });
+});
+
+describe('Workout Screen layout: revisions and starter profiles', () => {
+  let srv: SwonalServerHandle;
+  let baseUrl: string;
+  let settingsFile: string;
+  let previousSettingsFile: string | undefined;
+  const starter = '22222222-2222-4222-8222-222222222222';
+  const odd = `screen-prefs-odd-${Date.now()}`;
+  const layout = { v: 1, cards: { upNext: { mode: 'hidden' } } };
+
+  beforeAll(async () => {
+    previousSettingsFile = process.env.SWONAL_SETTINGS_FILE;
+    settingsFile = path.join(os.tmpdir(), `swonal-screen-prefs-starter-${Date.now()}.json`);
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    baseUrl = `http://127.0.0.1:${srv.port}`;
+  });
+
+  afterAll(async () => {
+    await prisma.user.deleteMany({ where: { id: { in: [starter, odd] } } }).catch(() => {});
+    await srv.close();
+    await prisma.$disconnect();
+    if (previousSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = previousSettingsFile;
+    invalidateRuntimeSettingsCache();
+    fs.rmSync(settingsFile, { force: true });
+  });
+
+  type Pulled = { users: Array<{ id: string; screenPrefs?: unknown; screenPrefsUpdatedAtMs?: number | null }> };
+  const pulled = async (url: string, id: string) =>
+    ((await (await fetch(`${baseUrl}${url}`)).json()) as Pulled).users.find((u) => u.id === id);
+
+  it("sends a starter profile's Companion layout to kiosks and backups, and restores it", async () => {
+    await prisma.user.deleteMany({ where: { id: starter } });
+    await prisma.user.create({ data: { id: starter, name: 'Starter', updatedAt: new Date(0) } });
+    // Untouched and with no layout, it isn't sent.
+    expect(await pulled('/api/sync/pull?since=0', starter)).toBeUndefined();
+
+    const since = Date.now() - 1;
+    const res = await fetch(`${baseUrl}/api/users/${starter}/screen-prefs`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ screenPrefs: layout }),
+    });
+    expect(res.status).toBe(200);
+    expect((await pulled('/api/sync/pull?since=0', starter))?.screenPrefs).toEqual(layout);
+    expect((await pulled(`/api/sync/pull?since=${since}`, starter))?.screenPrefs).toEqual(layout);
+
+    const bundle = await (await fetch(`${baseUrl}/api/admin/restore/json`)).text();
+    await prisma.user.delete({ where: { id: starter } });
+    const restored = await fetch(`${baseUrl}/api/admin/restore/json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bundle,
+    });
+    expect(restored.status).toBe(200);
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: starter } });
+    expect(JSON.parse(user.screenPrefsJson ?? 'null')).toEqual(layout);
+  });
+
+  it("takes a kiosk's newer layout for an untouched starter profile, and nothing else of it", async () => {
+    await prisma.user.deleteMany({ where: { id: starter } });
+    const push = (screenPrefs: unknown, screenPrefsUpdatedAtMs: number) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'starter',
+          users: [{ id: starter, name: 'Kiosk copy', screenPrefs, screenPrefsUpdatedAtMs, updatedAtMs: 1 }],
+        }),
+      });
+    // No such profile here: not created.
+    expect((await push(layout, 5000)).status).toBe(200);
+    expect(await prisma.user.findUnique({ where: { id: starter } })).toBeNull();
+
+    await prisma.user.create({ data: { id: starter, name: 'Starter', updatedAt: new Date(0) } });
+    expect((await push(layout, 5000)).status).toBe(200);
+    expect((await push({ v: 1, cards: {} }, 4000)).status).toBe(200);
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: starter } });
+    expect(JSON.parse(user.screenPrefsJson ?? 'null')).toEqual(layout);
+    expect(user.name).toBe('Starter');
+    expect(user.updatedAt.getTime()).toBe(0);
+  });
+
+  it('takes only a whole-number revision in range, and never sends another one', async () => {
+    const push = (screenPrefsUpdatedAtMs: unknown) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'odd',
+          users: [{ id: odd, name: 'Odd', screenPrefs: layout, screenPrefsUpdatedAtMs, updatedAtMs: Date.now() }],
+        }),
+      });
+    const at = async () => (await prisma.user.findUniqueOrThrow({ where: { id: odd } })).screenPrefsUpdatedAtMs;
+    for (const bad of [1234.5, 1e20, Number.MAX_SAFE_INTEGER, -5]) {
+      await prisma.user.deleteMany({ where: { id: odd } });
+      expect((await push(bad)).status).toBe(200);
+      expect(await at(), String(bad)).toBe(0);
+    }
+    // One already stored (an older build, an edited database): not sent on, and it doesn't pin the layout.
+    for (const bad of [1234.5, 1e20]) {
+      await prisma.user.update({ where: { id: odd }, data: { screenPrefsUpdatedAtMs: bad } });
+      expect((await pulled('/api/sync/pull?since=0', odd))?.screenPrefsUpdatedAtMs).toBe(0);
+      expect((await push(5000)).status).toBe(200);
+      expect(await at()).toBe(5000);
     }
   });
 });
@@ -554,6 +672,36 @@ describe('Workout Screen card list (Companion)', () => {
     await advance(3000); // the newest run's own timer
     expect(state.reloads).toBe(1);
     expect(saver.beginLoad()()).toBe(true);
+  });
+
+  it('keeps skipping after A, B, A until B and the second A have echoed', async () => {
+    const { saver, sent, pending, state } = harness();
+    void saver.save(a);
+    expect(saver.onRemote(a)).toBe(false); // the first A echoed before its request finished
+    void saver.save(b);
+    pending.shift()!(true);
+    await flush();
+    void saver.save(a);
+    pending.shift()!(true); // B answered, its echo not here yet
+    await flush();
+    pending.shift()!(true); // the second A answered
+    await flush();
+    expect(sent).toEqual([a, b, a]);
+    expect(saver.onRemote(b)).toBe(false);
+    expect(saver.onRemote(a)).toBe(false);
+    expect(saver.onRemote(b)).toBe(true);
+    expect(state.reloads).toBe(0);
+  });
+
+  it('drops a fetch older than a change applied or a later fetch', () => {
+    const { saver } = harness();
+    const early = saver.beginLoad();
+    expect(saver.onRemote(b)).toBe(true); // arrives while the fetch is on its way
+    expect(early()).toBe(false);
+    const first = saver.beginLoad();
+    const second = saver.beginLoad();
+    expect(first()).toBe(false);
+    expect(second()).toBe(true);
   });
 
   it("a fetch already on its way doesn't overwrite a choice made since", async () => {

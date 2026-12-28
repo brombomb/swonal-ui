@@ -51,15 +51,22 @@ export function readStoredScreenPrefs(json: string | null | undefined): ScreenPr
   }
 }
 
-/** The sync field's revision: a non-negative number of ms, else undefined (lenient, like the value). */
-export const SyncScreenPrefsRevisionField = z
-  .unknown()
-  .optional()
-  .transform((value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined));
+/** The largest layout revision (ms, about the year 5138); the kiosk's limit too. */
+export const MAX_SCREEN_PREFS_REVISION = 100_000_000_000_000;
+
+/** [value] if it is a layout revision: a whole number of ms from 0 to the limit, else undefined. */
+export function toScreenPrefsRevision(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_SCREEN_PREFS_REVISION
+    ? value
+    : undefined;
+}
+
+/** The sync field's revision, lenient like the value: anything else is left out. */
+export const SyncScreenPrefsRevisionField = z.unknown().optional().transform(toScreenPrefsRevision);
 
 /** The revision for a new layout from the Companion: now, but always after [stored], so it wins over a clock running ahead. */
 export function nextScreenPrefsRevision(stored: number | null | undefined, nowMs = Date.now()): number {
-  return Math.max(nowMs, (stored ?? 0) + 1);
+  return Math.max(nowMs, (toScreenPrefsRevision(stored) ?? 0) + 1);
 }
 
 /**

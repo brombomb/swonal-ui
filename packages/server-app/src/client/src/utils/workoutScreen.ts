@@ -114,8 +114,10 @@ export function isWorkoutScreenPrefs(value: unknown): value is WorkoutScreenPref
 export class WorkoutScreenSaver {
   private latest: WorkoutScreenPrefs | null = null;
   private running = false;
+  /** Each value sent since the last settle. */
   private readonly sent = new Set<string>();
-  private readonly echoed = new Set<string>();
+  /** The echoes still to come, oldest first: a value sent twice echoes twice. */
+  private readonly expected: string[] = [];
   private awaitEcho: string | null = null;
   private awaitUntil = 0;
   private missed = false;
@@ -158,7 +160,9 @@ export class WorkoutScreenSaver {
     try {
       while (this.latest !== last) {
         last = this.latest;
-        this.sent.add(JSON.stringify(last));
+        const json = JSON.stringify(last);
+        this.sent.add(json);
+        this.expected.push(json);
         if (!(await this.sendWithTimeout(last))) {
           ok = false;
           break;
@@ -168,7 +172,7 @@ export class WorkoutScreenSaver {
       this.running = false;
     }
     const lastJson = JSON.stringify(last);
-    if (ok && !this.echoed.has(lastJson)) {
+    if (ok && this.expected.length > 0) {
       const waitMs = this.options.echoWaitMs ?? 5000;
       this.awaitEcho = lastJson;
       this.awaitUntil = this.now() + waitMs;
@@ -207,23 +211,28 @@ export class WorkoutScreenSaver {
     const waiting = this.awaitEcho !== null && this.now() < this.awaitUntil;
     if (!this.running && !waiting) {
       if (this.awaitEcho !== null) this.settle(false);
+      // Newer than any fetch already on its way.
+      this.generation += 1;
       return true;
     }
     if (!this.sent.has(json)) {
       this.missed = true;
       return false;
     }
-    this.echoed.add(json);
-    if (!this.running && json === this.awaitEcho) this.settle(false);
+    // Echoes come in the order sent, so one also covers any before it that never came.
+    const echo = this.expected.indexOf(json);
+    if (echo >= 0) this.expected.splice(0, echo + 1);
+    if (!this.running && this.expected.length === 0) this.settle(false);
     return false;
   }
 
   /**
    * Call as a fetch of the stored layout starts; the returned check says whether its result may be shown:
-   * not if a choice was made since it started, or a save is still running or waiting for its echo.
+   * not if a choice was made, a change applied or a later fetch started since it started, or a save is still
+   * running or waiting for its echo.
    */
   beginLoad(): () => boolean {
-    const startedAt = this.generation;
+    const startedAt = ++this.generation;
     return () => startedAt === this.generation && !this.running && this.awaitEcho === null;
   }
 
@@ -231,7 +240,7 @@ export class WorkoutScreenSaver {
     const reload = forceReload || this.missed;
     this.awaitEcho = null;
     this.sent.clear();
-    this.echoed.clear();
+    this.expected.length = 0;
     this.missed = false;
     if (reload) this.reload();
   }
