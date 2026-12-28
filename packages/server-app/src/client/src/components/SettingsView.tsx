@@ -925,7 +925,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
       >
         <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!isSyncHub ? (
               <>
                 <a

@@ -29,7 +29,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-dialog)' }}
       >
         <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!isSyncHub ? (
               <>
                 <a

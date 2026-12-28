@@ -28,3 +28,15 @@ describe('saved routine cards on a phone', () => {
     expect(view('CompanionView')).toMatch(/<p className="min-w-0 [^"]*break-words[^"]*">\{tpl\.name\}<\/p>/);
   });
 });
+
+describe('page headers on a phone', () => {
+  it.each(['SettingsView', 'HistoryView'])('%s wraps its links and title', (name) => {
+    const header = view(name).split('<header')[1].split('</header>')[0];
+    expect(header.match(/<div className="([^"]*)"/g)?.[1]).toContain('flex-wrap');
+  });
+
+  it('AdminView moves its links under the title when they do not fit', () => {
+    const header = view('AdminView').split('<header')[1].split('</header>')[0];
+    expect(header.match(/<div className="([^"]*)"/)?.[1]).toContain('flex-wrap');
+  });
+});
