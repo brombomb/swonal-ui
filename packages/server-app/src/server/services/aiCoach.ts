@@ -180,7 +180,10 @@ function isBlockedIntegrationUrl(parsed: URL): boolean {
 }
 
 function sanitizeHttpBaseUrl(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  const input = (raw ?? '').trim();
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 47) end--;
+  const trimmed = end === input.length ? input : input.slice(0, end);
   if (!trimmed) return '';
   let parsed: URL;
   try {
