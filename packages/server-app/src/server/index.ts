@@ -380,6 +380,8 @@ export async function createSwonalServer(
       payload.type === 'program_shelf_updated' ||
       payload.type === 'users_updated' ||
       payload.type === 'user_updated' ||
+      // A Workout Screen layout changed (Companion): stored with a new profile revision, which a pull brings in.
+      payload.type === 'screen_prefs_updated' ||
       payload.type === 'templates_updated' ||
       payload.type === 'exercises_updated'
     ) {
