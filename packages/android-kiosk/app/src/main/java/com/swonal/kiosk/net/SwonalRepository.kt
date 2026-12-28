@@ -1941,6 +1941,9 @@ class SwonalRepository(
     /** "Keep Weight Changes": weights set by hand, for the routine's other sets planned the same. Guarded by [telemetryLock]. */
     private val weightCarry = WeightCarry()
 
+    /** Under [telemetryLock]: the send of the last weight the lifter set for a motor that is off ([enterWeight]), or -1. */
+    private var offOnlyHandSeq = -1L
+
     /** Each lifter's Auto-Adjust setting as last read or saved, for loads under [telemetryLock] that can't wait for the database. */
     private val autoAdjustKnown = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
@@ -7354,6 +7357,8 @@ class SwonalRepository(
                 noteLifterWeightChange()
                 val sentCommand = tracked.command ?: command
                 if (carries) noteWeightCarryLocked(sentCommand.weightLb, tracked.seq)
+                // A refusal is matched under the lock held here, so it finds this however soon it comes
+                if (!allowWhileEngaged) tracked.seq?.let { offOnlyHandSeq = it }
                 // The range the send used, held to the bar's top on a bar move as the pick was ([handLimits]).
                 val sentLimits = BarWeight.perArmLimits(tracked.limits ?: limits, ui.activeBarMove)
                 // Off the Tonal (setWeightTracked's own notice is for byLifter sends only): only the lowest weight went
@@ -8581,6 +8586,7 @@ class SwonalRepository(
         val now = monotonicNowMs()
         val message = synchronized(telemetryLock) {
             noteLoadRefusal(now)
+            val handSeq = offOnlyHandSeq.takeIf { command == "set_weight" && it >= 0 && lastWeightSend?.seq == it }
             val owed = when (command) {
                 "set_accessory" -> motorAccessoryGate.noteRefused(via)?.let {
                     oweShownAttachment(viaLocal, reportCurrent = !it.afterOther, companion = it.accessory.takeIf { _ -> it.companion })
@@ -8589,7 +8595,12 @@ class SwonalRepository(
                 "set_weight" -> oweRefusedWeight(via, viaLocal, now).also { if (it) holdButtonForRefusedWeightLocked() }
                 else -> false
             }
-            if (owed) loadRefusedMessage(code, now) else null
+            if (handSeq != null && lastWeightSend == null) {
+                // The lifter's own weight for a motor that was off: it didn't change, and never loads later
+                offOnlyHandSeq = -1L
+                weightCarry.refused(handSeq)
+                if (code == LOAD_REFUSED_LINK_LOST) LIFTER_WEIGHT_MOTOR_LINK else WEIGHT_ON_NOT_CHANGED
+            } else if (owed) loadRefusedMessage(code, now) else null
         }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
     }
@@ -8731,6 +8742,7 @@ class SwonalRepository(
         val c = sent.command
         val reportCurrent = !otherLoadSinceShown
         if (reportCurrent && reported != null && c.isShownBy(reported)) return false
+        if (sent.seq == offOnlyHandSeq) return false
         owedWeight = OwedWeight(sent.seq, c, heldAuto = sent.seq == heldAutoWeightSeq)
         true
     }
@@ -10756,17 +10768,19 @@ class SwonalRepository(
     }
 
     /**
-     * Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. Returns false if the
-     * server hasn't confirmed yet that the turns before ended: nothing started, and the lifter is told.
+     * Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. Returns whether they
+     * do: not with the weight on, while locked, or before the server confirmed that the turns before ended.
      */
     fun startTurns(ids: List<String>): Boolean {
         val order = ids.distinct()
         if (order.size < 2) return false
         // Turns left over from before would keep their own order
         val now = _uiStateFlow.value.sessionState
-        if (now.partnerModeEnabled && now.partnerUserIds != order) setPartnerMode(false)
-        setPartnerMode(true, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
-        return !(usesServerControlSocket() && prefs.hasPendingWorkInStop(prefs.syncServerUrl))
+        if (now.partnerModeEnabled) {
+            if (now.partnerUserIds == order) return true
+            setPartnerMode(false)
+        }
+        return applyPartnerMode(true, partnerId = null, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
     }
 
     fun setPartnerMode(
@@ -10775,9 +10789,19 @@ class SwonalRepository(
         expectedActiveUserId: String? = null,
         partnerIds: List<String>? = null
     ) {
+        applyPartnerMode(enabled, partnerId, expectedActiveUserId, partnerIds)
+    }
+
+    /** Returns whether the change was made, or sent to the server. */
+    private fun applyPartnerMode(
+        enabled: Boolean,
+        partnerId: String?,
+        expectedActiveUserId: String?,
+        partnerIds: List<String>?
+    ): Boolean {
         synchronized(telemetryLock) {
             val ui = _uiStateFlow.value
-            if (ui.authRequired || (enabled && ui.sessionState.partnerModeEnabled)) return
+            if (ui.authRequired || (enabled && ui.sessionState.partnerModeEnabled)) return false
             val server = prefs.syncServerUrl
             val usesControlSocket = usesServerControlSocket()
             if (!usesControlSocket && prefs.hasPendingWorkInStop(server)) {
@@ -10785,20 +10809,20 @@ class SwonalRepository(
             }
             if (enabled && usesControlSocket && prefs.hasPendingWorkInStop(server)) {
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the server to confirm Work In stopped."))
-                return
+                return false
             }
             val engine = localEngine.getSessionState()
             val ids = if (enabled) {
-                if (isWeightCurrentlyEngaged()) return
-                val active = ui.activeUser ?: return
+                if (isWeightCurrentlyEngaged()) return false
+                val active = ui.activeUser ?: return false
                 if (active.id != engine.activeUserId &&
                     serverLifterOverlay?.let { (shown, underlying) -> shown === ui.sessionState && underlying === engine } != true
-                ) return
-                if (expectedActiveUserId != null && active.id != expectedActiveUserId) return
+                ) return false
+                if (expectedActiveUserId != null && active.id != expectedActiveUserId) return false
                 val others = ui.users.filter { it.id != active.id }
                 val wanted = partnerIds ?: partnerId?.let { listOf(it) }
                 val partners = if (wanted == null) listOfNotNull(others.singleOrNull()?.id) else wanted
-                if (partners.isEmpty() || partners.any { id -> others.none { it.id == id } }) return
+                if (partners.isEmpty() || partners.any { id -> others.none { it.id == id } }) return false
                 listOf(active.id) + partners
             } else null
             // A legacy enable can already be in the engine while the screen still shows Work In off.
@@ -10808,7 +10832,7 @@ class SwonalRepository(
                 if (usesControlSocket) {
                     prefs.setPendingWorkInStop(server, true)
                     retryPendingWorkInStop()
-                    return
+                    return true
                 }
             }
             if (ui.wsConnected) {
@@ -10823,12 +10847,13 @@ class SwonalRepository(
                     }
                 )
                 if (!sent) _effectsFlow.tryEmit(KioskEffect.ShowMessage("Work In could not reach the server. Try again."))
-                return
+                return sent
             }
-            if (!enabled) return
+            if (!enabled) return true
             val nextState = localEngine.setPartnerMode(true, ids, displayedLifterId = ids?.first(), expectedState = engine)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
             if (engine.activeUserId != nextState.activeUserId) scope.launch { localEngine.persistCurrentActiveUser() }
+            return true
         }
     }
 
