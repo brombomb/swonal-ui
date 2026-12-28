@@ -18,11 +18,14 @@ object PerSide {
     const val SWITCH_SIDES_LABEL = "SWITCH SIDES"
     const val REST_LABEL = "REST TIMER"
 
-    /** Shown, until the lifter moves on, once Side 1 is logged and its step is still on screen. */
-    const val SIDE_1_DONE = "Side 1 done. Turn the weight off, switch sides, tap Next."
+    /**
+     * Shown, until the lifter moves on, once Side 1 is logged and its step is still on screen. It never
+     * says to turn the weight off: the dial's button reads WEIGHT OFF while it is off, and turns it on.
+     */
+    const val SIDE_1_DONE = "Side 1 done. With the weight off, switch sides, then tap Next."
 
     /** [SIDE_1_DONE] for the header's one narrow line. */
-    const val SIDE_1_DONE_SHORT = "Side 1 done. Weight off, switch, tap Next."
+    const val SIDE_1_DONE_SHORT = "Side 1 done. With weight off, switch, tap Next."
 
     /** The routine set line: "Set 1 of 2 • Side 1 of 2 • Target 10 reps" on a per-side step. */
     fun setLine(step: RoutineStep): String {

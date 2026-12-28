@@ -317,6 +317,8 @@ class RoutineProgressTest {
         assertTrue(held.side1Done)
         assertEquals("SIDE 1 OF 2 ✓", held.tag)
         assertTrue(PerSide.SIDE_1_DONE in held.description)
+        // Not an order to press the button: with the weight already off, that would turn it on
+        listOf(PerSide.SIDE_1_DONE, PerSide.SIDE_1_DONE_SHORT).forEach { assertTrue(Regex("With (the )?weight off, switch").containsMatchIn(it), it) }
         // Another lifter's Side 1 marks it done but asks them nothing
         val others = sideAt(2, setOf(2), own = emptySet())!!
         assertTrue(others.side1Done)
