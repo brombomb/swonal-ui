@@ -130,6 +130,12 @@ async def tablet(monkeypatch):
     await t.stop()
 
 
+def _mock_config():
+    config = _config()
+    config["daemon"]["mock_mode"] = True
+    return config
+
+
 def _awake(bridge):
     return bridge.state == "IDLE_WEIGHT_OFF" and not bridge.weight_enabled and not bridge._waking
 
@@ -297,7 +303,7 @@ async def test_a_wake_while_the_port_closes_wakes_the_motor_right_after(tablet, 
     assert await wakes[0] is True
     assert _awake(tablet.bridge)
     assert _writes(tablet.log, "second") == WAKE_WRITES
-    assert tablet.sleep_statuses() == ["awake"]
+    assert tablet.sleep_statuses() == ["waking", "awake"]
 
 
 async def test_a_refused_sleep_wakes_even_if_whoever_asked_gave_up(tablet, monkeypatch):
@@ -451,7 +457,7 @@ async def test_the_port_coming_back_wakes_the_motor_disengage_first(tablet):
     assert tablet.bridge.supervised is True
     # A board that kept running announces nothing: accepted from the last cold start's record.
     assert tablet.bridge.firmware_status()["firmware_verified_by"] == "last_cold_start"
-    assert tablet.sleep_statuses() == ["asleep", "awake"]
+    assert tablet.sleep_statuses() == ["asleep", "waking", "awake"]
     assert not tablet.named("MOTOR_LINK_LOST")
     await tablet.bridge.enable_resistance()
     assert tablet.second.telemetry.device_enabled is True
@@ -573,7 +579,7 @@ async def test_weight_off_that_cannot_wake_the_board_fails_and_counts_it_on(tabl
     assert tablet.bridge.state == "FAULT"
     assert tablet.bridge.weight_enabled is True
     assert len(tablet.named("MOTOR_LINK_LOST")) == 1
-    assert tablet.sleep_statuses() == ["asleep", "wake_failed"]
+    assert tablet.sleep_statuses() == ["asleep", "waking", "wake_failed"]
     with pytest.raises(RuntimeError):
         await tablet.bridge.enable_resistance()
     tablet.screen_on()  # someone taps the screen: the reconnect takes it from there
@@ -718,11 +724,201 @@ async def test_an_engage_asked_for_before_the_sleep_does_not_go_out_after_it(tab
     going = asyncio.ensure_future(tablet.switcher.sleep_motor())
     await asyncio.sleep(0)
     with pytest.raises(RuntimeError):
-        await tablet.bridge.toggle_resistance(from_button=True)
+        await tablet.bridge.enable_resistance()
     await going
     with pytest.raises(MotorAsleepEngageRefused):
         await tablet.bridge.toggle_resistance(from_button=True)
     assert "enable_resistance" not in _writes(tablet.log, "first")
+
+
+# ---- a WEIGHT OFF at any point of going to sleep --------------------------------------------------
+
+
+async def _weight_off(tablet):
+    await tablet.bridge.disable_resistance()
+
+
+async def _refused_press(tablet):
+    """What a handle press does while engages are held (main.handle_ble_event)."""
+    with contextlib.suppress(RuntimeError):
+        await tablet.bridge.toggle_resistance(from_button=True)
+    await tablet.bridge.disengage_after_refused_press()
+
+
+def _at(tablet, monkeypatch, window, action):
+    """Run ``action`` at one point of the next sleep entry. Returns the list its task lands in."""
+    asked = []
+    loop = asyncio.get_running_loop()
+    bridge = tablet.bridge
+
+    def ask():
+        asked.append(asyncio.ensure_future(action(tablet)))
+
+    if window == "during the confirmation":
+        def on_disable():
+            tablet.first.on_disable = None
+            loop.call_soon_threadsafe(ask)
+
+        tablet.first.on_disable = on_disable
+    elif window == "between the confirmation and the close":
+        confirm = bridge.disengage_and_confirm
+
+        async def confirmed_then_ask(**kwargs):
+            result = await confirm(**kwargs)
+            ask()
+            await asyncio.wait(asked)  # the lock is free: it runs to its end here
+            return result
+
+        monkeypatch.setattr(bridge, "disengage_and_confirm", confirmed_then_ask)
+    elif window == "during the last profile write":
+        def last():
+            tablet.first.on_configure = None
+            loop.call_soon_threadsafe(ask)
+            time.sleep(0.05)
+
+        tablet.first.on_configure = lambda: setattr(tablet.first, "on_configure", last)
+    else:
+        close = bridge._stop_loop_and_close_port_unlocked
+
+        async def ask_then_close(what):
+            ask()
+            await asyncio.sleep(0)
+            await close(what)
+
+        monkeypatch.setattr(bridge, "_stop_loop_and_close_port_unlocked", ask_then_close)
+    return asked
+
+
+@pytest.mark.parametrize("action", [_weight_off, _refused_press], ids=["weight off", "press"])
+@pytest.mark.parametrize(
+    "window",
+    [
+        "during the confirmation",
+        "between the confirmation and the close",
+        "during the last profile write",
+        "while the port closes",
+    ],
+)
+async def test_a_weight_off_while_going_to_sleep_keeps_the_motor_awake(
+    tablet, monkeypatch, window, action
+):
+    await tablet.bridge.initialize()
+    asked = _at(tablet, monkeypatch, window, action)
+    with pytest.raises(SleepRefused):
+        await tablet.switcher.sleep_motor()
+    await asyncio.wait_for(asked[0], 5.0)
+    assert await _wait_for(lambda: _awake(tablet.bridge))
+    assert tablet.bridge.supervised and tablet.bridge.engage_block_reason is None
+    assert "asleep" not in tablet.sleep_statuses()
+    assert tablet.named("MOTOR_LINK_LOST") == []
+
+
+async def test_a_weight_off_still_running_when_sleep_is_asked_for_refuses_it(tablet):
+    await tablet.bridge.initialize()
+    async with tablet.bridge._cmd_lock:
+        off = asyncio.ensure_future(tablet.bridge.disable_resistance())
+        await asyncio.sleep(0)
+        going = asyncio.ensure_future(tablet.switcher.sleep_motor())
+        await asyncio.sleep(0)
+    with pytest.raises(SleepRefused, match="WEIGHT OFF"):
+        await going
+    await off
+    assert _awake(tablet.bridge) and not tablet.first.closed
+
+
+async def test_a_queued_mode_switch_refuses_sleep_as_a_running_one_does(tablet):
+    await tablet.bridge.initialize()
+    ran = []
+
+    async def steps(off_confirmed):
+        ran.append(off_confirmed)
+        return {}
+
+    await tablet.switcher._transition_lock.acquire()
+    queued = asyncio.ensure_future(tablet.switcher._transition("switch", steps))
+    await asyncio.sleep(0)
+    tablet.switcher._transition_lock.release()  # free, with the switch not yet running
+    with pytest.raises(SleepRefused, match="mode switch"):
+        await tablet.switcher.sleep_motor()
+    await queued
+    assert ran and tablet.bridge.state != "SLEEPING"
+
+
+async def test_a_wake_that_has_failed_before_its_caller_resumes_still_fails(monkeypatch):
+    bridge = MotorBridge(_mock_config())
+    await bridge.initialize()
+    callers = []
+
+    async def fail(**kwargs):
+        bridge.state = "FAULT"  # as a real bring-up leaves it
+        raise RuntimeError("no motor")  # at once: the wake is over before anyone resumes
+
+    close = bridge._stop_loop_and_close_port_unlocked
+
+    async def wake_then_close(what):
+        callers.append(asyncio.ensure_future(bridge.wake_from_sleep("asked")))
+        await asyncio.sleep(0)
+        await close(what)
+        monkeypatch.setattr(bridge, "initialize", fail)
+
+    monkeypatch.setattr(bridge, "_stop_loop_and_close_port_unlocked", wake_then_close)
+    with pytest.raises(SleepRefused):
+        await bridge.enter_sleep()
+    with pytest.raises(RuntimeError, match="no motor"):
+        await callers[0]
+    await _stop_loop(bridge)
+
+
+async def test_a_failed_wake_says_so_before_it_turns_the_screen_on(tablet, monkeypatch):
+    await tablet.asleep(screen_off=False)
+    said = []
+
+    async def turn_screen_on():
+        said.append(tablet.sleep_statuses())
+        tablet.screen_on()
+
+    async def fail(**kwargs):
+        tablet.node = None  # the screen went off under the wake
+        raise RuntimeError("cut")
+
+    monkeypatch.setattr(tablet.bridge, "_turn_screen_on", turn_screen_on)
+    monkeypatch.setattr(tablet.bridge, "initialize", fail)
+    with pytest.raises(RuntimeError, match="cut"):
+        await tablet.bridge.wake_from_sleep("asked", screen_stays_on=True)
+    assert said and "wake_failed" in said[0]
+
+
+async def test_a_screen_on_that_brought_no_port_back_is_not_run_twice(tablet):
+    tablet.screen_works = False
+    await tablet.asleep()
+    with pytest.raises((RuntimeError, OSError)):
+        await tablet.bridge.wake_from_sleep("asked")
+    assert tablet.screen_on_calls == 1
+
+
+async def test_a_screen_command_that_hangs_is_killed_and_reaped(monkeypatch):
+    bridge = MotorBridge(_mock_config())
+    done = asyncio.Event()
+    reaped = []
+
+    class Hung:
+        returncode = None
+
+        async def wait(self):
+            await done.wait()
+            reaped.append(1)
+            self.returncode = -9
+
+        def kill(self):
+            done.set()
+
+    async def spawn(*args, **kwargs):
+        return Hung()
+
+    monkeypatch.setattr(mb.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(mb, "SCREEN_ON_TIMEOUT_SEC", 0.05)
+    await bridge._turn_screen_on()
+    assert reaped == [1]
 
 
 # ---- the screen going off right after "asleep" ---------------------------------------------------

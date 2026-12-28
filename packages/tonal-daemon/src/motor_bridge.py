@@ -2056,6 +2056,7 @@ class MotorBridge:
         self._sleep_node: Optional[Tuple[str, int, int, int]] = None  # the port as released
         # Until when the app's screen-off may still land (SLEEP_SCREEN_OFF_GRACE_SEC), or None.
         self._sleep_screen_off_due: Optional[float] = None
+        self._weight_offs_running = 0  # disable_resistance() calls not yet returned
         self._waking = False
         # Start at the configured minimum, not a fixed 45 lb: a handle/bar press right after the
         # daemon starts (or the board engaging on its own) must not apply a weight nobody chose.
@@ -4840,7 +4841,21 @@ class MotorBridge:
         In Deep sleep it wakes the motor first, whose bring-up disengages and waits for the board
         to confirm; it raises if that fails. The board may have engaged by itself on a handle press
         meanwhile, so it is never answered from the daemon's own record.
+
+        While the motor is going to sleep it stops that, at whatever point the sleep is (the entry's
+        own disengage is disengage_and_confirm(), not this).
         """
+        self.cancel_sleep_entry()
+        self._weight_offs_running += 1
+        try:
+            await self._disable_resistance_or_wake(report_off, hold_on, by_daemon)
+        finally:
+            self._weight_offs_running -= 1
+
+    async def _disable_resistance_or_wake(
+        self, report_off: bool, hold_on: Optional[bool], by_daemon: bool
+    ) -> None:
+        """disable_resistance()'s disengage, waking the motor first if it sleeps."""
         if self.state != "SLEEPING" and not self._waking:
             try:
                 await self._disable_resistance_awake(report_off, hold_on, by_daemon)
@@ -5503,6 +5518,8 @@ class MotorBridge:
         WEIGHT OFF and never engages, even if a cutoff that held the command lock turned the
         weight off while it waited (it then sends one more disengage, as WEIGHT OFF would).
         """
+        if from_button or self.weight_enabled:
+            self.cancel_sleep_entry()  # a press, or a WEIGHT OFF
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
         turns_off = self._toggle_turns_off()
@@ -5660,6 +5677,8 @@ class MotorBridge:
 
         Returns True if a disengage was sent (or one sent after the press answered it).
         """
+        # Also where another write answers this press below: a sleep being entered stops.
+        self.cancel_sleep_entry()
         if self._refused_press_off_skipped():
             return False
         press_gen = self._off_write_gen  # disengage writes started before this press
@@ -6205,6 +6224,8 @@ class MotorBridge:
             why = "the motor is waking up"
         elif self._sleep_entry_cancelled:
             why = "a wake was asked for meanwhile"
+        elif self._weight_offs_running:
+            why = "a WEIGHT OFF is in progress"
         elif self._link_lost or (not self.mock_mode and self._controller is None):
             why = "no motor board link"
         elif self.state != "IDLE_WEIGHT_OFF" or self.weight_enabled:
@@ -6397,8 +6418,14 @@ class MotorBridge:
         that no screen-off is coming (it never sent one), so there is nothing to wait for."""
         entry = self._sleep_entry
         if entry is not None:
+            before = self._wake_task
             self.cancel_sleep_entry()
             await asyncio.shield(entry)
+            woke = self._wake_task
+            if woke is not None and woke is not before:
+                # The entry woke it itself: its outcome is this caller's, also when already over.
+                await asyncio.shield(woke)
+                return True
         if screen_stays_on:
             self._sleep_screen_off_due = None  # also ends a wait already running
         task = self._wake_task
@@ -6419,9 +6446,12 @@ class MotorBridge:
     async def _wake(self, reason: str) -> None:
         logger.warning("Waking the motor: %s", reason)
         started = time.monotonic()
+        # Before anything can fail: clients hear that the daemon is on the board again.
+        self._emit_event({"type": "motor_sleep", "status": "waking", "timestamp": time.time()})
+        screen_on_was_in_vain = False
         try:
             if not self.mock_mode:
-                await self._wait_for_motor_port()
+                screen_on_was_in_vain = await self._wait_for_motor_port()
             await self.initialize(disable_first=True, startup=True)
             if self.state != "IDLE_WEIGHT_OFF":
                 raise RuntimeError("the motor is in %s after waking" % self.state)
@@ -6435,10 +6465,6 @@ class MotorBridge:
                     # It failed before there was a link: take it for lost, so the loop reconnects.
                     await self._on_link_lost("waking from sleep failed: %s" % exc)
                 self._ensure_hardware_loop()
-                if self._motor_port_node() is None:
-                    # The screen went off under the wake: with it on again the reconnect above
-                    # recovers by itself.
-                    await self._turn_screen_on()
             logger.critical("Motor did not wake up (FAULT): %s", exc)
             self._emit_event(
                 {
@@ -6448,6 +6474,10 @@ class MotorBridge:
                     "timestamp": time.time(),
                 }
             )
+            if not self.mock_mode and not screen_on_was_in_vain and self._motor_port_node() is None:
+                # The screen went off under the wake: with it on again the reconnect above
+                # recovers by itself. After the event, which a recovery must not overtake.
+                await self._turn_screen_on()
             raise
         finally:
             self._waking = False
@@ -6456,15 +6486,16 @@ class MotorBridge:
         )
         self._emit_event({"type": "motor_sleep", "status": "awake", "timestamp": time.time()})
 
-    async def _wait_for_motor_port(self) -> None:
+    async def _wait_for_motor_port(self) -> bool:
         """Wait for the motor port to exist, turning the tablet's screen on if it doesn't: with
-        the screen off the board has no USB power, and nothing could be sent to it."""
+        the screen off the board has no USB power, and nothing could be sent to it. True if the
+        screen was turned on and the port still did not come back."""
         await self._wait_for_screen_off()
         node = self._motor_port_node()
         if node is not None:
             if node != self._sleep_node:  # it just came back: Android may still be setting it up
                 await asyncio.sleep(SLEEP_WAKE_PORT_SETTLE_SEC)
-            return
+            return False
         await self._turn_screen_on()
         deadline = time.monotonic() + SLEEP_WAKE_PORT_WAIT_SEC
         while self._motor_port_node() is None:
@@ -6473,9 +6504,10 @@ class MotorBridge:
                     "The motor port did not come back within %.0f s of waking",
                     SLEEP_WAKE_PORT_WAIT_SEC,
                 )
-                return  # the bring-up fails to open it, and the reconnect keeps trying
+                return True  # the bring-up fails to open it, and the reconnect keeps trying
             await asyncio.sleep(0.1)
         await asyncio.sleep(SLEEP_WAKE_PORT_SETTLE_SEC)
+        return False
 
     async def _wait_for_screen_off(self) -> None:
         """While the app's screen-off may still be on its way: wait until the port has vanished (or
@@ -6506,6 +6538,8 @@ class MotorBridge:
             if proc is not None and proc.returncode is None:  # timed out, or cancelled
                 with contextlib.suppress(OSError):
                     proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), 1.0)  # reaped, not left a zombie
 
     async def disengage_and_confirm(
         self, timeout: Optional[float] = None, minimum_profile: bool = False

@@ -237,6 +237,9 @@ class ModeSwitcher:
         # brought up before the kiosk) only holds if the other can't interleave with it, and the
         # last request decides the final state. Neither transition calls the other.
         self._transition_lock = asyncio.Lock()
+        # Switches and recoveries asked for and not finished. The lock alone reads free between
+        # one's release and the next queued one taking it.
+        self._transitions = 0
         # Su commands of a switch cut short (timed out, or cancelled) whose command may still be
         # running, each with a future that completes once it has (see _communicate_bounded()).
         self._unfinished: Unfinished = []
@@ -270,10 +273,12 @@ class ModeSwitcher:
         """
         reason = "motor fault recovery"
         self.motor_bridge.begin_engage_block(reason)
+        self._transitions += 1
         try:
             async with self._transition_lock:
                 return await self.motor_bridge.clear_fault()
         finally:
+            self._transitions -= 1
             self.motor_bridge.end_engage_block(reason)
 
     async def sleep_motor(self) -> None:
@@ -281,7 +286,7 @@ class ModeSwitcher:
 
         Refused rather than queued while a switch runs: whoever asked has long stopped waiting by
         the time a switch is over. Raises SleepRefused with the motor left awake."""
-        if self._transition_lock.locked():
+        if self._transitions or self._transition_lock.locked():
             raise SleepRefused("Sleep refused: a mode switch is in progress")
         reason = "going to sleep"
         self.motor_bridge.begin_engage_block(reason)
@@ -333,12 +338,14 @@ class ModeSwitcher:
         cancel_sleep = getattr(self.motor_bridge, "cancel_sleep_entry", None)
         if callable(cancel_sleep):
             cancel_sleep()  # or the kiosk would cut the board's power under this switch
+        self._transitions += 1
         try:
             async with self._transition_lock:
                 await self._wake_before_switch(reason)
                 off_confirmed = await self._disengage_before_switch(reason)
                 return await steps(off_confirmed)
         finally:
+            self._transitions -= 1
             self.motor_bridge.end_engage_block(reason)
 
     def _weight_possibly_on(self) -> bool:
