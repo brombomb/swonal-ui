@@ -1,6 +1,7 @@
 """Unit and integration tests for packages/tonal-daemon."""
 
 import asyncio
+import contextlib
 import functools
 import os
 import struct
@@ -17191,3 +17192,230 @@ async def test_telemetry_loop_reports_engage_that_never_latched(monkeypatch):
         bridge._loop_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await bridge._loop_task
+
+
+# --- The board turns the weight off by itself (its latch drops mid-engagement) ---
+
+
+async def _latched_bridge(ctrl=None):
+    """A live bridge with the weight on and the engage confirmed by the board's latch."""
+    ctrl = ctrl if ctrl is not None else ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is None  # confirmed
+    ctrl.calls.clear()
+    return ctrl, bridge, events
+
+
+async def _run_latch_off(ctrl, bridge, samples=None, age=None) -> bool:
+    """The latch reads off in ``samples`` new samples, the first of them ``age`` seconds old."""
+    samples = motor_bridge_mod.LATCH_DROP_SAMPLES if samples is None else samples
+    age = motor_bridge_mod.LATCH_DROP_DEBOUNCE_SEC + 0.1 if age is None else age
+    fired = False
+    for i in range(samples):
+        ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+        fired = await bridge._check_dropped_latch() or fired
+        if i == 0 and bridge._latch_off_since is not None:
+            bridge._latch_off_since -= age
+    return fired
+
+
+def _button_press(bridge) -> None:
+    bridge._on_swolectl_frame(
+        SimpleNamespace(message_type=0x1033, payload=b"\x01\x01", source=1)
+    )
+
+
+async def test_dropped_latch_turns_weight_off_and_reports(caplog):
+    ctrl, bridge, events = await _latched_bridge()
+    with caplog.at_level("WARNING", logger="tonal-daemon.motor"):
+        assert await _run_latch_off(ctrl, bridge) is True
+    await bridge._settle_loop_stop()
+    assert any(
+        r.levelname == "WARNING" and "turned the weight off by itself" in r.getMessage()
+        for r in caplog.records
+    )
+    safety = [e for e in events if e.get("type") == "safety_event"]
+    assert [e["reason"] for e in safety] == ["MOTOR_BOARD_WEIGHT_OFF"]
+    assert safety[0]["target_weight_lb"] == 20.0
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    assert ctrl.calls == [("disable",)]  # a disengage, never an enable
+    assert await _run_latch_off(ctrl, bridge) is False  # once
+
+
+@pytest.mark.parametrize("short_of", ["time", "samples", "new samples"])
+async def test_dropped_latch_needs_the_debounce_in_new_samples(short_of):
+    ctrl, bridge, events = await _latched_bridge()
+    if short_of == "time":
+        assert await _run_latch_off(ctrl, bridge, samples=10, age=0.0) is False
+    elif short_of == "samples":
+        assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    else:  # telemetry stopped: the same off sample, however long it is read
+        assert await _run_latch_off(ctrl, bridge, samples=1) is False
+        for _ in range(10):
+            assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+@pytest.mark.parametrize("latch", [True, None])
+async def test_dropped_latch_starts_over_when_the_latch_reads_on_or_unknown(latch):
+    ctrl, bridge, events = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    ctrl.telemetry = SimpleNamespace(device_enabled=latch, applied_resistance_lb=0.0)
+    assert await bridge._check_dropped_latch() is False
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    assert await bridge._check_dropped_latch() is False
+    assert bridge._latch_off_samples == 1
+    assert bridge.weight_enabled is True and events == []
+
+
+async def test_dropped_latch_is_not_judged_before_the_latch_confirmed_the_engage():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    assert await bridge._check_engage_confirmed() is False  # still within its grace period
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge.weight_enabled is True
+
+
+async def test_dropped_latch_needs_a_new_confirmation_after_another_enable():
+    ctrl, bridge, events = await _latched_bridge()
+    ctrl.latches = False
+    await bridge.enable_resistance()
+    ctrl.calls.clear()
+    assert await _run_latch_off(ctrl, bridge) is False  # the engage check's case now
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_a_button_press_that_turns_the_latch_off_stays_a_plain_toggle(caplog):
+    """The board turns its own latch off on the press, before the daemon handles it."""
+    ctrl, bridge, events = await _latched_bridge()
+    presses: list = []
+    bridge.register_ble_button_callback(presses.append)
+    _button_press(bridge)
+    assert len(presses) == 1
+    with caplog.at_level("WARNING", logger="tonal-daemon.motor"):
+        assert await _run_latch_off(ctrl, bridge) is False  # held for the press to be handled
+    assert await bridge.toggle_resistance(from_button=True) is False
+    bridge._last_mcb_button_ts = 0.0
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert ctrl.calls == [("disable",)]
+    assert [e for e in events if e.get("type") == "safety_event"] == []
+    assert "by itself" not in caplog.text
+    assert bridge.state == "IDLE_WEIGHT_OFF"
+
+
+@pytest.mark.parametrize("busy", ["command lock held", "disengage write running"])
+async def test_dropped_latch_waits_while_a_command_of_ours_is_in_flight(busy):
+    ctrl, bridge, events = await _latched_bridge()
+    if busy == "command lock held":  # a WEIGHT OFF, a press or a weight change being sent
+        await bridge._cmd_lock.acquire()
+    else:  # a disengage write whose worker thread has not returned
+        bridge._off_write_ctrl[99] = ctrl
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+    if busy == "command lock held":
+        bridge._cmd_lock.release()
+    else:
+        del bridge._off_write_ctrl[99]
+    # The debounce starts only now
+    assert await _run_latch_off(ctrl, bridge, samples=10, age=0.0) is False
+
+
+@pytest.mark.parametrize(
+    "change", ["weight off", "FAULT", "STOCK_MODE", "link lost", "new controller", "read-only"]
+)
+async def test_dropped_latch_is_forgotten_when_the_engagement_is_over(change):
+    ctrl, bridge, events = await _latched_bridge()
+    if change == "weight off":
+        bridge.weight_enabled = False
+    elif change in ("FAULT", "STOCK_MODE"):
+        bridge.state = change
+    elif change == "link lost":
+        bridge._link_lost = True
+    elif change == "new controller":
+        bridge._controller = ProfileFakeController()
+    else:
+        bridge.config["safety"]["allow_motor_commands"] = False
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge._latched_ctrl is None
+    assert events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_not_judged_without_a_latch_field_or_in_mock_mode():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _rx_deliver(ctrl, SimpleNamespace(applied_resistance_lb=5.0))
+    assert await bridge._check_engage_confirmed() is False
+    assert await bridge._check_dropped_latch() is False
+    assert bridge._latched_ctrl is None and bridge.weight_enabled is True
+
+    mock_bridge = MotorBridge(make_test_config(mock_mode=True))
+    mock_bridge.state = "IDLE_WEIGHT_OFF"
+    await mock_bridge.enable_resistance()
+    assert await mock_bridge._check_engage_confirmed() is False
+    assert await mock_bridge._check_dropped_latch() is False
+    assert mock_bridge.weight_enabled is True
+
+
+async def test_dropped_latch_waits_for_a_loop_stop_in_flight():
+    ctrl, bridge, events = await _latched_bridge()
+    other = asyncio.ensure_future(asyncio.sleep(60))
+    bridge._loop_stop_task = other
+    try:
+        assert await _run_latch_off(ctrl, bridge) is False
+        assert events == []
+    finally:
+        other.cancel()
+    bridge._loop_stop_task = None
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    assert await bridge._check_dropped_latch() is True
+    await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is False
+
+
+async def test_one_press_engages_again_after_the_board_dropped_its_latch():
+    """Without the check the daemon still counts the weight as on, so the next press (on which
+    the board turns its latch on) is taken for a WEIGHT OFF."""
+    ctrl, bridge, _ = await _latched_bridge()
+    await _run_latch_off(ctrl, bridge)
+    await bridge._settle_loop_stop()
+    ctrl.calls.clear()
+    assert await bridge.toggle_resistance(from_button=True) is True
+    assert ctrl.calls == [("profile", 20.0), ("enable",)]
+
+
+async def test_telemetry_loop_notices_a_dropped_latch():
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    loop_task = asyncio.ensure_future(bridge._hardware_telemetry_loop())
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        assert await _wait_for(lambda: bridge._latched_ctrl is ctrl)
+        ctrl._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+        assert await _wait_for(lambda: bridge.state == "IDLE_WEIGHT_OFF")
+        await bridge._settle_loop_stop()
+    finally:
+        loop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop_task
+        ctrl._stop.set()
+    assert bridge.weight_enabled is False
+    assert [e["reason"] for e in events if e.get("type") == "safety_event"] == [
+        "MOTOR_BOARD_WEIGHT_OFF"
+    ]
+    assert [what for _, what in log if what.endswith("resistance")] == [
+        "enable_resistance",
+        "disable_resistance",
+    ]

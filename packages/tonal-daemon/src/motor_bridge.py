@@ -199,6 +199,12 @@ LOOP_STALL_SUPERVISOR_PID_ENV = "SWONAL_SUPERVISOR_PID"
 # Tonal V1 after a daemon restart: the board took the profile and the enable, /health said
 # ACTIVE_WEIGHT_ON, and there was no resistance.
 ENGAGE_CONFIRM_GRACE_SEC = 2.0
+# Once the board's latch has confirmed an engage, how long it must read off again, in at least
+# LATCH_DROP_SAMPLES new telemetry samples, before the daemon takes it that the board turned the
+# weight off by itself (MotorBridge._check_dropped_latch()). A handle button press turns the
+# latch off before the daemon has handled that press, so this has to outlast the press.
+LATCH_DROP_DEBOUNCE_SEC = 0.5
+LATCH_DROP_SAMPLES = 3
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -2229,6 +2235,12 @@ class MotorBridge:
         self._engage_mark: Optional[_RxMark] = None
         # When to log the one INFO line with the board's latch and applied weight after an enable.
         self._engage_report_due: Optional[float] = None
+        # The controller whose latch confirmed the current engage (None: not confirmed), and the
+        # run of off samples seen on it since (_check_dropped_latch()).
+        self._latched_ctrl: Any = None
+        self._latch_off_since: Optional[float] = None
+        self._latch_off_samples = 0
+        self._latch_off_sample: Any = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
         # The board's profile echo (0x1023) against the latest profile write: report only.
@@ -4655,6 +4667,7 @@ class MotorBridge:
             self._engage_pending_since = sent_at
             self._engage_mark = _rx_mark(self._controller)
             self._engage_report_due = sent_at + ENGAGE_CONFIRM_GRACE_SEC
+            self._forget_latch()  # this enable has to be confirmed by the latch again
         self.weight_enabled = True
         self.state = "ACTIVE_WEIGHT_ON"
         self._last_cable_activity_ts = time.monotonic()
@@ -7189,6 +7202,8 @@ class MotorBridge:
                 self._clear_engage_check()  # telemetry without the latch field: don't judge
                 return False
             if latch:
+                self._latched_ctrl = ctrl  # watched from now on (_check_dropped_latch)
+                self._latch_off_since = None
                 self._engage_pending_since = None
                 logger.info("Board latched on %.2f s after enable", now - pending)
                 pending = None
@@ -7228,6 +7243,83 @@ class MotorBridge:
             }
         )
         self._dispatch_loop_stop("Engage-confirm check", now, escalates=False)
+        return True
+
+    def _forget_latch(self) -> None:
+        self._latched_ctrl = None
+        self._latch_off_since = None
+        self._latch_off_sample = None
+
+    async def _check_dropped_latch(self) -> bool:
+        """Turn the weight off in the daemon's state if the board turned it off by itself.
+
+        The third case next to _check_uncommanded_engage and _check_engage_confirmed: the board's
+        latch confirmed this engage, and now reads off with no disengage from the daemon. Left
+        alone, /health would keep saying ACTIVE_WEIGHT_ON, and the next handle press would be
+        taken for a WEIGHT OFF although the board turns its latch on for it.
+
+        The latch must read off for LATCH_DROP_DEBOUNCE_SEC in at least LATCH_DROP_SAMPLES new
+        samples. A latch that reads on or unknown starts that over, and so do a command holding
+        _cmd_lock, a disengage write still running and a button press within that time: a handle
+        press turns the latch off before the daemon handles it, and is left to its own toggle.
+        Then it logs WARNING, broadcasts a safety_event and sends a disengage, a telemetry-loop
+        stop like the other two checks', so the board and the daemon agree. It never enables.
+        Returns True when it fired.
+        """
+        ctrl = self._latched_ctrl
+        if ctrl is None:
+            return False
+        if (
+            not self.weight_enabled
+            or self.state != "ACTIVE_WEIGHT_ON"
+            or ctrl is not self._controller
+            or self._link_lost
+            or self._read_only_link()
+        ):
+            self._forget_latch()
+            return False
+        sample = getattr(ctrl, "telemetry", None)
+        now = time.monotonic()
+        if (
+            getattr(sample, "device_enabled", None) is not False
+            or self._cmd_lock.locked()
+            or self._off_writes_running_on(ctrl)
+            or now - self._last_mcb_button_ts < LATCH_DROP_DEBOUNCE_SEC
+        ):
+            self._latch_off_since = None
+            return False
+        if self._latch_off_since is None:
+            self._latch_off_since = now
+            self._latch_off_samples = 1
+            self._latch_off_sample = sample
+            return False
+        if sample is self._latch_off_sample:
+            return False  # no new sample: silence is no proof the latch stayed off
+        self._latch_off_sample = sample
+        self._latch_off_samples += 1
+        off_for = now - self._latch_off_since
+        if off_for < LATCH_DROP_DEBOUNCE_SEC or self._latch_off_samples < LATCH_DROP_SAMPLES:
+            return False
+        if self._loop_stop_busy(now):
+            return False  # not handled: decided again once that stop has ended
+        self._forget_latch()
+        logger.warning(
+            "Motor board turned the weight off by itself: its latch has read off for %.1f s "
+            "with no disengage from the daemon (target %.1f lb %s). Turning the weight off; "
+            "engage again to continue.",
+            off_for,
+            self.target_weight_lb,
+            self.profile_mode,
+        )
+        self._emit_event(
+            {
+                "type": "safety_event",
+                "reason": "MOTOR_BOARD_WEIGHT_OFF",
+                "target_weight_lb": self.target_weight_lb,
+                "timestamp": time.time(),
+            }
+        )
+        self._dispatch_loop_stop("Dropped-latch check", now, escalates=False)
         return True
 
     def _loop_stop_busy(self, now: float) -> bool:
@@ -7803,6 +7895,7 @@ class MotorBridge:
 
                 await self._check_uncommanded_engage(bool(frame.weight_enabled))
                 await self._check_engage_confirmed()
+                await self._check_dropped_latch()
                 await self._check_bar_tilt_safety(
                     frame.left_cable.position, frame.right_cable.position
                 )
