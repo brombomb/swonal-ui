@@ -162,6 +162,14 @@ export const KioskLook: React.FC<Props> = (props) => {
   useEffect(() => move({ type: 'weight', on }), [on]);
   useEffect(() => move({ type: 'workout', open }), [open]);
   const screen = on ? 'lift' : shownScreen(place);
+  // A dropped frame or the page connecting is over within the second, and would only flash the button
+  const [unsure, setUnsure] = useState(false);
+  useEffect(() => {
+    setUnsure(false);
+    if (known) return;
+    const timer = window.setTimeout(() => setUnsure(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, [known]);
   const go = (to: LookScreen) => {
     setMenu(null);
     move({ type: 'go', screen: to });
@@ -784,7 +792,7 @@ export const KioskLook: React.FC<Props> = (props) => {
         </div>
 
         {/* ---- weight off from any other screen, until the motor says it is off */}
-        {screen !== 'lift' && (!known || on) && (
+        {screen !== 'lift' && unsure && !known && (
           <button type="button" className="look-at look-pill look-off" style={{ left: 57, width: 326, top: 703, height: 40, background: 'var(--adjust)', color: '#1a1204' }} onClick={turnOff}>
             Weight off
           </button>

@@ -120,6 +120,8 @@ internal class WorkoutLook(
     private val restOver = RestOver()
     private var over = -1
     private val overTick = Runnable { refresh() }
+    private var offCheckPosted = false
+    private val offCheck = Runnable { if (paletteShown != null) refresh() }
     private val weightStays = Runnable {
         place.onWeightStays()
         dialCameUp()
@@ -517,7 +519,13 @@ internal class WorkoutLook(
             dialChosen = !dialChosen
             onScreenChanged?.invoke()
         }
-        val offPillShown = screen != LookScreen.LIFT && !confirmedOff
+        val offPillShown = place.offButton(confirmedOff, android.os.SystemClock.uptimeMillis())
+        // With no frames coming, nothing else would show it once its time is up
+        if (confirmedOff == offCheckPosted) {
+            offCheckPosted = !confirmedOff
+            frame.removeCallbacks(offCheck)
+            if (offCheckPosted) frame.postDelayed(offCheck, LookPlace.OFF_BUTTON_MS)
+        }
         if ((offPill.visibility == View.VISIBLE) != offPillShown) offPill.visibility = if (offPillShown) View.VISIBLE else View.GONE
         if (s.screen == screen && s.moment == moment && s.on == on && s.reps == full && s.lighter == lighter && s.minus == b.minus && s.plus == b.plus &&
             s.auto == auto && s.offered == offered && s.mode == f.profileMode && s.pct == f.modifierPct && s.accessory == f.accessory && s.spotter == slow && s.over == over

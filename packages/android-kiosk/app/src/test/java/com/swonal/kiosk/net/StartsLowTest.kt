@@ -147,7 +147,9 @@ class StartsLowTest {
         repo.startLowForNextLifter()
         until("sent") { weights().isNotEmpty() }
         assertEquals(listOf(5.0), weights())
+        clear()
         startRoutine()
+        until("the step's own weight is sent") { 40.0 in weights() }
         motorAt(40.0)
         repo.startLowForNextLifter()
         settle()

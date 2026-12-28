@@ -25,6 +25,22 @@ class LookLogicTest {
     }
 
     @Test
+    fun `Weight off doesn't flash for a refused handle press, and shows for a weight that isn't off after a second`() {
+        val place = LookPlace()
+        assertFalse(place.offButton(true, 0))
+        assertFalse(place.offButton(false, 100))
+        assertFalse(place.offButton(false, 1_099))
+        assertFalse(place.offButton(true, 1_100), "off in time")
+        assertFalse(place.offButton(false, 5_000), "a new press starts over")
+        assertTrue(place.offButton(false, 6_000))
+        place.go(LookScreen.LIFT)
+        assertFalse(place.offButton(false, 6_100), "the dial is there")
+        place.go(LookScreen.HOME)
+        assertTrue(place.offButton(false, 6_200), "leaving the dial doesn't start the wait again")
+        assertFalse(place.offButton(true, 6_300))
+    }
+
+    @Test
     fun `a weight that stays on brings the dial up from every screen until it is off`() {
         LookScreen.values().forEach { from ->
             val place = LookPlace()

@@ -19,6 +19,7 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
     private var weightOn = false
     private var dialUp = false
     private var seenOff = false
+    private var notOffSince = -1L
 
     /** What was chosen, or the dial's screen while the weight is (or may be) on for more than a refused press. */
     val shown: LookScreen get() = if (weightOn && dialUp) LookScreen.LIFT else chosen
@@ -28,7 +29,7 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
 
     /**
      * Away from the dial a handle press is refused, but the motor board turns the weight on by itself until the daemon
-     * turns it off again. That moment changes no screen (the "Weight off" button shows meanwhile). A weight already on
+     * turns it off again. That moment changes no screen (see [offButton]). A weight already on
      * as this look opens brings the dial up at once.
      */
     fun onWeight(on: Boolean) {
@@ -39,6 +40,15 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
     /** The motor itself read off: from here on a weight coming on is a new one. */
     fun onConfirmedOff() {
         seenOff = true
+    }
+
+    /**
+     * Whether "Weight off" shows, at [nowMs] of a clock that never goes back: away from the dial, once the motor hasn't
+     * been [confirmedOff] for [OFF_BUTTON_MS]. A refused press is over sooner, and would only flash it.
+     */
+    fun offButton(confirmedOff: Boolean, nowMs: Long): Boolean {
+        if (confirmedOff) notOffSince = -1L else if (notOffSince < 0) notOffSince = nowMs
+        return !confirmedOff && shown != LookScreen.LIFT && nowMs - notOffSince >= OFF_BUTTON_MS
     }
 
     /** It wasn't a refused press: the dial until the weight is off, then back to what was chosen. */
@@ -73,6 +83,9 @@ internal class LookPlace(private var workoutOpen: Boolean = false) {
     companion object {
         /** The daemon turns a refused press off, and confirms it, within 3 s. */
         const val BLIP_MS = 4_000L
+
+        /** Longer than the motor board's moment on after a refused press, short for a weight that does stay on. */
+        const val OFF_BUTTON_MS = 1_000L
     }
 }
 
