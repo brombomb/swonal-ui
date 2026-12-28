@@ -934,7 +934,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         val (resetRow, _) = makeLargeToggleRow("Reset Workout Screen", "Default")
         resetRow.setOnClickListener {
-            repo.setWorkoutLayout(cardUserId, WorkoutLayout.DEFAULT)
+            repo.resetWorkoutLayout(cardUserId)
             layoutValueViews.forEach { (card, tv) -> tv.text = card.label(shownLayout().modeOf(card)) }
         }
         screenCard.addView(resetRow)

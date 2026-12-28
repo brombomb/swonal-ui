@@ -47,5 +47,6 @@ class WorkoutLayoutGateWiringSourceTest {
         assertEquals("Shown", shown[WorkoutCard.COACH])
         val dialog = File("src/main/java/com/swonal/kiosk/ui/dialogs/AppSettingsDialog.kt").readText()
         assertTrue(dialog.contains("liveLayoutRows?.sync(st.workoutLayoutByUser)"), "the dialog no longer follows state")
+        assertTrue(dialog.contains("repo.resetWorkoutLayout(cardUserId)"), "the Reset row no longer clears everything")
     }
 }

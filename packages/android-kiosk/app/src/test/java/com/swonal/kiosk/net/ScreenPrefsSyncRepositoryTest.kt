@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.collectSyncPushRequest
@@ -144,7 +145,7 @@ class ScreenPrefsSyncRepositoryTest {
         assertEquals(repo.localEngine.getScreenPrefsJson(ALEX), pushed.screenPrefs.toString())
 
         // Reset: today's screen, stored as an empty value (so it syncs), the newer kiosk's card cleared too.
-        repo.setWorkoutLayout(ALEX, WorkoutLayout.DEFAULT)
+        repo.resetWorkoutLayout(ALEX)
         awaitTrue("the reset stored") { runBlocking { repo.localEngine.getScreenPrefsJson(ALEX) } == """{"v":1,"cards":{}}""" }
         assertTrue(repo.uiStateFlow.value.workoutLayout.isDefault)
     }
@@ -386,6 +387,40 @@ class ScreenPrefsSyncRepositoryTest {
             repo.cloudSyncManager.stop()
             server.stop()
         }
+    }
+
+    @Test
+    fun `putting the last card back to Shown keeps a newer kiosk's cards, only Reset clears them`() = runBlocking {
+        repo.refreshAppState()
+        repo.localEngine.updateScreenPrefsJson(ALEX) { """{"v":1,"cards":{"heartRate":{"mode":"compact"},"upNext":{"mode":"hidden"}}}""" }
+        repo.refreshAppState()
+
+        // The last card this kiosk knows goes back to Shown: the layout it sees is the default one.
+        repo.setWorkoutLayout(ALEX, repo.uiStateFlow.value.workoutLayout.with(WorkoutCard.UP_NEXT, CardMode.SHOWN))
+        val kept = """{"v":1,"cards":{"heartRate":{"mode":"compact"}}}"""
+        awaitTrue("the layout stored") { runBlocking { repo.localEngine.getScreenPrefsJson(ALEX) } == kept }
+
+        repo.resetWorkoutLayout(ALEX)
+        awaitTrue("the reset stored") { runBlocking { repo.localEngine.getScreenPrefsJson(ALEX) } == """{"v":1,"cards":{}}""" }
+    }
+
+    @Test
+    fun `a newer layout pulled while a save is finishing is shown once the save is done`() = runBlocking {
+        repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+        repo.refreshAppState()
+        val pulled = """{"v":1,"cards":{"coach":{"mode":"hidden"}}}"""
+        repo.afterScreenPrefsWriteForTest = {
+            // A sync pull lands after this save wrote, and refreshes while the save still counts as in flight.
+            repo.localDb.withDb { c ->
+                c.execSQL("UPDATE users SET screen_prefs_json = '$pulled', screen_prefs_updated_at_ms = screen_prefs_updated_at_ms + 1000 WHERE id = '$ALEX'")
+            }
+            repo.refreshScreenPrefs()
+        }
+        repo.setWorkoutLayout(ALEX, WorkoutLayout.DEFAULT.with(WorkoutCard.UP_NEXT, CardMode.HIDDEN))
+        awaitTrue("the pulled layout shown") {
+            repo.uiStateFlow.value.workoutLayout == WorkoutLayout.DEFAULT.with(WorkoutCard.COACH, CardMode.HIDDEN)
+        }
+        repo.afterScreenPrefsWriteForTest = null
     }
 
     /** What MainActivity's syncWorkoutLayout does on each state update. */

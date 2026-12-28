@@ -412,6 +412,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
     ).useStmt { s ->
         val out = mutableListOf<StoredUserSyncRecord>()
         while (s.step()) {
+            val layout = WorkoutLayoutCodec.wireObjectOrNull(getNullableText(s, 17))
             out += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
                 preferredMusicProvider = s.getText(3), themeMode = s.getText(4), accentColor = s.getText(5),
@@ -424,13 +425,14 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 weekStart = getNullableLong(s, 16)?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toInt(),
                 // Null (never set here) leaves the server's value alone; sent with its own revision, which the
                 // server compares with its own to keep the newer layout.
-                screenPrefs = WorkoutLayoutCodec.wireObjectOrNull(getNullableText(s, 17)),
-                screenPrefsUpdatedAtMs = getNullableLong(s, 18).takeIf { getNullableText(s, 17) != null }
+                screenPrefs = layout,
+                screenPrefsUpdatedAtMs = getNullableLong(s, 18).takeIf { layout != null }
             )
         }
         out
     }
-    val users = readUsers("dirty_sync = 1").filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
+    // A starter profile nobody edited goes only for its Workout Screen layout; the server takes nothing else of it.
+    val users = readUsers("dirty_sync = 1").filterNot { isUntouchedDemoSeedUser(it.id, it.updatedAtMs) && it.screenPrefs == null }
     // Send clean owners create-only, including a session-only replay after
     // rollback. Use the same predicate as the export so prepared starts stay local.
     val includeSessions = if (includeLogParents) " OR id IN (SELECT session_id FROM set_logs WHERE dirty_sync=1)" else ""
@@ -640,13 +642,19 @@ suspend fun SwonalDatabase.markPushedClean(
     // A profile stays dirty if its layout changed after it was read for this push (a layout change keeps the
     // profile's own revision, so updated_at_ms alone can't tell).
     for (u in pushed.users) {
+        // A stored value that doesn't read is never pushed, so it can't keep the profile waiting.
+        val unreadable = u.screenPrefs == null &&
+            c.prepare("SELECT screen_prefs_json FROM users WHERE id = ?").useStmt { s ->
+                s.bindText(1, u.id)
+                s.step() && getNullableText(s, 0)?.let { WorkoutLayoutCodec.wireObjectOrNull(it) == null } == true
+            }
         c.prepare(
             "UPDATE users SET dirty_sync = 0 WHERE id = ? AND updated_at_ms <= ? " +
                 "AND (screen_prefs_updated_at_ms IS NULL OR screen_prefs_updated_at_ms <= ?)"
         ).useStmt { s ->
             s.bindText(1, u.id)
             s.bindLong(2, u.updatedAtMs)
-            s.bindLong(3, if (u.screenPrefs != null) u.screenPrefsUpdatedAtMs ?: -1L else -1L)
+            s.bindLong(3, if (unreadable) Long.MAX_VALUE else if (u.screenPrefs != null) u.screenPrefsUpdatedAtMs ?: -1L else -1L)
             s.step()
         }
     }
@@ -917,10 +925,29 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
 private fun StoredExerciseSyncRecord.withStoredFields(f: StoredExerciseFields) =
     copy(muscleGroups = f.muscleGroups, place = f.place, sides = f.sides, tracking = f.tracking)
 
+/** The pulled layout into an existing profile, by the layout's own rule; nothing else of the profile. */
+private fun SwonalDatabase.mergeScreenPrefsUnlocked(c: SQLiteConnection, u: StoredUserSyncRecord) {
+    val layout = WorkoutLayoutCodec.normalizeWire(u.screenPrefs) ?: return
+    val at = u.screenPrefsUpdatedAtMs ?: 0L
+    c.prepare(
+        "UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ? WHERE id = ? AND deleted_at_ms IS NULL " +
+            "AND (? > COALESCE(screen_prefs_updated_at_ms, -1) OR (? = screen_prefs_updated_at_ms AND screen_prefs_json IS NOT ?))"
+    ).useStmt { s ->
+        s.bindText(1, layout)
+        s.bindLong(2, at)
+        s.bindText(3, u.id)
+        s.bindLong(4, at)
+        s.bindLong(5, at)
+        s.bindText(6, layout)
+        s.step()
+    }
+}
+
 private val LEGACY_DEMO_SEED_USER_IDS = setOf(
     "11111111-1111-4111-8111-111111111111",
     "22222222-2222-4222-8222-222222222222"
 )
+private val LEGACY_DEMO_SEED_SQL = LEGACY_DEMO_SEED_USER_IDS.joinToString { "'$it'" }
 
 internal fun isUntouchedDemoSeedUser(id: String, updatedAtMs: Long): Boolean =
     id in LEGACY_DEMO_SEED_USER_IDS && updatedAtMs <= 1L
@@ -986,9 +1013,12 @@ suspend fun SwonalDatabase.applyPulledSync(
         "OR (excluded.screen_prefs_updated_at_ms = users.screen_prefs_updated_at_ms AND excluded.screen_prefs_json IS NOT users.screen_prefs_json)))"
     val tplWins = if (preferRemoteOnInitialImport) "(workout_templates.dirty_sync = 0 OR excluded.updated_at_ms >= workout_templates.updated_at_ms)" else "excluded.updated_at_ms >= workout_templates.updated_at_ms"
 
+    // Starter profiles sent only for their layout don't show that the server has profiles of its own.
+    val remoteHasProfiles = pull.users.any { !isUntouchedDemoSeedUser(it.id, it.updatedAtMs) }
+
     // On initial server import, clear untouched demo PRs and templates (dirty_sync = 0) so placeholder
     // seed data never inflates real PRs or leaves ghost demo templates alongside real server data.
-    if (preferRemoteOnInitialImport && pull.users.isNotEmpty()) {
+    if (preferRemoteOnInitialImport && remoteHasProfiles) {
         // A locally programmed routine is in use even before its first session. Keep missing
         // dependencies for the first push, including clean seed routines used by a new plan.
         val remoteTemplates = pull.templates.map { it.id }.toSet()
@@ -1134,7 +1164,11 @@ suspend fun SwonalDatabase.applyPulledSync(
 
     // 2. Users (LWW by updatedAtMs; untouched demo seed users are never imported)
     for (u in pull.users) {
-        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) continue
+        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs)) {
+            // The starter profile itself is never imported, but a layout set for it elsewhere (the Companion) is.
+            mergeScreenPrefsUnlocked(c, u)
+            continue
+        }
         c.prepare(
             """
             INSERT INTO users(
@@ -1203,16 +1237,17 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // Prune untouched ghost demo users (dirty_sync = 0, no local sessions/sets/templates/friends;
+    // Prune untouched ghost demo users (dirty_sync = 0, or a starter profile nobody edited that waits only
+    // to send its layout; no local sessions/sets/templates/friends;
     // a work-in partner may own sets only inside someone else's session)
     // that are not present on the server during initial import.
-    if (preferRemoteOnInitialImport && pull.users.isNotEmpty()) {
+    if (preferRemoteOnInitialImport && remoteHasProfiles) {
         val remoteIds = pull.users.map { it.id }.toSet()
         val localCleanIds = mutableListOf<String>()
         c.prepare(
             """
             SELECT u.id FROM users u
-            WHERE u.dirty_sync = 0
+            WHERE (u.dirty_sync = 0 OR (u.updated_at_ms <= 1 AND u.id IN ($LEGACY_DEMO_SEED_SQL)))
               AND NOT EXISTS (SELECT 1 FROM workout_sessions ws WHERE ws.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM training_programs tp WHERE tp.user_id = u.id)
@@ -1224,7 +1259,7 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
         for (id in localCleanIds) {
             if (id !in remoteIds) {
-                c.prepare("DELETE FROM users WHERE id = ? AND dirty_sync = 0").useStmt { s ->
+                c.prepare("DELETE FROM users WHERE id = ?").useStmt { s ->
                     s.bindText(1, id)
                     s.step()
                 }
@@ -1481,6 +1516,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
     val users = mutableListOf<StoredUserSyncRecord>()
     c.prepare("SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start, screen_prefs_json, screen_prefs_updated_at_ms FROM users").useStmt { s ->
         while (s.step()) {
+            val layout = WorkoutLayoutCodec.wireObjectOrNull(getNullableText(s, 17))
             users += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
                 preferredMusicProvider = s.getText(3), themeMode = s.getText(4), accentColor = s.getText(5),
@@ -1489,8 +1525,8 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
                 updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
                 weekStart = getNullableLong(s, 16)?.toInt(),
-                screenPrefs = WorkoutLayoutCodec.wireObjectOrNull(getNullableText(s, 17)),
-                screenPrefsUpdatedAtMs = getNullableLong(s, 18).takeIf { getNullableText(s, 17) != null }
+                screenPrefs = layout,
+                screenPrefsUpdatedAtMs = getNullableLong(s, 18).takeIf { layout != null }
             )
         }
     }

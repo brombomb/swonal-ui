@@ -9,7 +9,17 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.JsonElement
 
 @Serializable
@@ -84,6 +94,7 @@ data class StoredUserSyncRecord(
      * SwonalDatabase.updateScreenPrefsJson). The layout merges by it alone, newer wins, whichever copy
      * of the rest of the profile wins. Sent only with a value.
      */
+    @Serializable(with = ScreenPrefsRevisionSerializer::class)
     val screenPrefsUpdatedAtMs: Long? = null
 ) {
     fun toPublicUser(): User = User(
@@ -402,3 +413,26 @@ data class RestoreBundleDto(
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
     val friends: List<StoredFriendRecord> = emptyList()
 )
+
+/** The largest layout revision (ms, about the year 5138) either side takes; the server's limit too. */
+internal const val MAX_SCREEN_PREFS_REVISION = 100_000_000_000_000L
+
+internal fun Long.takeIfScreenPrefsRevision(): Long? = takeIf { it in 0L..MAX_SCREEN_PREFS_REVISION }
+
+/**
+ * A layout revision that never fails a pull: anything but a whole number in range (a fraction, a
+ * huge number, a string) is read as no revision, the oldest.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal object ScreenPrefsRevisionSerializer : KSerializer<Long?> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("ScreenPrefsRevision", PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: Decoder): Long? {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement()
+        return (element as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIfScreenPrefsRevision()
+    }
+
+    override fun serialize(encoder: Encoder, value: Long?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeLong(value)
+    }
+}

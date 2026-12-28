@@ -10966,15 +10966,19 @@ class SwonalRepository(
 
     /**
      * Saves [userId]'s workout-screen layout with their profile (synced, last writer wins). Cards and
-     * modes this version can't show, set by a newer kiosk or Companion, are kept ([WorkoutLayoutCodec.encode]);
-     * [WorkoutLayout.DEFAULT] (Reset) clears them too. The screen only re-lays itself out with the weight
+     * modes this version can't show, set by a newer kiosk or Companion, are kept ([WorkoutLayoutCodec.encode]),
+     * also when [layout] is the default; only [resetWorkoutLayout] clears them. The screen only re-lays itself out with the weight
      * off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
      */
     fun setWorkoutLayout(userId: String?, layout: WorkoutLayout) {
         if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
-        val choice: (String?) -> String =
-            if (layout.isDefault) { _ -> WorkoutLayoutCodec.encode(layout) } else { stored -> WorkoutLayoutCodec.encode(layout, stored) }
-        saveScreenPrefs(userId, layout, choice)
+        saveScreenPrefs(userId, layout) { stored -> WorkoutLayoutCodec.encode(layout, stored) }
+    }
+
+    /** The Reset button: today's screen, clearing cards and modes this version can't show too. */
+    fun resetWorkoutLayout(userId: String?) {
+        if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
+        saveScreenPrefs(userId, WorkoutLayout.DEFAULT) { WorkoutLayoutCodec.encode(WorkoutLayout.DEFAULT) }
     }
 
     /**
@@ -11004,7 +11008,7 @@ class SwonalRepository(
         }
         return scope.async {
             try {
-                screenPrefsSaveMutex.withLock {
+                val stored = screenPrefsSaveMutex.withLock {
                     val latest = synchronized(screenPrefsEdits) { screenPrefsLatestChoice[userId] } ?: choice
                     val saved = runCatchingCancellable { localEngine.updateScreenPrefsJson(userId, latest) }.getOrNull()
                     if (saved == null) {
@@ -11020,14 +11024,20 @@ class SwonalRepository(
                         put("userId", userId)
                         WorkoutLayoutCodec.wireObjectOrNull(saved)?.let { put("screenPrefs", it) }
                     }
+                    afterScreenPrefsWriteForTest?.invoke()
                     notifyDirtySync()
                     true
                 }
+                stored
             } finally {
-                synchronized(screenPrefsEdits) {
+                val lastSave = synchronized(screenPrefsEdits) {
                     val stillSaving = (screenPrefsPendingSaves[userId] ?: 1) - 1
                     if (stillSaving > 0) screenPrefsPendingSaves[userId] = stillSaving else screenPrefsPendingSaves.remove(userId)
+                    stillSaving <= 0
                 }
+                // A refresh during the save kept the choice shown, though a sync pull may have stored a newer
+                // layout by then: read what is stored once no save is left.
+                if (lastSave) refreshScreenPrefs()
             }
         }
     }
@@ -11068,6 +11078,10 @@ class SwonalRepository(
             }
         }
     }
+
+    /** Unit tests only: runs in a layout save once it is stored, before the save counts as done. */
+    @Volatile
+    internal var afterScreenPrefsWriteForTest: (suspend () -> Unit)? = null
 
     /** Unit tests only: runs in [refreshScreenPrefs] after its read, before it publishes. */
     @Volatile

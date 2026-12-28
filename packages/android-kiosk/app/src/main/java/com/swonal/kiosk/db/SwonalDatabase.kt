@@ -67,15 +67,6 @@ private val LOCAL_AUTH_SETTINGS = setOf(
 /** The layout revision of a value moved from SharedPreferences: older than any change made since. */
 internal const val LEGACY_SCREEN_PREFS_REVISION = 1L
 
-/**
- * `dirty_sync` after a layout write. A starter profile nobody has edited is never pushed
- * ([isUntouchedDemoSeedUser]), so marking it would leave a change waiting to sync forever; its layout
- * goes with the profile once that is edited.
- */
-private const val DIRTY_UNLESS_UNTOUCHED_SEED =
-    "CASE WHEN id IN ('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222') " +
-        "AND updated_at_ms <= 1 THEN dirty_sync ELSE 1 END"
-
 /** SystemClock.elapsedRealtime() on a device; System.nanoTime() in JVM tests, where android.jar's stubs throw. */
 private val DEFAULT_ELAPSED_CLOCK: () -> Long =
     if (runCatching { android.os.SystemClock.elapsedRealtime() }.isSuccess) {
@@ -1089,7 +1080,7 @@ class SwonalDatabase(
         if (!found) return@withTx null
         val next = WorkoutLayoutCodec.normalizeWire(transform(stored)) ?: return@withTx null
         if (next == stored) return@withTx stored
-        c.prepare("UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = $DIRTY_UNLESS_UNTOUCHED_SEED WHERE id = ?").useStmt { s ->
+        c.prepare("UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindText(1, next)
             s.bindLong(2, nextScreenPrefsRevision(storedRev))
             s.bindText(3, userId)
@@ -1124,7 +1115,7 @@ class SwonalDatabase(
             val value = WorkoutLayoutCodec.normalizeWire(raw)
             if (live && value != null) {
                 c.prepare(
-                    "UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = $DIRTY_UNLESS_UNTOUCHED_SEED " +
+                    "UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = 1 " +
                         "WHERE id = ? AND deleted_at_ms IS NULL AND screen_prefs_json IS NULL"
                 ).useStmt { s ->
                     s.bindText(1, value)
@@ -1145,7 +1136,7 @@ class SwonalDatabase(
      */
     suspend fun markScreenPrefsForResend(): Int = withTx { c ->
         c.execSQL(
-            "UPDATE users SET dirty_sync = $DIRTY_UNLESS_UNTOUCHED_SEED WHERE deleted_at_ms IS NULL AND screen_prefs_json IS NOT NULL"
+            "UPDATE users SET dirty_sync = 1 WHERE deleted_at_ms IS NULL AND screen_prefs_json IS NOT NULL"
         )
         queryLongUnlocked(c, "SELECT changes()").toInt()
     }
@@ -1177,7 +1168,7 @@ class SwonalDatabase(
         serverTimeAt?.let { (serverMs, elapsedAt) -> serverMs + (elapsedClock() - elapsedAt) } ?: System.currentTimeMillis()
 
     /** The revision for a layout change: now (on the server's time), but always after [stored]. */
-    internal fun nextScreenPrefsRevision(stored: Long?): Long = maxOf(serverNowMs(), (stored ?: 0L) + 1)
+    internal fun nextScreenPrefsRevision(stored: Long?): Long = maxOf(serverNowMs(), (stored?.takeIfScreenPrefsRevision() ?: 0L) + 1)
 
     // --- Exercises ---
 
