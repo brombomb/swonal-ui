@@ -51,8 +51,11 @@ object SidesLabel {
     /** "N reps" plus the sides suffix (the set line). */
     fun repsText(targetReps: Int, sides: String?): String = "$targetReps reps${repsSuffix(targetReps, sides)}"
 
-    /** The Up next card's heading: "UP NEXT", plus the sides word for an alternating or one-side move. */
-    fun upNextLabel(sides: String?): String = when (sides) {
+    /**
+     * The Up next card's heading: "UP NEXT", plus the sides word for an alternating or one-side move. A
+     * per-side step names its [side] there ("UP NEXT · SIDE 2"), where nothing is cut off.
+     */
+    fun upNextLabel(sides: String?, side: Int? = null): String = if (side != null) "UP NEXT · SIDE $side" else when (sides) {
         ExerciseFields.SIDES_ALTERNATING -> "UP NEXT · ALTERNATING"
         ExerciseFields.SIDES_ONE_SIDE -> "UP NEXT · ONE SIDE"
         else -> "UP NEXT"

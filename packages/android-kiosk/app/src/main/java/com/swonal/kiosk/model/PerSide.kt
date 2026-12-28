@@ -18,14 +18,17 @@ object PerSide {
     const val SWITCH_SIDES_LABEL = "SWITCH SIDES"
     const val REST_LABEL = "REST TIMER"
 
+    /** Shown, until the lifter moves on, once Side 1 is logged and its step is still on screen. */
+    const val SIDE_1_DONE = "Side 1 done. Turn the weight off, switch sides, tap Next."
+
+    /** [SIDE_1_DONE] for the header's one narrow line. */
+    const val SIDE_1_DONE_SHORT = "Side 1 done. Weight off, switch, tap Next."
+
     /** The routine set line: "Set 1 of 2 • Side 1 of 2 • Target 10 reps" on a per-side step. */
     fun setLine(step: RoutineStep): String {
         val side = step.side?.let { " • Side $it of $SIDES" }.orEmpty()
         return "Set ${step.setNumber} of ${step.totalSetsInItem}$side • Target ${step.targetLabel()}"
     }
-
-    /** Appended to the Up next line for a per-side step (" • Side 2"); empty otherwise. */
-    fun upNextSuffix(step: RoutineStep): String = step.side?.let { " • Side $it" }.orEmpty()
 
     /**
      * Whether going from [from] to [to] only switches sides within one set: same item, set and load,

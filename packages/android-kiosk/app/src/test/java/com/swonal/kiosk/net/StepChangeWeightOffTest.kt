@@ -14,6 +14,7 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.model.RoutineProgress
 import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
@@ -11027,6 +11028,13 @@ class StepChangeWeightOffTest {
             assertTrue(commandTypes().none { it.contains("disable") || it.contains("enable") }, "${commandTypes()}")
             // The rest that started is the switch.
             assertTrue(repo.uiStateFlow.value.restIsSideSwitch)
+
+            // The screen knows, for as long as the step is held, that Side 1 is done and the switch is due.
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeSessionSets.isNullOrEmpty()) delay(20) }
+            val ui = repo.uiStateFlow.value
+            val logs = ui.activeSessionSets!!.filter { it.userId == ui.activeUser?.id }
+            val own = RoutineProgress.loggedStepIndices(ui.routineSteps, logs)
+            assertTrue(RoutineProgress.sideStatus(ui.routineSteps, ui.currentStepIdx, own)!!.awaitingSwitch)
 
             // Held: another tap logs nothing and says the same.
             assertEquals(listOf(SET_LOGGED_SWITCH_SIDES), messagesFrom(1) { repo.logCompletedSet(10) })

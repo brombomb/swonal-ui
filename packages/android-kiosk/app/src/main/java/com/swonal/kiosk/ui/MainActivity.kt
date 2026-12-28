@@ -67,6 +67,7 @@ import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.RoutineProgress
+import com.swonal.kiosk.model.SideStatus
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
@@ -141,6 +142,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
+    /** What the header last drew for a per-side step ([styleSideViews]). */
+    private var shownPerSide = false
+    private var shownAwaitingSwitch = false
 
     /** The one-time Smart Bar note over the exercise heading ([BarTotalNotice]); made in [observeStateFlows]. */
     private var barTotalNoticeCard: BarTotalNoticeCard? = null
@@ -2499,16 +2503,29 @@ class MainActivity : AppCompatActivity() {
         } else {
             "FREE LIFT MODE"
         }
-        renderRoutineProgress(ui)
+        val sideStatus = renderRoutineProgress(ui)
         val exerciseMissing = ex == null && ui.missingExerciseId != null
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
         val sides = SidesLabel.sidesOf(ex)
         val sidesTag = SidesLabel.tag(sides)
-        binding.tvSidesTag.text = sidesTag ?: ""
-        binding.tvSidesTag.visibility = if (sidesTag != null) View.VISIBLE else View.GONE
+        binding.tvSidesTag.text = sideStatus?.tag ?: sidesTag ?: ""
+        binding.tvSidesTag.contentDescription = sideStatus?.description
+        binding.tvSidesTag.visibility = if (sideStatus != null || sidesTag != null) View.VISIBLE else View.GONE
         binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
+        val awaitingSwitch = !exerciseMissing && sideStatus?.awaitingSwitch == true
+        // The instruction takes as many lines as the set line it replaces, so nothing below moves or resizes.
+        if (!awaitingSwitch) {
+            binding.tvExerciseSubtitle.minLines = 0
+        } else if (!shownAwaitingSwitch) {
+            binding.tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.lineCount.coerceIn(1, 2)
+        }
+        shownAwaitingSwitch = awaitingSwitch
+        shownPerSide = sideStatus != null
+        styleSideViews(currentPalette, shownPerSide, awaitingSwitch)
         binding.tvExerciseSubtitle.text = if (exerciseMissing) {
             MISSING_EXERCISE_HINT
+        } else if (awaitingSwitch) {
+            PerSide.SIDE_1_DONE_SHORT
         } else if (step != null) {
             SidesLabel.setLine(step, sides)
         } else {
@@ -2616,14 +2633,14 @@ class MainActivity : AppCompatActivity() {
         binding.upNextCard.visibility = if (upNextMode == CardMode.HIDDEN) View.GONE else View.VISIBLE
         if (nextStep != null && nextEx != null) {
             val nextSides = SidesLabel.sidesOf(nextEx)
-            // The sides word goes in the heading: the one-line meta is cut off at the end. Compact shows
+            // The sides word, or a per-side step's side, goes in the heading: the one-line meta is cut off at the end. Compact shows
             // the title line only (no heading), so the word goes at the start of that line instead.
-            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides)
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides, nextStep.side)
             binding.tvUpNextTitle.text =
                 if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides, nextStep.side) else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}${PerSide.upNextSuffix(nextStep)}"
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}"
         } else {
             binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
@@ -3187,24 +3204,46 @@ class MainActivity : AppCompatActivity() {
         popup.showAsDropDown(anchor)
     }
 
-    /** The routine progress card: block, round and moves while a routine runs, as the lifter's layout shows it. */
-    private fun renderRoutineProgress(ui: KioskUiState) {
+    /**
+     * The routine progress card: block, round and moves while a routine runs, as the lifter's layout shows it.
+     * Returns the current step's side on a per-side step, for the header, whether the card shows or not.
+     */
+    private fun renderRoutineProgress(ui: KioskUiState): SideStatus? {
         val strip = binding.routineProgressStrip
         val mode = shownLayout.modeOf(WorkoutCard.PROGRESS)
         val steps = ui.routineSteps
-        val progress = if (mode != CardMode.HIDDEN && ui.activeTemplateName != null) {
-            val logged = ui.activeSessionSets?.let { RoutineProgress.loggedStepIndices(steps, it) }
-            RoutineProgress.from(steps, ui.currentStepIdx, logged)
+        val progress = if (ui.activeTemplateName != null) {
+            val logs = ui.activeSessionSets
+            val logged = logs?.let { RoutineProgress.loggedStepIndices(steps, it) }
+            val lifter = ui.activeUser?.id
+            val own = logs?.let { all ->
+                RoutineProgress.loggedStepIndices(steps, all.filter { it.userId.isBlank() || it.userId == lifter })
+            }
+            RoutineProgress.from(steps, ui.currentStepIdx, logged, own)
         } else {
             null
         }
-        if (progress == null) {
+        if (progress == null || mode == CardMode.HIDDEN) {
             strip.visibility = View.GONE
-            return
+            return progress?.side
         }
         val names = progress.moves.map { m -> ui.exercises.firstOrNull { it.id == m.exerciseId }?.name ?: "Unknown move" }
         strip.update(progress, names, newCompact = mode == CardMode.COMPACT)
         strip.visibility = View.VISIBLE
+        return progress.side
+    }
+
+    /**
+     * The header's side tag and set line: on a per-side step the tag is a larger, filled "SIDE 1 OF 2",
+     * and while the switch is awaited the set line is in the accent.
+     */
+    private fun styleSideViews(p: SwonalPalette, perSide: Boolean, awaitingSwitch: Boolean) {
+        val d = resources.displayMetrics.density
+        val tag = binding.tvSidesTag
+        tag.textSize = if (perSide) 15f else 11f
+        tag.background = if (perSide) p.accentPillDrawable(d, 99f, interactive = false) else p.accentMutedDrawable(d, 99f, strokeWidthDp = 1f, interactive = false)
+        tag.setTextColor(if (perSide) p.accentTextColor else p.accentInk)
+        binding.tvExerciseSubtitle.setTextColor(if (awaitingSwitch) p.accentInk else p.textMuted)
     }
 
     /** The start-point banner's icon and texts, found by place (they have no ids, see activity_kiosk.xml). Colors only. */
@@ -3343,10 +3382,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvRoutinePill.background = p.accentPillDrawable(d, 99f, interactive = false)
         binding.tvRoutinePill.setTextColor(p.accentTextColor)
         binding.tvMuscleGroup.setTextColor(p.textMuted)
-        binding.tvSidesTag.background = p.accentMutedDrawable(d, 99f, strokeWidthDp = 1f, interactive = false)
-        binding.tvSidesTag.setTextColor(p.accentInk)
         binding.tvExerciseTitle.setTextColor(p.textPrimary)
-        binding.tvExerciseSubtitle.setTextColor(p.textMuted)
+        styleSideViews(p, shownPerSide, shownAwaitingSwitch)
         binding.tvLastTime.setTextColor(p.textMuted)
         binding.btnWorkoutLibrary.background = p.elevatedPillDrawable(d, 10f)
         binding.ivWorkoutLibrary.setColorFilter(p.accentInk)

@@ -135,17 +135,15 @@ class PerSideStepsTest {
     }
 
     @Test
-    fun `set line and Up next name the side`() {
+    fun `the set line names the side`() {
         val (one, two) = Units.flattenTemplateBlocks(
             listOf(WorkoutBlock(items = listOf(WorkoutBlockItem("ex-pallof", sets = 2, targetReps = 10, perSide = true))))
         )
         assertEquals("Set 1 of 2 • Side 1 of 2 • Target 10 reps", PerSide.setLine(one))
         assertEquals("Set 1 of 2 • Side 2 of 2 • Target 10 reps", PerSide.setLine(two))
-        assertEquals(" • Side 2", PerSide.upNextSuffix(two))
         val plain = Units.flattenTemplateBlocks(listOf(WorkoutBlock(items = listOf(WorkoutBlockItem("ex-row", sets = 3, targetReps = 12)))))[0]
         // Unchanged for any other step.
         assertEquals("Set 1 of 3 • Target 12 reps", PerSide.setLine(plain))
-        assertEquals("", PerSide.upNextSuffix(plain))
     }
 
     @Test

@@ -49,6 +49,37 @@ data class BlockProgress(
 )
 
 /**
+ * The current step's side of a per-side set (two steps: Side 1, Side 2), and which sides are logged.
+ * Null on any other step. See [RoutineProgress.sideStatus].
+ */
+data class SideStatus(
+    /** 1 or 2: the side of the step on screen. */
+    val side: Int,
+    val side1Done: Boolean,
+    val side2Done: Boolean,
+    /**
+     * Side 1 on screen is logged and Side 2 is the next step, not logged: the step is waiting for the
+     * lifter to turn the weight off, switch sides and tap Next (or they came back to it with Prev).
+     */
+    val awaitingSwitch: Boolean
+) {
+    /** The side on screen is logged. */
+    val currentDone: Boolean get() = if (side == 1) side1Done else side2Done
+
+    /** "SIDE 1 OF 2", on the progress card and the header's tag. */
+    val label: String get() = "SIDE $side OF ${PerSide.SIDES}"
+
+    /** The header tag: [label], ticked once this side is logged. */
+    val tag: String get() = if (currentDone) "$label ✓" else label
+
+    /** The same facts for a screen reader. */
+    val description: String
+        get() = "Side $side of ${PerSide.SIDES}, side 1 " + (if (side1Done) "done" else "not done") +
+            ", side 2 " + (if (side2Done) "done" else "not done") +
+            if (awaitingSwitch) ". ${PerSide.SIDE_1_DONE}" else ""
+}
+
+/**
  * "Where am I in the routine", derived from the flattened steps ([Units.flattenTemplateBlocks]) and
  * the current step index. Pure: no Android, no I/O, so the strip can be tested on the JVM.
  *
@@ -70,7 +101,9 @@ data class RoutineProgress(
     val stepCount: Int,
     /** The current block's moves, in block order. */
     val moves: List<MoveProgress>,
-    val blocks: List<BlockProgress>
+    val blocks: List<BlockProgress>,
+    /** The current step's side, on a per-side step. */
+    val side: SideStatus? = null
 ) {
     val isLastStep: Boolean get() = stepNumber == stepCount
 
@@ -93,7 +126,8 @@ data class RoutineProgress(
         val round = (if (roundIsSet) "set " else "round ") + "$roundNumber of $roundCount"
         val current = moves.indexOfFirst { it.isCurrent }.let { moveNames.getOrNull(it) }
         val head = "Routine progress: block $blockNumber of $blockCount, ${blockTypeLabel(blockType).lowercase(Locale.US)}, " +
-            "$round, step $stepNumber of $stepCount" + (current?.let { ", now $it" } ?: "")
+            "$round, step $stepNumber of $stepCount" + (current?.let { ", now $it" } ?: "") +
+            (side?.let { ". ${it.description.removeSuffix(".")}" } ?: "")
         if (!withMoves) return head
         val perMove = moves.mapIndexed { i, move ->
             val counts = listOf(
@@ -116,7 +150,12 @@ data class RoutineProgress(
          * [loggedSteps]: indices of steps with a logged set (see [loggedStepIndices]); null when the
          * logs aren't known yet, in which case steps before the current one are only [StepMark.PASSED].
          */
-        fun from(steps: List<RoutineStep>, currentIndex: Int, loggedSteps: Set<Int>? = null): RoutineProgress? {
+        fun from(
+            steps: List<RoutineStep>,
+            currentIndex: Int,
+            loggedSteps: Set<Int>? = null,
+            ownLoggedSteps: Set<Int>? = loggedSteps
+        ): RoutineProgress? {
             if (steps.isEmpty()) return null
             val cur = currentIndex.coerceIn(0, steps.lastIndex)
             val current = steps[cur]
@@ -184,8 +223,52 @@ data class RoutineProgress(
                         stepsBefore = range.count { it < cur },
                         isCurrent = r == runIdx
                     )
-                }
+                },
+                side = sideStatus(steps, cur, loggedSteps, ownLoggedSteps)
             )
+        }
+
+        /**
+         * The side facts of the step at [currentIndex], or null when it isn't a per-side step. A side is
+         * done when [loggedSteps] holds its step (anyone's set, as for the card's marks).
+         * [SideStatus.awaitingSwitch] goes by [ownLoggedSteps], the lifter's on screen: after a lifter
+         * change the step still asks them for Side 1.
+         */
+        fun sideStatus(
+            steps: List<RoutineStep>,
+            currentIndex: Int,
+            loggedSteps: Set<Int>?,
+            ownLoggedSteps: Set<Int>? = loggedSteps
+        ): SideStatus? {
+            val step = steps.getOrNull(currentIndex) ?: return null
+            val side = step.side ?: return null
+            val other = if (side == 1) currentIndex + 1 else currentIndex - 1
+            val paired = if (side == 1) {
+                PerSide.isSideSwitch(step, steps.getOrNull(other))
+            } else {
+                PerSide.isSideSwitch(steps.getOrNull(other), step)
+            }
+            fun done(i: Int) = loggedSteps != null && i in loggedSteps
+            val here = done(currentIndex)
+            val there = paired && done(other)
+            return SideStatus(
+                side = side,
+                side1Done = if (side == 1) here else there,
+                side2Done = if (side == 1) there else here,
+                awaitingSwitch = side == 1 && paired && !there && ownLoggedSteps?.contains(currentIndex) == true
+            )
+        }
+
+        /**
+         * Widths for [count] move chips sharing [total]: equal, except that the chip at [wide] gets at
+         * least [minWide] (never more than half of [total]) and the others share what is left.
+         */
+        fun chipWidths(total: Float, gap: Float, count: Int, wide: Int, minWide: Float): List<Float> {
+            val room = total - gap * (count - 1)
+            val equal = room / count
+            if (wide !in 0 until count || count < 2 || equal >= minWide) return List(count) { equal }
+            val big = minOf(minWide, room / 2)
+            return List(count) { if (it == wide) big else (room - big) / (count - 1) }
         }
 
         /**

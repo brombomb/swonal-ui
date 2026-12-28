@@ -69,6 +69,8 @@ class SidesLabelTest {
     @Test
     fun `the Up next heading carries the sides word, so a cut-off meta line can't hide it`() {
         assertEquals("UP NEXT · ONE SIDE", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE))
+        // A per-side step names its side in the heading, not at the end of the line that gets cut off.
+        assertEquals("UP NEXT · SIDE 2", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE, 2))
         assertEquals("UP NEXT · ALTERNATING", SidesLabel.upNextLabel(ExerciseFields.SIDES_ALTERNATING))
         assertEquals("UP NEXT", SidesLabel.upNextLabel(ExerciseFields.SIDES_TOGETHER))
         assertEquals("UP NEXT", SidesLabel.upNextLabel(null))
