@@ -612,7 +612,7 @@ class BleHeartRateMonitor(
 
     private fun stripNote(failure: HrFailure): String? = when (failure.kind) {
         HrFailureKind.PAIRING_FAILED, HrFailureKind.PAIRING_NEEDED -> "Pairing needed · tap to pair"
-        HrFailureKind.NOT_FOUND -> "$activeDeviceName not found · tap to connect"
+        HrFailureKind.NOT_FOUND -> HrStripText.notFound(activeDeviceName)
         HrFailureKind.WEIGHT_ON -> "Pairing stopped · tap to retry"
         HrFailureKind.NO_HEART_RATE_SERVICE -> null
         else -> "$activeDeviceName didn’t connect · tap to retry"

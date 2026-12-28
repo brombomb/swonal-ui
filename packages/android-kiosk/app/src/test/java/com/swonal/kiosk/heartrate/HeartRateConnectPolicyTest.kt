@@ -283,4 +283,21 @@ class HeartRateConnectPolicyTest {
             assertNull(HrDisconnectPolicy.turnedOffFor(false, null, false, "alex"))
         }
     }
+
+    @Nested
+    inner class StripText {
+        @Test
+        fun `a watch that was not found asks for sharing to be started on it`() {
+            assertEquals(
+                "Pixel Watch 3 not found · start sharing on the watch, then tap here",
+                HrStripText.notFound("Pixel Watch 3")
+            )
+            assertTrue(HrStripText.notFound("Galaxy WATCH6").contains("start sharing on the watch"))
+        }
+
+        @Test
+        fun `another sensor gets the general wording`() {
+            assertEquals("Polar H10 not found · check it’s on, then tap here", HrStripText.notFound("Polar H10"))
+        }
+    }
 }

@@ -70,6 +70,17 @@ object HrRetryPolicy {
         failure.kind.retryable && failedAttempt < MAX_ATTEMPTS
 }
 
+/** Wording for the kiosk's ♥ strip. */
+object HrStripText {
+    /**
+     * What to do about a sensor the scan didn't see. A watch stops advertising when its link drops
+     * (a Pixel Watch then needs Connect tapped on it again), so looking again isn't enough by itself.
+     */
+    fun notFound(name: String): String = "$name not found · " +
+        if (name.contains("watch", ignoreCase = true)) "start sharing on the watch, then tap here"
+        else "check it’s on, then tap here"
+}
+
 /** What a connect sequence is looking for: the remembered (or tapped) address and/or name. */
 data class HrTarget(
     val address: String?,
