@@ -578,8 +578,36 @@ class MotorUnreachableTest {
     }
 
     @Test
+    fun `a lost link is a real one once the daemon is on the board again, screen still off`() = withRepo {
+        val lost = """{"type":"safety_event","reason":"MOTOR_LINK_LOST"}"""
+        streamFrames(weightOn = false)
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
+        // Woken by the daemon on its own: the kiosk is stopped and still counts the motor as asleep.
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        motorState.set("IDLE_WEIGHT_OFF")
+        delay(300)
+        sendFromDaemon(lost)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent?.reason != "MOTOR_LINK_LOST") delay(10) }
+    }
+
+    @Test
+    fun `a wake the daemon starts itself counts its lost link from the start`() = withRepo {
+        streamFrames(weightOn = false)
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        sendFromDaemon("""{"type":"motor_sleep","status":"waking"}""")
+        sendFromDaemon("""{"type":"safety_event","reason":"MOTOR_LINK_LOST"}""")
+        withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent?.reason != "MOTOR_LINK_LOST") delay(10) }
+    }
+
+    @Test
     fun `a lost motor link raises no cutout while this kiosk has the motor asleep, and does otherwise`() = withRepo {
         val lost = """{"type":"safety_event","reason":"MOTOR_LINK_LOST"}"""
+        streamFrames(weightOn = false)
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
         repo.setMotorAsleep(true, linkLossPlanned = true)
         sendFromDaemon(lost)
         delay(500)

@@ -2208,6 +2208,7 @@ class SwonalRepository(
                 }
             }
 
+            localDaemon.onMotorSupervised = ::motorSupervisedAgain
             managedJobs += scope.launch {
                 localDaemon.localSafety.collect { event ->
                     // Asleep, the motor's power is off because this kiosk turned the screen off: no cutout. A daemon that
@@ -3203,6 +3204,7 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(showDemoPip = msg.enabled) }
                 }
             }
+            is WsInboundMessage.MotorSleep -> Unit // this Tonal's own daemon says it, on its own socket
             is WsInboundMessage.Unknown -> Unit
         }
     }
@@ -5025,6 +5027,11 @@ class SwonalRepository(
     /** True only while the motor sleeps and the screen is off: a lost motor link is then no cutout. */
     @Volatile
     private var motorLinkLossPlanned = false
+
+    /** The daemon is on the board again, whoever woke it: the planned power cut is over. */
+    private fun motorSupervisedAgain() {
+        motorLinkLossPlanned = false
+    }
 
     fun setMotorAsleep(asleep: Boolean, linkLossPlanned: Boolean) {
         motorAsleep = asleep

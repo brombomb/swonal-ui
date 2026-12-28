@@ -154,7 +154,8 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                 // Returning to (or waking up into) the kiosk always starts a fresh countdown.
                 resetIdleState()
                 // Asleep with the screen on, the first tick wakes the motor, whoever turned it on.
-                if (app.deepSleep.phase == DeepSleepCoordinator.Phase.WAKING) wakeMotor()
+                if (app.deepSleep.wakeOnStart(coverUp = blankOverlay != null)) wakeMotor()
+                reportWakeFailure() // one an activity now gone could not tell
                 // Watches for a backlight left at 0 while awake (e.g. a kiosk killed while dark).
                 ScreenBacklight.started(activity, enabled = app.prefs.screenSleepBacklightOff)
                 try {
@@ -380,7 +381,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                 }
                 is DeepSleepCoordinator.Entered.WakeFailed -> if (!tapped) {
                     wakeScreen()
-                    reportWakeFailed(entered.reason)
+                    reportWakeFailure()
                 }
             }
             // From here on the motor's frames count again.
@@ -408,11 +409,12 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             cover.cancel()
             wakeScreen()
             resetIdleState()
-            if (woken is DeepSleepCoordinator.Woken.Failed) reportWakeFailed(woken.reason)
+            if (woken is DeepSleepCoordinator.Woken.Failed) reportWakeFailure()
         }
     }
 
-    private fun reportWakeFailed(reason: String) {
+    private fun reportWakeFailure() {
+        val reason = app.deepSleep.takeFailure() ?: return
         Log.e(TAG, "The motor didn't wake up: $reason")
         // The link-lost event itself was kept quiet while the motor slept; its banner shows by now.
         app.soundEngine.play(SwonalSoundEngine.Cue.SAFETY_CUTOUT)

@@ -58,13 +58,18 @@ class DeepSleepCoordinatorTest {
             assertTrue(asleep, "engages are refused until the weight reads off")
             return offReadings.removeFirstOrNull() ?: weightOff
         }
-        override suspend fun turnScreenOff() {
+        /** Set: the screen-off command fails outright (no root). */
+        var screenOffFails = false
+
+        override suspend fun turnScreenOff(): Boolean {
             calls += "screenOff"
+            if (screenOffFails) return false
             // As on Android: the command returns, and the screen goes off a little later.
             if (screenOffWorks) scope.launch {
                 delay(screenOffTakesMs)
                 screenOn = false
             }
+            return true
         }
         override suspend fun turnScreenOn() {
             calls += "screenOn"
@@ -284,6 +289,41 @@ class DeepSleepCoordinatorTest {
         val stayed = FakeOps(this).apply { screenOffWorks = false }
         assertEquals(Entered.MotorAwake("the screen stayed on"), DeepSleepCoordinator(stayed).enter())
         assertEquals(listOf(false), stayed.staysOn)
+    }
+
+    @Test
+    fun `a screen-off that could not be sent wakes at once, and tells the daemon none is coming`() = runTest {
+        val ops = FakeOps(this).apply { screenOffFails = true }
+        val started = currentTime
+        assertEquals(
+            Entered.MotorAwake("the screen couldn't be turned off"),
+            DeepSleepCoordinator(ops).enter()
+        )
+        assertEquals(listOf(true), ops.staysOn)
+        assertTrue(currentTime - started < 2_000L, "no wait for a screen-off that never went out")
+    }
+
+    @Test
+    fun `a screen that starts while going to sleep wakes it only if its cover is gone`() = runTest {
+        val ops = FakeOps(this).apply { sleepTakesMs = 800L }
+        val deep = DeepSleepCoordinator(ops)
+        assertFalse(deep.wakeOnStart(coverUp = false))
+        val entered = async { deep.enter() }
+        runCurrent()
+        assertFalse(deep.wakeOnStart(coverUp = true), "the same screen, still covered")
+        assertTrue(deep.wakeOnStart(coverUp = false), "a new activity: nothing covers it")
+        entered.await()
+    }
+
+    @Test
+    fun `a failed wake is kept until a screen takes it, once`() = runTest {
+        val ops = FakeOps(this)
+        val deep = DeepSleepCoordinator(ops)
+        deep.enter()
+        repeat(40) { ops.wakeReplies += WakeReply.Failed("no motor") }
+        deep.wake()
+        assertEquals("no motor", deep.takeFailure())
+        assertEquals(null, deep.takeFailure())
     }
 
     @Test

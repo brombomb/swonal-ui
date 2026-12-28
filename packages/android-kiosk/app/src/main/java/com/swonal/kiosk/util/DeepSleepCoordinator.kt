@@ -69,7 +69,8 @@ class DeepSleepCoordinator(private val ops: Ops) {
         suspend fun freshWeightOff(): Boolean
         /** Whether the kiosk is the app on screen: never turn the screen off over another one. */
         fun isKioskInFront(): Boolean
-        suspend fun turnScreenOff()
+        /** False if the command certainly did not go out (no root): no screen-off is coming then. */
+        suspend fun turnScreenOff(): Boolean
         suspend fun turnScreenOn()
         fun isScreenOn(): Boolean
         /** Keeps the CPU running with the screen off, so the daemon can watch the motor port. */
@@ -93,6 +94,18 @@ class DeepSleepCoordinator(private val ops: Ops) {
 
     /** How the last wake ended, for a caller that waited for one already running. */
     private var lastWoken: Woken = Woken.Awake
+
+    /** A failed wake no screen has told the lifter about: the activity that asked may be gone. */
+    private var unreported: String? = null
+
+    /** The failed wake still to be told, once. */
+    fun takeFailure(): String? = unreported.also { unreported = null }
+
+    /**
+     * Whether a screen starting now wakes the motor. While waking, always. While going to sleep, only one
+     * with no cover ([coverUp]): an activity made anew meanwhile, which the screen-off would go out over.
+     */
+    fun wakeOnStart(coverUp: Boolean): Boolean = phase == Phase.WAKING || (phase == Phase.ENTERING && !coverUp)
 
     private fun enterPhase(next: Phase) {
         phase = next
@@ -120,7 +133,10 @@ class DeepSleepCoordinator(private val ops: Ops) {
             ops.keepCpuAwake(true)
             if (!wakeWanted) {
                 screenOffSent = true
-                ops.turnScreenOff()
+                if (!ops.turnScreenOff()) {
+                    screenOffSent = false
+                    return@withLock wakeWithScreenOn("the screen couldn't be turned off")
+                }
                 val deadline = ops.nowMs() + SCREEN_OFF_WAIT_MS
                 // Also with a wake asked for: the command is out, so let the screen go off before it comes back.
                 while (ops.isScreenOn()) {
@@ -152,7 +168,10 @@ class DeepSleepCoordinator(private val ops: Ops) {
         is Woken.Failed -> Entered.WakeFailed(woken.reason)
     }
 
-    private suspend fun wakeLocked(): Woken = runWake().also { lastWoken = it }
+    private suspend fun wakeLocked(): Woken = runWake().also {
+        lastWoken = it
+        unreported = (it as? Woken.Failed)?.reason
+    }
 
     private suspend fun runWake(): Woken {
         enterPhase(Phase.WAKING)

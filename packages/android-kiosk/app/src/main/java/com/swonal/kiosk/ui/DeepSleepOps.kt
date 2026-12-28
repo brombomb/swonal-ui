@@ -28,13 +28,17 @@ class DeepSleepOps(context: Context, private val repo: SwonalRepository) : DeepS
     override fun isKioskInFront(): Boolean = repo.isUiAliveForWatchdog()
 
     // KEYCODE_SLEEP and KEYCODE_WAKEUP: each only ever goes one way (the power key would toggle).
-    override suspend fun turnScreenOff() = screenKey(223)
+    override suspend fun turnScreenOff(): Boolean = screenKey(223)
 
-    override suspend fun turnScreenOn() = screenKey(224)
+    override suspend fun turnScreenOn() {
+        screenKey(224)
+    }
 
-    private suspend fun screenKey(code: Int) {
+    /** False only if the command ran and failed: after a timeout the key may still arrive. */
+    private suspend fun screenKey(code: Int): Boolean {
         val result = RootShell.runWithTimeout("input keyevent $code", SCREEN_COMMAND_MS)
         if (result?.isSuccess != true) Log.w(TAG, "Screen key $code failed: ${result?.stderr ?: "timed out"}")
+        return result == null || result.isSuccess
     }
 
     override fun isScreenOn(): Boolean = power.isInteractive

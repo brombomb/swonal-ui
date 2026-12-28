@@ -113,6 +113,12 @@ class LocalDaemonFailSafeClient(
     private val _lastLocalTelemetry = MutableStateFlow<TelemetryFrame?>(null)
     val lastLocalTelemetry: StateFlow<TelemetryFrame?> = _lastLocalTelemetry.asStateFlow()
 
+    /**
+     * Called, in socket order, when the daemon is on the motor board: it says it is waking it, or a frame
+     * reads a live link and no sleep. What it says next about that link counts.
+     */
+    @Volatile
+    var onMotorSupervised: (() -> Unit)? = null
     private val frameCounter = TelemetryFrameCounter()
 
     /**
@@ -468,11 +474,13 @@ class LocalDaemonFailSafeClient(
                     // board, so its "off" confirms nothing.
                     if (msg.frame.motorState != DeepSleepPolicy.MOTOR_STATE_SLEEPING) {
                         frameCounter.record(msg.frame.weightEnabled)
+                        if (!msg.frame.linkLost) onMotorSupervised?.invoke()
                     }
                     _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
                 }
+                is WsInboundMessage.MotorSleep -> if (msg.status == "waking") onMotorSupervised?.invoke()
                 is WsInboundMessage.Safety -> {
                     heldPresses.onSafetyEvent(msg.event.reason, monotonicMs(), null)
                     _localSafety.tryEmit(msg.event)
