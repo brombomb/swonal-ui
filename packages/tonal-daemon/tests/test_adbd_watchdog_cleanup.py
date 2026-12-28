@@ -293,3 +293,22 @@ async def test_switch_to_custom_runs_mcb_disable_even_if_earlier_force_stop_fail
     assert "am force-stop com.riptlabs.mcb.service" in logged
     assert "pm disable com.riptlabs.mcb.service" in logged
 
+
+def test_periodic_mcb_aux_frames_do_not_spam_info_log(caplog):
+    import logging
+
+    cfg = {
+        "serial": {"port": "/dev/ttyACM0", "baudrate": 115200, "expected_firmware": "5.2.18.0"},
+        "safety": {"minimum_resistance_lb": 5.0, "maximum_resistance_lb": 200.0},
+    }
+    bridge = MotorBridge(cfg)
+    with caplog.at_level(logging.INFO, logger="tonal-daemon.motor"):
+        for msg_type in (0x1022, 0x1023, 0x2004):
+            frame = SimpleNamespace(message_type=msg_type, source=1, payload=bytes(24))
+            bridge._on_swolectl_frame(frame)
+    assert not any("MCB AUX FRAME" in r.getMessage() for r in caplog.records)
+    # Non-periodic auxiliary frames still log for diagnostics.
+    bridge._on_swolectl_frame(SimpleNamespace(message_type=0x1099, source=1, payload=b"\x01\x02"))
+    assert any("MCB AUX FRAME type=0x1099" in r.getMessage() for r in caplog.records)
+
+

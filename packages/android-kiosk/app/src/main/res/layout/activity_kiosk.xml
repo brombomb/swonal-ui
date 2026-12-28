@@ -613,6 +613,7 @@
                                         android:layout_height="match_parent"
                                         android:visibility="gone"
                                         app:resize_mode="fit"
+                                        app:surface_type="texture_view"
                                         app:use_controller="false" />
                                 </FrameLayout>
 
@@ -2677,8 +2678,10 @@
                 android:id="@+id/mediaStagePlayerView"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:visibility="gone"
                 app:resize_mode="fit"
                 app:show_buffering="when_playing"
+                app:surface_type="texture_view"
                 app:use_controller="true" />
 
             <LinearLayout
