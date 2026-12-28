@@ -1,0 +1,199 @@
+package com.swonal.kiosk.heartrate
+
+/**
+ * Pure rules behind [BleHeartRateMonitor]'s connect sequences (unit-tested, no Android types):
+ * retries, matching a watch whose Bluetooth address rotated, background reconnects, and which
+ * Android pairing prompts the Settings app can show.
+ */
+
+/** Placeholder name used when a sensor doesn't advertise one; never matched by name. */
+const val DEFAULT_SENSOR_NAME = "Heart rate sensor"
+
+/** Why one connect try (or a whole sequence) failed. [retryable] failures get another try. */
+enum class HrFailureKind(val retryable: Boolean) {
+    /** The link never came up (GATT 133 / HCI 0x3E "connection failed to be established", 8, …). */
+    CONNECT_FAILED(true),
+    /** No connect callback within the timeout. */
+    TIMEOUT(true),
+    /** Link dropped after connecting but before the first heart-rate reading. */
+    LINK_LOST(true),
+    /** Service discovery or the notification subscribe failed. */
+    SETUP_FAILED(true),
+    /** Android pairing (bonding) was started but ended without a bond (declined, timed out). */
+    PAIRING_FAILED(true),
+    /** The watch asked for pairing during a background reconnect, where no prompt may be shown. */
+    PAIRING_NEEDED(true),
+    /** The watch wasn't seen advertising heart rate within the scan window. */
+    NOT_FOUND(false),
+    /** The device has no standard Heart Rate Measurement characteristic. */
+    NO_HEART_RATE_SERVICE(false),
+    /** The weight came on while a pairing prompt was up: the prompt was taken down. */
+    WEIGHT_ON(false)
+}
+
+data class HrFailure(val kind: HrFailureKind, val gattStatus: Int? = null) {
+    /** Short cause for status text, e.g. "Bluetooth error 133". */
+    fun cause(): String = when (kind) {
+        HrFailureKind.CONNECT_FAILED, HrFailureKind.LINK_LOST, HrFailureKind.SETUP_FAILED ->
+            gattStatus?.let { "Bluetooth error $it" } ?: "Bluetooth error"
+        HrFailureKind.TIMEOUT -> "no answer"
+        HrFailureKind.PAIRING_FAILED -> "pairing didn't finish"
+        HrFailureKind.PAIRING_NEEDED -> "the watch asked to pair"
+        HrFailureKind.NOT_FOUND -> "not found"
+        HrFailureKind.NO_HEART_RATE_SERVICE -> "no heart rate service"
+        HrFailureKind.WEIGHT_ON -> "weight turned on"
+    }
+}
+
+object HrRetryPolicy {
+    /** Connect tries per tap (or per background reconnect). */
+    const val MAX_ATTEMPTS = 4
+    private val BACKOFF_MS = longArrayOf(500L, 1_000L, 2_000L)
+
+    /** Wait before the try after [failedAttempt] (1-based): 0.5 s, 1 s, then 2 s. */
+    fun backoffMs(failedAttempt: Int): Long =
+        BACKOFF_MS[(failedAttempt - 1).coerceIn(0, BACKOFF_MS.lastIndex)]
+
+    /** The pause before connecting: Android 6 often fails (133) a connect issued as a scan stops. */
+    fun settleMs(scanWasRunning: Boolean): Long = if (scanWasRunning) SCAN_SETTLE_MS else 0L
+
+    private const val SCAN_SETTLE_MS = 300L
+
+    /**
+     * Whether to connect directly to a bonded watch the scan didn't see. Only for a tap: an
+     * automatic reconnect stops after the one scan, so an absent watch costs no more than that.
+     */
+    fun connectUnseen(bondedAddress: String?, userInitiated: Boolean): Boolean =
+        userInitiated && bondedAddress != null
+
+    fun shouldRetry(failedAttempt: Int, failure: HrFailure): Boolean =
+        failure.kind.retryable && failedAttempt < MAX_ATTEMPTS
+}
+
+/** What a connect sequence is looking for: the remembered (or tapped) address and/or name. */
+data class HrTarget(
+    val address: String?,
+    val name: String?,
+    /** False when another lifter remembers a sensor of the same name: only the address (or bond) counts then. */
+    val matchByName: Boolean = true
+) {
+    val usableName: String? get() = HrDeviceMatcher.usableName(name)
+    val matchName: String? get() = usableName.takeIf { matchByName }
+}
+
+enum class HrMatch { BONDED, ADDRESS, NAME, NONE }
+
+object HrDeviceMatcher {
+    /**
+     * After a bond exists, a name match from another (unbonded) address is only taken once the
+     * bonded watch hasn't shown up for this long: the bonded one keeps its identity across address
+     * rotation, an unbonded twin (or a second watch with the same name) doesn't.
+     */
+    const val BONDED_GRACE_MS = 3_000L
+
+    fun usableName(name: String?): String? =
+        name?.trim()?.takeIf { it.isNotEmpty() && !it.equals(DEFAULT_SENSOR_NAME, ignoreCase = true) }
+
+    /**
+     * How a scanned (or bonded) candidate relates to [target]. [bondedAddress] is the bonded device
+     * that stands for the target, if any (see [bondedAddressFor]).
+     */
+    fun match(target: HrTarget, candidateAddress: String, candidateName: String?, bondedAddress: String?): HrMatch {
+        if (bondedAddress != null && candidateAddress.equals(bondedAddress, ignoreCase = true)) return HrMatch.BONDED
+        if (target.address != null && candidateAddress.equals(target.address, ignoreCase = true)) return HrMatch.ADDRESS
+        val wanted = target.matchName ?: return HrMatch.NONE
+        val name = usableName(candidateName) ?: return HrMatch.NONE
+        return if (name.equals(wanted, ignoreCase = true)) HrMatch.NAME else HrMatch.NONE
+    }
+
+    /**
+     * Whether a lifter other than [ownerUserId] remembers a sensor called [name] ([remembered] is
+     * (lifter id, sensor name) pairs). A name match could then pick up their watch.
+     */
+    fun nameShared(ownerUserId: String?, name: String, remembered: List<Pair<String, String>>): Boolean {
+        val wanted = usableName(name) ?: return false
+        if (ownerUserId == null) return false
+        return remembered.any { it.first != ownerUserId && usableName(it.second)?.equals(wanted, ignoreCase = true) == true }
+    }
+
+    /** Whether to connect to a candidate now, [elapsedScanMs] into the scan. */
+    fun accept(match: HrMatch, bondedAddress: String?, elapsedScanMs: Long): Boolean = when (match) {
+        HrMatch.BONDED, HrMatch.ADDRESS -> true
+        HrMatch.NAME -> bondedAddress == null || elapsedScanMs >= BONDED_GRACE_MS
+        HrMatch.NONE -> false
+    }
+
+    /**
+     * The bonded device that stands for [target]: the bonded one with the target's address, else
+     * the only bonded one with its name. Null when nothing (or more than one same-named device)
+     * is bonded. [bonded] is (address, name) pairs from the adapter's bonded list.
+     */
+    fun bondedAddressFor(target: HrTarget, bonded: List<Pair<String, String?>>): String? {
+        target.address?.let { addr ->
+            bonded.firstOrNull { it.first.equals(addr, ignoreCase = true) }?.let { return it.first }
+        }
+        val wanted = target.matchName ?: return null
+        val byName = bonded.filter { usableName(it.second)?.equals(wanted, ignoreCase = true) == true }
+        return byName.singleOrNull()?.first
+    }
+}
+
+/** What to do when the watch refuses the subscribe until the link is encrypted. */
+enum class HrAuthStep { PAIRING_NEEDED, WAIT_FOR_BOND, SETUP_FAILED, WEIGHT_ON, CREATE_BOND }
+
+/** Why a pairing in progress is stopped, if it is. */
+enum class HrPairingStop { NONE, WEIGHT_ON, OVERDUE }
+
+object HrPairingPolicy {
+    /**
+     * [bonding]: a pairing is already under way. [bonded]: the phone already holds a bond, so
+     * pairing again wouldn't help. [allowed]: a pairing may start (weight off, screen on).
+     */
+    fun onAuthRefused(userInitiated: Boolean, bonding: Boolean, bonded: Boolean, allowed: Boolean): HrAuthStep = when {
+        !userInitiated -> HrAuthStep.PAIRING_NEEDED
+        bonding -> HrAuthStep.WAIT_FOR_BOND
+        bonded -> HrAuthStep.SETUP_FAILED
+        !allowed -> HrAuthStep.WEIGHT_ON
+        else -> HrAuthStep.CREATE_BOND
+    }
+
+    /**
+     * Checked all through a pairing, with or without a prompt on screen. [promptAgeMs] is how long
+     * the prompt has been up (null: none), and only a prompt has a time limit of its own.
+     */
+    fun stop(allowed: Boolean, promptAgeMs: Long?, promptMaxMs: Long): HrPairingStop = when {
+        !allowed -> HrPairingStop.WEIGHT_ON
+        promptAgeMs != null && promptAgeMs >= promptMaxMs -> HrPairingStop.OVERDUE
+        else -> HrPairingStop.NONE
+    }
+}
+
+/**
+ * The extras the Settings app's `BluetoothPairingDialog` needs (Android 6.0, checked against the
+ * Tonal's own Settings build): it reads only the device, the pairing variant and, for variants
+ * 2 (passkey confirmation), 4 (display passkey) and 5 (display PIN), the key. Without a key those
+ * variants log an error and show nothing while the activity stays open, so they're never launched
+ * without one.
+ */
+object HrPairingPromptSpec {
+    const val VARIANT_PIN = 0
+    const val VARIANT_PASSKEY = 1
+    const val VARIANT_PASSKEY_CONFIRMATION = 2
+    const val VARIANT_CONSENT = 3
+    const val VARIANT_DISPLAY_PASSKEY = 4
+    const val VARIANT_DISPLAY_PIN = 5
+    const val VARIANT_OOB_CONSENT = 6
+    const val VARIANT_PIN_16_DIGITS = 7
+
+    private val SHOWN = setOf(
+        VARIANT_PIN, VARIANT_PASSKEY, VARIANT_PASSKEY_CONFIRMATION, VARIANT_CONSENT,
+        VARIANT_DISPLAY_PASSKEY, VARIANT_DISPLAY_PIN, VARIANT_OOB_CONSENT, VARIANT_PIN_16_DIGITS
+    )
+    private val NEEDS_KEY = setOf(VARIANT_PASSKEY_CONFIRMATION, VARIANT_DISPLAY_PASSKEY, VARIANT_DISPLAY_PIN)
+
+    /** True when the dialog would show something for this variant/key (null key = none sent). */
+    fun canShow(variant: Int, key: Int?): Boolean =
+        variant in SHOWN && (variant !in NEEDS_KEY || (key != null && key != Int.MIN_VALUE))
+
+    fun needsKey(variant: Int): Boolean = variant in NEEDS_KEY
+}

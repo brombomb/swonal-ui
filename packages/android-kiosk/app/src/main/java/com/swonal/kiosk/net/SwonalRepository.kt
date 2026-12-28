@@ -2016,6 +2016,10 @@ class SwonalRepository(
      */
     @Volatile
     private var engageBlockedWhileAsleep = false
+    private val _asleepFlow = MutableStateFlow(false)
+
+    /** True while Sleep blanks the screen (kiosk engaging refused); false again on wake. */
+    val asleepFlow: StateFlow<Boolean> = _asleepFlow.asStateFlow()
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
     @Volatile
@@ -4999,6 +5003,7 @@ class SwonalRepository(
 
     fun setEngageBlockedWhileAsleep(blocked: Boolean) {
         engageBlockedWhileAsleep = blocked
+        _asleepFlow.value = blocked
     }
 
     fun isEngageBlockedForPowerAction(): Boolean {

@@ -145,6 +145,30 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 if (!uid.isNullOrBlank()) {
                     prefs.setHeartRateSensor(uid, address, name)
                 }
+            },
+            // A pairing prompt may cover the kiosk only while the weight is confirmed off (unknown
+            // isn't off) and the screen is awake.
+            pairingPromptAllowed = {
+                repository.isWeightConfirmedOff() && !repository.asleepFlow.value && isScreenOn()
+            },
+            bringKioskToFront = {
+                runCatching {
+                    startActivity(
+                        android.content.Intent(this, com.swonal.kiosk.ui.MainActivity::class.java).addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                    )
+                }
+            },
+            nameIsShared = { owner, name ->
+                com.swonal.kiosk.heartrate.HrDeviceMatcher.nameShared(
+                    owner,
+                    name,
+                    repository.uiStateFlow.value.users.mapNotNull { user ->
+                        prefs.getHeartRateSensor(user.id)?.let { user.id to it.second }
+                    }
+                )
             }
         )
         val mediaConfigStore = com.swonal.kiosk.media.MediaSourceConfigStore(
@@ -167,6 +191,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
         )
         startEmbeddedCompanionServer()
     }
+
+    private fun isScreenOn(): Boolean =
+        (getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
 
     private fun isMainProcess(): Boolean {
         val cmdlineName = runCatching {
