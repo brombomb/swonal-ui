@@ -929,7 +929,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             {!isSyncHub ? (
               <>
                 <a
-                  href="/"
+                  href="/kiosk"
                   className="elevated-pill px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:opacity-90"
                 >
                   <ArrowLeft size={15} />

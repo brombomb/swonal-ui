@@ -276,7 +276,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
               </a>
             ) : (
               <>
-                <a href="/" className="elevated-pill px-3 py-1.5 rounded-xl">
+                <a href="/kiosk" className="elevated-pill px-3 py-1.5 rounded-xl">
                   Kiosk
                 </a>
                 <a href="/companion" className="elevated-pill px-3 py-1.5 rounded-xl">
