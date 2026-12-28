@@ -1463,13 +1463,19 @@ done
 
 
 def _use_ls(rig, script):
-    """Put a fake `ls` first on the supervisor's PATH."""
+    """Put a fake `ls` first on the supervisor's PATH. Skips where the shell never looks there: some
+    BusyBox builds (Ubuntu's busybox-static) run their own ls."""
     bin_dir = rig.dir / "fake-bin"
     bin_dir.mkdir(exist_ok=True)
     ls = bin_dir / "ls"
-    ls.write_text(script)
+    ls.write_text("#!/bin/sh\necho fake-ls\n")
     ls.chmod(0o755)
     rig.env["PATH"] = str(bin_dir) + os.pathsep + rig.env.get("PATH", "")
+    probe = subprocess.run(
+        rig.shell + ["-c", "ls /"], env=rig.env, stdout=subprocess.PIPE, universal_newlines=True, timeout=10)
+    if probe.stdout.strip() != "fake-ls":
+        pytest.skip("this shell runs its own ls, not the one on PATH")
+    ls.write_text(script)
 
 
 def test_port_holders_with_android_toolbox_ls_name_the_pids(rig):
