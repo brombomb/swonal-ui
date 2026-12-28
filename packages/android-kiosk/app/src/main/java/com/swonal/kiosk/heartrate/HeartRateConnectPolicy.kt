@@ -138,6 +138,76 @@ object HrDeviceMatcher {
     }
 }
 
+/** What may start a background reconnect. */
+enum class HrAutoTrigger { KIOSK_START, PROFILE_ACTIVE, WAKE }
+
+enum class HrAutoSkip {
+    NO_LIFTER, NOTHING_REMEMBERED, BUSY, ASLEEP, WEIGHT_ON, BLUETOOTH_NOT_READY,
+    USER_DISCONNECTED, GAVE_UP, COOLDOWN
+}
+
+/** Everything the background-reconnect decision looks at, captured at the trigger. */
+data class HrAutoState(
+    val activeUserId: String?,
+    val rememberedAddress: String?,
+    /** The monitor is idle: not scanning, connecting, pairing or streaming (for anyone). */
+    val monitorIdle: Boolean,
+    val asleep: Boolean,
+    val weightEngaged: Boolean,
+    val bluetoothReady: Boolean,
+    /** The lifter tapped Disconnect and hasn't connected by hand since. */
+    val userDisconnected: Boolean,
+    /** Consecutive failed background reconnects for this lifter + sensor. */
+    val consecutiveFailures: Int,
+    val lastAttemptAtMs: Long?,
+    val nowMs: Long
+)
+
+/** Whose automatic reconnect a tap on Disconnect turns off. */
+object HrDisconnectPolicy {
+    /**
+     * The lifter whose connect or connection the tap ended, or null when there was neither (idle,
+     * or a scan that only lists sensors): nobody is turned off for those.
+     */
+    fun turnedOffFor(hasSequence: Boolean, sequenceOwner: String?, hasLink: Boolean, linkOwner: String?): String? =
+        when {
+            hasSequence -> sequenceOwner
+            hasLink -> linkOwner
+            else -> null
+        }
+}
+
+sealed class HrAutoDecision {
+    object Attempt : HrAutoDecision()
+    data class Skip(val reason: HrAutoSkip) : HrAutoDecision()
+}
+
+object HrAutoReconnectPolicy {
+    /** After this many failed background reconnects in a row, wait for a manual connect. */
+    const val MAX_CONSECUTIVE_FAILURES = 3
+
+    /** No second background reconnect within this time (except at kiosk start). */
+    const val COOLDOWN_MS = 30_000L
+
+    fun decide(trigger: HrAutoTrigger, s: HrAutoState): HrAutoDecision {
+        val skip = when {
+            s.activeUserId.isNullOrBlank() -> HrAutoSkip.NO_LIFTER
+            s.rememberedAddress.isNullOrBlank() -> HrAutoSkip.NOTHING_REMEMBERED
+            // Never take over a connection (or a scan the lifter started), e.g. on a Work-In switch.
+            !s.monitorIdle -> HrAutoSkip.BUSY
+            s.asleep -> HrAutoSkip.ASLEEP
+            s.weightEngaged -> HrAutoSkip.WEIGHT_ON
+            !s.bluetoothReady -> HrAutoSkip.BLUETOOTH_NOT_READY
+            s.userDisconnected -> HrAutoSkip.USER_DISCONNECTED
+            s.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES -> HrAutoSkip.GAVE_UP
+            trigger != HrAutoTrigger.KIOSK_START && s.lastAttemptAtMs != null &&
+                s.nowMs - s.lastAttemptAtMs in 0 until COOLDOWN_MS -> HrAutoSkip.COOLDOWN
+            else -> null
+        }
+        return if (skip == null) HrAutoDecision.Attempt else HrAutoDecision.Skip(skip)
+    }
+}
+
 /** What to do when the watch refuses the subscribe until the link is encrypted. */
 enum class HrAuthStep { PAIRING_NEEDED, WAIT_FOR_BOND, SETUP_FAILED, WEIGHT_ON, CREATE_BOND }
 

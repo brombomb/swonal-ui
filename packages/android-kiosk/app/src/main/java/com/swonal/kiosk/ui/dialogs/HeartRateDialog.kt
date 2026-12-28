@@ -149,7 +149,7 @@ class HeartRateDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         }
         val disconnectBtn = makePillButton("Disconnect") {
-            monitor.disconnect()
+            monitor.disconnect(byUser = true)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }

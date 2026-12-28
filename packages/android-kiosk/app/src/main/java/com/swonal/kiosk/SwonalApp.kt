@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -57,6 +58,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
     lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
+        private set
+    lateinit var heartRateAutoReconnect: com.swonal.kiosk.heartrate.HeartRateAutoReconnect
         private set
 
     /**
@@ -189,6 +192,17 @@ class SwonalApp : Application(), ImageLoaderFactory {
             backend = com.swonal.kiosk.media.ExoPlayerMediaBackend(this, tlsConfig),
             isWeightEngaged = { repository.isWeightCurrentlyEngaged() }
         )
+        heartRateAutoReconnect = com.swonal.kiosk.heartrate.HeartRateAutoReconnect(
+            monitor = bleHeartRateMonitor,
+            activeUserIdFlow = repository.uiStateFlow.map { it.activeUser?.id },
+            activeUserId = { repository.uiStateFlow.value.activeUser?.id },
+            asleepFlow = repository.asleepFlow,
+            screenOn = ::isScreenOn,
+            rememberedSensor = { uid -> prefs.getHeartRateSensor(uid) },
+            userDisconnected = prefs::isHeartRateDisconnectedByUser,
+            setUserDisconnected = prefs::setHeartRateDisconnectedByUser,
+            weightEngaged = { repository.isWeightCurrentlyEngaged() }
+        ).also { it.start() }
         startEmbeddedCompanionServer()
     }
 

@@ -134,6 +134,91 @@ class HeartRateConnectPolicyTest {
     }
 
     @Nested
+    inner class AutoReconnect {
+        private val ready = HrAutoState(
+            activeUserId = "alex",
+            rememberedAddress = "AA:00:00:00:00:01",
+            monitorIdle = true,
+            asleep = false,
+            weightEngaged = false,
+            bluetoothReady = true,
+            userDisconnected = false,
+            consecutiveFailures = 0,
+            lastAttemptAtMs = null,
+            nowMs = 100_000L
+        )
+
+        private fun skip(reason: HrAutoSkip) = HrAutoDecision.Skip(reason)
+
+        @Test
+        fun `connects the remembered wearable on start, wake and profile switch`() {
+            HrAutoTrigger.values().forEach { trigger ->
+                assertEquals(HrAutoDecision.Attempt, HrAutoReconnectPolicy.decide(trigger, ready), trigger.name)
+            }
+        }
+
+        @Test
+        fun `nothing to do without a lifter or a remembered wearable`() {
+            assertEquals(
+                skip(HrAutoSkip.NO_LIFTER),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.KIOSK_START, ready.copy(activeUserId = null))
+            )
+            assertEquals(
+                skip(HrAutoSkip.NOTHING_REMEMBERED),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.PROFILE_ACTIVE, ready.copy(rememberedAddress = null))
+            )
+        }
+
+        @Test
+        fun `never takes over a connection or scan in progress`() {
+            assertEquals(
+                skip(HrAutoSkip.BUSY),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.PROFILE_ACTIVE, ready.copy(monitorIdle = false))
+            )
+        }
+
+        @Test
+        fun `never while the weight is on or the screen is asleep`() {
+            assertEquals(
+                skip(HrAutoSkip.WEIGHT_ON),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.PROFILE_ACTIVE, ready.copy(weightEngaged = true))
+            )
+            assertEquals(
+                skip(HrAutoSkip.ASLEEP),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.PROFILE_ACTIVE, ready.copy(asleep = true))
+            )
+            assertEquals(
+                skip(HrAutoSkip.BLUETOOTH_NOT_READY),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.WAKE, ready.copy(bluetoothReady = false))
+            )
+        }
+
+        @Test
+        fun `a lifter who tapped Disconnect is left alone`() {
+            assertEquals(
+                skip(HrAutoSkip.USER_DISCONNECTED),
+                HrAutoReconnectPolicy.decide(HrAutoTrigger.WAKE, ready.copy(userDisconnected = true))
+            )
+        }
+
+        @Test
+        fun `bounded - gives up after repeated failures and keeps a cooldown`() {
+            assertEquals(
+                skip(HrAutoSkip.GAVE_UP),
+                HrAutoReconnectPolicy.decide(
+                    HrAutoTrigger.WAKE,
+                    ready.copy(consecutiveFailures = HrAutoReconnectPolicy.MAX_CONSECUTIVE_FAILURES)
+                )
+            )
+            val recent = ready.copy(lastAttemptAtMs = ready.nowMs - 5_000L)
+            assertEquals(skip(HrAutoSkip.COOLDOWN), HrAutoReconnectPolicy.decide(HrAutoTrigger.WAKE, recent))
+            assertEquals(skip(HrAutoSkip.COOLDOWN), HrAutoReconnectPolicy.decide(HrAutoTrigger.PROFILE_ACTIVE, recent))
+            val old = ready.copy(lastAttemptAtMs = ready.nowMs - HrAutoReconnectPolicy.COOLDOWN_MS)
+            assertEquals(HrAutoDecision.Attempt, HrAutoReconnectPolicy.decide(HrAutoTrigger.WAKE, old))
+        }
+    }
+
+    @Nested
     inner class PairingPrompt {
         @Test
         fun `confirmation and consent prompts can be raised`() {
@@ -185,6 +270,17 @@ class HeartRateConnectPolicyTest {
         fun `a connect right after a scan waits for the stack to settle`() {
             assertEquals(300L, HrRetryPolicy.settleMs(scanWasRunning = true))
             assertEquals(0L, HrRetryPolicy.settleMs(scanWasRunning = false))
+        }
+    }
+
+    @Nested
+    inner class Disconnect {
+        @Test
+        fun `only a connect or connection the tap ended turns its lifter off`() {
+            assertEquals("sam", HrDisconnectPolicy.turnedOffFor(true, "sam", false, "alex"))
+            assertEquals("alex", HrDisconnectPolicy.turnedOffFor(false, null, true, "alex"))
+            // Idle, or only listing sensors: nobody, whoever was last.
+            assertNull(HrDisconnectPolicy.turnedOffFor(false, null, false, "alex"))
         }
     }
 }

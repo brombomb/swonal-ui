@@ -94,7 +94,7 @@ class BleHeartRateMonitor(
     private val bringKioskToFront: () -> Unit = {},
     /** Whether another lifter remembers a sensor of this name (then it isn't matched by name). */
     private val nameIsShared: (ownerUserId: String?, name: String) -> Boolean = { _, _ -> false }
-) {
+) : HrAutoMonitor {
     private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
     private val adapter get() = (appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
@@ -102,7 +102,10 @@ class BleHeartRateMonitor(
     val status = _status.asStateFlow()
 
     /** Called on the main thread when a connect sequence ends (success, failure or cancel). */
-    var onSequenceFinished: ((HrSequenceResult) -> Unit)? = null
+    override var onSequenceFinished: ((HrSequenceResult) -> Unit)? = null
+
+    /** Called on the main thread when the lifter taps Disconnect (with the owner of the connection). */
+    override var onUserDisconnected: ((ownerUserId: String?) -> Unit)? = null
 
     private val found = linkedMapOf<String, BluetoothDevice>()
     private var scan: Pair<BluetoothLeScanner, ScanCallback>? = null
@@ -278,6 +281,12 @@ class BleHeartRateMonitor(
         return null
     }
 
+    /** Bluetooth, Location and permissions are ready for a quiet background connect. */
+    override fun isReadyForBackgroundConnect(): Boolean = runCatching { readinessError() == null }.getOrDefault(false)
+
+    /** Not scanning, connecting, pairing or streaming. */
+    override val isIdle: Boolean get() = seq == null && gatt == null && scan == null
+
     /**
      * Without a target: scans for BLE Heart Rate Service (`0x180D`) peripherals and lists them.
      * With [autoConnectAddress] and/or [autoConnectName] (Reconnect): runs a connect sequence to
@@ -349,14 +358,54 @@ class BleHeartRateMonitor(
         startSequence(HrTarget(device.address, device.name), ownerUserId, userInitiated = true, tapped = device)
     }
 
+    /**
+     * Quietly reconnects to a remembered sensor (no dialogs, no pairing prompt). Returns false,
+     * changing nothing, when the monitor is busy or Bluetooth isn't ready.
+     */
+    override fun autoConnect(address: String?, name: String?, ownerUserId: String?): Boolean {
+        if (!isIdle || !isReadyForBackgroundConnect()) return false
+        val target = HrTarget(address?.takeIf { it.isNotBlank() }, name)
+        if (target.address == null && target.usableName == null) return false
+        return startSequence(target, ownerUserId, userInitiated = false, tapped = null)
+    }
+
+    /** Stops looking or connecting as the screen goes to sleep; a connection already streaming stays. */
+    override fun pauseForSleep() {
+        val s = seq
+        when {
+            s == null -> cancelScan()
+            subscribed && !s.bonding -> endSequence(s, null)
+            else -> disconnect()
+        }
+    }
+
+    /**
+     * Drops an automatic search still running for someone other than [userId], and the strip's
+     * note about their watch. A connection, and a connect someone tapped, stay.
+     */
+    override fun onActiveLifterChanged(userId: String) {
+        val s = seq
+        if (s != null) {
+            if (!s.userInitiated && !subscribed && s.ownerUserId != userId) disconnect()
+        } else if (isIdle && _status.value.stripNote != null) {
+            _status.value = HeartRateStatus()
+        }
+    }
+
     fun freshBpm(): Int? {
         val elapsed = lastReadingElapsedMs ?: return null
         if (SystemClock.elapsedRealtime() - elapsed >= HEART_RATE_STALE_MS) return null
         return _status.value.bpm
     }
 
-    fun disconnect(message: String = "Scan for a watch or heart rate strap") {
+    /**
+     * Ends any scan, connect sequence or connection. [byUser]: the lifter tapped Disconnect, so
+     * background reconnects leave this lifter alone until they connect again.
+     */
+    fun disconnect(message: String = "Scan for a watch or heart rate strap", byUser: Boolean = false) {
         val s = seq
+        // Read before [resetConnection] closes what the tap ended.
+        val owner = HrDisconnectPolicy.turnedOffFor(s != null, s?.ownerUserId, gatt != null, activeOwnerUserId)
         resetConnection()
         activeDeviceAddress = null
         activeOwnerUserId = null
@@ -366,6 +415,7 @@ class BleHeartRateMonitor(
         if (s != null) {
             onSequenceFinished?.invoke(HrSequenceResult(s.userInitiated, s.ownerUserId, success = false, failure = null))
         }
+        if (byUser) onUserDisconnected?.invoke(owner)
     }
 
     // --- Connect sequence ---
@@ -532,6 +582,7 @@ class BleHeartRateMonitor(
             closeGatt()
             unregisterBtReceiver()
             activeDeviceAddress = null
+            activeOwnerUserId = null
             found.clear()
             onGap()
             _status.value = HeartRateStatus(
