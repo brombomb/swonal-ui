@@ -111,6 +111,7 @@ export class SetTrace {
   private base: { l: number; r: number } | null = null;
   private prev = { l: 0, r: 0 };
   private pull = { l: false, r: false };
+  private last = { l: 0, r: 0 };
   peakRange = 0;
   peakSpeed = 0;
 
@@ -128,6 +129,7 @@ export class SetTrace {
     if (!this.base) {
       this.base = { l, r };
       this.prev = { l, r };
+      this.last = { l, r };
     }
     this.base = { l: Math.min(this.base.l, l), r: Math.min(this.base.r, r) };
     // Which way is taken from the last 0.15 cm of movement, however many frames that took: a slow pull counts too.
@@ -143,9 +145,10 @@ export class SetTrace {
       l: l - this.base.l,
       r: r - this.base.r,
       // The pull only: the way back stays at zero, so a rep is one hump.
-      vl: this.pull.l ? Math.abs(left.velocity) : 0,
-      vr: this.pull.r ? Math.abs(right.velocity) : 0,
+      vl: this.pull.l && l >= this.last.l ? Math.abs(left.velocity) : 0,
+      vr: this.pull.r && r >= this.last.r ? Math.abs(right.velocity) : 0,
     };
+    this.last = { l, r }; // the way back stops counting at once
     this.peakRange = Math.max(this.peakRange, p.l, p.r);
     this.peakSpeed = Math.max(this.peakSpeed, p.vl, p.vr);
     this.points.push(p);

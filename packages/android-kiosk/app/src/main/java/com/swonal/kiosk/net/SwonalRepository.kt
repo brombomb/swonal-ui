@@ -7336,6 +7336,8 @@ class SwonalRepository(
             command.mode,
             command.modifierPct,
             allowWhileEngaged = allowWhileEngaged,
+            // Put back below when no link took it, so nothing is left to load later
+            owedIfLinkLost = allowWhileEngaged,
             byLifter = false,
             handChange = true,
             maxPeakLb = totalLoadLb(command),
@@ -10753,14 +10755,18 @@ class SwonalRepository(
         return "$routine:${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
-    /** Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. */
-    fun startTurns(ids: List<String>) {
+    /**
+     * Two or more lifters taking turns in the order of [ids]; the first must be the active lifter. Returns false if the
+     * server hasn't confirmed yet that the turns before ended: nothing started, and the lifter is told.
+     */
+    fun startTurns(ids: List<String>): Boolean {
         val order = ids.distinct()
-        if (order.size < 2) return
+        if (order.size < 2) return false
         // Turns left over from before would keep their own order
         val now = _uiStateFlow.value.sessionState
         if (now.partnerModeEnabled && now.partnerUserIds != order) setPartnerMode(false)
         setPartnerMode(true, expectedActiveUserId = order.first(), partnerIds = order.drop(1))
+        return !(usesServerControlSocket() && prefs.hasPendingWorkInStop(prefs.syncServerUrl))
     }
 
     fun setPartnerMode(

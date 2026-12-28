@@ -82,8 +82,9 @@ describe('the graphs', () => {
     const t = new SetTrace();
     for (let i = 0; i <= 60; i++) t.add(cable(i * 0.07, 2), cable(0));
     expect(t.peakSpeed).toBe(2);
-    for (let i = 60; i >= 0; i--) t.add(cable(i * 0.07, 5), cable(0));
+    for (let i = 59; i >= 0; i--) t.add(cable(i * 0.07, 5), cable(0));
     expect(t.points.at(-1)?.vl).toBe(0);
+    expect(t.peakSpeed).toBe(2);
   });
 
   it('keeps a long set to a fixed size with its peaks', () => {

@@ -163,6 +163,8 @@ internal class SetTrace {
     private var reps = 0
     private var pullL = false
     private var pullR = false
+    private var lastL = 0f
+    private var lastR = 0f
 
     /** Each arm's fastest pull in the last finished rep, cm/s. */
     var lastRepLeft = 0f
@@ -200,6 +202,8 @@ internal class SetTrace {
             baseR = r
             prevL = l
             prevR = r
+            lastL = l
+            lastR = r
             reps = repCount
         }
         baseL = minOf(baseL, l)
@@ -214,8 +218,11 @@ internal class SetTrace {
             pullR = r > prevR
             prevR = r
         }
-        val vl = if (pullL) kotlin.math.abs(leftVel).toFloat() else 0f
-        val vr = if (pullR) kotlin.math.abs(rightVel).toFloat() else 0f
+        // The way back stops counting at once, before it is far enough to turn [pullL] off.
+        val vl = if (pullL && l >= lastL) kotlin.math.abs(leftVel).toFloat() else 0f
+        val vr = if (pullR && r >= lastR) kotlin.math.abs(rightVel).toFloat() else 0f
+        lastL = l
+        lastR = r
         sL = max(sL, vl)
         sR = max(sR, vr)
         repL = max(repL, vl)

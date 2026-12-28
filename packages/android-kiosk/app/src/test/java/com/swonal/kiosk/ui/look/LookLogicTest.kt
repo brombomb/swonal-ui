@@ -178,8 +178,11 @@ class LookLogicTest {
         val t = SetTrace()
         for (i in 0..60) t.add(i * 0.07, 0.0, 2.0, 0.0, 0)
         assertEquals(2f, t.peakSpeed)
-        for (i in 60 downTo 0) t.add(i * 0.07, 0.0, 5.0, 0.0, 0)
+        for (i in 59 downTo 0) t.add(i * 0.07, 0.0, 5.0, 0.0, 0)
         assertTrue(t.leftSpeed[t.size - 1] == 0f)
+        assertEquals(2f, t.peakSpeed, "the way back is no pull, from its first frame")
+        t.add(0.0, 0.0, 0.0, 0.0, 1)
+        assertEquals(2f, t.lastRepLeft)
     }
 
     private fun rep(t: SetTrace, n: Int, right: Double = 30.0) {

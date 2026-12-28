@@ -519,10 +519,7 @@ internal class LookHome(private val look: WorkoutLook) {
         if (!ready) return
         fun choice(name: String, note: String, then: () -> Unit) {
             val onTap = {
-                if (!repo.isWeightCurrentlyEngaged()) {
-                    repo.startTurns(turns.toList())
-                    then()
-                }
+                if (!repo.isWeightCurrentlyEngaged() && repo.startTurns(turns.toList())) then()
             }
             shareBox.addView(tile(name, note, 54f, onTap), k.lp(300f, 54f).apply { gravity = Gravity.CENTER_HORIZONTAL })
         }
