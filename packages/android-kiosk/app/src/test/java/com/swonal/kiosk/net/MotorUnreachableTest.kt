@@ -41,6 +41,8 @@ import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -104,7 +106,9 @@ class MotorUnreachableTest {
         val disableUnacknowledged: AtomicBoolean,
         private val daemonSocket: AtomicReference<WebSocket?>,
         /** The `motor_state` in the frames the daemon streams; null leaves it out. */
-        val motorState: AtomicReference<String?>
+        val motorState: AtomicReference<String?>,
+        /** How long the daemon takes to answer an HTTP disengage (waking a sleeping motor first). */
+        val disableTakesMs: AtomicLong
     ) {
         fun sendFromDaemon(text: String) {
             daemonSocket.get()?.send(text)
@@ -145,6 +149,7 @@ class MotorUnreachableTest {
         val gone = AtomicBoolean(false)
         val disableUnacknowledged = AtomicBoolean(false)
         val motorState = AtomicReference<String?>(null)
+        val disableTakesMs = AtomicLong(0L)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val openSockets = AtomicInteger(0)
         val socketListener = object : WebSocketListener() {
@@ -182,7 +187,9 @@ class MotorUnreachableTest {
                 if (disableUnacknowledged.get() && (path == "/api/motor/disable" || path == "/api/mock/ble-event")) {
                     return MockResponse().setResponseCode(503)
                 }
-                return MockResponse().setResponseCode(200).setBody("{}")
+                val answer = MockResponse().setResponseCode(200).setBody("{}")
+                if (path == "/api/motor/disable") answer.setHeadersDelay(disableTakesMs.get(), TimeUnit.MILLISECONDS)
+                return answer
             }
         }
         daemon.start()
@@ -219,7 +226,7 @@ class MotorUnreachableTest {
                 repo.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
-                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket, motorState).body()
+                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket, motorState, disableTakesMs).body()
             }
         } finally {
             streaming.set(null)
@@ -552,6 +559,20 @@ class MotorUnreachableTest {
         motorState.set("IDLE_WEIGHT_OFF")
         withTimeout(5_000) { while (repo.isMotorAsleep()) delay(10) }
         assertTrue(repo.awaitFreshWeightOff())
+    }
+
+    @Test
+    fun `a WEIGHT OFF that wakes a sleeping motor is acknowledged when the daemon answers`() = withRepo {
+        streamFrames(weightOn = false)
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
+        disableTakesMs.set(2_000L) // longer than a WEIGHT OFF waits for an awake motor
+        assertTrue(repo.localDaemon.disableWeightAcknowledged())
+
+        // Awake, the short wait stands: a hung daemon is reported at once.
+        motorState.set("IDLE_WEIGHT_OFF")
+        withTimeout(5_000) { while (repo.isMotorAsleep()) delay(10) }
+        assertFalse(repo.localDaemon.disableWeightAcknowledged())
     }
 
     @Test

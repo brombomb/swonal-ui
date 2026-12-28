@@ -622,7 +622,9 @@ class LocalDaemonFailSafeClient(
     suspend fun emergencyDisableWeight(): Boolean {
         repeat(3) { attempt ->
             sendIfOpen(buildJsonObject { put("type", "disable_weight") })
-            if (postEmergencyDisableHttp()) return true
+            // A sleeping motor is woken first, and the answer comes only then: the first attempt waits for it.
+            val asleep = attempt == 0 && _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING
+            if (postEmergencyDisableHttp(if (asleep) wakeHttpClient else emergencyHttpClient)) return true
             if (attempt < 2) delay(80L)
         }
         return false
@@ -963,14 +965,14 @@ class LocalDaemonFailSafeClient(
      * Tries a dedicated `/api/motor/disable` endpoint first (if supported by daemon),
      * then falls back to `/api/mock/ble-event` `emergency_stop`.
      */
-    private suspend fun postEmergencyDisableHttp(): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun postEmergencyDisableHttp(client: OkHttpClient): Boolean = withContext(Dispatchers.IO) {
         val base = safeLoopbackBaseUrl()
         val dedicatedOk = runCatching {
             val req = Request.Builder()
                 .url("$base/api/motor/disable")
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
         if (dedicatedOk) return@withContext true
 
