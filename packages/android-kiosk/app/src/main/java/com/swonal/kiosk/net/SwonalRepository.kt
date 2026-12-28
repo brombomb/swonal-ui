@@ -10773,7 +10773,8 @@ class SwonalRepository(
      */
     fun startTurns(ids: List<String>): Boolean {
         val order = ids.distinct()
-        if (order.size < 2) return false
+        // Another lifter active: turns under way aren't ended for ones that can't start
+        if (order.size < 2 || _uiStateFlow.value.activeUser?.id != order.first()) return false
         // Turns left over from before would keep their own order
         val now = _uiStateFlow.value.sessionState
         if (now.partnerModeEnabled) {
@@ -10853,7 +10854,8 @@ class SwonalRepository(
             val nextState = localEngine.setPartnerMode(true, ids, displayedLifterId = ids?.first(), expectedState = engine)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
             if (engine.activeUserId != nextState.activeUserId) scope.launch { localEngine.persistCurrentActiveUser() }
-            return true
+            // Not if the workout changed meanwhile: the engine keeps its state then
+            return nextState.partnerModeEnabled && nextState.partnerUserIds == ids
         }
     }
 

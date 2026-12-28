@@ -663,6 +663,8 @@ class RememberedSettingsRepositoryTest {
         assertTrue(repo.startTurns(listOf("u-sam", third.id, "u-alex")))
         assertTrue(repo.startTurns(listOf("u-sam", third.id, "u-alex")), "already so")
         assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        assertFalse(repo.startTurns(listOf("u-alex", "u-sam")), "not Alex's turn")
+        assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds, "and these go on")
         // Picked again in another order: the new one counts
         repo.startTurns(listOf("u-sam", "u-alex"))
         assertEquals(listOf("u-sam", "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
