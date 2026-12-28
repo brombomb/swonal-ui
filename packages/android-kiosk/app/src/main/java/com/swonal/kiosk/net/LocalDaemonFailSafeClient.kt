@@ -40,8 +40,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Outcome of asking the local daemon to switch back to Custom mode (`/api/mode/custom`). */
+enum class CustomSwitchResult {
+    SUCCESS,
+    REFUSED,
+    TIMEOUT,
+    UNREACHABLE,
+}
 
 /** A local telemetry [frame] paired with its socket receipt time on [System.nanoTime]. */
 internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedNanoTime: Long)
@@ -89,6 +99,13 @@ class LocalDaemonFailSafeClient(
     private val recoveryHttpClient = emergencyHttpClient.newBuilder()
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    // Returning from Stock Tonal tears down machineclient2, disables mcb.service, locks
+    // /dev/ttyACM*, and re-initializes the motor; normal teardown budget can reach 90s.
+    private val customSwitchHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(95, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -790,16 +807,27 @@ class LocalDaemonFailSafeClient(
             }
         }
 
-    suspend fun switchToCustomModeDirect(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun switchToCustomModeDetailed(): CustomSwitchResult = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/mode/custom"
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            recoveryHttpClient.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+            customSwitchHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) CustomSwitchResult.SUCCESS else CustomSwitchResult.REFUSED
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: InterruptedIOException) {
+            CustomSwitchResult.TIMEOUT
+        } catch (_: IOException) {
+            CustomSwitchResult.UNREACHABLE
+        }
     }
+
+    suspend fun switchToCustomModeDirect(): Boolean =
+        switchToCustomModeDetailed() == CustomSwitchResult.SUCCESS
 
     /**
      * Requests safe recovery from a motor FAULT state via `/api/motor/clear-fault` (falling back

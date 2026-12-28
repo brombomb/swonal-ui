@@ -1049,6 +1049,8 @@ class CloudSyncManager(
             if (sizeBytes <= 0L || sizeBytes > MAX_SYNC_MEDIA_BYTES) continue
             val fileName = relPath.removePrefix("media/")
             if (fileName.startsWith(".")) continue
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext !in ALLOWED_SYNC_MEDIA_EXTS) continue
             val dest = java.io.File(mediaDir, fileName)
             if (dest.isFile && sha256Hex(dest) == expectedSha) {
                 continue
@@ -1107,6 +1109,8 @@ class CloudSyncManager(
         private const val TAG = "CloudSyncManager"
         private val SAFE_MEDIA_REL_PATH = Regex("^media/[A-Za-z0-9._-]{1,128}$")
         private val SHA256_HEX_REGEX = Regex("^[a-f0-9]{64}$")
+        // Non-executable allowlist: synced media is served under the kiosk origin (filesDir/media).
+        private val ALLOWED_SYNC_MEDIA_EXTS = setOf("mp4", "webm", "gif", "png", "jpg", "jpeg", "webp")
         private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
         private const val MAX_SYNC_MEDIA_BYTES = 50L * 1024L * 1024L
 

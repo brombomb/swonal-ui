@@ -21,7 +21,9 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.net.CustomSwitchResult
 import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.StockServiceState
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.util.RootShell
@@ -220,23 +222,38 @@ class StockOverlayService : Service() {
                 //    lock /dev/ttyACM*, and re-initialize the motor (not gated by authRequired so
                 //    returning from Stock can never leave mcb.service active under a locked kiosk).
                 val repo = (application as? SwonalApp)?.repository
-                val daemonSwitched = runCatching {
-                    repo?.localDaemon?.switchToCustomModeDirect() == true
-                }.getOrDefault(false)
+                val switchResult = runCatching {
+                    repo?.localDaemon?.switchToCustomModeDetailed() ?: CustomSwitchResult.UNREACHABLE
+                }.getOrDefault(CustomSwitchResult.UNREACHABLE)
 
-                if (!daemonSwitched) {
-                    // Fallback if daemon wasn't running (e.g. supervisor exited while mcb.service
-                    // was enabled): break kiosk pinning, stop/disable Stock UI and mcb.service,
-                    // lock the motor port, and restart tonal-daemon if installed (its startup
-                    // always disengages resistance first).
+                if (switchResult == CustomSwitchResult.UNREACHABLE) {
+                    // Fallback ONLY when the daemon is confirmed unreachable (not timed out or
+                    // safety-refused): break kiosk pinning, stop/disable Stock UI and mcb.service,
+                    // lock the motor port, then verify ownership before launching tonal-daemon.
                     RootShell.runWithTimeout(BootPlanner.EXIT_TONAL_KIOSK, BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
                     RootShell.runWithTimeout(BootPlanner.TAKE_OVER_MOTOR, BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
                     RootShell.runWithTimeout("am force-stop com.tonal.tonallauncher", BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
-                    RootShell.runWithTimeout(
-                        "if [ -f /data/adb/service.d/98-swonal-daemon.sh ]; then " +
-                            "nohup sh /data/adb/service.d/98-swonal-daemon.sh >/dev/null 2>&1 </dev/null & fi",
+                    val checkOut = RootShell.runWithTimeout(
+                        BootPlanner.motorStateCheckCommand(),
                         BootPlanner.ROOT_COMMAND_TIMEOUT_MS
                     )
+                    val check = checkOut?.let {
+                        BootPlanner.parseMotorStateCheck(it.exitCode, it.stdout)
+                    }
+                    if (check?.stockService == StockServiceState.DISABLED && check.portRootOnly) {
+                        RootShell.runWithTimeout(
+                            "if [ -f /data/adb/service.d/98-swonal-daemon.sh ]; then " +
+                                "nohup sh /data/adb/service.d/98-swonal-daemon.sh >/dev/null 2>&1 </dev/null & fi",
+                            BootPlanner.ROOT_COMMAND_TIMEOUT_MS
+                        )
+                    } else {
+                        Log.w(
+                            TAG,
+                            "Fallback takeover not confirmed (stock=${check?.stockService}, portRootOnly=${check?.portRootOnly}); skipping daemon launch"
+                        )
+                    }
+                } else if (switchResult != CustomSwitchResult.SUCCESS) {
+                    Log.w(TAG, "Daemon Custom switch returned $switchResult; skipping root fallback to avoid racing motor ownership")
                 }
 
                 // 2. Launch Swonal Kiosk MainActivity

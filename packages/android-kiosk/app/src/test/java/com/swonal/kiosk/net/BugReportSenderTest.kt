@@ -234,11 +234,43 @@ class BugReportSenderTest {
 
     @Test
     fun `summarizeHealthJson extracts state mode weight and firmware verification`() {
-        val json = """{"status":"ok","state":"FAULT","mode":"CUSTOM","weight_enabled":false,"firmware_verification":"none","mock_mode":false}"""
+        val json = """{"status":"ok","state":"FAULT","mode":"CUSTOM","weight_enabled":false,"firmware_verified_by":"none","mock_mode":false}"""
         assertEquals(
             "state=FAULT, mode=CUSTOM, weight=false, fw=none",
             BugReportSender.summarizeHealthJson(json)
         )
+    }
+
+    @Test
+    fun `oversized logcat scrubs PII at truncation boundary`() {
+        val ctx = BugReportContext(
+            userNote = "Truncation PII check",
+            includeLogs = true,
+            syncModeLabel = "Standalone (On-Device)",
+            daemonConnected = true,
+            daemonState = "IDLE_WEIGHT_OFF",
+            pendingSyncCount = 0,
+            redactNames = emptyList()
+        )
+        val snapshot = BugReportDiagnosticsSnapshot(
+            rootStatusLabel = "Granted (uid=0)",
+            daemonHealthLabel = "HTTP 200 OK",
+            lastBootLabel = "taken_over",
+            rootSystemSnapshot = "uid=0",
+            daemonLogTail = "ok"
+        )
+        val prefix = "12-27 21:34:51.000 I/SpotifyAuth: user=secretuser@example.com\n"
+        val filler = (1..700).joinToString("\n") { "12-27 21:34:51.002 I/SwonalRepo( 2020): line $it " + "z".repeat(60) }
+        val raw = BugReportSender.collectDiagnosticsText(
+            versionDisplay = "v2.55.0 (code 25500)",
+            deviceDisplay = "Tonal Trainer · Android 6.0 (API 23)",
+            ctx = ctx,
+            snapshot = snapshot,
+            logcatTail = prefix + filler
+        )
+        val sanitized = BugReportSanitizer.sanitize(raw, maxChars = 55_000)
+
+        assertFalse(sanitized.contains("secretuser@example.com"))
     }
 
     @Test
@@ -316,7 +348,8 @@ class BugReportSenderTest {
         )
         val sanitized = BugReportSanitizer.sanitize(raw, redactNames = listOf("Jordan"))
 
-        assertTrue(raw.contains("ERROR lifter Jordan"), "the backup's lines are in the report")
+        assertTrue(raw.contains("ERROR lifter "), "the backup's lines are in the report")
+        assertFalse(raw.contains("Jordan"), "raw report is already scrubbed before capping")
         assertTrue(sanitized.contains("new 1"))
         assertFalse(sanitized.contains("Jordan"))
         assertFalse(sanitized.contains("jordan@example.com"))

@@ -2338,15 +2338,23 @@ class SwonalDatabase(
             s.step()
         }
         // Strip local API token and session secret so exported backups never expose auth secrets.
-        runCatching {
+        // Fail closed: if redaction fails, delete the incomplete snapshot and propagate the error.
+        try {
             val backupConn = BundledSQLiteDriver().open(destFile.absolutePath)
             try {
                 backupConn.prepare(
-                    "DELETE FROM app_settings WHERE key IN ('local_api_token', 'session_secret')"
-                ).useStmt { it.step() }
+                    "DELETE FROM app_settings WHERE key IN (?, ?)"
+                ).useStmt { s ->
+                    s.bindText(1, LOCAL_AUTH_API_TOKEN_SETTING)
+                    s.bindText(2, com.swonal.kiosk.engine.LocalWorkoutEngine.SETTING_SESSION_SECRET)
+                    s.step()
+                }
             } finally {
                 backupConn.close()
             }
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
         }
         destFile
     }

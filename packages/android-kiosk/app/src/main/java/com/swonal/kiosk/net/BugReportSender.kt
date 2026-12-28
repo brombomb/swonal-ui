@@ -311,12 +311,18 @@ object BugReportSender {
         snapshot: BugReportDiagnosticsSnapshot,
         logcatTail: String
     ): String {
-        fun capTail(text: String, maxChars: Int): String =
-            if (text.length > maxChars) {
-                "... [truncated ${text.length - maxChars} older chars] ...\n" + text.takeLast(maxChars)
-            } else {
-                text
-            }
+        fun capTail(text: String, maxChars: Int): String {
+            if (text.length <= maxChars) return text
+            // Drop any incomplete first retained line so truncation never separates a secret value
+            // from the label BugReportSanitizer uses to redact it (e.g. Spotify user prefix).
+            val sliced = text.takeLast(maxChars)
+            val nl = sliced.indexOf('\n')
+            val clean = if (nl in 0 until sliced.length - 1) sliced.substring(nl + 1) else sliced
+            return "... [truncated ${text.length - clean.length} older chars] ...\n$clean"
+        }
+
+        fun scrubAndCap(text: String, maxChars: Int): String =
+            capTail(BugReportSanitizer.sanitize(text, redactNames = ctx.redactNames, maxChars = Int.MAX_VALUE), maxChars)
 
         val sb = StringBuilder()
         sb.appendLine("=== Swonal Diagnostic Report ===")
@@ -332,13 +338,13 @@ object BugReportSender {
         sb.appendLine("Last Boot: ${snapshot.lastBootLabel}")
         sb.appendLine()
         sb.appendLine("--- System & Daemon Snapshot ---")
-        sb.appendLine(capTail(snapshot.rootSystemSnapshot, MAX_SNAPSHOT_CHARS))
+        sb.appendLine(scrubAndCap(snapshot.rootSystemSnapshot, MAX_SNAPSHOT_CHARS))
         sb.appendLine()
         sb.appendLine("--- App Logcat (last $LOGCAT_TAIL_LINES filtered lines) ---")
-        sb.appendLine(capTail(logcatTail, MAX_LOGCAT_CHARS))
+        sb.appendLine(scrubAndCap(logcatTail, MAX_LOGCAT_CHARS))
         sb.appendLine()
         sb.appendLine("--- tonal-daemon.log (last $DAEMON_LOG_TAIL_LINES lines, daemon.log.1 then daemon.log) ---")
-        sb.appendLine(capTail(snapshot.daemonLogTail, MAX_DAEMON_LOG_CHARS))
+        sb.appendLine(scrubAndCap(snapshot.daemonLogTail, MAX_DAEMON_LOG_CHARS))
         return sb.toString()
     }
 
@@ -381,7 +387,7 @@ object BugReportSender {
         str("state")?.let { parts += "state=$it" }
         str("mode")?.let { parts += "mode=$it" }
         str("weight_enabled")?.let { parts += "weight=$it" }
-        str("firmware_verification")?.let { parts += "fw=$it" }
+        str("firmware_verified_by")?.let { parts += "fw=$it" }
         str("mock_mode")?.takeIf { it == "true" }?.let { parts += "mock=true" }
         return parts.joinToString(", ").take(120)
     }

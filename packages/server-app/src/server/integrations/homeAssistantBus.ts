@@ -75,6 +75,7 @@ class HomeAssistantBus {
   }
 
   private get webhookToken(): string | undefined {
+    if (this.persisted.webhookToken === '') return undefined;
     return (this.persisted.webhookToken || process.env.HA_WEBHOOK_TOKEN || '').trim() || undefined;
   }
 
@@ -83,6 +84,7 @@ class HomeAssistantBus {
   }
 
   get haToken(): string | undefined {
+    if (this.persisted.haToken === '') return undefined;
     return (this.persisted.haToken || process.env.HA_TOKEN || '').trim() || undefined;
   }
 
@@ -208,11 +210,18 @@ class HomeAssistantBus {
     }
   }
 
-  private sanitizeIntegrationUrl(raw: string | undefined, label: string): string | undefined {
+  private sanitizeIntegrationUrl(
+    raw: string | undefined,
+    label: string,
+    stripTrailingSlashes = true
+  ): string | undefined {
     const input = (raw ?? '').trim();
-    let end = input.length;
-    while (end > 0 && input.charCodeAt(end - 1) === 47) end--;
-    const trimmed = end === input.length ? input : input.slice(0, end);
+    let trimmed = input;
+    if (stripTrailingSlashes) {
+      let end = input.length;
+      while (end > 0 && input.charCodeAt(end - 1) === 47) end--;
+      trimmed = end === input.length ? input : input.slice(0, end);
+    }
     if (!trimmed) return undefined;
     let parsed: URL;
     try {
@@ -259,16 +268,18 @@ class HomeAssistantBus {
 
   async setConfig(patch: Partial<PersistedHomeAssistantConfig>): Promise<void> {
     const current = this.persisted;
+    const effectiveWebhookUrl = this.webhookUrl;
+    const effectiveHaUrl = this.haUrl;
     const nextWebhookUrl =
       patch.webhookUrl !== undefined
-        ? this.sanitizeIntegrationUrl(patch.webhookUrl, 'Webhook URL')
+        ? this.sanitizeIntegrationUrl(patch.webhookUrl, 'Webhook URL', false)
         : current.webhookUrl;
     const nextHaUrl =
       patch.haUrl !== undefined
-        ? this.sanitizeIntegrationUrl(patch.haUrl, 'Home Assistant URL')
+        ? this.sanitizeIntegrationUrl(patch.haUrl, 'Home Assistant URL', true)
         : current.haUrl;
-    const webhookUrlChanged = patch.webhookUrl !== undefined && nextWebhookUrl !== current.webhookUrl;
-    const haUrlChanged = patch.haUrl !== undefined && nextHaUrl !== current.haUrl;
+    const webhookUrlChanged = patch.webhookUrl !== undefined && nextWebhookUrl !== effectiveWebhookUrl;
+    const haUrlChanged = patch.haUrl !== undefined && nextHaUrl !== effectiveHaUrl;
     const next: PersistedHomeAssistantConfig = {
       mqttBrokerUrl: patch.mqttBrokerUrl !== undefined ? patch.mqttBrokerUrl.trim() || undefined : current.mqttBrokerUrl,
       mqttUsername: patch.mqttUsername !== undefined ? patch.mqttUsername.trim() || undefined : current.mqttUsername,
@@ -289,14 +300,14 @@ class HomeAssistantBus {
         patch.webhookToken !== undefined && patch.webhookToken.trim()
           ? patch.webhookToken.trim()
           : webhookUrlChanged
-            ? undefined
+            ? ''
             : current.webhookToken,
       haUrl: nextHaUrl,
       haToken:
         patch.haToken !== undefined && patch.haToken.trim()
           ? patch.haToken.trim()
           : haUrlChanged
-            ? undefined
+            ? ''
             : current.haToken,
     };
 

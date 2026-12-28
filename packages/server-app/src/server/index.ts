@@ -1445,12 +1445,19 @@ export async function createSwonalServer(
   };
 
   // Built-in MCP SSE Transport
+  const mcpLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
   const sseTransports = new Map<
     string,
     { transport: SSEServerTransport; server: ReturnType<typeof createSwonalMcpServer> }
   >();
 
-  app.get('/mcp/sse', async (req, res, next) => {
+  app.get('/mcp/sse', mcpLimiter, async (req, res, next) => {
     try {
       if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
         res.status(401).json({ error: 'Authentication required' });
@@ -1477,7 +1484,7 @@ export async function createSwonalServer(
     }
   });
 
-  app.post('/mcp/messages', async (req, res, next) => {
+  app.post('/mcp/messages', mcpLimiter, async (req, res, next) => {
     try {
       if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
         res.status(401).json({ error: 'Authentication required' });
@@ -1534,7 +1541,7 @@ export async function createSwonalServer(
     }
   };
 
-  app.all('/mcp', async (req, res, next) => {
+  app.all('/mcp', mcpLimiter, async (req, res, next) => {
     try {
       if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
         res.status(401).json({ error: 'Authentication required' });
@@ -1571,11 +1578,11 @@ export async function createSwonalServer(
         return;
       }
 
-      pruneStreamableSessions(Date.now());
       const mcp = createSwonalMcpServer(mcpOptions);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => crypto.randomUUID(),
         onsessioninitialized: (sid) => {
+          pruneStreamableSessions(Date.now());
           streamableTransports.set(sid, { transport, server: mcp, lastSeenMs: Date.now() });
         },
       });

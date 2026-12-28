@@ -66,20 +66,26 @@ if [ -f "$ADBD_BOOT_SCRIPT" ] && [ ! -L "$ADBD_BOOT_SCRIPT" ] && grep -q '^    #
         umask 077
         : > "$ADBD_TMP"
     )
-    while IFS= read -r line || [ -n "$line" ]; do
-        if [ "$skip_shield" -eq 0 ] && [ "$line" = "    # Continuous hardware serial shield" ]; then
-            skip_shield=1
-            continue
-        fi
-        if [ "$skip_shield" -eq 1 ]; then
-            if [ "$line" = "    done" ]; then
-                skip_shield=0
+    write_ok=1
+    if ! (
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [ "$skip_shield" -eq 0 ] && [ "$line" = "    # Continuous hardware serial shield" ]; then
+                skip_shield=1
+                continue
             fi
-            continue
-        fi
-        printf '%s\n' "$line"
-    done < "$ADBD_BOOT_SCRIPT" > "$ADBD_TMP"
-    if [ "$skip_shield" -eq 0 ] && [ -s "$ADBD_TMP" ] && sh -n "$ADBD_TMP" 2>/dev/null; then
+            if [ "$skip_shield" -eq 1 ]; then
+                if [ "$line" = "    done" ]; then
+                    skip_shield=0
+                fi
+                continue
+            fi
+            printf '%s\n' "$line" || exit 1
+        done
+        [ "$skip_shield" -eq 0 ] || exit 1
+    ) < "$ADBD_BOOT_SCRIPT" > "$ADBD_TMP"; then
+        write_ok=0
+    fi
+    if [ "$write_ok" -eq 1 ] && [ -s "$ADBD_TMP" ] && sh -n "$ADBD_TMP" 2>/dev/null; then
         chown 0:0 "$ADBD_TMP" 2>/dev/null || true
         chmod 0700 "$ADBD_TMP" 2>/dev/null || true
         if mv "$ADBD_TMP" "$ADBD_BOOT_SCRIPT" 2>/dev/null; then

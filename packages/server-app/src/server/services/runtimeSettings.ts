@@ -155,9 +155,6 @@ export function getFavoritePlaylistIds(userId: string): string[] {
 }
 
 export function toggleFavoritePlaylistId(userId: string, playlistId: string): string[] {
-  if (userId === '__proto__' || userId === 'constructor' || userId === 'prototype') {
-    return [];
-  }
   const data = readSettingsFile();
   const map: Record<string, string[]> = Object.assign(Object.create(null), data.favoritePlaylistsByUser ?? {});
   const existing = Object.prototype.hasOwnProperty.call(map, userId) && Array.isArray(map[userId]) ? map[userId] : [];

@@ -1224,7 +1224,7 @@ class EmbeddedApiRouter(
     private suspend fun handleDaemon(session: IHTTPSession, m: Method, segs: List<String>): Response {
         val route = segs.drop(2).joinToString("/")
         if (m != Method.GET && repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
-            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked").apply { closeConnection(true) }
         }
         return when {
             m == Method.GET && route == "health" -> {

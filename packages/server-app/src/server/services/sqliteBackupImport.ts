@@ -172,10 +172,31 @@ function parseWeekStart(v: unknown): number | null {
   return n !== null && n >= 1 && n <= 7 ? n : null;
 }
 
+const UNSAFE_CHECK_EXPRESSION =
+  /\b(?:zeroblob|randomblob|hex|printf|group_concat|replace|substr|substring|unicode|char|json_[a-z_]*)\s*\(/i;
+
 async function hardenUntrustedSqlite(client: PrismaClient): Promise<void> {
   // Prevent untrusted schema expressions, triggers, or virtual tables from executing during import.
   await client.$queryRawUnsafe(`PRAGMA trusted_schema = OFF`);
   await client.$queryRawUnsafe(`PRAGMA query_only = ON`);
+  // Inspect sqlite_master before quick_check(1), since quick_check evaluates CHECK(...) expressions
+  // across every table (including unused ones) and could otherwise hit allocation DoS expressions.
+  const schemaRows = await client.$queryRawUnsafe<Array<{ name?: unknown; type?: unknown; sql?: unknown }>>(
+    `SELECT name, type, sql FROM sqlite_master`
+  );
+  for (const r of schemaRows) {
+    if (typeof r.sql !== 'string') continue;
+    if (/^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(r.sql)) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup contains virtual table "${String(r.name ?? '')}".`
+      );
+    }
+    if (/\bCHECK\s*\(/i.test(r.sql) && UNSAFE_CHECK_EXPRESSION.test(r.sql)) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup contains unsafe CHECK expression in "${String(r.name ?? '')}".`
+      );
+    }
+  }
   const check = await client.$queryRawUnsafe<Array<Record<string, unknown>>>(`PRAGMA quick_check(1)`);
   const firstVal = check[0] ? Object.values(check[0])[0] : null;
   if (typeof firstVal !== 'string' || firstVal.toLowerCase() !== 'ok') {

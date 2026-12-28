@@ -74,16 +74,21 @@ internal fun readVideoPack(archive: File, staging: File): Map<String, File> = Zi
     clips
 }
 
-private fun recoverVideoImports(db: SQLiteConnection, mediaDir: File, active: File? = null) {
+private fun recoverVideoImports(
+    db: SQLiteConnection,
+    mediaDir: File,
+    active: File? = null,
+    deleteOrphans: Boolean = false
+) {
     val stagingDirs = mediaDir.parentFile?.listFiles().orEmpty().filter {
         it != active && it.isDirectory && it.name.startsWith("video-import-") && it.name.endsWith(".tmp")
     }
     for (staging in stagingDirs) {
         val journal = File(staging, "published")
         if (!journal.isFile) {
-            // During startup recovery (active == null), remove orphaned staging dirs from crashed
-            // imports that never reached publication.
-            if (active == null) staging.deleteRecursively()
+            // Only remove unjournaled staging dirs during startup recovery before imports are
+            // accepted; another concurrent HTTP/HTTPS import may still be staging its archive.
+            if (deleteOrphans) staging.deleteRecursively()
             continue
         }
         for (name in journal.readLines()) {
@@ -100,8 +105,11 @@ private fun recoverVideoImports(db: SQLiteConnection, mediaDir: File, active: Fi
     }
 }
 
-internal suspend fun SwonalDatabase.recoverExerciseVideoImports(mediaDir: File) = withTx { db ->
-    recoverVideoImports(db, mediaDir)
+internal suspend fun SwonalDatabase.recoverExerciseVideoImports(
+    mediaDir: File,
+    deleteOrphans: Boolean = false
+) = withTx { db ->
+    recoverVideoImports(db, mediaDir, deleteOrphans = deleteOrphans)
 }
 
 private suspend fun stageVideoArchive(input: InputStream, size: Long, archive: File) {
