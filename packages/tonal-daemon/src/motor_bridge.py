@@ -482,6 +482,54 @@ async def _finish_even_if_cancelled(awaitable: Any) -> Any:
     return result
 
 
+_REP_CFG_ENV_ON = frozenset({"1", "true", "yes", "on"})
+_REP_CFG_ENV_OFF = frozenset({"0", "false", "no", "off"})
+
+
+def _rep_detection_config_enabled(config: dict) -> bool:
+    """Whether the opt-in rep-detection presets are on. Off wins:
+
+    - Off if ``daemon.rep_detection_config`` is the YAML boolean false, or env
+      ``REP_DETECTION_CONFIG`` is 0/false/no/off, whatever the other says.
+    - Otherwise on if the config key is the YAML boolean true, or the env var is 1/true/yes/on.
+    - Otherwise off (missing key, any other value, unset or unrecognised env value).
+
+    Only a real boolean counts in the file. PyYAML (YAML 1.1) reads unquoted true/false, yes/no
+    and on/off (any case) as booleans, so ``rep_detection_config: yes`` turns it on; a quoted
+    ``"true"``, a number (1) or anything else does not.
+    """
+    daemon_cfg = config.get("daemon") or {}
+    raw = daemon_cfg.get("rep_detection_config") if isinstance(daemon_cfg, dict) else None
+    env = os.getenv("REP_DETECTION_CONFIG", "").strip().lower()
+    if raw is False or env in _REP_CFG_ENV_OFF:
+        return False
+    return raw is True or env in _REP_CFG_ENV_ON
+
+
+# How often a preset that couldn't go out yet is tried again, and the reasons worth waiting out: the
+# command lock is taken, the weight is on (or was a moment ago), an update holds the motor.
+_REP_CFG_RETRY_SEC = 0.5
+_REP_CFG_PASSING_REASONS = frozenset(
+    {"BUSY", "ENGAGED", "LATCH_UNKNOWN", "MAINTENANCE", "STATE_ACTIVE_WEIGHT_ON"}
+)
+
+
+# App-supplied exercise text is only logged and shown in /health: keep it short and on one line.
+_EXERCISE_TEXT_MAX = 80
+
+
+def _clean_exercise_text(value: Optional[str]) -> Optional[str]:
+    """None stays None; otherwise control characters (newlines, tabs, ESC ...) become spaces,
+    runs of spaces collapse, and the result is cut to _EXERCISE_TEXT_MAX characters."""
+    if value is None:
+        return None
+    text = "".join(" " if (ord(ch) < 32 or 127 <= ord(ch) < 160) else ch for ch in str(value))
+    text = " ".join(text.split())
+    if len(text) > _EXERCISE_TEXT_MAX:
+        text = text[: _EXERCISE_TEXT_MAX - 1] + "\u2026"
+    return text or None
+
+
 class MotorLoadRefused(ValueError):
     """A ``require_disengaged`` load (weight / mode / attachment) was refused.
 
@@ -2118,6 +2166,18 @@ class MotorBridge:
             task = loop.create_task(self._restore_maintenance_lock())
             self._lock_persist_tasks.add(task)
             task.add_done_callback(self._lock_persist_tasks.discard)
+        # Opt-in, OFF by default: send the board stock's rep-detection presets (message 0x0014)
+        # when an app declares the exercise (set_exercise), weight off only. See set_exercise.
+        self.rep_detection_config_enabled = _rep_detection_config_enabled(config)
+        self.current_exercise: Optional[dict] = None
+        # What was last sent, and on which controller (a reconnect makes a new one, and the
+        # board may have reset): (controller, payload bytes, profile).
+        self._rep_cfg_sent: Optional[tuple] = None
+        # Whether the board may hold a preset (one of ours or the Stock app's) rather than its own
+        # start-up settings, and the controller that was decided for: see _rep_preset_may_be_set().
+        self._rep_preset_set = False
+        self._rep_preset_ctrl: Any = None
+        self._rep_resend_task: Optional[asyncio.Future] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -2709,6 +2769,10 @@ class MotorBridge:
                     )
                 if not self._link_lost:
                     await self._bring_up_link_unlocked(disable_first, startup=startup)
+                    # Weight confirmed (or known) off: the opt-in rep-detection preset once more,
+                    # in its own task once the lock is released (a no-op unless it is on and an
+                    # exercise was declared; unchanged bytes on the same link are not resent).
+                    self._schedule_rep_detection_resend("after bring-up")
                     return
             # The telemetry loop declared link loss while we waited for _cmd_lock: reconnect.
 
@@ -4074,6 +4138,13 @@ class MotorBridge:
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         if profile not in VALID_PROFILES:
             raise ValueError(f"Unsupported resistance profile: {profile}")
+        if self.rep_detection_config_enabled and profile != "standard":
+            # The presets also say where a rep's phases are, which the other modes may use to time
+            # their extra load. Not tested together, so refused while the opt-in setting is on.
+            raise ValueError(
+                f"Resistance mode '{profile}' is off while the rep-counting test setting "
+                "(rep_detection_config) is on; use Standard"
+            )
         if profile in EXPERIMENTAL_PROFILES and not self.experimental_modes_enabled:
             raise ValueError(
                 f"Experimental resistance mode '{profile}' is disabled; opt in from Admin & System settings first"
@@ -6290,6 +6361,232 @@ class MotorBridge:
             "persisted": self._expected_persisted,
         }
 
+    async def set_exercise(
+        self,
+        exercise_id: Optional[str] = None,
+        catalog_key: Optional[str] = None,
+        name: Optional[str] = None,
+        sides: Optional[str] = None,
+        rep_profile: Optional[str] = None,
+        rep_start: Optional[str] = None,
+    ) -> dict:
+        """An app declares the exercise it shows. With ``daemon.rep_detection_config`` on, the
+        board gets stock's rep-detection preset for it (message 0x0014): short range for calf
+        raises and shrugs, normal otherwise (with the start word from rep_profiles). A board that
+        still has its own start-up settings keeps them until the first short-range move: the
+        normal preset is only for taking a preset back (NOT_NEEDED, see _rep_preset_may_be_set()).
+
+        An app chooses the preset (and may say where the rep starts), never the bytes. Sent at
+        most once per declaration and only when it differs from what this link last got, never
+        while the weight is (or may be) on: only in IDLE_WEIGHT_OFF with the daemon's flag off
+        and the board's latch reading off, a live link and no maintenance lock.
+
+        It never waits for the command lock: if anything holds it (a bring-up, a reconnect, an
+        enable, a weight change) this attempt is skipped with BUSY, not queued, so it can't hold up
+        a WEIGHT OFF behind it. An attempt skipped for a reason that passes (BUSY, the weight on)
+        is made again every _REP_CFG_RETRY_SEC, each one just as unwilling to wait, until it goes
+        out or another exercise is declared (_schedule_rep_detection_resend(), which also sends the
+        current one again on a new link). A failed write is logged, not retried, and changes no
+        motor state. Raises ValueError for an unknown ``rep_profile`` or ``rep_start``.
+        """
+        from src.rep_profiles import (
+            build_rep_detection_config,
+            resolve_rep_profile,
+            resolve_rep_start,
+        )
+
+        exercise_id = _clean_exercise_text(exercise_id)
+        catalog_key = _clean_exercise_text(catalog_key)
+        name = _clean_exercise_text(name)
+        profile = resolve_rep_profile(exercise_id, catalog_key, rep_profile, name)
+        start_at = resolve_rep_start(catalog_key, name, rep_start)
+        config = build_rep_detection_config(profile, sides, start_at)
+        self.current_exercise = {
+            "exercise_id": exercise_id,
+            "catalog_key": catalog_key,
+            "name": name,
+            "rep_profile": profile,
+            "config": config,
+        }
+        declared = self.current_exercise
+        result = await self._send_rep_detection_config(
+            config, profile, name or catalog_key or exercise_id
+        )
+        if self._rep_detection_retry_worthwhile(result) and self.current_exercise is declared:
+            self._schedule_rep_detection_resend("retry")
+        return result
+
+    @staticmethod
+    def _rep_detection_retry_worthwhile(result: dict) -> bool:
+        """Whether an attempt was skipped for something that passes by itself. Not for a link that
+        is down or a port in Stock mode: the bring-up that ends those sends the preset itself."""
+        return result.get("reason") in _REP_CFG_PASSING_REASONS
+
+    def _rep_preset_may_be_set(self, ctrl: Any) -> bool:
+        """Whether the board on ``ctrl`` may hold a rep-detection preset. No after a cold start seen
+        on this link (it announced its firmware) until one is sent; yes on a link to a board that
+        was already running, which may have got one from an earlier daemon or the Stock app."""
+        if self._rep_preset_ctrl is not ctrl:
+            self._rep_preset_ctrl = ctrl
+            self._rep_preset_set = self._firmware_verified_by != FIRMWARE_VERIFIED_BY_ANNOUNCEMENT
+        return self._rep_preset_set
+
+    async def _send_rep_detection_config(
+        self, config: Any, profile: str, label: Optional[str], why: str = "", quiet: bool = False
+    ) -> dict:
+        """One attempt to send ``config``; never waits for _cmd_lock (BUSY instead)."""
+        payload = config.encode()
+        start = int(getattr(config, "mov_start_at_min_or_max", 0))
+        current = self.current_exercise or {}
+        result: Dict[str, Any] = {
+            "exercise_id": current.get("exercise_id"),
+            "rep_profile": profile,
+            "rep_start": {-1: "min", 1: "max"}.get(start),
+            "rep_detection_config": self.rep_detection_config_enabled,
+            "sent": False,
+        }
+        label = label or "unknown"
+
+        def not_sent(reason: str, detail: str = "") -> dict:
+            result["reason"] = reason
+            if self.rep_detection_config_enabled and reason not in ("UNCHANGED", "NOT_NEEDED"):
+                # Retries come twice a second: only the first skip is worth a line.
+                logger.log(
+                    logging.DEBUG if quiet else logging.INFO,
+                    "Rep detection config (%s) for %s%s not sent: %s%s",
+                    profile,
+                    label,
+                    why,
+                    reason,
+                    f" ({detail})" if detail else "",
+                )
+            return result
+
+        if not self.rep_detection_config_enabled:
+            return not_sent("DISABLED")
+        if self.mock_mode:
+            return not_sent("MOCK")
+        if not self._motor_commands_allowed():
+            return not_sent("READ_ONLY")
+        # Fail fast, before the lock: these are checked again under it.
+        reason = self._rep_detection_block_reason()
+        if reason is not None:
+            return not_sent(reason)
+        if self._cmd_lock.locked():  # also while it is being handed to a waiter
+            # A bring-up, reconnect, enable or weight change is running or queued. Don't queue
+            # behind it (a WEIGHT OFF must never wait for this); the next declaration tries again.
+            return not_sent("BUSY")
+        # No await between the check above and here, so this acquires without waiting.
+        async with self._cmd_lock:
+            reason = self._rep_detection_block_reason()
+            if reason is not None:
+                return not_sent(reason)
+            ctrl = self._controller
+            send = getattr(ctrl, "configure_rep_detection", None)
+            if not callable(send):
+                return not_sent("UNSUPPORTED")
+            sent = self._rep_cfg_sent
+            if sent is not None and sent[0] is ctrl and sent[1] == payload:
+                return not_sent("UNCHANGED")
+            if profile != "short" and not self._rep_preset_may_be_set(ctrl):
+                return not_sent("NOT_NEEDED")
+            self._rep_preset_may_be_set(ctrl)  # decided for this link before the write below
+            self._rep_preset_set = True  # also if the write fails: the board may have got it
+            try:
+                await _finish_even_if_cancelled(_invoke_controller(send, config))
+            except Exception as exc:  # noqa: BLE001 - optional message: log, never escalate
+                # Unknown whether the board got it: forget what was sent, so the next
+                # declaration sends again.
+                self._rep_cfg_sent = None
+                logger.warning(
+                    "Rep detection config (%s) for %s failed to send: %s", profile, label, exc
+                )
+                result["message"] = str(exc)
+                return not_sent("SEND_FAILED")
+            self._rep_cfg_sent = (ctrl, payload, profile)
+        logger.info(
+            "Rep detection config sent (0x0014): %s for %s%s, start %s, payload %s",
+            profile,
+            label,
+            why,
+            result["rep_start"],
+            payload.hex(),
+        )
+        result["sent"] = True
+        return result
+
+    def _schedule_rep_detection_resend(self, why: str) -> None:
+        """Send the current exercise's preset from a task of its own, so the caller (a declaration,
+        the telemetry loop's reconnect, initialize()) never waits for it: after a bring-up or
+        reconnect that confirmed the weight off (the board may have reset, or the Stock app may have
+        sent its own), or after an attempt skipped for a reason that passes. It tries until one
+        attempt goes out or is refused for good, always for the exercise declared by then. One such
+        task at a time; each attempt makes all the usual checks and never waits for the lock.
+        """
+        if not self.rep_detection_config_enabled or self.mock_mode or self.current_exercise is None:
+            return
+        task = self._rep_resend_task
+        if task is not None and not task.done():
+            return  # it sends the exercise declared by its next attempt: no pile-up
+
+        async def resend() -> None:
+            quiet = why == "retry"
+            if quiet:
+                await asyncio.sleep(_REP_CFG_RETRY_SEC)
+            while True:
+                current = self.current_exercise
+                if current is None:
+                    return
+                label = current.get("name") or current.get("catalog_key") or current.get("exercise_id")
+                try:
+                    result = await self._send_rep_detection_config(
+                        current["config"], current["rep_profile"], label, why=f" ({why})", quiet=quiet
+                    )
+                except Exception as exc:  # noqa: BLE001 - optional message: log, never escalate
+                    logger.warning("Rep detection config resend (%s) failed: %s", why, exc)
+                    return
+                if self.current_exercise is current and not self._rep_detection_retry_worthwhile(result):
+                    return
+                quiet = True
+                await asyncio.sleep(_REP_CFG_RETRY_SEC)
+
+        try:
+            self._rep_resend_task = asyncio.ensure_future(resend())
+        except RuntimeError:  # no running loop (sync tests): nothing to do
+            self._rep_resend_task = None
+
+    def _rep_detection_block_reason(self) -> Optional[str]:
+        """Why a rep-detection config can't go to the board now (None: it may). Checked before
+        the lock (fail fast) and again under it."""
+        if self._controller is None:
+            return "NO_LINK"
+        if self._link_lost:
+            return "LINK_LOST"
+        if self.maintenance_locked:
+            return "MAINTENANCE"
+        if self.weight_enabled or self._hardware_reports_engaged():
+            return "ENGAGED"
+        if self.state != "IDLE_WEIGHT_OFF":
+            # Only a brought-up link with the weight off; not FAULT, STOCK_MODE, DISCONNECTED.
+            return "STATE_" + str(self.state)
+        if not self._read_only_latch_off():
+            # Must read off in the newest sample; no sample yet is not "off".
+            return "LATCH_UNKNOWN"
+        return None
+
+    def rep_detection_state(self) -> dict:
+        sent = self._rep_cfg_sent
+        current = self.current_exercise or {}
+        config = current.get("config")
+        start = getattr(config, "mov_start_at_min_or_max", None)
+        return {
+            "enabled": self.rep_detection_config_enabled,
+            "exercise": current.get("name") or current.get("catalog_key") or current.get("exercise_id"),
+            "rep_profile": current.get("rep_profile"),
+            "rep_start": {-1: "min", 1: "max"}.get(start) if start is not None else None,
+            "sent_profile": sent[2] if sent is not None and sent[0] is self._controller else None,
+        }
+
     def set_arm_positions(
         self,
         height_left: int,
@@ -6948,6 +7245,10 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
+        if disengaged and self.state == "IDLE_WEIGHT_OFF":
+            # Only after a confirmed-off reconnect: the new link's board may have reset, so the
+            # opt-in rep-detection preset goes once more (its own task; checks apply; no retry).
+            self._schedule_rep_detection_resend("after reconnect")
         return True
 
     async def _link_recovery_step(self) -> None:

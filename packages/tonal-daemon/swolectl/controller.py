@@ -19,6 +19,7 @@ from .messages import (
     ElectricalTelemetry,
     MessageType,
     MotorTelemetry,
+    RepDetectionConfig,
     ResistanceProfile,
     ResistanceState,
     encode_resistance_toggle,
@@ -68,7 +69,12 @@ class SafetyPolicy:
 # applies the same SafetyPolicy checks to these as the typed methods do.
 # 0x0003 has no typed API; see docs/protocol.md before sending it.
 _MOTOR_MESSAGE_TYPES = frozenset(
-    {MessageType.RESISTANCE_PROFILE, MessageType.RESISTANCE_TOGGLE, 0x0003}
+    {
+        MessageType.RESISTANCE_PROFILE,
+        MessageType.RESISTANCE_TOGGLE,
+        MessageType.REP_DETECTION_CONFIG,
+        0x0003,
+    }
 )
 
 
@@ -249,6 +255,19 @@ class Controller:
                 raise SafetyError(f"malformed resistance profile: {exc}") from exc
             self._check_profile(profile)
             return profile
+        if message_type == MessageType.REP_DETECTION_CONFIG:
+            # Structural check, not just the length: the payload must decode to in-range fields
+            # and re-encode to exactly the same bytes.
+            try:
+                config = RepDetectionConfig.decode(payload)
+                config.check_ranges()
+                canonical = config.encode()
+            except ValueError as exc:
+                raise SafetyError(f"malformed rep detection config: {exc}") from exc
+            if canonical != payload:
+                raise SafetyError("malformed rep detection config: does not re-encode to itself")
+            self._check_rep_detection_allowed()
+            return None
         if message_type == MessageType.RESISTANCE_TOGGLE:
             if len(payload) != 4:
                 raise SafetyError("resistance toggle must be 4 bytes")
@@ -350,6 +369,33 @@ class Controller:
         frame = self._send(MessageType.RESISTANCE_PROFILE, profile.encode(), destination=1)
         self.configured_profile = profile
         return frame
+
+    def configure_rep_detection(self, config: RepDetectionConfig) -> Frame:
+        """Send rep-detection parameters (0x0014). Refused unless resistance is off.
+
+        The message only tunes the board's rep counter, but it is new to swolectl and has not
+        been seen on the wire from this library yet, so it is never sent while the board could
+        be applying force: swolectl must have sent the last toggle as DISABLED and the newest
+        telemetry sample must report the enable latch off.
+        """
+        try:
+            config.check_ranges()
+            payload = config.encode()
+        except ValueError as exc:
+            raise SafetyError(f"rep detection config out of range: {exc}") from exc
+        self._check_rep_detection_allowed()
+        return self._send(MessageType.REP_DETECTION_CONFIG, payload, destination=1)
+
+    def _check_rep_detection_allowed(self) -> None:
+        self.safety.require_motor_commands()
+        if self.resistance_state != ResistanceState.DISABLED:
+            raise SafetyError("rep detection config is only sent with resistance disabled")
+        telemetry = self.telemetry
+        if telemetry is None:
+            raise SafetyError("rep detection config needs motor telemetry (latch state unknown)")
+        if telemetry.device_enabled:
+            raise SafetyError("rep detection config refused: the board reports resistance on")
+        self.require_compatible_firmware()
 
     def _check_profile(self, profile: ResistanceProfile) -> None:
         self.safety.validate_resistance(profile.base_tenths_lb / 10.0)

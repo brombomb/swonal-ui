@@ -167,3 +167,13 @@
 - It lasts for one run of the routine, in memory: the saved routine never changes, and a kiosk restart mid-workout goes back to the planned weights. Setting the planned weight again ends it.
 - The weight kept is the one that went out, after the range clamp. If the server path refuses that send afterwards, the carry goes back to what it was before it.
 - Not carried: a change that was refused or put back, AUTO steps with Auto-Adjust on and imported program steps (they load the lifter's own remembered weight), a Work-In partner's rotation weight (section 7), and weights set from the Companion, the coach or the overload pill.
+
+---
+
+## 19. Rep Counting on Short Moves (opt-in, off by default)
+- **Why reps are missed**: the motor board counts reps itself. Its normal settings expect several inches of cable travel, which a calf raise or a shrug doesn't have. Stock sends the board a rep-detection preset (message `0x0014`) with each movement: a short-range one for its calf raises and shoulder shrug, a normal one otherwise. swonal never sent any.
+- **`daemon.rep_detection_config: true`** (or env `REP_DETECTION_CONFIG=1`; off wins) makes the daemon send them. **Not yet tested on a Tonal**, and the byte layout was read from the stock service, not seen on the wire. The message has no weight, mode or on/off field.
+- **The app names the exercise, never the bytes**: the kiosk sends `set_exercise` (id, catalog key, name, sides) when the exercise shown changes and once on each new socket. `src/rep_profiles.py` picks the preset; swolectl range-checks every field.
+- **Weight off only, and never in a WEIGHT OFF's way**: it is sent only while the daemon and the board's latch both read off. It never waits for the command lock; a skipped attempt is made again twice a second until it goes out or another exercise is declared.
+- **Big moves keep the board's own settings until the first short move** after a cold start. From then on every exercise gets its own preset, so none is counted with the short range. On a board that was already running (a daemon restart) what it holds isn't known, so the first exercise gets its preset too.
+- **Standard mode only while it is on**: the presets also say where a rep's phases are, which the other modes may use to time their extra load, so the daemon refuses those modes until they are tested together.
