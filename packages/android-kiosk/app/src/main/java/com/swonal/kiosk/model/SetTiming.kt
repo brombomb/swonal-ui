@@ -58,6 +58,7 @@ class SetTimingTracker {
     /** The set's count before the one held, and its time: a log of it can run after the next count started. */
     private var replacedCountId = Long.MIN_VALUE
     private var replaced: SetTiming? = null
+    private var replacedEnd = NONE
     /** When the weight went off after the last set. */
     private var previousEnd = NONE
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
@@ -77,7 +78,8 @@ class SetTimingTracker {
             // The first rep of an engagement starts its count (its work began as the weight came on), or a count
             // started over without a log: only the new one is timed
             val startedOver = repsThisEngagement
-            replaced = timing(if (weightWasOn && repsThisEngagement) nowMs else lastOff)
+            replacedEnd = if (weightWasOn && repsThisEngagement) nowMs else lastOff
+            replaced = timing(replacedEnd)
             replacedCountId = countId
             countId = setCountId
             clear(0)
@@ -111,8 +113,16 @@ class SetTimingTracker {
         previousEnd = if (endsAtRelease) nowMs else lastOff
     }
 
-    /** The set counted in [setCountId] was logged by another client, which leaves its reps held: its time is used up. */
+    /**
+     * The set counted in [setCountId] was logged by another client, which leaves its reps held: its time is used up.
+     * If the next count started while it saved, that one's break starts where the logged set ended.
+     */
     fun logged(setCountId: Long, nowMs: Long) {
+        if (setCountId == replacedCountId && setCountId != countId) {
+            if (replacedEnd != NONE) previousEnd = replacedEnd
+            replacedEnd = NONE
+            return
+        }
         if (setCountId != countId || firstOn == NONE) return
         endSet(nowMs)
         clear(lastCounted)
@@ -122,6 +132,7 @@ class SetTimingTracker {
     /** A workout started: what came before isn't its first set's break. */
     fun startWorkout() {
         previousEnd = NONE
+        replacedEnd = NONE
         endsAtRelease = false
         clear(lastCounted)
     }
@@ -129,6 +140,7 @@ class SetTimingTracker {
     /** Another workout took over with its lifter's set under way: that set stays timed, without a break. */
     fun forgetBreak() {
         previousEnd = NONE
+        replacedEnd = NONE
         endsAtRelease = false
     }
 

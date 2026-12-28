@@ -291,10 +291,11 @@ class LoggedLiftWeightTest {
     }
 
     /** A set logged from the web page on the set shown, as [com.swonal.kiosk.server.EmbeddedApiRouter] logs it. */
-    private fun logFromWeb(sessionId: String, exerciseId: String = BENCH, routine: Boolean = true): SetTiming? {
+    private fun logFromWeb(sessionId: String, exerciseId: String = BENCH, routine: Boolean = true, whileSaving: () -> Unit = {}): SetTiming? {
         var timing: SetTiming? = null
         runBlocking {
             repo.logRemoteSet(sessionId, exerciseId, "u-alex", 1, companionRoutine = routine, onTiming = { timing = it }) { lifterId ->
+                whileSaving()
                 repo.localEngine.logSet(
                     sessionId = sessionId, userId = lifterId, exerciseId = exerciseId, setNumber = 1, mode = "standard", modifierPct = 0,
                     weightLb = 50.0, repsCompleted = 4, remote = true, timing = timing
@@ -323,6 +324,11 @@ class LoggedLiftWeightTest {
         Thread.sleep(400)
         liftAndRelease(50.0, reps = 4)
         assertTrue((logFromWeb(first, ROW)?.breakSec ?: 9.0) in 0.3..2.0)
+        // The next lift can start while a set still saves
+        Thread.sleep(2_100)
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first, ROW, whileSaving = { Thread.sleep(400); liftAndRelease(50.0, reps = 4) })?.workSec)
+        assertTrue((logFromWeb(first, ROW)?.breakSec ?: 9.0) in 0.3..2.0, "the break since the set that was saving")
         // The same lifter's next workout starts with its first set already lifted
         liftAndRelease(50.0, reps = 4)
         val timing = logFromWeb(start())

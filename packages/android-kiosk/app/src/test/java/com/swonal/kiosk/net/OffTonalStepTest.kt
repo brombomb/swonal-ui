@@ -342,7 +342,16 @@ class OffTonalStepTest {
                     repo.localEngine.updateExercise(stored.id, place = "off-tonal")
                 }
                 repo.refreshAppState()
+                // Rep taps are refused until the startup lock check is over
+                val lockCheck = CompletableDeferred<Unit>()
+                repo.beforeLockCheckDoneForTest = { lockCheck.complete(Unit) }
                 repo.start()
+                withTimeout(15_000) {
+                    lockCheck.await()
+                    while (repo.uiStateFlow.value.authChecking) delay(10)
+                }
+                // Weight On needs a recent one, and the wait can outlast the first
+                repo.markUiHeartbeat(true)
                 if (daemonUp) withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
                 val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket, daemonRefusing)
                 assertEquals(
