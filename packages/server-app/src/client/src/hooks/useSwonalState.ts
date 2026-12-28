@@ -1734,6 +1734,11 @@ export function useSwonalState() {
 
             const prev = telemetryRef.current;
             const discreteChanged =
+              // The first live frame often reads the same as the replayed one before it
+              !!prev.snapshot !== !!frame.snapshot ||
+              !!prev.link_lost !== !!frame.link_lost ||
+              !!prev.arm_positions.rotation.left_unlocked !== !!frame.arm_positions.rotation.left_unlocked ||
+              !!prev.arm_positions.rotation.right_unlocked !== !!frame.arm_positions.rotation.right_unlocked ||
               prev.weight_enabled !== frame.weight_enabled ||
               prev.target_weight_lb !== frame.target_weight_lb ||
               prev.applied_resistance_lb !== frame.applied_resistance_lb ||
