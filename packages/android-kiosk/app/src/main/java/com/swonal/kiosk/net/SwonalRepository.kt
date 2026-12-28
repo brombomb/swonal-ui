@@ -11116,13 +11116,6 @@ class SwonalRepository(
         }
     }
 
-    /**
-     * [userId] if that lifter is still on this kiosk, else null. A routine (or queued workout) whose
-     * lifter was removed then runs for the active lifter: no session is logged to a deleted profile.
-     */
-    private fun liveLifterId(userId: String): String? =
-        userId.takeIf { id -> id.isNotBlank() && _uiStateFlow.value.users.any { it.id == id } }
-
     // --- Workouts, Routines, Sets & Rest Timer ---
 
     fun startWorkoutTemplate(template: WorkoutTemplate, resumeId: String? = null) {
@@ -11144,7 +11137,7 @@ class SwonalRepository(
             templateId = template.id.takeIf { it.isNotBlank() },
             templateName = template.name,
             blocks = blocks,
-            preferredUserId = liveLifterId(template.userId), resumeId = resumeId, expectedGeneration = generation
+            preferredUserId = template.userId.takeIf { it.isNotBlank() }, resumeId = resumeId, expectedGeneration = generation
         )
     }
 
@@ -11211,7 +11204,7 @@ class SwonalRepository(
             templateId = queued.templateId.takeIf { it.isNotBlank() },
             templateName = queued.templateName,
             blocks = queued.blocks,
-            preferredUserId = liveLifterId(queued.userId),
+            preferredUserId = queued.userId.takeIf { it.isNotBlank() },
             disengage = disengage,
             queued = queued
         )
@@ -11430,7 +11423,7 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has no exercise steps"))
             return false
         }
-        val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return false
+        if (preferredUserId == null && _uiStateFlow.value.activeUser == null) return false
         // A remote start can't take the weight shown as off while a motor is expected and its frames
         // went stale (a stalled stream, or none yet this run), or report the board link down. The
         // kiosk's own start is unchanged.
@@ -11461,6 +11454,11 @@ class SwonalRepository(
                 if (disengage) _effectsFlow.tryEmit(KioskEffect.ShowMessage(changeRefusedMessage(null)))
                 return@launch
             }
+            // A removed lifter's routine or queued workout runs for the active lifter: no session is
+            // logged to a deleted profile. Asked of the database, as the listed lifters can lag a sync.
+            val uid = preferredUserId?.takeIf { id ->
+                runCatchingCancellable { localEngine.findUser(id) != null }.getOrDefault(true)
+            } ?: _uiStateFlow.value.activeUser?.id ?: return@launch
             // Saved, but neither it nor its lifter is made active (or listed, or queued for sync)
             // until the start applies: applyExerciseChange activates them in its locked step, just
             // before the routine is shown. Until then the screen, the session mirror and a set

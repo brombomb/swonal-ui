@@ -1,3 +1,4 @@
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { prisma } from '../src/server/db';
@@ -277,5 +278,31 @@ describe('a removed lifter takes their routines and friends along', () => {
     const res = await fetch(`${baseUrl}/api/friends/import-routine/${gone.userId}/${eventId}`, { method: 'POST' });
     expect(res.status).toBe(400);
     expect(await prisma.workoutTemplate.count({ where: { userId: gone.userId } })).toBe(1);
+  });
+
+  it('counts no archived routines for a deleted lifter', async () => {
+    const gone = await lifterWithRows('archived', true);
+    await prisma.workoutTemplate.update({ where: { id: gone.templateId }, data: { archivedAt: new Date() } });
+    expect((await getUserWorkouts(gone.userId)).archivedTemplateCount).toBe(0);
+  });
+
+  it('still lists and keeps a routine whose owner is unknown', async () => {
+    // No way in under foreign keys; a damaged or hand-edited database must still show its routines.
+    const url = process.env.DATABASE_URL!;
+    const raw = new PrismaClient({ datasources: { db: { url: `${url}${url.includes('?') ? '&' : '?'}connection_limit=1` } } });
+    const id = `tpl-unknown-${Date.now()}`;
+    const userId = `nobody-${Date.now()}`;
+    try {
+      await raw.$executeRawUnsafe('PRAGMA foreign_keys = OFF');
+      await raw.workoutTemplate.create({ data: { id, userId, name: 'Unowned', blocksJson: '[]' } });
+      expect(await listedTemplateIds()).toContain(id);
+      expect(await stateTemplateIds()).toContain(id);
+      expect((await getUserWorkouts(userId)).templates.map((t) => t.id)).toEqual([id]);
+      await sweepOrphanedLifterRows(prisma);
+      expect((await prisma.workoutTemplate.findUnique({ where: { id } }))?.deletedAt).toBeNull();
+    } finally {
+      await raw.workoutTemplate.deleteMany({ where: { id } });
+      await raw.$disconnect();
+    }
   });
 });

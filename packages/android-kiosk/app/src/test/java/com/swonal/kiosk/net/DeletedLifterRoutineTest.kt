@@ -201,4 +201,46 @@ class DeletedLifterRoutineTest {
         }
         assertEquals(listOf(routine.id), repo.localEngine.listTemplates().map { it.id })
     }
+
+    private val benchBlocks = listOf(
+        WorkoutBlock(items = listOf(WorkoutBlockItem(exerciseId = "ex-bench", sets = 1, targetReps = 10, targetWeightLb = 30.0)))
+    )
+
+    private suspend fun awaitAdmitted(repo: SwonalRepository, lifterId: String) = withTimeout(5_000) {
+        while (true) {
+            val id = repo.uiStateFlow.value.sessionState.activeSessionId
+            if (id != null && repo.localEngine.listSessions(lifterId).any { it.id == id }) break
+            delay(20)
+        }
+    }
+
+    @Test
+    fun `a lifter removed since the lists were last read gets no session`() = withRepo { repo, _ ->
+        val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
+        val sam = repo.localEngine.createUser("Sam")
+        val routine = repo.localEngine.createTemplate(userId = sam.id, name = "Sam's day", description = null, blocks = benchBlocks)
+        repo.localEngine.setActiveUser(alexId)
+        repo.refreshAppState()
+        // Removed in the database (as by a sync pull); the listed lifters still have Sam.
+        assertTrue(repo.localEngine.deleteUser(sam.id))
+        assertTrue(repo.uiStateFlow.value.users.any { it.id == sam.id })
+
+        repo.startWorkoutTemplate(routine)
+        awaitAdmitted(repo, alexId)
+        assertTrue(repo.localEngine.listSessions(sam.id).isEmpty(), "no session for the removed lifter")
+    }
+
+    @Test
+    fun `a lifter added since the lists were last read gets their own queued workout`() = withRepo { repo, _ ->
+        val sam = repo.localEngine.createUser("Sam")
+        val routine = repo.localEngine.createTemplate(userId = sam.id, name = "Sam's day", description = null, blocks = benchBlocks)
+        repo.localEngine.setActiveUser(repo.uiStateFlow.value.users.first { it.name == "Alex" }.id)
+        assertEquals(sam.id, repo.localEngine.queueTemplate(routine.id)?.userId)
+        assertTrue(repo.uiStateFlow.value.users.none { it.id == sam.id })
+        repo.mirrorSessionStateForTest()
+
+        repo.startQueuedWorkout()
+        awaitAdmitted(repo, sam.id)
+        assertEquals(sam.id, repo.uiStateFlow.value.sessionState.activeUserId)
+    }
 }

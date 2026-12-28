@@ -270,7 +270,7 @@ export async function getUserWorkouts(userId: string) {
     orderBy: { createdAt: 'desc' },
   });
   const archivedTemplateCount = await prisma.workoutTemplate.count({
-    where: { userId, deletedAt: null, archivedAt: { not: null } },
+    where: { userId, deletedAt: null, archivedAt: { not: null }, ...LIVE_OWNER },
   });
   const sessions = await prisma.workoutSession.findMany({
     where: { userId, ...LIVE_SESSION },

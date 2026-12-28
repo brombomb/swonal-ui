@@ -2,8 +2,11 @@ import { Prisma } from '@prisma/client';
 
 type LifterRowWriter = Pick<Prisma.TransactionClient, 'workoutTemplate' | 'friend'>;
 
-/** Where-clause part for routines (or friends) whose lifter is still live. */
-export const LIVE_OWNER = { user: { deletedAt: null } } as const;
+/**
+ * Where-clause part for routines (or friends) whose lifter isn't deleted: the exact opposite of what
+ * the sweep flags, so a row whose owner is merely unknown is still listed.
+ */
+export const LIVE_OWNER = { NOT: { user: { deletedAt: { not: null } } } };
 
 /**
  * Soft-deletes live routines and friends whose lifter is deleted, as DELETE /users/:id does for its
