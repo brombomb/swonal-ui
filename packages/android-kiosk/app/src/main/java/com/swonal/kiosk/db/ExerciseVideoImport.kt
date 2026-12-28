@@ -80,7 +80,12 @@ private fun recoverVideoImports(db: SQLiteConnection, mediaDir: File, active: Fi
     }
     for (staging in stagingDirs) {
         val journal = File(staging, "published")
-        if (!journal.isFile) continue
+        if (!journal.isFile) {
+            // During startup recovery (active == null), remove orphaned staging dirs from crashed
+            // imports that never reached publication.
+            if (active == null) staging.deleteRecursively()
+            continue
+        }
         for (name in journal.readLines()) {
             if (!isVideoPackMedia("/media/$name")) continue
             val sql = "SELECT 1 FROM exercises WHERE video_pack_media_url = ? OR media_url = ? LIMIT 1"
@@ -114,6 +119,7 @@ private suspend fun stageVideoArchive(input: InputStream, size: Long, archive: F
 }
 
 private fun publishVideoClip(clip: File, dest: File, staging: File) {
+    dest.parentFile?.mkdirs()
     if (!dest.exists()) {
         FileOutputStream(File(staging, "published"), true).use { journal ->
             journal.write((dest.name + "\n").toByteArray())

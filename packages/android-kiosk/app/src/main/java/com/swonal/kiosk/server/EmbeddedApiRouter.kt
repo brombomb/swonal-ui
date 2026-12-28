@@ -642,21 +642,31 @@ class EmbeddedApiRouter(
                 session.headers.containsKey("transfer-encoding") || session.headers.containsKey("content-encoding"))
                 return error(Status.BAD_REQUEST, "Choose an exercise video ZIP.")
             if (size > MAX_VIDEO_PACK_BYTES) return error(Status.PAYLOAD_TOO_LARGE, "Video pack exceeds 128 MiB.")
-            if (repo.uiStateFlow.value.authRequired) return error(Status.FORBIDDEN, "Kiosk is locked.")
+            if (repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+                return error(Status.FORBIDDEN, "Kiosk is locked.")
+            }
             if (!videoImportMutex.tryLock()) return error(Status.CONFLICT, "Another video pack is importing.")
             var committed = false
             try {
                 val result = engine.db.importExerciseVideos(
                     session.inputStream, size, server.mediaDir, repo.builtInExerciseCatalog(),
-                    unlocked = { !repo.uiStateFlow.value.authRequired && server.isRequestStillAuthenticated(session) },
+                    unlocked = {
+                        repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                            server.isRequestStillAuthenticated(session)
+                    },
                     overwriteExistingMedia = queryParam(session, "overwrite") == "true",
                     onCommitted = { committed = true }
-                ) { !repo.uiStateFlow.value.authRequired && server.checkRequestAuth(session).authenticated }
+                ) {
+                    repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                        server.checkRequestAuth(session).authenticated
+                }
                 return jsonOk(SwonalJson.encodeToString(result))
             } catch (_: IllegalArgumentException) {
                 return error(Status.BAD_REQUEST, "Invalid video pack or import unavailable.")
             } catch (_: java.util.zip.ZipException) {
                 return error(Status.BAD_REQUEST, "Invalid video ZIP.")
+            } catch (_: Exception) {
+                return error(Status.INTERNAL_ERROR, "Video pack import failed.")
             } finally {
                 try {
                     // Publication is durable even if the request is cancelled after COMMIT.
@@ -1213,6 +1223,9 @@ class EmbeddedApiRouter(
 
     private suspend fun handleDaemon(session: IHTTPSession, m: Method, segs: List<String>): Response {
         val route = segs.drop(2).joinToString("/")
+        if (m != Method.GET && repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+        }
         return when {
             m == Method.GET && route == "health" -> {
                 val h = repo.localDaemon.fetchDirectHealth()
@@ -1231,7 +1244,17 @@ class EmbeddedApiRouter(
                     return server.jsonError(Status.CONFLICT, refusal)
                 }
                 try {
-                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    if (repo.isWeightCurrentlyEngaged()) {
+                        val confirm = repo.disableWeightAndConfirmOff()
+                        if (confirm != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
+                            repo.isWeightCurrentlyEngaged()
+                        ) {
+                            return server.jsonError(
+                                Status.CONFLICT,
+                                "Could not confirm weight disengage — aborting Stock Tonal switch"
+                            )
+                        }
+                    }
                     val ok = repo.localDaemon.switchToStockModeDirect()
                     jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
                 } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {

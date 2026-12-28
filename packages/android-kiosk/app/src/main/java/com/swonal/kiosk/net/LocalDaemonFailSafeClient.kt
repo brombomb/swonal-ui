@@ -352,12 +352,16 @@ class LocalDaemonFailSafeClient(
     fun stop() {
         started.set(false)
         reconnectJob?.cancel()
-        pingJob?.cancel()
         reconnectJob = null
-        pingJob = null
-        webSocket?.close(1000, "Stopped")
-        webSocket = null
-        _connected.value = false
+        val closing = synchronized(socketLock) {
+            pingJob?.cancel()
+            pingJob = null
+            val ws = webSocket
+            webSocket = null
+            _connected.value = false
+            ws
+        }
+        closing?.close(1000, "Stopped")
     }
 
     fun reconnectNow() {
@@ -365,9 +369,15 @@ class LocalDaemonFailSafeClient(
             start()
             return
         }
-        webSocket?.cancel()
-        webSocket = null
-        _connected.value = false
+        val cancelled = synchronized(socketLock) {
+            pingJob?.cancel()
+            pingJob = null
+            val ws = webSocket
+            webSocket = null
+            _connected.value = false
+            ws
+        }
+        cancelled?.cancel()
     }
 
     private fun connectLoop() {
@@ -396,6 +406,7 @@ class LocalDaemonFailSafeClient(
         // waits for webSocket == null and never opened another one. The lock makes the callbacks
         // wait until webSocket points at their socket.
         synchronized(socketLock) {
+            if (!started.get()) return
             webSocket = wsClient.newWebSocket(req, socketListener())
         }
     }
@@ -406,6 +417,11 @@ class LocalDaemonFailSafeClient(
         private val heldPresses = HeldButtonPressMatcher()
 
         override fun onOpen(ws: WebSocket, response: Response) {
+            val current = synchronized(socketLock) { started.get() && webSocket === ws }
+            if (!current) {
+                ws.close(1000, "Stale socket")
+                return
+            }
             lastFrameAtMs = System.currentTimeMillis()
             synchronized(expectationLock) {
                 // Before anything else can go out on this socket (sendIfOpen waits for
@@ -431,9 +447,20 @@ class LocalDaemonFailSafeClient(
                     pings = SocketPings(ws)
                     pendingAck = null
                 }
-                _connected.value = true
+                val stillCurrent = synchronized(socketLock) {
+                    if (!started.get() || webSocket !== ws) {
+                        false
+                    } else {
+                        _connected.value = true
+                        true
+                    }
+                }
+                if (!stillCurrent) {
+                    ws.close(1000, "Stale socket")
+                    return
+                }
             }
-            startPingLoop()
+            startPingLoop(ws)
         }
 
         override fun onMessage(ws: WebSocket, text: String) {
@@ -530,27 +557,37 @@ class LocalDaemonFailSafeClient(
         }
     }
 
-    private fun startPingLoop() {
-        pingJob?.cancel()
-        pingJob = scope.launch(Dispatchers.IO) {
-            while (isActive && _connected.value) {
-                val now = System.currentTimeMillis()
-                // Detect half-open / stalled local socket within 2.5s
-                if (lastFrameAtMs > 0L && now - lastFrameAtMs > 2500L) {
-                    webSocket?.cancel()
-                    webSocket = null
-                    _connected.value = false
-                    break
-                }
-                // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
-                if (uiAliveCheck()) {
-                    webSocket?.let { ws ->
+    private fun startPingLoop(targetWs: WebSocket) {
+        synchronized(socketLock) {
+            if (!started.get() || webSocket !== targetWs) return
+            pingJob?.cancel()
+            pingJob = scope.launch(Dispatchers.IO) {
+                while (isActive && _connected.value) {
+                    val currentWs = synchronized(socketLock) { webSocket }
+                    if (currentWs !== targetWs) break
+                    val now = System.currentTimeMillis()
+                    // Detect half-open / stalled local socket within 2.5s
+                    if (lastFrameAtMs > 0L && now - lastFrameAtMs > 2500L) {
+                        val dropped = synchronized(socketLock) {
+                            if (webSocket === targetWs) {
+                                webSocket = null
+                                _connected.value = false
+                                targetWs
+                            } else {
+                                null
+                            }
+                        }
+                        dropped?.cancel()
+                        break
+                    }
+                    // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
+                    if (uiAliveCheck()) {
                         // Counted for WeightAck; uncounted on a socket the count isn't for (its pongs aren't counted
                         // either), so the heartbeat never depends on that bookkeeping.
-                        synchronized(pingLock) { sendPingLocked(ws) ?: sendOn(ws, buildJsonObject { put("type", "ping") }) }
+                        synchronized(pingLock) { sendPingLocked(targetWs) ?: sendOn(targetWs, buildJsonObject { put("type", "ping") }) }
                     }
+                    delay(1500L)
                 }
-                delay(1500L)
             }
         }
     }

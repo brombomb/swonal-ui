@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 class SafetyDisclaimerDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 580
+    override val dismissOnWeightEngaged: Boolean = false
 
     private val requireAcceptance: Boolean
         get() = arguments?.getBoolean(ARG_REQUIRE_ACCEPTANCE, true) ?: true
@@ -178,7 +179,10 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
 
     private fun dismissForSafety() {
         if (isAdded) {
-            parentFragmentManager.setFragmentResult(RESULT_KEY_SAFETY_DISMISSED, Bundle.EMPTY)
+            val hasSettingsParent = parentFragmentManager.fragments.any { it is AppSettingsDialog && it.isAdded }
+            if (hasSettingsParent) {
+                parentFragmentManager.setFragmentResult(RESULT_KEY_SAFETY_DISMISSED, Bundle.EMPTY)
+            }
             dismissAllowingStateLoss()
         }
     }

@@ -650,7 +650,9 @@ class SwonalRepository(
     /** Built-in exercises: assets/catalog/exercises.json, copied from packages/catalog at build time. */
     private val exerciseCatalogJson: String? = null,
     /** Values older seeds wrote (assets/catalog/legacy-seed.json): lets the reconcile update old rows. */
-    private val exerciseLegacySeedJson: String? = null
+    private val exerciseLegacySeedJson: String? = null,
+    /** App files root for synced form media (`<mediaRootDir>/media`); falls back to DB parent in tests. */
+    private val mediaRootDir: java.io.File? = null
 ) {
     private enum class TelemetrySource { NONE, SERVER, LOCAL }
 
@@ -1190,7 +1192,7 @@ class SwonalRepository(
         prefs = prefs,
         scope = scope,
         tlsConfig = tlsConfig,
-        mediaRootDir = localDbPath?.let { java.io.File(it).parentFile },
+        mediaRootDir = mediaRootDir ?: localDbPath?.let { java.io.File(it).parentFile },
         onStatusUpdate = { connected, pending, lastMs, err ->
             _uiStateFlow.update {
                 it.copy(
@@ -2018,6 +2020,7 @@ class SwonalRepository(
     private var engageBlockedWhileAsleep = false
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
+    private val serverSocketLock = Any()
     @Volatile
     private var serverWs: WebSocket? = null
     @Volatile
@@ -2289,12 +2292,17 @@ class SwonalRepository(
         musicPollJob?.cancel()
         prBannerJob?.cancel()
         wsReconnectJob = null
-        wsPingJob = null
         restTimerJob = null
         musicPollJob = null
         prBannerJob = null
-        serverWs?.close(1000, "App stopping")
-        serverWs = null
+        val closingWs = synchronized(serverSocketLock) {
+            wsPingJob?.cancel()
+            wsPingJob = null
+            val ws = serverWs
+            serverWs = null
+            ws
+        }
+        closingWs?.close(1000, "App stopping")
         forgetServerTelemetry()
         cloudSyncManager.stop()
         localDaemon.stop()
@@ -2348,8 +2356,14 @@ class SwonalRepository(
                 syncError = null
             )
         }
-        serverWs?.cancel()
-        serverWs = null
+        val cancelledWs = synchronized(serverSocketLock) {
+            wsPingJob?.cancel()
+            wsPingJob = null
+            val ws = serverWs
+            serverWs = null
+            ws
+        }
+        cancelledWs?.cancel()
         // The cancelled socket's onFailure no longer finds it current, so it won't do this.
         forgetServerTelemetry()
         // Another server's sessions: its first session_state is not a change from this one's.
@@ -2930,56 +2944,80 @@ class SwonalRepository(
         val wsUrl = SwonalPreferences.toWebSocketUrl(server)
         val reqBuilder = Request.Builder().url(wsUrl)
         api.buildAuthHeaders(reqBuilder, prefs.serverUrl)
-        serverWs = api.okHttpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                lastServerFrameAtMs = System.currentTimeMillis()
-                // The server's first session_state on this socket is news, whatever it said before.
-                synchronized(telemetryLock) { lastServerExerciseId = null }
-                _uiStateFlow.update { it.copy(wsConnected = true) }
-                startServerPingLoop()
-                scope.launch {
-                    refreshAppState()
-                    refreshDaemonHealth()
-                    scheduleLaunchRestoreIfPending()
-                }
-            }
-
-            override fun onMessage(ws: WebSocket, text: String) {
-                lastServerFrameAtMs = System.currentTimeMillis()
-                val msg = WsMessageParser.parse(text) ?: return
-                if (msg is WsInboundMessage.SessionStateUpdate && (ws !== serverWs || server != prefs.serverUrl)) return
-                handleServerWsMessage(msg, ws)
-            }
-
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(1000, null)
-            }
-
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (serverWs === ws) {
-                    serverWs = null
-                    wsPingJob?.cancel()
-                    forgetServerTelemetry()
-                    if (code == 4401) prefs.lastKnownAuthEnabled = true
-                    _uiStateFlow.update {
-                        it.copy(
-                            wsConnected = false,
-                            authRequired = if (code == 4401) true else it.authRequired
-                        )
+        synchronized(serverSocketLock) {
+            if (!started.get() || serverWs != null) return
+            serverWs = api.okHttpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    val isCurrent = synchronized(serverSocketLock) { started.get() && serverWs === ws }
+                    if (!isCurrent) {
+                        ws.close(1000, "Stale socket")
+                        return
+                    }
+                    lastServerFrameAtMs = System.currentTimeMillis()
+                    // The server's first session_state on this socket is news, whatever it said before.
+                    synchronized(telemetryLock) { lastServerExerciseId = null }
+                    _uiStateFlow.update { it.copy(wsConnected = true) }
+                    startServerPingLoop(ws)
+                    scope.launch {
+                        refreshAppState()
+                        refreshDaemonHealth()
+                        scheduleLaunchRestoreIfPending()
                     }
                 }
-            }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                android.util.Log.e("SwonalRepo", "WebSocket failure on ${prefs.serverUrl}: ${t.javaClass.name}: ${t.message}", t)
-                if (serverWs === ws) {
-                    serverWs = null
-                    wsPingJob?.cancel()
-                    forgetServerTelemetry()
-                    _uiStateFlow.update { it.copy(wsConnected = false) }
+                override fun onMessage(ws: WebSocket, text: String) {
+                    lastServerFrameAtMs = System.currentTimeMillis()
+                    val msg = WsMessageParser.parse(text) ?: return
+                    if (msg is WsInboundMessage.SessionStateUpdate && (ws !== serverWs || server != prefs.serverUrl)) return
+                    handleServerWsMessage(msg, ws)
                 }
-            }
-        })
+
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                    ws.close(1000, null)
+                }
+
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    val dropped = synchronized(serverSocketLock) {
+                        if (serverWs === ws) {
+                            serverWs = null
+                            wsPingJob?.cancel()
+                            wsPingJob = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (dropped) {
+                        forgetServerTelemetry()
+                        if (code == 4401) prefs.lastKnownAuthEnabled = true
+                        _uiStateFlow.update {
+                            it.copy(
+                                wsConnected = false,
+                                authRequired = if (code == 4401) true else it.authRequired
+                            )
+                        }
+                    }
+                }
+
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    android.util.Log.e("SwonalRepo", "WebSocket failure on ${prefs.serverUrl}: ${t.javaClass.name}: ${t.message}", t)
+                    val dropped = synchronized(serverSocketLock) {
+                        if (serverWs === ws) {
+                            serverWs = null
+                            wsPingJob?.cancel()
+                            wsPingJob = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (dropped) {
+                        forgetServerTelemetry()
+                        _uiStateFlow.update { it.copy(wsConnected = false) }
+                    }
+                }
+            })
+        }
     }
 
     /**
@@ -2995,24 +3033,37 @@ class SwonalRepository(
         }
     }
 
-    private fun startServerPingLoop() {
-        wsPingJob?.cancel()
-        wsPingJob = scope.launch(Dispatchers.IO) {
-            while (isActive && _uiStateFlow.value.wsConnected) {
-                val now = System.currentTimeMillis()
-                // Cancel half-open server socket within 2.5s so local fail-safe takes over immediately
-                if (lastServerFrameAtMs > 0L && now - lastServerFrameAtMs > 2500L) {
-                    serverWs?.cancel()
-                    serverWs = null
-                    forgetServerTelemetry()
-                    _uiStateFlow.update { it.copy(wsConnected = false) }
-                    break
+    private fun startServerPingLoop(targetWs: WebSocket) {
+        synchronized(serverSocketLock) {
+            if (!started.get() || serverWs !== targetWs) return
+            wsPingJob?.cancel()
+            wsPingJob = scope.launch(Dispatchers.IO) {
+                while (isActive && _uiStateFlow.value.wsConnected) {
+                    if (synchronized(serverSocketLock) { serverWs !== targetWs }) break
+                    val now = System.currentTimeMillis()
+                    // Cancel half-open server socket within 2.5s so local fail-safe takes over immediately
+                    if (lastServerFrameAtMs > 0L && now - lastServerFrameAtMs > 2500L) {
+                        val dropped = synchronized(serverSocketLock) {
+                            if (serverWs === targetWs) {
+                                serverWs = null
+                                targetWs
+                            } else {
+                                null
+                            }
+                        }
+                        if (dropped != null) {
+                            dropped.cancel()
+                            forgetServerTelemetry()
+                            _uiStateFlow.update { it.copy(wsConnected = false) }
+                        }
+                        break
+                    }
+                    synchronized(telemetryLock) { retryPendingWorkInStop() }
+                    if (isUiAliveForWatchdog()) {
+                        sendWs(buildJsonObject { put("type", "ping") })
+                    }
+                    delay(1500L)
                 }
-                synchronized(telemetryLock) { retryPendingWorkInStop() }
-                if (isUiAliveForWatchdog()) {
-                    sendWs(buildJsonObject { put("type", "ping") })
-                }
-                delay(1500L)
             }
         }
     }
@@ -5061,14 +5112,21 @@ class SwonalRepository(
     }
 
     suspend fun disableWeightAndAwait(): Boolean {
+        val localBefore = localDaemon.telemetrySnapshot().frames
         sendWs(buildJsonObject { put("type", "disable_weight") })
         val localOk = localDaemon.emergencyDisableWeight()
-        // Wait briefly for telemetry to confirm weight is off
+        // Wait briefly for telemetry to confirm weight is off; never treat an acknowledged write
+        // as success while telemetry still shows engaged, and never treat absent/stale telemetry
+        // as confirmation when the disengage request itself failed.
         repeat(6) {
-            if (!isWeightCurrentlyEngaged()) return true
+            val now = localDaemon.telemetrySnapshot()
+            val freshOff = now.frames > localBefore && now.offRun > 0
+            if (!isWeightCurrentlyEngaged() && (localOk || freshOff)) return true
             delay(50L)
         }
-        return localOk || !isWeightCurrentlyEngaged()
+        val now = localDaemon.telemetrySnapshot()
+        val freshOff = now.frames > localBefore && now.offRun > 0
+        return localOk || (!isWeightCurrentlyEngaged() && freshOff)
     }
 
     /**

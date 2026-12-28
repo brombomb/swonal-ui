@@ -2329,13 +2329,24 @@ class SwonalDatabase(
         out
     }
 
-    /** Creates an atomic SQLite snapshot backup via VACUUM INTO. */
+    /** Creates an atomic SQLite snapshot backup via VACUUM INTO, stripping device auth secrets. */
     suspend fun exportBackupToFile(destFile: File): File = withDb { c ->
         destFile.parentFile?.mkdirs()
         if (destFile.exists()) destFile.delete()
         c.prepare("VACUUM INTO ?").useStmt { s ->
             s.bindText(1, destFile.absolutePath)
             s.step()
+        }
+        // Strip local API token and session secret so exported backups never expose auth secrets.
+        runCatching {
+            val backupConn = BundledSQLiteDriver().open(destFile.absolutePath)
+            try {
+                backupConn.prepare(
+                    "DELETE FROM app_settings WHERE key IN ('local_api_token', 'session_secret')"
+                ).useStmt { it.step() }
+            } finally {
+                backupConn.close()
+            }
         }
         destFile
     }
