@@ -23,6 +23,7 @@ import com.swonal.kiosk.db.listPrograms
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.HeldWorkout
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.net.KioskUiState
@@ -102,6 +103,12 @@ internal class LookHome(private val look: WorkoutLook) {
 
     /** The lifter's program, read off the main thread when the lifter, their sets, the day or this screen changes. */
     suspend fun observe() {
+        look.launch {
+            repo.heldWorkouts.collect {
+                key = ""
+                render()
+            }
+        }
         val user = repo.uiStateFlow.map { ui -> ui.activeUser?.id.takeUnless { ui.authRequired || ui.authChecking } }.distinctUntilChanged()
         combine(user, repo.setsLoggedFlow, StreakFlame.dayTicks(), refresh) { id, _, _, _ -> id }.collectLatest { id ->
             val found = try {
@@ -191,7 +198,33 @@ internal class LookHome(private val look: WorkoutLook) {
             people.addView(k.pill("Take turns", 14f, 20f, 40f) { startSharing() }, k.lp(LookKit.WRAP, 40f))
         }
         val working = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
-        open.text = if (working) "${ui.activeUser?.name ?: "A lifter"}'s workout is still open" else ""
+        open.text = if (working) "${ui.activeUser?.name ?: "A lifter"}'s workout is still open" else waiting(ui)
+    }
+
+    /** Whose workouts wait to be picked up. */
+    private fun waiting(ui: KioskUiState): String {
+        val names = repo.heldWorkouts.value.mapNotNull { h -> ui.users.firstOrNull { it.id == h.lifterId }?.name }
+        return when (names.size) {
+            0 -> ""
+            1 -> "${names[0]}'s workout is paused"
+            else -> "Paused: ${names.joinToString(", ")}"
+        }
+    }
+
+    /** A workout stepped away from: on with it, or done with it. */
+    private fun pausedCard(held: HeldWorkout): View {
+        val c = k.c
+        val card = k.row(8f)
+        card.background = k.box(ColorMath.withAlpha(c.accent, 0.16f), 18f, c.accent, 1.2f)
+        card.setPadding(k.u(14f), k.u(11f), k.u(14f), k.u(11f))
+        val words = k.column(3f)
+        words.addView(k.text(12.5f, 700, c.accentInk, "Paused"))
+        words.addView(k.text(18f, 700, c.text, held.name))
+        words.addView(k.text(12.5f, 400, c.soft, "Set ${held.stepIdx + 1} of ${held.steps.size} is next"))
+        card.addView(words, k.lp(0f, LookKit.WRAP, 1f))
+        card.addView(k.pill("End", 14.5f, 14f, 38f) { look.askEndPaused(held) }, k.lp(LookKit.WRAP, 38f))
+        card.addView(k.pill("Resume", 14.5f, 16f, 38f, lit = true) { if (!repo.isWeightCurrentlyEngaged()) repo.resumeHeldWorkout(held) }, k.lp(LookKit.WRAP, 38f))
+        return card
     }
 
     // ---------------------------------------------------------------- home
@@ -201,10 +234,13 @@ internal class LookHome(private val look: WorkoutLook) {
         val c = k.c
         homeBox.removeAllViews()
         homeBox.addView(k.text(21f, 800, c.text, "What are we doing?"), k.lp(LookKit.MATCH, 30f))
+        val paused = repo.heldWorkouts.value.filter { it.isFor(ui.activeUser?.id) }
+        paused.forEach { homeBox.addView(pausedCard(it), k.lp(LookKit.MATCH, LookKit.WRAP)) }
         val today = programTemplate(ui.templates)
         val scheduled = if (today == null) scheduledToday(ui.templates, ui.activeUser?.id) else null
         val tpl = today ?: scheduled
-        if (tpl != null) {
+        // Paused, today's workout is picked up above, not started over
+        if (tpl != null && paused.none { it.templateId == tpl.id }) {
             val week = plan?.takeIf { today != null }?.let { p ->
                 "Today · Week ${p.weeks.runningFold(0) { n, w -> n + w.size }.indexOfFirst { it > p.completed }.coerceAtLeast(1)}"
             } ?: "Today"

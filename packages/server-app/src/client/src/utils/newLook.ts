@@ -1,4 +1,12 @@
 import type { Exercise } from '../types';
+import type { WeightLoad } from './motorCommands';
+
+/** Whether the new look is on in this browser (off until it is turned on). */
+export const newLookOn = (): boolean =>
+  typeof window !== 'undefined' && window.localStorage?.getItem('swonal_new_look') === '1';
+
+/** What a free lift starts at in the new look, as the kiosk's `startsLow`: the lowest weight, never one worked out from records. */
+export const lowestLoad = (minLb: number): WeightLoad => ({ weightLb: minLb, mode: 'standard', modifierPct: 0 });
 
 /**
  * The new look's decisions, kept apart from its drawing so they can be tested. Same as the kiosk's `LookLogic.kt`:

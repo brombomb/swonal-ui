@@ -216,11 +216,13 @@ private class MemoryPrefs : SharedPreferences {
 /**
  * @param legacyWeightRange the 5-200 lb motor range these tests were written for ([useLegacyWeightRangeForTest]);
  *   false: the real per-model rule (a Tonal 1's 100 lb until the fake daemon's /health says otherwise).
+ * @param startsLow the new look's rules ([SwonalPreferences.startsLow]); false: the classic screen's.
  */
 internal fun withCoachRepo(
     unit: String = "LB",
     seed: String = CoachRepoHarness.seedJson(unit),
     legacyWeightRange: Boolean = true,
+    startsLow: Boolean = false,
     body: suspend CoachRepoHarness.() -> Unit
 ) {
     val seedJson = seed
@@ -278,7 +280,7 @@ internal fun withCoachRepo(
     }
     daemon.start()
     val repo = SwonalRepository(
-        prefs = SwonalPreferences(context),
+        prefs = SwonalPreferences(context).also { it.newLook = startsLow },
         scope = scope,
         localDaemonOverride = LocalDaemonFailSafeClient(
             daemonBaseUrlProvider = { "http://127.0.0.1:${daemon.port}" },

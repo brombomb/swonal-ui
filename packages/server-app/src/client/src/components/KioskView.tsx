@@ -1,3 +1,4 @@
+import { newLookOn } from '../utils/newLook';
 import { isTimedOnly } from '../utils/setPlan';
 import { closeLoadedLibrary } from '../utils/workoutStart';
 import { ProgramInterval } from './ProgramInterval';
@@ -316,7 +317,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [isMockMode, setIsMockMode] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   // The new look, or this screen: chosen in this browser, and only with the weight off.
-  const [newLook, setNewLook] = useState(() => window.localStorage.getItem('swonal_new_look') === '1');
+  const [newLook, setNewLook] = useState(newLookOn);
   const chooseLook = (next: boolean) => {
     if (telemetry.weight_enabled) return;
     window.localStorage.setItem('swonal_new_look', next ? '1' : '0');

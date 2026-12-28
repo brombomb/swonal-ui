@@ -300,6 +300,21 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_NEW_LOOK, value).apply()
         }
 
+    /**
+     * Weights start at the motor's lowest whenever nobody asked for one: as the app opens, for a new lifter, in Free Lift
+     * and in Just Lift. Routines still load their own. The weight also only comes on while the dial is on screen. Only with
+     * the new look; the classic screen keeps its own rules.
+     */
+    val startsLow: Boolean
+        get() = newLook
+
+    /** Workouts put aside ([com.swonal.kiosk.model.HeldWorkout]), kept over a restart. */
+    var heldWorkouts: List<com.swonal.kiosk.model.HeldWorkout>
+        get() = com.swonal.kiosk.model.HeldWorkout.fromJson(prefs.getString(KEY_HELD_WORKOUTS, null))
+        set(value) {
+            prefs.edit().putString(KEY_HELD_WORKOUTS, com.swonal.kiosk.model.HeldWorkout.toJson(value)).apply()
+        }
+
     /** New look: whether this lifter wants the range and speed graphs while lifting. */
     fun lookShowsData(userId: String): Boolean = prefs.getBoolean(KEY_LOOK_SHOWS_DATA + userId, false)
 
@@ -662,6 +677,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SCREEN_SLEEP_BACKLIGHT_OFF = "screen_sleep_backlight_off"
         private const val KEY_SCREEN_BRIGHTNESS_PCT = "screen_brightness_pct"
         private const val KEY_NEW_LOOK = "new_look"
+        private const val KEY_HELD_WORKOUTS = "held_workouts"
         private const val KEY_LOOK_SHOWS_DATA = "look_shows_data_"
         private const val KEY_STOCK_TONAL_DISABLED = "stock_tonal_disabled"
         private const val KEY_BOOT_TAKE_OVER_MOTOR = "boot_take_over_motor"

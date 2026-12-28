@@ -74,6 +74,7 @@ import {
   startBootstrapLoad,
 } from '../utils/bootstrapState';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
+import { lowestLoad, newLookOn } from '../utils/newLook';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
@@ -2207,6 +2208,8 @@ export function useSwonalState() {
         }
         if (currentStep) {
           load = routineStepLoad(currentStep);
+        } else if (newLookOn()) {
+          load = lowestLoad(MIN_WEIGHT_LB);
         } else {
           const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
           const prs = prsResp.ok ? ((await prsResp.json()) as PersonalRecord[]) : [];
@@ -2345,7 +2348,9 @@ export function useSwonalState() {
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
+        newLookOn()
+          ? lowestLoad(MIN_WEIGHT_LB)
+          : loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
         activeUser?.id
       );
       return true;
@@ -2369,7 +2374,8 @@ export function useSwonalState() {
     setSelectedExerciseId(JUST_LIFT_ID);
     // A load still owed was for the step or exercise before
     owedLoadDropped(owedStepLoad.clear(), false);
-  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad]);
+    if (newLookOn()) sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id);
+  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, activeUser?.id]);
 
   const startWorkoutTemplate = useCallback(
     async (

@@ -91,6 +91,9 @@ internal class WorkoutLook(
     private var full = 0
     private var lighter = ""
     private var lastTime: String? = null
+
+    /** The dial's screen came or went ([com.swonal.kiosk.ui.MainActivity] tells the repository). */
+    var onScreenChanged: (() -> Unit)? = null
     private var lastSet: SetLog? = null
     private val trace = SetTrace()
     /** Whether [trace] is of the set counted now, not of the one before a set counted by hand. */
@@ -451,7 +454,15 @@ internal class WorkoutLook(
         closeMenu()
         loggingIn = null
         place.logOut()
+        leave()
+    }
+
+    /** "Who's lifting?" is up: a routine is put aside for its lifter, and the next one starts at the lowest weight. */
+    private fun leave() {
         loggedIn = place.chosen != LookScreen.WHO
+        if (!loggedIn) {
+            if (ui.routineSteps.isNotEmpty()) repo.holdWorkout() else repo.startLowForNextLifter()
+        }
         refresh()
     }
 
@@ -490,7 +501,10 @@ internal class WorkoutLook(
         ) return
         val now = Seen(moment, on, full, lighter, b.minus, b.plus, auto, offered, f.profileMode, f.modifierPct, f.accessory, slow, screen, over)
         seen = now
-        if (now.screen != s.screen) drawScreen(screen)
+        if (now.screen != s.screen) {
+            drawScreen(screen)
+            onScreenChanged?.invoke()
+        }
         if (now.mode != s.mode || now.pct != s.pct || now.on != s.on) drawModes(f)
         if (now.accessory != s.accessory || now.on != s.on) {
             attachBar.select(setOf(f.accessory.uppercase(Locale.US)))
@@ -515,9 +529,10 @@ internal class WorkoutLook(
         }
         if (userId != null && userId != ui.activeUser?.id) {
             loggingIn = userId
-            repo.switchUser(userId)
+            repo.logInAs(userId)
             return
         }
+        repo.startLowForNextLifter()
         finishLogIn()
         refresh()
     }
@@ -532,8 +547,7 @@ internal class WorkoutLook(
         closeMenu()
         loggingIn = null
         place.logOut()
-        loggedIn = place.chosen != LookScreen.WHO
-        refresh()
+        leave()
     }
 
     // ---------------------------------------------------------------- drawing
@@ -838,9 +852,10 @@ internal class WorkoutLook(
         if (!ui.justLift) item(box, "Log a set by hand") { repo.logCompletedSet() }
         val open = ui.sessionState.activeSessionId != null || ui.routineSteps.isNotEmpty()
         if (open) {
-            item(box, "Step away", note = "Logs you out. Your place stays") { logOut() }
+            item(box, "Step away", note = if (ui.routineSteps.isEmpty()) "Logs you out" else "Pauses it. Resume when you're back") { logOut() }
             if (ui.sessionState.activeSessionId != null) {
                 item(box, "End workout", note = "Keeps the sets you did") { if (step != null) confirmEnd() else repo.finishWorkout() }
+                item(box, "End without saving", note = "Removes the sets you did") { confirmDiscard() }
             }
         } else {
             item(box, "Home") { go(LookScreen.HOME) }
@@ -859,12 +874,48 @@ internal class WorkoutLook(
         words.addView(k.text(12.5f, 400, k.c.soft, "$left of $total sets are left. " + if (program) "Your program counts this day as done and moves on." else "The sets you did are saved.").apply { maxLines = 3 })
         box.addView(words, k.lp(LookKit.MATCH, LookKit.WRAP))
         item(box, "Keep lifting", lit = true) {}
-        item(box, "End workout") { repo.finishWorkout() }
+        item(box, "End and save") { repo.finishWorkout() }
+        item(box, "End without saving", note = if (program) "Your program stays on this day" else "Removes the sets you did") { confirmDiscard() }
+    }
+
+    /** Asked once more: the sets can't be brought back. */
+    private fun confirmDiscard() = openMenu(263f) { box ->
+        val k = kit
+        val words = k.column(4f)
+        words.setPadding(k.u(10f), k.u(7f), k.u(10f), k.u(9f))
+        words.addView(k.text(15.5f, 700, k.c.text, "End without saving?"))
+        val everyone = if (ui.sessionState.partnerModeEnabled) "Everyone's sets in this workout are" else "Every set in this workout is"
+        words.addView(k.text(12.5f, 400, k.c.soft, "$everyone removed. You can't get them back.").apply { maxLines = 3 })
+        box.addView(words, k.lp(LookKit.MATCH, LookKit.WRAP))
+        item(box, "Keep lifting", lit = true) {}
+        item(box, "Don't save it") { repo.discardWorkout() }
+    }
+
+    /** Done with a paused workout without going back to it. */
+    internal fun askEndPaused(held: com.swonal.kiosk.model.HeldWorkout) = openMenu(263f) { box ->
+        val k = kit
+        val words = k.column(4f)
+        words.setPadding(k.u(10f), k.u(7f), k.u(10f), k.u(9f))
+        words.addView(k.text(15.5f, 700, k.c.text, "End ${held.name}?"))
+        box.addView(words, k.lp(LookKit.MATCH, LookKit.WRAP))
+        item(box, "Keep it paused", lit = true) {}
+        item(box, "End and save", note = "Keeps the sets you did") { repo.endHeldWorkout(held, save = true) }
+        item(box, "End without saving", note = "Removes them. You can't get them back") { repo.endHeldWorkout(held, save = false) }
+    }
+
+    /** Someone else from the lifting screen: a routine is its lifter's, so it is put aside first, unless they take turns. */
+    private fun takeOver(id: String) {
+        if (ui.routineSteps.isNotEmpty() && !ui.sessionState.partnerModeEnabled) {
+            logOut()
+            logIn(id)
+        } else {
+            repo.switchUser(id)
+        }
     }
 
     private fun openLifters() = openMenu(200f, left = 26f) { box ->
         ui.users.take(MENU_LIFTERS).forEach { u ->
-            item(box, u.name, note = if (u.id == ui.activeUser?.id) "Lifting now" else null) { if (u.id != ui.activeUser?.id) repo.switchUser(u.id) }
+            item(box, u.name, note = if (u.id == ui.activeUser?.id) "Lifting now" else null) { if (u.id != ui.activeUser?.id) takeOver(u.id) }
         }
         item(box, "Log out") { logOut() }
     }

@@ -2,11 +2,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  engages, type LookPlace, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen,
+  engages, type LookPlace, lowestLoad, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen,
 } from '../src/client/src/utils/newLook';
 
 const at = (p: Partial<LookPlace>): LookPlace => ({ chosen: 'home', weightOn: false, workoutOpen: false, ...p });
 const cable = (position: number, velocity = 0) => ({ position, velocity });
+
+describe('what a free lift starts at', () => {
+  const hook = fs.readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8').replace(/\r\n/g, '\n');
+
+  it('SAFETY: the lowest weight, with no mode carried over', () => {
+    expect(lowestLoad(5)).toEqual({ weightLb: 5, mode: 'standard', modifierPct: 0 });
+  });
+
+  it('SAFETY: an exercise picked, another lifter and Just Lift all start there, but a routine step keeps its own weight', () => {
+    expect(hook).toMatch(/newLookOn\(\)\s*\? lowestLoad\(MIN_WEIGHT_LB\)\s*: loadForExercise\(exercise, suggested/);
+    expect(hook).toMatch(/load = routineStepLoad\(currentStep\);\s*\} else if \(newLookOn\(\)\) \{\s*load = lowestLoad\(MIN_WEIGHT_LB\);/);
+    expect(hook).toContain('if (newLookOn()) sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id);');
+  });
+});
 
 describe('which screen the new look shows', () => {
   it('SAFETY: the weight on brings up the dial from any screen, and nothing leaves it', () => {

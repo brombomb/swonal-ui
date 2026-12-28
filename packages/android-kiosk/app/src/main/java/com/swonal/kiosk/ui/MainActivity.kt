@@ -288,6 +288,14 @@ class MainActivity : AppCompatActivity() {
                     window.decorView.post { if (!isFinishing && !isDestroyed) maybeShowPendingWorkoutSummary() }
                 }
             }
+
+            override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (f is androidx.fragment.app.DialogFragment && f.tag != REP_COUNT_TAG && overDial.add(f)) syncDialOnScreen()
+            }
+
+            override fun onFragmentStopped(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (overDial.remove(f)) syncDialOnScreen()
+            }
         }, false)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -310,7 +318,7 @@ class MainActivity : AppCompatActivity() {
                 if (!app.repository.isWeightCurrentlyEngaged() && !app.repository.uiStateFlow.value.authRequired) {
                     showDialogOnce("library") { WorkoutLibraryDialog().apply { arguments = Bundle().apply { putInt("tab", tab) } } }
                 }
-            }, voiceOn = { inlineVoiceActive })
+            }, voiceOn = { inlineVoiceActive }).also { it.onScreenChanged = ::syncDialOnScreen }
         }
         val cameraPanel = binding.trainerCameraPanel
         cameraPanel.trainerCameraLive.isSelected = true
@@ -540,8 +548,22 @@ class MainActivity : AppCompatActivity() {
         return handled
     }
 
+    /** Dialogs over the workout screen now. Not "No reps counted": the next lift closes it by itself. */
+    private val overDial = HashSet<androidx.fragment.app.Fragment>()
+    private var onScreen = false
+
+    /** The weight comes on only while the dial shows ([com.swonal.kiosk.net.SwonalRepository.setDialOnScreen]). */
+    private fun syncDialOnScreen() {
+        val look = look
+        app.repository.setDialOnScreen(
+            onScreen && overDial.isEmpty() && (look == null || look.place.shown == com.swonal.kiosk.ui.look.LookScreen.LIFT)
+        )
+    }
+
     override fun onStart() {
         super.onStart()
+        onScreen = true
+        syncDialOnScreen()
         app.repository.trainerCamera.start()
         app.repository.markUiHeartbeat(true)
         // Re-sync video player if Form Demo card was active before backgrounding
@@ -555,6 +577,8 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         profileMenu?.dismiss()
         super.onStop()
+        onScreen = false
+        syncDialOnScreen()
         audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)
         app.repository.trainerCamera.stop()
@@ -1950,7 +1974,7 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
-                                val open = supportFragmentManager.findFragmentByTag("rep_count") as? RepCountDialog
+                                val open = supportFragmentManager.findFragmentByTag(REP_COUNT_TAG) as? RepCountDialog
                                 if (open != null && open.promptId != effect.promptId) {
                                     // An older prompt's dialog is still up (its close is posted but
                                     // hasn't run): refuse this newer prompt, as a second dialog
@@ -1958,7 +1982,7 @@ class MainActivity : AppCompatActivity() {
                                     // (it is no longer the open prompt) and logs nothing.
                                     repo.closeRepPrompt(effect.promptId)
                                 } else {
-                                    showDialogOnce("rep_count") {
+                                    showDialogOnce(REP_COUNT_TAG) {
                                         RepCountDialog.newInstance(effect.suggestedReps, effect.promptId, effect.offTonal)
                                     }
                                 }
@@ -4206,6 +4230,7 @@ class MainActivity : AppCompatActivity() {
         private const val ARM_GUIDE_RECHECK_MS = 250L
 
         const val SUMMARY_TAG = "summary"
+        const val REP_COUNT_TAG = "rep_count"
         /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
         const val MIN_TOUCH_TARGET_DP = 48f
         const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"
