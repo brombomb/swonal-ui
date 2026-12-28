@@ -327,6 +327,7 @@ class HomeAssistantBus {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) {
@@ -382,6 +383,7 @@ class HomeAssistantBus {
           method: 'POST',
           headers,
           body: JSON.stringify(enriched),
+          redirect: 'error',
           signal: AbortSignal.timeout(2500),
         });
         webhookDelivered = res.ok;

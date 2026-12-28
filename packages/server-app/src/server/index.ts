@@ -1307,6 +1307,7 @@ export async function createSwonalServer(
   const MAX_MEDIA_FILE_BYTES = 50 * 1024 * 1024;
   const SAFE_MEDIA_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
   const mediaHashCache = new Map<string, { sizeBytes: number; mtimeMs: number; sha256: string }>();
+  const mediaHashGeneration = new Map<string, number>();
 
   async function hashFileSha256(fullPath: string): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -1358,8 +1359,11 @@ export async function createSwonalServer(
         if (cached && cached.sizeBytes === stat.size && cached.mtimeMs === mtimeMs) {
           sha256 = cached.sha256;
         } else {
+          const gen = mediaHashGeneration.get(name) ?? 0;
           sha256 = await hashFileSha256(full);
-          mediaHashCache.set(name, { sizeBytes: stat.size, mtimeMs, sha256 });
+          if ((mediaHashGeneration.get(name) ?? 0) === gen) {
+            mediaHashCache.set(name, { sizeBytes: stat.size, mtimeMs, sha256 });
+          }
         }
         files.push({
           path: `media/${name}`,
@@ -1410,6 +1414,7 @@ export async function createSwonalServer(
       fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, dest);
       mediaHashCache.delete(rawName);
+      mediaHashGeneration.set(rawName, (mediaHashGeneration.get(rawName) ?? 0) + 1);
       broadcastToSyncClients({ type: 'sync_poke' });
       res.status(201).json({ ok: true, mediaUrl: `/media/${rawName}`, sizeBytes: data.length });
     } catch (err) {

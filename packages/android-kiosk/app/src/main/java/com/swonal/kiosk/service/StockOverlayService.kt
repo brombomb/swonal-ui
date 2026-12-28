@@ -251,9 +251,14 @@ class StockOverlayService : Service() {
                             TAG,
                             "Fallback takeover not confirmed (stock=${check?.stockService}, portRootOnly=${check?.portRootOnly}); skipping daemon launch"
                         )
+                        pendingReturnError = "Could not confirm motor takeover from Stock Tonal. Check Diagnostics before loading weight."
                     }
-                } else if (switchResult != CustomSwitchResult.SUCCESS) {
-                    Log.w(TAG, "Daemon Custom switch returned $switchResult; skipping root fallback to avoid racing motor ownership")
+                } else if (switchResult == CustomSwitchResult.TIMEOUT) {
+                    Log.w(TAG, "Daemon Custom switch returned TIMEOUT; skipping root fallback to avoid racing motor ownership")
+                    pendingReturnError = "Returning from Stock Tonal timed out. Wait a moment and check motor status in Diagnostics before loading weight."
+                } else if (switchResult == CustomSwitchResult.REFUSED) {
+                    Log.w(TAG, "Daemon Custom switch returned REFUSED; skipping root fallback to avoid racing motor ownership")
+                    pendingReturnError = "Motor daemon refused the return from Stock Tonal. Check Diagnostics or restart the Tonal to recover."
                 }
 
                 // 2. Launch Swonal Kiosk MainActivity
@@ -322,6 +327,15 @@ class StockOverlayService : Service() {
     companion object {
         private const val TAG = "StockOverlayService"
         private const val NOTIFICATION_ID = 9001
+
+        @Volatile
+        private var pendingReturnError: String? = null
+
+        fun consumePendingReturnError(): String? {
+            val msg = pendingReturnError
+            pendingReturnError = null
+            return msg
+        }
 
         fun start(context: Context) {
             try {

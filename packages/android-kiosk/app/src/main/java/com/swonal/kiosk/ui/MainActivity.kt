@@ -415,6 +415,9 @@ class MainActivity : AppCompatActivity() {
         // (stock Tonal, the system) may have changed it while the kiosk was away.
         app.deviceVolume.restore()
         renderBootMotorNotice()
+        com.swonal.kiosk.service.StockOverlayService.consumePendingReturnError()?.let { msg ->
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
         // If the user returned after cancelling or dismissing the fallback system installer,
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
@@ -536,6 +539,9 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleLaunchIntent(intent)
         renderBootMotorNotice()
+        com.swonal.kiosk.service.StockOverlayService.consumePendingReturnError()?.let { msg ->
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openMediaBrowserDialog() {

@@ -1077,6 +1077,10 @@ class CloudSyncManager(
                     true
                 }
                 if (ok && sha256Hex(tmp) == expectedSha) {
+                    if (!peer.current()) {
+                        runCatching { tmp.delete() }
+                        return@withContext downloaded
+                    }
                     if (!tmp.renameTo(dest)) {
                         tmp.copyTo(dest, overwrite = true)
                         runCatching { tmp.delete() }
