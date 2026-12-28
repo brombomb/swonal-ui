@@ -115,11 +115,12 @@ class SetTimingTracker {
 
     /**
      * The set counted in [setCountId] was logged by another client, which leaves its reps held: its time is used up.
-     * If the next count started while it saved, that one's break starts where the logged set ended.
+     * If the next count started while it saved, that one's break starts where the logged set ended. Not if another
+     * workout started meanwhile (not [sameWorkout]): its first set has no break.
      */
-    fun logged(setCountId: Long, nowMs: Long) {
+    fun logged(setCountId: Long, nowMs: Long, sameWorkout: Boolean = true) {
         if (setCountId == replacedCountId && setCountId != countId) {
-            if (replacedEnd != NONE) previousEnd = replacedEnd
+            if (sameWorkout && replacedEnd != NONE) previousEnd = replacedEnd
             replacedEnd = NONE
             return
         }
@@ -127,6 +128,7 @@ class SetTimingTracker {
         endSet(nowMs)
         clear(lastCounted)
         if (weightWasOn) engagedAt = nowMs
+        if (!sameWorkout) forgetBreak()
     }
 
     /** A workout started: what came before isn't its first set's break. */

@@ -205,6 +205,25 @@ class SetTimingTest {
     }
 
     @Test
+    fun `another workout started while a set logged elsewhere saves has no break from it`() {
+        firstSet()
+        val logged = count
+        tracker.forgetBreak()
+        tracker.logged(logged, 50_000L, sameWorkout = false) // saved before the next lift
+        count++
+        at(60.0, on = true)
+        at(63.0, on = true, reps = 1)
+        assertNull(take(64.0)?.breakSec)
+        at(70.0, on = false, reps = 1)
+        val late = count++
+        tracker.forgetBreak()
+        at(90.0, on = true)
+        at(92.0, on = true, reps = 1)
+        tracker.logged(late, 93_000L, sameWorkout = false) // saved after it began
+        assertNull(take(94.0)?.breakSec)
+    }
+
+    @Test
     fun `stored timing reads back, junk does not`() {
         val t = SetTiming(workSec = 32.0, breakSec = 48.5, plannedBreakSec = 45, breakKind = SetTiming.REST)
         assertEquals(t, SetTiming.parse(t.toJson()))

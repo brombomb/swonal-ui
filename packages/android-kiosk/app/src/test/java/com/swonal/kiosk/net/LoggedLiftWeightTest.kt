@@ -334,6 +334,14 @@ class LoggedLiftWeightTest {
         val timing = logFromWeb(start())
         assertNotNull(timing?.workSec)
         assertNull(timing?.breakSec)
+        // Another workout starts, and its first lift, while a set of this one still saves
+        val old = runBlocking { repo.localEngine.getSessionState().activeSessionId!! }
+        var next = ""
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(old, whileSaving = { next = start(); liftAndRelease(50.0, reps = 4) })?.workSec)
+        val first2 = logFromWeb(next)
+        assertNotNull(first2?.workSec)
+        assertNull(first2?.breakSec, "the break belongs to the workout before")
     }
 
     @Test

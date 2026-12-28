@@ -13235,11 +13235,13 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
-                // A lift that started while it saved keeps its own time
+                // A lift that started while it saved keeps its own time; one of a workout started meanwhile has no break
+                val sameWorkout = SetRepTracker.isSameWorkout(claimAtLog!!.sessionId, ui.sessionState.activeSessionId)
                 if (liftedHere && !offTonal) {
-                    setTimingTracker.logged(liftAtLog.countId, monotonicNowMs())
+                    setTimingTracker.logged(liftAtLog.countId, monotonicNowMs(), sameWorkout)
                 } else if (liftedHere && setRepTracker.countId == liftAtLog.countId) {
                     setTimingTracker.setDoneOffTonal(monotonicNowMs())
+                    if (!sameWorkout) setTimingTracker.forgetBreak()
                 }
                 // Synced again: a lifter switch published but not yet applied to the tracker counts.
                 // Same generation and same workout session, the rule [isClaimCurrent] applies to
