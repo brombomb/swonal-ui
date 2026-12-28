@@ -6258,6 +6258,8 @@ class MotorBridge:
                     self._ensure_hardware_loop()
                     raise
                 self.state = "SLEEPING"
+                # No telemetry any more: nothing can clear a start-point notice later.
+                self._forget_start_point()
             finally:
                 self._retire_link_stops("motor going to sleep")
                 self._loop_stops_blocked = False

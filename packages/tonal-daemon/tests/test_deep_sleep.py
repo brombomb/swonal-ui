@@ -7,6 +7,7 @@ FAULT. The board, port and screen are fakes (test_bring_up_profile.ProfileBoard,
 """
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -648,6 +649,66 @@ async def test_an_unplanned_link_loss_still_warns(tablet):
     await tablet.bridge.initialize()
     tablet.first.break_link()
     assert await _wait_for(lambda: tablet.named("MOTOR_LINK_LOST"))
+
+
+# ---- the other safety rules, asleep -------------------------------------------------------------
+
+
+async def test_going_to_sleep_clears_a_start_point_notice(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+
+    class Moved:
+        moved = True
+
+        def reset(self):
+            self.moved = False
+            return mb.START_POINT_CLEARED
+
+        def update(self, *args, **kwargs):
+            return None
+
+    def notices():
+        return [e["active"] for e in tablet.events if e.get("type") == "motor_notice"]
+
+    await _stop_loop(tablet.bridge)  # the loop's own start resets the watch
+    tablet.bridge._start_point = Moved()
+    await tablet.switcher.sleep_motor()
+    assert notices() == [False]
+
+
+@pytest.mark.parametrize("hold", ["off_tonal", "step_load"])
+async def test_a_press_an_app_also_holds_reads_as_asleep_and_wakes_to_turn_off(
+    tablet, monkeypatch, hold
+):
+    await tablet.asleep()
+    if hold == "off_tonal":
+        tablet.bridge.set_off_tonal_step(True)
+    else:
+        tablet.bridge.set_button_engage_hold(True)
+    sent = []
+
+    async def broadcast(payload):
+        sent.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", tablet.bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", broadcast)
+    await daemon_main.handle_ble_event({"type": "handle_event", "action": "toggle_weight"})
+    assert [m.get("reason") for m in sent if m["type"] == "safety_event"] == ["SLEEPING"]
+    assert _awake(tablet.bridge)
+    writes = _writes(tablet.log, "second")
+    assert writes[0] == "disable_resistance" and "enable_resistance" not in writes
+
+
+async def test_an_engage_asked_for_before_the_sleep_does_not_go_out_after_it(tablet):
+    await tablet.bridge.initialize()
+    going = asyncio.ensure_future(tablet.switcher.sleep_motor())
+    await asyncio.sleep(0)
+    with pytest.raises(RuntimeError):
+        await tablet.bridge.toggle_resistance(from_button=True)
+    await going
+    with pytest.raises(MotorAsleepEngageRefused):
+        await tablet.bridge.toggle_resistance(from_button=True)
+    assert "enable_resistance" not in _writes(tablet.log, "first")
 
 
 # ---- the port look and the API -------------------------------------------------------------------
