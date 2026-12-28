@@ -10,6 +10,8 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.model.WsMessageParser
+import com.swonal.kiosk.util.DeepSleepCoordinator
+import com.swonal.kiosk.util.DeepSleepPolicy
 import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +91,18 @@ class LocalDaemonFailSafeClient(
     private val recoveryHttpClient = emergencyHttpClient.newBuilder()
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    // Going to sleep: the board's off-confirmation and a profile write, about a second.
+    private val sleepHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    // Waking: the daemon waits up to 10 s for the motor port, then brings the board up.
+    private val wakeHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -450,7 +464,11 @@ class LocalDaemonFailSafeClient(
                     lastTelemetryNanoTime = receivedAt
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
-                    frameCounter.record(msg.frame.weightEnabled)
+                    // A sleeping motor's frame only says the daemon is alive: nobody is reading the
+                    // board, so its "off" confirms nothing.
+                    if (msg.frame.motorState != DeepSleepPolicy.MOTOR_STATE_SLEEPING) {
+                        frameCounter.record(msg.frame.weightEnabled)
+                    }
                     _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
@@ -798,6 +816,31 @@ class LocalDaemonFailSafeClient(
         }.getOrNull()
         false to (detail?.takeIf { it.isNotBlank() } ?: "Motor recovery refused (HTTP $code)")
     }
+
+    /** Asks the daemon to put the motor in deep sleep; answered once it has, or with why not. */
+    suspend fun sleepMotorDirect(): DeepSleepCoordinator.SleepReply {
+        val (code, state, detail) = postMotorState("/api/motor/sleep", sleepHttpClient)
+        return DeepSleepPolicy.sleepReply(code, state, detail)
+    }
+
+    /** Asks the daemon to wake the motor; answered once the board confirmed the weight off. */
+    suspend fun wakeMotorDirect(): DeepSleepCoordinator.WakeReply {
+        val (code, state, detail) = postMotorState("/api/motor/wake", wakeHttpClient)
+        return DeepSleepPolicy.wakeReply(code, state, detail)
+    }
+
+    /** POSTs to [path]: the HTTP code (null: no answer) and the reply's `state` and `detail`. */
+    private suspend fun postMotorState(path: String, client: OkHttpClient): Triple<Int?, String?, String?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url("${safeLoopbackBaseUrl()}$path").post("{}".toRequestBody(jsonMediaType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val body = runCatching { SwonalJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                    fun text(key: String) = (body?.get(key) as? JsonPrimitive)?.contentOrNull
+                    Triple<Int?, String?, String?>(resp.code, text("state"), text("detail"))
+                }
+            }.getOrElse { Triple(null, null, it.message) }
+        }
 
     suspend fun getCalibrationDirect(): CalibrationStatus? = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/calibration"

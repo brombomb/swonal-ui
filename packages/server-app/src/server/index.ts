@@ -105,16 +105,17 @@ export const LOAD_ACK_ROUTE_MS = 60_000;
 /**
  * safety_event reasons for a Smart Handle / Bar engage the daemon held instead of a cutout: ACCESSORY_PENDING (an
  * app's declared attachment isn't active, `expect_accessory`), STEP_LOAD_PENDING (a kiosk holds button engages
- * while a step load waits), OFF_TONAL_STEP (a kiosk shows a move done off the Tonal, `off_tonal_step`) and
- * MODE_SWITCH_IN_PROGRESS (a switch to Custom or Stock holds every engage until it finishes). The engage is held, not
- * cut. A held press whose weight off the daemon couldn't confirm comes as HELD_PRESS_NOT_CONFIRMED_OFF instead, which
- * is not listed here: a cutout.
+ * while a step load waits), OFF_TONAL_STEP (a kiosk shows a move done off the Tonal, `off_tonal_step`),
+ * MODE_SWITCH_IN_PROGRESS (a switch to Custom or Stock holds every engage until it finishes) and SLEEPING (the
+ * motor is in deep sleep or waking from it). The engage is held, not cut. A held press whose weight off the daemon
+ * couldn't confirm comes as HELD_PRESS_NOT_CONFIRMED_OFF instead, which is not listed here: a cutout.
  */
 const HELD_BUTTON_ENGAGE_REASONS = new Set([
   'ACCESSORY_PENDING',
   'STEP_LOAD_PENDING',
   'OFF_TONAL_STEP',
   'MODE_SWITCH_IN_PROGRESS',
+  'SLEEPING',
 ]);
 
 const DAEMON_FORWARD_TYPES = new Set([

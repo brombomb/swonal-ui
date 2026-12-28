@@ -7,6 +7,7 @@ import {
   missedDaemonLinkDrop,
   OFF_TONAL_STEP_NOTICE,
   MODE_SWITCH_IN_PROGRESS_NOTICE,
+  MOTOR_SLEEPING_NOTICE,
   sessionEndClearsDeclaration,
   STEP_LOAD_PENDING_FALLBACK,
   UNSAVED_CLEAR,
@@ -1083,6 +1084,10 @@ describe('heldButtonEngageNotice', () => {
       )
     ).toBe(MODE_SWITCH_IN_PROGRESS_NOTICE);
     expect(heldButtonEngageNotice({ reason: 'MODE_SWITCH_IN_PROGRESS' }, null)).toBe(MODE_SWITCH_IN_PROGRESS_NOTICE);
+  });
+
+  it('shows a press held by a sleeping motor as a notice, not a cutout', () => {
+    expect(heldButtonEngageNotice({ reason: 'SLEEPING' }, null)).toBe(MOTOR_SLEEPING_NOTICE);
   });
 
   it('leaves real cutouts to the cutout banner', () => {

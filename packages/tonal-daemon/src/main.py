@@ -35,6 +35,7 @@ from src.motor_bridge import (
     MotorBridge,
     MotorLoadRefused,
     MotorPortReleasedError,
+    SleepRefused,
 )
 
 logging.basicConfig(
@@ -498,6 +499,11 @@ async def get_health():
         "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
         "load_acks": True,
+        # Sleep modes POST /api/motor/sleep offers here: ["deep"], or none.
+        "sleep_modes": motor.sleep_modes,
+        # Whether this daemon is watching the motor board now: not in Deep sleep or Stock mode, or
+        # while the link is down.
+        "supervised": motor.supervised,
         # Latest motor board thermal sample per location (0x1018: temperatures, fan duty and rpm,
         # read only), each with its age in seconds; null until the board sends one.
         "thermal": motor.get_thermal_status(),
@@ -801,6 +807,40 @@ async def route_motor_disable():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "status": "ok",
+        "weight_enabled": motor.weight_enabled,
+        "state": motor.state,
+    }
+
+
+@app.post("/api/motor/sleep")
+async def route_motor_sleep():
+    """Deep sleep: release the motor port once the board has confirmed the weight off, so its USB
+    power can go with the screen. 409 with the reason if the motor stays awake."""
+    if motor is None or switcher is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        await switcher.sleep_motor()
+    except SleepRefused as exc:
+        logger.warning("%s", exc)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"status": "ok", "weight_enabled": motor.weight_enabled, "state": motor.state}
+
+
+@app.post("/api/motor/wake")
+async def route_motor_wake():
+    """Wake the motor from Deep sleep and answer once the board has confirmed the weight off.
+    Does nothing on a motor that isn't asleep: the reply's state says how it is."""
+    if motor is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        woke = await motor.wake_from_sleep("asked by an app")
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "woke": woke,
         "weight_enabled": motor.weight_enabled,
         "state": motor.state,
     }

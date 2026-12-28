@@ -14,6 +14,7 @@ from src.motor_bridge import (
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
     MotorPortReleasedError,
+    SleepRefused,
     _finish_even_if_cancelled,
 )
 
@@ -275,6 +276,34 @@ class ModeSwitcher:
         finally:
             self.motor_bridge.end_engage_block(reason)
 
+    async def sleep_motor(self) -> None:
+        """Deep sleep (MotorBridge.enter_sleep()), engages held, never across a mode switch.
+
+        Refused rather than queued while a switch runs: whoever asked has long stopped waiting by
+        the time a switch is over. Raises SleepRefused with the motor left awake."""
+        if self._transition_lock.locked():
+            raise SleepRefused("Sleep refused: a mode switch is in progress")
+        reason = "going to sleep"
+        self.motor_bridge.begin_engage_block(reason)
+        try:
+            async with self._transition_lock:
+                await self.motor_bridge.enter_sleep()
+        finally:
+            self.motor_bridge.end_engage_block(reason)
+
+    async def _wake_before_switch(self, reason: str) -> None:
+        """A switch from Deep sleep starts on an awake motor, confirmed off: Stock is never handed
+        a board nobody has checked. A failed wake leaves FAULT with the weight counted as possibly
+        on, which the switch's own steps then refuse (Stock) or bring up again (Custom)."""
+        if getattr(self.motor_bridge, "state", None) != "SLEEPING" and not getattr(
+            self.motor_bridge, "_waking", False
+        ):
+            return
+        try:
+            await self.motor_bridge.wake_from_sleep(reason)
+        except Exception as exc:
+            logger.error("%s: the motor did not wake up: %s", reason, exc)
+
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Switch to the Stock Tonal app, with the weight off and engages held throughout."""
         return await self._transition("mode switch to Stock", self._switch_to_stock_steps)
@@ -301,8 +330,12 @@ class ModeSwitcher:
         switches in which an engage could get through. The motor bridge never takes this lock.
         """
         self.motor_bridge.begin_engage_block(reason)
+        cancel_sleep = getattr(self.motor_bridge, "cancel_sleep_entry", None)
+        if callable(cancel_sleep):
+            cancel_sleep()  # or the kiosk would cut the board's power under this switch
         try:
             async with self._transition_lock:
+                await self._wake_before_switch(reason)
                 off_confirmed = await self._disengage_before_switch(reason)
                 return await steps(off_confirmed)
         finally:

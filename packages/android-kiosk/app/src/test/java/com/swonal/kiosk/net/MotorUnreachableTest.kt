@@ -102,8 +102,14 @@ class MotorUnreachableTest {
         val gone: AtomicBoolean,
         /** While set, the socket stays up and takes commands, but every HTTP disengage fails. */
         val disableUnacknowledged: AtomicBoolean,
-        private val daemonSocket: AtomicReference<WebSocket?>
+        private val daemonSocket: AtomicReference<WebSocket?>,
+        /** The `motor_state` in the frames the daemon streams; null leaves it out. */
+        val motorState: AtomicReference<String?>
     ) {
+        fun sendFromDaemon(text: String) {
+            daemonSocket.get()?.send(text)
+        }
+
         fun commandTypes(): List<String> = synchronized(wsCommands) {
             wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content }.filter { it != "ping" }
         }
@@ -119,8 +125,8 @@ class MotorUnreachableTest {
         }
     }
 
-    private fun frameJson(weightOn: Boolean) =
-        """{"type":"telemetry","weight_enabled":$weightOn,"target_weight_lb":100.0,""" +
+    private fun frameJson(weightOn: Boolean, motorState: String?) =
+        """{"type":"telemetry",${motorState?.let { "\"motor_state\":\"$it\"," }.orEmpty()}"weight_enabled":$weightOn,"target_weight_lb":100.0,""" +
             """"applied_resistance_lb":${if (weightOn) 100.0 else 0.0},"accessory":"HANDLES"}"""
 
     private fun withRepo(body: suspend Harness.() -> Unit) {
@@ -138,6 +144,7 @@ class MotorUnreachableTest {
         val streaming = AtomicReference<Boolean?>(null)
         val gone = AtomicBoolean(false)
         val disableUnacknowledged = AtomicBoolean(false)
+        val motorState = AtomicReference<String?>(null)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val openSockets = AtomicInteger(0)
         val socketListener = object : WebSocketListener() {
@@ -183,7 +190,7 @@ class MotorUnreachableTest {
         scope.launch {
             while (true) {
                 val on = streaming.get()
-                if (on != null) daemonSocket.get()?.send(frameJson(on))
+                if (on != null) daemonSocket.get()?.send(frameJson(on, motorState.get()))
                 delay(33)
             }
         }
@@ -212,7 +219,7 @@ class MotorUnreachableTest {
                 repo.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
-                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket).body()
+                Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket, motorState).body()
             }
         } finally {
             streaming.set(null)
@@ -513,5 +520,50 @@ class MotorUnreachableTest {
         }
         // The server's frames stop: now it isn't answering.
         awaitUnreachable(true)
+    }
+
+    @Test
+    fun `while the motor is in deep sleep an engage is refused and sends nothing that would wake it`() = withRepo {
+        repo.motorUnansweredStartupGraceMs = 0L
+        repo.markUiHeartbeat(true)
+        streamFrames(weightOn = false)
+        assertTrue(repo.isWeightConfirmedOff())
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
+        clearCommands()
+        val disablesBefore = disableRequests()
+
+        // The dial, and a Companion with the kiosk's screen off.
+        assertEquals(listOf(MOTOR_ASLEEP_MESSAGE), messagesFrom(1) { repo.toggleWeight() })
+        repo.markUiHeartbeat(false)
+        assertEquals(listOf(MOTOR_ASLEEP_MESSAGE), messagesFrom(1) { repo.setWeightEnabled(true) })
+        assertFalse(commandTypes().any { it in setOf("enable_weight", "toggle_weight", "disable_weight") })
+        assertEquals(disablesBefore, disableRequests())
+
+        // Nobody reads the board, so its frames confirm nothing.
+        assertFalse(repo.isWeightConfirmedOff())
+        assertFalse(repo.awaitFreshWeightOff(timeoutMs = 300L))
+        assertFalse(repo.isMotorSoftwareUnreachable())
+
+        // WEIGHT OFF still goes out (the daemon wakes the motor for it).
+        repo.disableWeight()
+        withTimeout(5_000) { while (disableRequests() == disablesBefore) delay(10) }
+
+        motorState.set("IDLE_WEIGHT_OFF")
+        withTimeout(5_000) { while (repo.isMotorAsleep()) delay(10) }
+        assertTrue(repo.awaitFreshWeightOff())
+    }
+
+    @Test
+    fun `a lost motor link raises no cutout while this kiosk has the motor asleep, and does otherwise`() = withRepo {
+        val lost = """{"type":"safety_event","reason":"MOTOR_LINK_LOST"}"""
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        sendFromDaemon(lost)
+        delay(500)
+        assertEquals(null, repo.uiStateFlow.value.safetyEvent)
+        // Going to sleep or waking: a real loss.
+        repo.setMotorAsleep(true, linkLossPlanned = false)
+        sendFromDaemon(lost)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent?.reason != "MOTOR_LINK_LOST") delay(10) }
     }
 }

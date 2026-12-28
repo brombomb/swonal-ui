@@ -113,7 +113,7 @@ data class TelemetryFrame(
     @SerialName("link_lost") val linkLost: Boolean = false,
     /**
      * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
-     * "STOCK_MODE"). Older daemons omit this field.
+     * "STOCK_MODE", "SLEEPING"). Older daemons omit this field.
      */
     @SerialName("motor_state") val motorState: String? = null,
     /**
@@ -658,7 +658,11 @@ data class DaemonHealth(
     // daemons without the command, which ignore it.
     @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
     // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
-    @SerialName("composite_modes") val compositeModes: Boolean? = null
+    @SerialName("composite_modes") val compositeModes: Boolean? = null,
+    // The sleep modes the daemon offers on this Tonal (["deep"]); null from daemons without them.
+    @SerialName("sleep_modes") val sleepModes: List<String>? = null,
+    // How the motor firmware was verified ("announcement", "last_cold_start" or "none").
+    @SerialName("firmware_verified_by") val firmwareVerifiedBy: String? = null
 )
 
 @Serializable

@@ -49,6 +49,7 @@ import com.swonal.kiosk.theme.ThemePacks
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
+import com.swonal.kiosk.util.DeepSleepPolicy
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import kotlinx.coroutines.launch
 import java.text.DateFormatSymbols
@@ -2336,7 +2337,35 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             setTextColor(palette.textMuted)
             setLineSpacing(dpf(3f), 1f)
         })
+        addDeepSleepRow(card)
         bodyContainer.addView(card)
+    }
+
+    /** "Deep sleep", only where the daemon offers it now, or it is on already (so it can be turned off). */
+    private fun addDeepSleepRow(card: LinearLayout) {
+        val slot = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(slot)
+        viewLifecycleOwner.lifecycleScope.launch {
+            val offered = DeepSleepPolicy.offered(repo.localDaemon.fetchDirectHealth())
+            if (!offered && !app.prefs.deepSleepEnabled) return@launch
+            fun onOff() = if (app.prefs.deepSleepEnabled) "On" else "Off"
+            val (row, valueTv) = makeLargeToggleRow("Deep sleep: let the motor power down", onOff())
+            row.setOnClickListener {
+                app.prefs.deepSleepEnabled = !app.prefs.deepSleepEnabled
+                valueTv.text = onOff()
+            }
+            slot.addView(row)
+            slot.addView(TextView(requireContext()).apply {
+                text = "Needs root. On: Sleep turns the screen off completely, and the motor parks as it does under stock " +
+                    "Tonal. Tap the screen to wake it; the motor takes a few seconds. Nothing watches the motor while it " +
+                    "sleeps, so don't press the handle buttons until the screen is back. Music stops, and a Companion " +
+                    "can't turn the weight on until someone taps the screen." +
+                    if (offered) "" else " Not available right now: Sleep only turns the screen dark."
+                textSize = 13f
+                setTextColor(palette.textMuted)
+                setLineSpacing(dpf(3f), 1f)
+            })
+        }
     }
 
     private fun triggerBundledDaemonSync(button: TextView) {

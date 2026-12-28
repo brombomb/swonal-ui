@@ -223,11 +223,13 @@ describe('expect_accessory with a daemon link', () => {
       send('STEP_LOAD_PENDING');
       send('OFF_TONAL_STEP');
       send('MODE_SWITCH_IN_PROGRESS');
+      send('SLEEPING');
       send('BAR_TILT_CUTOUT');
       await relayed('ACCESSORY_PENDING');
       await relayed('STEP_LOAD_PENDING');
       await relayed('OFF_TONAL_STEP');
       await relayed('MODE_SWITCH_IN_PROGRESS');
+      await relayed('SLEEPING');
       await relayed('BAR_TILT_CUTOUT');
       expect(published.mock.calls).toEqual([
         ['safety_cutout', expect.objectContaining({ reason: 'BAR_TILT_CUTOUT' })],
