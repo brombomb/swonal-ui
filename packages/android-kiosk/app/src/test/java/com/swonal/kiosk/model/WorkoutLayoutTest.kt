@@ -130,7 +130,7 @@ class WorkoutLayoutTest {
         ).forEach { raw ->
             assertEquals(WorkoutLayout.DEFAULT, WorkoutLayoutCodec.decode(raw), raw.toString())
         }
-        val huge = """{"v":1,"cards":{"upNext":{"mode":"hidden"}},"pad":"${"x".repeat(WorkoutLayoutCodec.MAX_CHARS)}"}"""
+        val huge = """{"v":1,"cards":{"upNext":{"mode":"hidden"}},"pad":"${"x".repeat(WorkoutLayoutCodec.MAX_WIRE_CHARS)}"}"""
         assertEquals(WorkoutLayout.DEFAULT, WorkoutLayoutCodec.decode(huge))
     }
 

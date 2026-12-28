@@ -485,6 +485,11 @@ class LocalWorkoutEngine(
     suspend fun getDemoPip(userId: String): Boolean = db.getDemoPip(userId)
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = db.setDemoPip(userId, enabled)
 
+    suspend fun getScreenPrefsJson(userId: String): String? = db.getScreenPrefsJson(userId)
+    suspend fun screenPrefsJsonByUser(): Map<String, String> = db.screenPrefsJsonByUser()
+    suspend fun updateScreenPrefsJson(userId: String, transform: (String?) -> String): String? =
+        db.updateScreenPrefsJson(userId, transform)
+
     /** Per-profile "Auto-Complete Set" timer in seconds (0 = Off, the default). Device-local setting. */
     suspend fun getAutoCompleteTimerSec(userId: String): Int {
         val raw = db.getSetting(SETTING_AUTO_COMPLETE_TIMER_PREFIX + userId)
