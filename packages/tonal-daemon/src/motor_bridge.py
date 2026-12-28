@@ -7287,15 +7287,15 @@ class MotorBridge:
             or now - self._last_mcb_button_ts < LATCH_DROP_DEBOUNCE_SEC
         ):
             self._latch_off_since = None
-            return False
-        if self._latch_off_since is None:
-            self._latch_off_since = now
-            self._latch_off_samples = 1
-            self._latch_off_sample = sample
+            self._latch_off_sample = sample  # so it can't start a run once this has passed
             return False
         if sample is self._latch_off_sample:
             return False  # no new sample: silence is no proof the latch stayed off
         self._latch_off_sample = sample
+        if self._latch_off_since is None:
+            self._latch_off_since = now
+            self._latch_off_samples = 1
+            return False
         self._latch_off_samples += 1
         off_for = now - self._latch_off_since
         if off_for < LATCH_DROP_DEBOUNCE_SEC or self._latch_off_samples < LATCH_DROP_SAMPLES:

@@ -17419,3 +17419,17 @@ async def test_telemetry_loop_notices_a_dropped_latch():
         "enable_resistance",
         "disable_resistance",
     ]
+
+
+async def test_dropped_latch_is_not_counted_from_a_sample_that_came_during_a_button_press():
+    ctrl, bridge, events = await _latched_bridge()
+    _button_press(bridge)
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    assert await bridge._check_dropped_latch() is False
+    bridge._last_mcb_button_ts -= 10.0  # the press is long over, the telemetry stalled
+    assert await bridge._check_dropped_latch() is False
+    assert bridge._latch_off_since is None  # that old sample starts nothing
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    assert await bridge._check_dropped_latch() is False
+    assert bridge._latch_off_samples == 1
+    assert bridge.weight_enabled is True and events == []
