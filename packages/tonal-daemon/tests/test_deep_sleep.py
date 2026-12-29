@@ -133,6 +133,7 @@ class Tablet:
         monkeypatch.setattr(mb, "SLEEP_WAKE_PORT_WAIT_SEC", 0.3)
         monkeypatch.setattr(mb, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
         monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 0.1, raising=False)
+        monkeypatch.setattr(mb, "TIMED_OFF_OWED_SEC", 0.2, raising=False)
         # raising=False: the race tests must also run against a daemon without the grace.
         monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 0.3, raising=False)
 
@@ -1461,15 +1462,17 @@ async def test_a_press_waiting_for_the_lock_ends_the_engages_wait(tablet, monkey
     await asyncio.wait_for(press, 3.0)
 
 
-@pytest.mark.parametrize("during", ["engage", "bring_up"])
-async def test_a_press_waiting_as_the_answer_comes_goes_first(tablet, during):
+@pytest.mark.parametrize(
+    "during, on", [("engage", "timed_off"), ("engage", "timed_read"), ("bring_up", "timed_off")]
+)
+async def test_a_press_waiting_as_the_answer_comes_goes_first(tablet, during, on):
     await tablet.bridge.initialize()
     tablet.bridge._timed_off_pending = True
     loop = asyncio.get_running_loop()
     press = loop.create_future()  # a press parked for _cmd_lock
 
     def answers(kind, reply):
-        if not tablet.bridge._weight_off_bypass_waiters:
+        if kind == on and not tablet.bridge._weight_off_bypass_waiters:
             tablet.bridge._weight_off_bypass_waiters.append(press)
         return [reply]
 
@@ -1485,6 +1488,63 @@ async def test_a_press_waiting_as_the_answer_comes_goes_first(tablet, during):
         assert "timed_off" not in _writes(tablet.log, "first")
         assert tablet.bridge._timed_off_pending
     tablet.bridge._weight_off_bypass_waiters.clear()
+
+
+async def test_the_read_does_not_take_a_late_answer_to_the_set(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+    monkeypatch.setattr(mb, "TIMED_OFF_OWED_SEC", 1.0, raising=False)
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.first.takes = lambda kind: False  # the set is lost, its answer says off and is slow
+
+    def answers(kind, reply):
+        late, sent = (0.3, _state_reply(0, 1000)) if kind == "timed_off" else (0.15, reply)
+        threading.Timer(late, tablet.first.deliver, (sent,)).start()
+        return []
+
+    monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 0.2)  # shorter than the set's answer
+    tablet.first.answers = answers
+    with pytest.raises(RuntimeError, match="auto weight-off"):
+        await tablet.bridge.enable_resistance()
+    assert "enable_resistance" not in _writes(tablet.log, "first")
+
+
+async def test_weight_off_does_not_wait_for_an_owed_answer(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+    monkeypatch.setattr(mb, "TIMED_OFF_OWED_SEC", 30.0)
+    tablet.bridge._timed_off_pending = True
+    tablet.first.answers = _mute
+    tablet.log.clear()
+    engage = asyncio.ensure_future(tablet.bridge.enable_resistance())  # set unanswered
+    assert await _wait_for(lambda: "timed_off" in _writes(tablet.log, "first"))
+    await asyncio.sleep(0.2)  # now waiting for the owed answer before the read
+    assert not engage.done()
+    await asyncio.wait_for(tablet.bridge.disable_resistance(), 3.0)
+    with pytest.raises(RuntimeError, match="WEIGHT OFF"):
+        await engage
+
+
+async def test_silence_with_no_verified_firmware_stays_pending(other_board):
+    tablet = other_board
+    tablet.first.answers = _mute
+    await tablet.bridge.initialize()
+    tablet.bridge._firmware_version = None
+    tablet.bridge._timed_off_pending = True
+    async with tablet.bridge._cmd_lock:
+        assert not await tablet.bridge._switch_timed_off_off(tablet.first, lambda: False)
+    assert tablet.bridge._timed_off_pending
+
+
+async def test_a_failed_write_stays_pending(other_board):
+    tablet = other_board
+
+    def broken(kind):
+        raise OSError(5, "write failed")
+
+    tablet.first.takes = broken
+    await tablet.bridge.initialize()
+    assert tablet.bridge._timed_off_pending
+    with pytest.raises(RuntimeError, match="auto weight-off"):
+        await tablet.bridge.enable_resistance()
 
 
 @pytest.mark.parametrize("when", ["before", "during"])

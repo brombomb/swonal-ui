@@ -148,6 +148,7 @@ TIMED_OFF_FEATURE = 6
 TIMED_OFF_READ = (MSG_TIMED_OFF_GET, struct.pack("<2H", TIMED_OFF_FEATURE, 0))
 TIMED_OFF_DELAY_MS = 1000  # the board raises anything under 350
 TIMED_OFF_REPLY_WAIT_SEC = 0.5
+TIMED_OFF_OWED_SEC = 1.0  # from a request: until then its answer may still be on the way
 TIMED_OFF_CLEAR_ATTEMPTS = 2  # for a board known to have the feature, else one
 TIMED_OFF_FIRMWARE = ("5.2.18.0",)  # has it (seen on a V1): silence from it is not "no feature"
 # After the reconnect disengage, how long to wait for the board's own enable latch to read off.
@@ -2073,6 +2074,8 @@ class MotorBridge:
         self._timed_off_supported = False
         self._timed_off_pending = True
         self._timed_off_replies: Optional[list] = None  # answers to the request now waiting
+        self._timed_off_owed_until = 0.0  # an unanswered request's answer may arrive until then
+        self._timed_off_write_failed = False
         # Until when the app's screen-off may still land (SLEEP_SCREEN_OFF_GRACE_SEC), or None.
         self._sleep_screen_off_due: Optional[float] = None
         self._weight_offs_running = 0  # disable_resistance() calls not yet returned
@@ -3409,6 +3412,7 @@ class MotorBridge:
                 functools.partial(self._on_profile_echo_frame, self._controller)
             )
             self._frame_callback_ctrl = self._controller
+            self._timed_off_owed_until = 0.0  # a new link: nothing is on its way
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
@@ -6432,6 +6436,7 @@ class MotorBridge:
             reply = (enabled, delay_ms)
         elif payload != struct.pack("<3H", TIMED_OFF_FEATURE, 3, 0):
             return
+        self._timed_off_owed_until = 0.0
         replies = self._timed_off_replies
         if replies is not None:
             replies.append(reply)  # None: an error answer
@@ -6441,11 +6446,19 @@ class MotorBridge:
     ) -> Optional[Tuple[int, int]]:
         """Send ``request`` and return the first answer received from then on, or None (an error
         answer, a failed write, no answer in time, or ``abort``: the caller checks it before the
-        write). Caller holds _cmd_lock."""
+        write). Caller holds _cmd_lock.
+
+        The answer to a set and to a read look alike, so while an earlier request's answer is
+        still owed, this one is not sent: it would be taken for this one's."""
+        while time.monotonic() < self._timed_off_owed_until:
+            if abort():
+                return None
+            await asyncio.sleep(0.01)
         replies: list = []
         self._timed_off_replies = replies
         try:
             message_type, payload = request
+            self._timed_off_owed_until = time.monotonic() + TIMED_OFF_OWED_SEC
             await _finish_even_if_cancelled(
                 _invoke_controller(ctrl.send_raw, message_type, payload, destination=1)
             )
@@ -6457,6 +6470,7 @@ class MotorBridge:
             return replies[0]
         except Exception as exc:
             logger.warning("Motor board Timed Weight Off request failed: %s", exc)
+            self._timed_off_write_failed = True
             return None
         finally:
             self._timed_off_replies = None
@@ -6502,8 +6516,9 @@ class MotorBridge:
 
     async def _switch_timed_off_off(self, ctrl: Any, abort: Callable[[], bool]) -> bool:
         """Switch the board's Timed Weight Off off and read it back (caller holds _cmd_lock, and
-        the weight is confirmed off). True: it reads off, or a board not known to have it stayed
-        silent through attempts nothing cut short (other boards or firmware: nothing to hold
+        the weight is confirmed off). True: it reads off, or a board whose verified firmware is not
+        known to have it stayed silent through attempts nothing cut short, with every write gone
+        out (other boards or firmware: nothing to hold
         engages for, and Deep sleep is not offered). Also True where nothing can be asked (mock,
         read-only, a controller without raw frames). False: still pending, so the next engage
         tries again; left on, it only ever takes weight off."""
@@ -6511,16 +6526,20 @@ class MotorBridge:
             return True
         self._timed_off_pending = True
 
-        def known() -> bool:
-            return self._timed_off_supported or self._firmware_version in TIMED_OFF_FIRMWARE
+        def absent() -> bool:
+            # No version (not verified on this link) says nothing. No setup turns the weight on
+            # like that: such a bring-up ends in FAULT.
+            versions = (None,) + TIMED_OFF_FIRMWARE
+            return not self._timed_off_supported and self._firmware_version not in versions
 
-        for _ in range(TIMED_OFF_CLEAR_ATTEMPTS if known() else 1):
+        self._timed_off_write_failed = False
+        for _ in range(1 if absent() else TIMED_OFF_CLEAR_ATTEMPTS):
             if abort():
                 return False
             answer = await self._timed_off_exchange(ctrl, self._timed_off_set(False), abort)
             if abort():
                 return False
-            if answer is None and not known():
+            if answer is None and absent():
                 continue  # a board without the feature: no second wait for the read
             reply = await self._timed_off_exchange(ctrl, TIMED_OFF_READ, abort)
             if reply is not None and reply[0] == 0:
@@ -6528,7 +6547,7 @@ class MotorBridge:
                 return True
         if abort():
             return False
-        if not known():
+        if absent() and not self._timed_off_write_failed:
             self._timed_off_pending = False
             logger.warning(
                 "The motor board did not answer about Timed Weight Off: Deep sleep not offered"
@@ -8584,6 +8603,7 @@ class MotorBridge:
                 return
             await asyncio.sleep(0.01)
         if not self._hardware_reports_engaged() and not self._weight_off_waits():
+            self._timed_off_owed_until = 0.0  # nothing is read after this: send it regardless
             await self._timed_off_exchange(ctrl, self._timed_off_set(False), lambda: True)
 
     async def release_port(self) -> None:
