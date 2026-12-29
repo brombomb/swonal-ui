@@ -289,6 +289,17 @@ class ArmGuideTest {
     }
 
     @Test
+    fun `an arm unlocked during a gap in the readings brings hidden guides back`() {
+        val v = ArmGuideVisibility()
+        v.update("a", true, true, arms(), 0)
+        v.update("a", true, true, arms(height = 5), 10)
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", true, true, arms(height = 5), 20))
+        assertEquals(Phase.HIDDEN, v.update("a", true, false, arms(height = 5), 30))
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5, unlocked = true), 40))
+    }
+
+    @Test
     fun `guides hidden during a move still count as moving, so its end is noticed`() {
         val v = ArmGuideVisibility()
         v.update("a", true, true, arms(), 0)
