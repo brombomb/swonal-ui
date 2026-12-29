@@ -151,6 +151,13 @@ class ArmGuideTest {
     }
 
     @Test
+    fun `an arm the move does not use is read out while it is being moved`() {
+        val s = ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row).let { it.copy(left = it.left.copy(used = false)) }
+        assertEquals("Left arm not used", ArmGuide.describe(s, isLeft = true))
+        assertEquals("Left arm: height 4, rotation 4, angle 2", ArmGuide.describe(s, isLeft = true, moving = true))
+    }
+
+    @Test
     fun `the rail grows past 9 only when a reading or target needs it`() {
         assertEquals(9, ArmGuide.build(frame(4 to 4, 4 to 4, 2 to 2), row).railTop)
         val high = ArmGuide.build(frame(10 to 4, 4 to 4, 2 to 2), row)
@@ -256,6 +263,28 @@ class ArmGuideTest {
         v.toggle()
         assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(height = 5), 30))
         assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(height = 6), 40))
+    }
+
+    @Test
+    fun `guides hidden during one arm's move come back when the other arm starts to move`() {
+        val v = ArmGuideVisibility()
+        v.update("a", true, true, arms(), 0)
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5), 10))
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", true, true, arms(height = 5), 20))
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5, rightHeight = 5), 30))
+    }
+
+    @Test
+    fun `with no exercise a tap hides the guides of a move, and shows none without one`() {
+        val v = ArmGuideVisibility()
+        v.update(null, true, true, arms(), 0)
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update(null, true, true, arms(), 10))
+        assertEquals(Phase.SHOWN, v.update(null, true, true, arms(height = 5), 20))
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update(null, true, true, arms(height = 5), 30))
+        assertEquals(Phase.SHOWN, v.update(null, true, true, arms(height = 6), 40 + 2 * hold))
     }
 
     @Test
