@@ -1,6 +1,6 @@
 # Layouts
 
-> **Work in progress.** The app arranges today's workout screen from a layout file, but it can only change the order of whole rows so far, and there is no way to load your own. Names and details can still change. Tell us what's missing or wrong.
+> **Work in progress.** The app arranges the workout screen from a layout file: rows of modules above and below the dial, in columns, with optional modules left out. It doesn't draw panels, the sides of the dial, a layer behind it, a low dial, other versions of a module or Free Lift differences yet, and there is no way to load your own. Names and details can still change. Tell us what's missing or wrong.
 
 A **layout** decides what is on the workout screen, where it sits, and when it shows. It's a small text file (JSON) with no code in it, so it's safe to share. A **skin** decides how things look: colors, fonts, corners, borders. Any skin works with any layout. Skins build on the [theme packs](https://github.com/brombomb/swonal-ui/blob/main/docs/THEMES.md) swonal already has.
 

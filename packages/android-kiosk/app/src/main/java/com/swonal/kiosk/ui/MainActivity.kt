@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
+import com.swonal.kiosk.layout.RestRule
 import com.swonal.kiosk.model.User
 import android.widget.SeekBar
 import android.widget.TextView
@@ -238,7 +239,9 @@ class MainActivity : AppCompatActivity() {
      * The lifter's workout-screen layout as shown. [layoutGate] only lets it change while the weight
      * is off, so cards never appear, shrink or vanish under a lifter mid-set.
      */
-    private val layoutGate = WorkoutLayoutGate()
+    private var layoutGate = WorkoutLayoutGate()
+    /** How the layout file arranged the screen ([WorkoutScreenArranger]). */
+    private var screen = BuiltScreen()
     private val shownLayout: WorkoutLayout get() = layoutGate.applied
     /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
     private val coachBarGate = WeightOffGate(false)
@@ -285,9 +288,11 @@ class MainActivity : AppCompatActivity() {
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
-        WorkoutScreenArranger.arrange(binding) {
+        screen = WorkoutScreenArranger.arrange(binding) {
             assets.open(WorkoutScreenArranger.STANDARD_ASSET).bufferedReader().use { it.readText() }
         }
+        // Cards the layout has no place for are hidden from the start (Voice must not start without its bar).
+        layoutGate = WorkoutLayoutGate(screen.over(WorkoutLayout.DEFAULT))
         setContentView(binding.root)
         val cameraPanel = binding.trainerCameraPanel
         cameraPanel.trainerCameraLive.isSelected = true
@@ -295,7 +300,8 @@ class MainActivity : AppCompatActivity() {
             binding.rootContainer, cameraPanel.root, cameraPanel.trainerCameraDragHandle, binding.loadDialView
         ) { app.repository.workoutScreenMayChange() }
         audioPopup = AudioControlsPopup(
-            dock = binding.musicDock,
+            // The row's own holder: the dock, or its box on a screen a layout built.
+            dock = binding.deviceVolumeRow.parent as ViewGroup,
             row = binding.deviceVolumeRow,
             keepClear = listOf(
                 binding.queuedWorkoutBanner,
@@ -316,6 +322,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.label = "LEFT"
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
+        if (screen.hiddenCards.isNotEmpty()) applyWorkoutLayout(layoutGate.applied)
         wireClickListeners()
         installDeviceMuteTouchTarget()
 
@@ -1680,7 +1687,7 @@ class MainActivity : AppCompatActivity() {
                         loggedExerciseIds = { BarHistoryQueries.loggedExerciseIds(repo.localDb, it) }
                     )
                     val card = barTotalNoticeCard ?: BarTotalNoticeCard(
-                        binding.rootContainer, binding.exerciseHeaderCard, binding.mediaStageOverlay
+                        binding.rootContainer, screen.exerciseAnchor ?: binding.exerciseHeaderCard, binding.mediaStageOverlay
                     ).also { barTotalNoticeCard = it }
                     repo.uiStateFlow
                         .map { ui -> BarNoticeKey(ui.activeUser?.id, ui.activeExercise?.id, ui.activeBarMove, ui.authRequired, ui.activeUnit) }
@@ -2217,12 +2224,18 @@ class MainActivity : AppCompatActivity() {
         // Kiosk-wide VBT & Symmetry switch, then the lifter's layout (both halves hidden = no strip)
         val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS &&
             (layoutShowsSymmetry || layoutShowsVelocity)
-        // The rest timer takes the strip's place, except once the weight is on again (the timer still counts)
-        val showRest = ui.restSecondsRemaining > 0 && !(frame.weightEnabled && showTelemetry)
+        // The rest timer takes its spot, except once the weight is on again (the timer still counts). On today's
+        // screen that spot is the strip's, which it only gives back to a strip that shows.
+        val showRest = ui.restSecondsRemaining > 0 && when (screen.restRule) {
+            RestRule.AS_TODAY -> !(frame.weightEnabled && showTelemetry)
+            RestRule.WHILE_WEIGHT_OFF -> !frame.weightEnabled
+            RestRule.ALWAYS -> true
+        }
         val restVis = if (showRest) View.VISIBLE else View.GONE
         if (binding.restTimerOverlay.visibility != restVis) binding.restTimerOverlay.visibility = restVis
         // INVISIBLE keeps the strip's height, so the dial below stays put
-        val targetVis = if (!showTelemetry) View.GONE else if (showRest) View.INVISIBLE else View.VISIBLE
+        val stripMakesWay = showRest && screen.restRule == RestRule.AS_TODAY
+        val targetVis = if (!showTelemetry) View.GONE else if (stripMakesWay) View.INVISIBLE else View.VISIBLE
         if (binding.telemetryStrip.visibility != targetVis) {
             binding.telemetryStrip.visibility = targetVis
             if (targetVis == View.VISIBLE) {
@@ -2509,7 +2522,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnNextExercise.contentDescription = if (inRoutine) "Next step" else "Next exercise"
 
         val mediaUrl = resolveMediaUrl(ui.serverUrl, ex?.mediaUrl)
-        if (ui.showDemoPip && !mediaUrl.isNullOrBlank() && ex != null) {
+        if (screen.showsDemo && ui.showDemoPip && !mediaUrl.isNullOrBlank() && ex != null) {
             binding.formDemoCard.visibility = View.VISIBLE
             binding.tvCenteredStepStatus.visibility = View.GONE
             binding.btnRestoreFormDemo.visibility = View.GONE
@@ -2666,7 +2679,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun syncWorkoutLayout(ui: KioskUiState, mayChange: Boolean): Boolean {
         val coachChanged = coachBarGate.offer(ui.coachConfigured, weightEngaged = !mayChange)
-        if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return coachChanged
+        if (!layoutGate.offer(screen.over(ui.workoutLayout), weightEngaged = !mayChange)) return coachChanged
         applyWorkoutLayout(layoutGate.applied)
         return true
     }
@@ -3240,6 +3253,10 @@ class MainActivity : AppCompatActivity() {
         binding.setupCard.background = p.surfaceCardDrawable(d, 18f)
         binding.setControlDeck.background = p.surfaceCardDrawable(d, 18f)
         binding.musicDock.background = p.secondaryBarDrawable(d, 18f)
+        screen.cards.forEach {
+            it.background = p.surfaceCardDrawable(d, 18f)
+            ViewCompat.setElevation(it, 0f)
+        }
         binding.telemetryStrip.background = p.recessedStripDrawable(d, 18f)
         binding.restTimerOverlay.background = p.surfaceCardDrawable(d, 18f, p.accentPrimary, 2f)
 

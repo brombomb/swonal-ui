@@ -21,6 +21,8 @@ import com.swonal.kiosk.R
  * drawn and has no area to tap, and a press already held on it is canceled. Rows not listed (setup,
  * reps, the load stage) never fold. Warnings take no height here: they float over the exercise and
  * setup cards.
+ *
+ * A screen a layout file built has [LayoutRowBox] rows instead ([setFoldingRows]), folded by the same rule.
  */
 class WorkoutColumnLayout @JvmOverloads constructor(
     context: Context,
@@ -64,7 +66,42 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         rows.forEach { addView(it, it.layoutParams) }
     }
 
+    /** A built screen's rows that may fold, first to fold first; null for today's screen. */
+    private var builtRows: List<LayoutRowBox>? = null
+    private var builtCollapsed = emptySet<LayoutRowBox>()
+
+    /** For a built screen: its own rows fold, in this order, in place of [YIELDING_ROWS]. */
+    fun setFoldingRows(rows: List<LayoutRowBox>) {
+        builtRows = rows
+        requestLayout()
+    }
+
+    private fun measureBuilt(rows: List<LayoutRowBox>, widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        rows.forEach { setFolded(it, false) }
+        forceDialMeasure()
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val dial = dial ?: return
+        for (row in rows) {
+            if (dial.measuredHeight >= minDialPx) return
+            if (row.measuredHeight == 0) continue
+            setFolded(row, true)
+            forceDialMeasure()
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
+
+    /** Every view from the row up to here has to be measured again, or Android answers from its cache. */
+    private fun setFolded(row: LayoutRowBox, folded: Boolean) {
+        row.folded = folded
+        var view: View? = row
+        while (view != null && view !== this) {
+            view.forceLayout()
+            view = view.parent as? View
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        builtRows?.let { return measureBuilt(it, widthMeasureSpec, heightMeasureSpec) }
         foldedCount = 0
         for (i in yieldingRows.indices) setTopMargin(i, rowTopMargins[i])
         forceDialMeasure()
@@ -94,6 +131,12 @@ class WorkoutColumnLayout @JvmOverloads constructor(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
+        builtRows?.let { rows ->
+            val collapsed = rows.filter { it.folded && it.measuredHeight == 0 }.toSet()
+            (collapsed - builtCollapsed).forEach { cancelPress(it) }
+            builtCollapsed = collapsed
+            return
+        }
         for (i in yieldingRows.indices) {
             val row = yieldingRows[i] ?: continue
             val collapsed = i < foldedCount && foldedHeight(row) == 0
