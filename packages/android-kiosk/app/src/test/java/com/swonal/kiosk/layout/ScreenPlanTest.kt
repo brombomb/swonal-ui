@@ -186,6 +186,11 @@ class ScreenPlanTest {
             reason,
             file(listOf("\"demo\"", "\"exercise\"", "\"reps\""), rest + """["log-set", "finish"]""" + "\"modes\"" + "\"rest\"")
         )
+        // Rows count as low as they can be drawn: with a short name and the experimental modes off, reps would start
+        // under the warnings here, though not with everything at its tallest.
+        val low = """[["exercise", "up-next"]]"""
+        val modesRow = """{ "module": "modes", "version": "row" }"""
+        assertNotYet(reason, file(listOf(low, modesRow, "\"reps\""), rest + """["log-set", "finish"]""" + "\"rest\""))
         // The rows of the two layouts this step is for.
         plan(classic)
         val modesOnTop = classicLower - "\"modes\""
@@ -254,8 +259,24 @@ class ScreenPlanTest {
         fun sp(id: String) = view(id).getAttribute("android:textSize")
         assertEquals(listOf("27sp", "13sp", "13sp"), listOf(sp("tvExerciseTitle"), sp("tvExerciseSubtitle"), sp("tvLastTime")))
         assertEquals("52sp", sp("tvCompletedReps"))
-        assertTrue("tvExerciseTitle.minLines = binding.tvExerciseTitle.maxLines" in builder)
-        assertTrue("tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.maxLines" in builder)
+    }
+
+    @Test
+    fun `modules keep room for what can appear with the weight on, and no more`() {
+        fun item(module: LayoutModule) = LayoutItem.Module(module)
+        for (module in LayoutModule.values()) {
+            val heights = listOf(ScreenArrangement.lowestDp(item(module), true), ScreenArrangement.keptDp(item(module), true), tallest(module))
+            assertTrue(heights[0] <= heights[2] && heights[1] <= heights[2], "${module.id}: $heights")
+        }
+        val experimental = view("experimentalModesRow").let { it.dpOf("layout_height") + it.dpOf("layout_marginTop") }
+        assertEquals(tallest(LayoutModule.MODES) - experimental, ScreenArrangement.keptDp(item(LayoutModule.MODES), true))
+        // Logging by itself can bring up Finish or its countdown, and a record or the Today button can come at any time.
+        for (module in listOf(LayoutModule.FINISH, LayoutModule.LOG_SET, LayoutModule.REPS, LayoutModule.RECORDS, LayoutModule.NAVIGATE)) {
+            assertEquals(tallest(module), ScreenArrangement.keptDp(item(module), true), module.id)
+        }
+        // These only change with another exercise or step, and swonal turns the weight off for that.
+        assertEquals(setOf(LayoutModule.EXERCISE, LayoutModule.UP_NEXT, LayoutModule.MODES),
+            LayoutModule.values().filter { ScreenArrangement.keptDp(item(it), true) < tallest(it) }.toSet())
     }
 
     @Test

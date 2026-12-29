@@ -157,13 +157,13 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     }
 
     /**
-     * What comes or goes inside a module must not move the dial, so it keeps its tallest height. In a row that never
-     * folds it also keeps it with nothing to show. In a folding row music, the program and balance/speed come and go
+     * What comes or goes inside a module with the weight on must not move the dial, so the module keeps room for it
+     * ([ScreenArrangement.keptDp]). In a row that never folds it also keeps it with nothing to show. In a folding row music, the program and balance/speed come and go
      * with their height, as on today's screen.
      */
     private fun keepHeight(unit: LayoutBox, item: LayoutItem.Module, fullWidth: Boolean, folds: Boolean) {
         if (folds && item.module in LIKE_TODAY) return
-        unit.minimumHeight = dp(ScreenArrangement.tallestDp(item, fullWidth))
+        unit.minimumHeight = dp(ScreenArrangement.keptDp(item, fullWidth))
         if (!folds) unit.present = { true }
     }
 
@@ -208,9 +208,6 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 take(exerciseHead, width = wrap)
                 take(binding.tvExerciseTitle)
                 take(binding.tvExerciseSubtitle)
-                // A long name or target takes two lines: keep both, so the next exercise can't move the dial.
-                binding.tvExerciseTitle.minLines = binding.tvExerciseTitle.maxLines
-                binding.tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.maxLines
             }
             LayoutModule.LAST_TIME -> take(binding.tvLastTime)
             LayoutModule.UP_NEXT -> take(binding.upNextCard)

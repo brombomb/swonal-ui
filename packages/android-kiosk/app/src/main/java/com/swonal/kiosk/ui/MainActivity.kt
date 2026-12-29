@@ -2685,7 +2685,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun onWeightObserved(engagedNow: Boolean) {
         // A built screen's rows don't come back under a lifter.
-        binding.mainColumn.holdFolds = engagedNow || !app.repository.workoutScreenMayChange()
+        if (screen.plan != null) binding.mainColumn.holdFolds = engagedNow || !app.repository.workoutScreenMayChange()
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
         if (!engagedNow) applyHeldThemeStyle()
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()

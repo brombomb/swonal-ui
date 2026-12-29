@@ -196,7 +196,7 @@ object ScreenArrangement {
         LayoutModule.REST -> 56
         LayoutModule.WEIGHT_STEPS -> 54
         // The head, the buttons and the experimental modes' row.
-        LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 60 + 54 + 54 else 60 + 198 + 54
+        LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 60 + 54 + EXPERIMENTAL_ROW_DP else 60 + 198 + EXPERIMENTAL_ROW_DP
         LayoutModule.ATTACHMENT -> 48
         // Today's button goes beside the arrows in a full row, else under them.
         LayoutModule.NAVIGATE -> if (fullWidth) 40 else 80
@@ -218,15 +218,36 @@ object ScreenArrangement {
         LayoutModule.CABLE_BARS, LayoutModule.LIFTER, LayoutModule.STATUS, LayoutModule.MENU -> item.minHeightDp
     }
 
+    /**
+     * The height a module always keeps, so that nothing that can come or go with the weight on moves the dial (a mode's
+     * percentage row, Finish after an automatic log, the Today button). What only changes with the weight off takes no
+     * room until it shows, as on today's screen: a longer exercise name, the next exercise's details, the experimental
+     * modes' row. [neededHeightDp] counts those too, so there is always room for them.
+     */
+    fun keptDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
+        LayoutModule.EXERCISE, LayoutModule.UP_NEXT -> 0
+        LayoutModule.MODES -> tallestDp(item, fullWidth) - EXPERIMENTAL_ROW_DP
+        else -> tallestDp(item, fullWidth)
+    }
+
+    /** As low as a module is drawn in a row that never folds: a name of one line, no target, no details. */
+    fun lowestDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
+        LayoutModule.EXERCISE -> 70
+        LayoutModule.UP_NEXT -> 32
+        else -> keptDp(item, fullWidth)
+    }
+
+    private const val EXPERIMENTAL_ROW_DP = 54
+
     /** Today's boxes that never fold, as low as they are drawn. */
     private val TODAY_LOWEST = mapOf(TodayBox.EXERCISE to 220, TodayBox.SETUP to 244, TodayBox.SET_DECK to 84)
 
-    /** The height a row that never folds takes with its gap above, without the rest timer. */
-    private fun standingDp(row: PlanRow): Int {
+    /** The height a row that never folds takes with its gap above, without the rest timer, by its modules' [height]. */
+    private fun standingDp(row: PlanRow, height: (LayoutItem.Module, Boolean) -> Int = ::tallestDp): Int {
         if (row.foldRank != null) return 0
         val columns = row.row!!.columns
         return columns.maxOf { column ->
-            column.sumOf { tallestDp(it as LayoutItem.Module, columns.size == 1) } + (column.size - 1) * STACK_GAP_DP
+            column.sumOf { height(it as LayoutItem.Module, columns.size == 1) } + (column.size - 1) * STACK_GAP_DP
         } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
     }
 
@@ -235,7 +256,7 @@ object ScreenArrangement {
         var top = 0
         for (row in upper) {
             if (top < WARNINGS_DP && (row.timer || row.modules.any { it in NOT_UNDER_WARNINGS })) return true
-            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row)
+            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, ::lowestDp)
         }
         return false
     }

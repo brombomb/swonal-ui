@@ -11,8 +11,8 @@ import com.swonal.kiosk.layout.LayoutBoxMath
 /**
  * A module, a column or a row's card on a screen a layout file built. It takes no room at all while nothing in it
  * shows (music that isn't playing, a coach that isn't set up), so no empty card or gap is left behind.
- * [present] tells whether something does. In a row that never folds the modules are always present and keep their
- * tallest height, so nothing that comes or goes in them moves the dial; a card with nothing to see isn't drawn.
+ * [present] tells whether something does. In a row that never folds the modules are always present and keep room for
+ * what can come or go with the weight on, so that moves nothing; a card with nothing to see isn't drawn.
  */
 class LayoutBox(context: Context) : LinearLayout(context) {
     var present: () -> Boolean = {
