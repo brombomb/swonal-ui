@@ -252,14 +252,15 @@ class ArmGuideVisibility {
         if (live && arms != null) {
             left = leftMotion.see(arms, nowMs)
             right = rightMotion.see(arms, nowMs)
+            // An arm that starts to move brings hidden guides back; hiding them during the move still works. Kept over
+            // a gap in the readings: an arm that was loose before it and still is hasn't started to move.
+            if (choice == false && ((left && !leftMoves) || (right && !rightMoves))) choice = null
+            leftMoves = left
+            rightMoves = right
         } else {
             leftMotion.forget()
             rightMotion.forget()
         }
-        // An arm that starts to move brings hidden guides back; hiding them during the move still works.
-        if (choice == false && ((left && !leftMoves) || (right && !rightMoves))) choice = null
-        leftMoves = left
-        rightMoves = right
         if (choice == true && (justSet || !live)) choice = null
         phase = when {
             !live || choice == false -> Phase.HIDDEN

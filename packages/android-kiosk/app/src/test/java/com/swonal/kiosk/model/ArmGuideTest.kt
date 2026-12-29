@@ -276,6 +276,34 @@ class ArmGuideTest {
     }
 
     @Test
+    fun `guides hidden while an arm is unlocked stay hidden over a gap in the readings`() {
+        val v = ArmGuideVisibility()
+        val loose = arms(unlocked = true)
+        assertEquals(Phase.SHOWN, v.update("a", false, true, loose, 0))
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, loose, 10))
+        assertEquals(Phase.HIDDEN, v.update("a", false, false, loose, 20))
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, loose, 30))
+        // Locked, then moved again: a new move
+        v.update("a", false, true, arms(), 40)
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(), 50 + hold))
+        assertEquals(Phase.SHOWN, v.update("a", false, true, arms(height = 5), 60 + hold))
+    }
+
+    @Test
+    fun `guides hidden during a move still count as moving, so its end is noticed`() {
+        val v = ArmGuideVisibility()
+        v.update("a", true, true, arms(), 0)
+        v.update("a", true, true, arms(height = 5), 10)
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", true, true, arms(height = 5), 20))
+        assertTrue(v.leftMoving)
+        v.update("a", true, true, arms(height = 5), 10 + hold)
+        assertFalse(v.leftMoving)
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 6), 20 + hold))
+    }
+
+    @Test
     fun `with no exercise a tap hides the guides of a move, and shows none without one`() {
         val v = ArmGuideVisibility()
         v.update(null, true, true, arms(), 0)

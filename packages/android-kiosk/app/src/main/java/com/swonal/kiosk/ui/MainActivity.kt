@@ -3009,8 +3009,9 @@ class MainActivity : AppCompatActivity() {
             arms = frame.armPositions,
             nowMs = SystemClock.elapsedRealtime()
         )
-        // Still arms may send no new frame: look again once the move is over
-        if (phase == ArmGuideVisibility.Phase.SHOWN && (armGuideVisibility.leftMoving || armGuideVisibility.rightMoving)) {
+        // Still arms may send no new frame: look again once the move is over, also with the guides hidden by a tap,
+        // so the next move counts as a new one
+        if (phase != ArmGuideVisibility.Phase.SET && (armGuideVisibility.leftMoving || armGuideVisibility.rightMoving)) {
             binding.root.removeCallbacks(armGuideRecheck)
             binding.root.postDelayed(armGuideRecheck, ArmGuideVisibility.MOVE_HOLD_MS)
         }
