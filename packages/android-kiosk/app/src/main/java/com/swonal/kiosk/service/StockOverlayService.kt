@@ -33,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -251,14 +252,14 @@ class StockOverlayService : Service() {
                             TAG,
                             "Fallback takeover not confirmed (stock=${check?.stockService}, portRootOnly=${check?.portRootOnly}); skipping daemon launch"
                         )
-                        pendingReturnError = "Could not confirm motor takeover from Stock Tonal. Check Diagnostics before loading weight."
+                        pendingReturnError.set("Could not confirm motor takeover from Stock Tonal. Check Diagnostics before loading weight.")
                     }
                 } else if (switchResult == CustomSwitchResult.TIMEOUT) {
                     Log.w(TAG, "Daemon Custom switch returned TIMEOUT; skipping root fallback to avoid racing motor ownership")
-                    pendingReturnError = "Returning from Stock Tonal timed out. Wait a moment and check motor status in Diagnostics before loading weight."
+                    pendingReturnError.set("Returning from Stock Tonal timed out. Wait a moment and check motor status in Diagnostics before loading weight.")
                 } else if (switchResult == CustomSwitchResult.REFUSED) {
                     Log.w(TAG, "Daemon Custom switch returned REFUSED; skipping root fallback to avoid racing motor ownership")
-                    pendingReturnError = "Motor daemon refused the return from Stock Tonal. Check Diagnostics or restart the Tonal to recover."
+                    pendingReturnError.set("Motor daemon refused the return from Stock Tonal. Check Diagnostics or restart the Tonal to recover.")
                 }
 
                 // 2. Launch Swonal Kiosk MainActivity
@@ -328,14 +329,9 @@ class StockOverlayService : Service() {
         private const val TAG = "StockOverlayService"
         private const val NOTIFICATION_ID = 9001
 
-        @Volatile
-        private var pendingReturnError: String? = null
+        private val pendingReturnError = AtomicReference<String?>(null)
 
-        fun consumePendingReturnError(): String? {
-            val msg = pendingReturnError
-            pendingReturnError = null
-            return msg
-        }
+        fun consumePendingReturnError(): String? = pendingReturnError.getAndSet(null)
 
         fun start(context: Context) {
             try {
