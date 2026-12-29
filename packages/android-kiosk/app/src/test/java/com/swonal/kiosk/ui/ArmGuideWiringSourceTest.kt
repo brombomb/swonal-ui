@@ -34,6 +34,8 @@ class ArmGuideWiringSourceTest {
     fun `the guides of a finished move go without waiting for a frame`() {
         val render = body("private fun renderArmGuides(", "private fun renderAccessoryButtonsIfChanged(")
         assertTrue(render.contains("postDelayed(armGuideRecheck, ArmGuideVisibility.MOVE_HOLD_MS)"), render)
+        // Also while a tap hides them: only guides that are already fading need no second look
+        assertTrue(render.contains("if (phase != ArmGuideVisibility.Phase.SET && (armGuideVisibility.leftMoving"), render)
     }
 
     @Test
