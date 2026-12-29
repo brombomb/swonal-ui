@@ -31,6 +31,12 @@ class ArmGuideWiringSourceTest {
     }
 
     @Test
+    fun `the guides of a finished move go without waiting for a frame`() {
+        val render = body("private fun renderArmGuides(", "private fun renderAccessoryButtonsIfChanged(")
+        assertTrue(render.contains("postDelayed(armGuideRecheck, ArmGuideVisibility.MOVE_HOLD_MS)"), render)
+    }
+
+    @Test
     fun `the guides come back only once this Tonal confirms the weight off`() {
         val blocked = body("private fun armGuidesBlocked(", "\n    }")
         assertTrue(
