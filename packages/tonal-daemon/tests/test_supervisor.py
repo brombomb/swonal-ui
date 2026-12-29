@@ -4,7 +4,7 @@ The motor board keeps the last resistance it was given when the daemon process d
 daemon start turns resistance off, so the supervisor is what bounds a crash to a few seconds.
 
 These run the real script under the POSIX shells found on this machine (sh, dash, bash in POSIX
-mode, BusyBox ash) with a fake daemon, short delays and temporary paths. On the Tonal it runs under
+mode, BusyBox ash, mksh) with a fake daemon, short delays and temporary paths. On the Tonal it runs under
 mksh / Magisk BusyBox / Termux dash.
 
 The dead-man tests give the supervisor a pseudo-terminal as its "motor port" (FakeBoard below holds
@@ -106,6 +106,7 @@ def _shells():
         ("dash", ["dash"]),
         ("bash-posix", ["bash", "--posix"]),
         ("busybox-ash", ["busybox", "sh"]),
+        ("mksh", ["mksh"]),
     ):
         if shutil.which(argv[0]):
             found.append(pytest.param(argv, id=name))
@@ -1413,6 +1414,97 @@ def test_stop_writes_resistance_off_after_a_daemon_that_needed_sigkill(rig):
     _wait_for(lambda: len(board.frames) >= 3, timeout=3, what="3 frames")
     assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
     assert len(rig.daemon_pids()) == 1
+
+
+def _stop_and_check(rig, sup, board):
+    """TERM to the supervisor: the dead-man frames arrive after the daemon is gone, and the log says so."""
+    t_stop = time.monotonic()
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=10) == 0
+    _wait_for(lambda: len(board.frames_after(t_stop)) >= 3, timeout=2, what="3 frames")
+    assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
+    assert board.stream.invalid_frames == 0
+    log = rig.log_text()
+    assert "could not open or write" not in log
+    assert "dead-man: resistance-off frame x3 written to %s" % board.port in log
+    assert log.index("stopped (status 0)") < log.index("written to %s" % board.port) < log.index("will not be restarted")
+    assert len(rig.daemon_pids()) == 1
+    assert not rig.pidfile.exists()
+
+
+def test_term_writes_resistance_off_and_logs_that_it_did(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    sup = rig.start()
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    _stop_and_check(rig, sup, board)
+
+
+def test_term_writes_nothing_from_inside_the_trap(rig):
+    """On a Tonal V1 `wait` for the dead-man's printf returned non-zero inside the TERM trap, on every stop.
+
+    No shell here does that by itself, so emulate it: while the trap runs (and in whatever it starts), `wait`
+    reports failure.
+    """
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    trap = "trap on_signal TERM INT"
+    text = SUPERVISOR.read_text()
+    assert text.count(trap) == 1
+    text = text.replace(trap, "trap 'IN_TRAP=1; on_signal; IN_TRAP=' TERM INT")
+    shim = 'wait() { command wait "$@"; set -- $?; [ -z "$IN_TRAP" ] || return 1; return "$1"; }'
+    text = text.replace('\nchild=""\n', '\n%s\nchild=""\n' % shim, 1)
+    assert shim in text
+    script = rig.dir / "supervise-trapwait.sh"
+    script.write_text(text)
+    sup = rig.popen(rig.shell + [str(script), "run"], rig.env)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    _stop_and_check(rig, sup, board)
+
+
+def test_term_during_the_stop_still_stops_once_and_writes_once(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 1\n' % slow)
+    slow.chmod(0o755)
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    sup.send_signal(signal.SIGTERM)
+    _wait_for(lambda: Path(str(slow) + ".pid").exists(), what="the dead-man write to start")
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=5) == 0
+
+    _wait_for(lambda: len(board.frames) >= 3, timeout=1, what="3 frames")
+    assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
+    log = rig.log_text()
+    assert "written to %s" % board.port in log
+    assert "going on without it" not in log
+    assert log.count("sending SIGTERM to daemon") == 1
+
+
+def test_term_with_a_stuck_write_reports_it_and_leaves_nothing_running(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    stuck = rig.dir / "stuck-stty"
+    stuck.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 30\n' % stuck)
+    stuck.chmod(0o755)
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(stuck), SWONAL_DEADMAN_TIMEOUT=0.5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=6) == 0
+
+    pid = int(Path(str(stuck) + ".pid").read_text())
+    rig.extra_pids.append(pid)
+    assert not _alive(pid)
+    assert board.frames == []
+    log = rig.log_text()
+    assert "dead-man: stopped after 0.5 s (status 143, signal 15); going on without it" in log
+    assert "written to" not in log
 
 
 def _fake_proc(root, links):

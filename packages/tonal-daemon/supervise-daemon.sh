@@ -254,10 +254,19 @@ stop_supervisor() {
 # `wait` when the child is only stopped (SIGSTOP, a debugger), with status 128 and the child still alive.
 # Treating that as an exit started a second daemon next to the paused one, and both opened the motor port
 # (seen on a Tonal V1). So while the pid is still alive, wait again.
+# A TERM or INT of our own also cuts `wait` short (status 128 + signal): wait again at once, for the real
+# status. If the first `wait` had already collected it, the second says 127 and the first one counts.
 wait_for_exit() {
+    before=""
     while :; do
+        seen=$signals
         wait "$1"
         st=$?
+        [ "$st" -ne 127 ] || st=${before:-127}
+        if [ "$signals" != "$seen" ]; then
+            before=$st
+            continue
+        fi
         if kill -0 "$1" 2>/dev/null; then
             sleep 1
             continue
@@ -459,15 +468,13 @@ deadman_disengage() {
         log ERROR "dead-man: disabled (frame check failed at start); not written"
         return 0
     fi
-    dm_killer=""
     deadman_write &
-    dm=$!   # on_signal waits for it
+    dm=$!
     deadman_limit
-    wait "$dm"
+    wait_for_exit "$dm" # a stop asked for meanwhile lets the write finish
     dm_status=$?
     kill "$dm_killer" 2> /dev/null
     wait "$dm_killer" 2> /dev/null
-    dm=""
     case "$dm_status" in
         0) DEADMAN_RESULT="written" ;;
         2) DEADMAN_RESULT="no-port" ;;
@@ -483,33 +490,33 @@ deadman_disengage() {
 
 child=""
 sleeper=""
-dm=""
-dm_killer=""
+killer=""
+stopping=""
+signals=0
 
-# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
+# SIGTERM / SIGINT only ask for the stop; the script then goes on and does the work outside the trap.
+# The dead-man write failed every time it ran inside this trap on a Tonal V1 (`wait` for the printf
+# returned non-zero), and never outside it. The cause is not known, so nothing is written from here.
 on_signal() {
+    signals=$((signals + 1))
+    stopping=1
     if [ -n "$sleeper" ]; then
         kill "$sleeper" 2>/dev/null
     fi
-    if [ -n "$child" ]; then
-        log INFO "stop requested; sending SIGTERM to daemon pid $child"
-        kill -TERM "$child" 2>/dev/null
-        (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
-        killer=$!
-        wait_for_exit "$child"
-        status=$?
-        kill "$killer" 2>/dev/null
-        log INFO "daemon pid $child stopped ($(describe_status "$status"))"
-        # A daemon that handled SIGTERM has turned resistance off itself; one that needed SIGKILL, or got
-        # SIGTERM too early, has not. Its exit status doesn't tell which, and one more "off" is harmless.
-        deadman_disengage
-    elif [ -n "$dm" ]; then
-        # The daemon had just died and the dead-man write is under way: let it finish (it is bounded), so
-        # that it can't reach whoever opens the port next.
-        [ -n "$dm_killer" ] || deadman_limit
-        wait "$dm" 2>/dev/null
-        kill "$dm_killer" 2>/dev/null
-    fi
+    stop_daemon
+}
+
+# Stop the daemon, if one is running: SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s. Once only.
+stop_daemon() {
+    [ -n "$child" ] && [ -z "$killer" ] || return 0
+    log INFO "stop requested; sending SIGTERM to daemon pid $child"
+    kill -TERM "$child" 2>/dev/null
+    (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
+    killer=$!
+}
+
+# The end of a requested stop.
+finish_stop() {
     clear_pidfile
     log INFO "supervisor pid $$ stopped; the daemon will not be restarted"
     exit 0
@@ -642,6 +649,8 @@ next_delay() {
 backoff() {
     sleep "$1" &
     sleeper=$!
+    # A stop that came before $sleeper was set has not ended this sleep.
+    [ -z "$stopping" ] || kill "$sleeper" 2>/dev/null
     wait_for_exit "$sleeper"
     sleeper=""
 }
@@ -671,6 +680,7 @@ run() {
     restarts=0
     quick_exits=0
     while :; do
+        [ -z "$stopping" ] || finish_stop
         rotate_log
         lines_before=$(log_lines)
         inode_before=$(file_inode "$LOG")
@@ -678,12 +688,24 @@ run() {
         start_daemon
         run_pid=$child
         log INFO "daemon started (pid $child)"
+        # A stop that came before $child was set has not reached this daemon.
+        [ -z "$stopping" ] || stop_daemon
         wait_for_exit "$child"
         status=$?
         child=""
+        if [ -n "$killer" ]; then
+            kill "$killer" 2>/dev/null
+            killer=""
+        fi
+        if [ -n "$stopping" ]; then
+            log INFO "daemon pid $run_pid stopped ($(describe_status "$status"))"
+        fi
         # First, before anything that takes time (the package manager, the restart delay): tell the
-        # board to let go.
+        # board to let go. After a stop too: a daemon that handled SIGTERM has turned resistance off
+        # itself; one that needed SIGKILL, or got SIGTERM too early, has not. Its exit status doesn't
+        # tell which, and one more "off" is harmless.
         deadman_disengage
+        [ -z "$stopping" ] || finish_stop
         ran=$(($(now) - started))
         if [ "$ran" -lt 0 ]; then
             ran=0
@@ -704,6 +726,7 @@ run() {
             log CRITICAL "daemon keeps exiting before it comes up ($quick_exits times in a row); restarting it every ${RESTART_DELAY_MAX} s until it stays up. Read this log for the cause; once it is fixed the next restart brings the daemon back."
         fi
         backoff "$delay"
+        [ -z "$stopping" ] || finish_stop
         # A grown delay can be a minute: look again, so a stop file or a switch to Stock Tonal made
         # meanwhile is honoured. The stock check runs pm, which is slow on the Tonal, so it is not
         # repeated after the first restart's delay: a single crash restarts as fast as before.
