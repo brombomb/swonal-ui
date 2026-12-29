@@ -48,7 +48,8 @@ export const TARGET_REPS_DESCRIPTION =
 export const PER_SIDE_DESCRIPTION =
   'Whether each set runs on both sides, as two steps (Side 1, then Side 2, same reps, weight and mode, ' +
   'with a short switch). Leave it out to follow the exercise: on for one-side moves, off for the rest. ' +
-  'false = one side only (one step per set); true = both sides for any move.';
+  'false = one side only (one step per set); true = both sides for any move. An item with sourceSet, ' +
+  'programLoadPct, setTargets or targetSeconds is run as written: set true to run its sets on both sides.';
 
 /** Appended to the tools that take workout blocks. */
 export const SIDES_TOOL_NOTE =
