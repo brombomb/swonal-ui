@@ -1828,4 +1828,70 @@ class AutoAdjustRepositoryTest {
         readsFail.set(false)
         awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
     }
+
+    /** The AUTO weight saved for the per-side bench after a strong Side 2: still the first-time one, not adjusted. */
+    private fun finishSetStrongAndExpectNoAdjust(expectedIdx: Int) {
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("Side 2 logged") { repo.uiStateFlow.value.currentStepIdx == expectedIdx }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Work-In partner's side doesn't take the place of a lifter's Side 1`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        repo.setPartnerMode(true, "u-sam")
+        awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // Sam takes Side 1 of the same set in between.
+        repo.switchUser("u-sam")
+        awaitTrue("Sam") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        repo.stepRoutine(-1)
+        awaitTrue("Sam on Side 1") { repo.uiStateFlow.value.currentStepIdx == 0 }
+        frame(on = false, lb = 20.0)
+        repo.logCompletedSet(10)
+        awaitTrue("Sam's Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        repo.switchUser("u-alex")
+        awaitTrue("Alex") { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        finishSetStrongAndExpectNoAdjust(expectedIdx = 2)
+    }
+
+    @Test
+    fun `another set's Side 1 doesn't take the place of a set's own`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // On to set 2's Side 1, logged, then back for set 1's Side 2.
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        frame(on = false, lb = 20.0)
+        repo.logCompletedSet(10)
+        awaitTrue("set 2, Side 2") { repo.uiStateFlow.value.currentStepIdx == 3 }
+        repo.stepRoutine(-1)
+        awaitTrue("back on set 2, Side 1") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        repo.stepRoutine(-1)
+        awaitTrue("set 1, Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        finishSetStrongAndExpectNoAdjust(expectedIdx = 2)
+    }
+
+    @Test
+    fun `the switch-sides rest label doesn't follow the lifter to another set`() {
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        repo.logCompletedSet(10)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertTrue(repo.uiStateFlow.value.restIsSideSwitch)
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        assertEquals(false, repo.uiStateFlow.value.restIsSideSwitch)
+    }
 }

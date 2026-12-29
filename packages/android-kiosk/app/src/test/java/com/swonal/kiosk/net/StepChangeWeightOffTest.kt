@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.model.SafetyEvent
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.audio.SwonalSoundEngine
@@ -11331,12 +11332,64 @@ class StepChangeWeightOffTest {
             repo.stepRoutine(1)
             delay(300)
             assertOnStep(0, "Bench Press")
-            daemonReports(weightOn = false, linkLost = true)
-            repo.stepRoutine(1)
-            delay(300)
-            assertOnStep(0, "Bench Press")
-            assertTrue(commands("enable_weight").isEmpty())
-            assertTrue(commands("set_weight").isEmpty(), "${motorLog()}")
+            weightReads(weightOn, false)
         }
+        // The stream stopped, so nothing puts the link back: weight off, board link down.
+        daemonReports(weightOn = false, linkLost = true)
+        assertTrue(repo.telemetryFlow.value.linkLost && !repo.telemetryFlow.value.weightEnabled)
+        repo.stepRoutine(1)
+        delay(300)
+        assertOnStep(0, "Bench Press")
+        assertTrue(commands("enable_weight").isEmpty())
+        assertTrue(commands("set_weight").isEmpty(), "${motorLog()}")
+    }
+
+    @Test
+    fun `an AUTO set resumed on Side 2 in the same run keeps its Side 1's safety cutout`() = withRepo {
+        startRepo()
+        val alex = userId("Alex")
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.setAutoAdjustWeights(true)
+        withTimeout(5_000) { while (!repo.localEngine.getAutoAdjustWeights(alex)) delay(20) }
+        // A saved routine: only such a session can be resumed
+        val template = repo.localEngine.createTemplate(
+            alex, "Sides", null,
+            listOf(WorkoutBlock(items = listOf(
+                WorkoutBlockItem(bench.id, sets = 2, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)
+            )))
+        )
+        fun lift(reps: Int, cutout: Boolean = false) {
+            fun frame(on: Boolean, count: Int = 0) = repo.handleLocalTelemetryFrame(
+                TelemetryFrame(weightEnabled = on, repCount = count, targetWeightLb = 20.0, accessory = "HANDLES")
+            )
+            frame(false)
+            frame(true)
+            frame(true, reps)
+            if (cutout) repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent()))
+            frame(false)
+        }
+        val off = AtomicBoolean(false)
+        whileDaemonStreamsLive(off) {
+            repo.startWorkoutTemplate(template)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        }
+        lift(reps = 4, cutout = true)
+        repo.logCompletedSet(4)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        // Left without finishing, then resumed in the same run of the app.
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.localEngine.clearActiveSessionIf(sessionId)
+        whileDaemonStreamsLive(off) {
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id != bench.id })
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isNotEmpty()) delay(20) }
+            repo.mirrorSessionStateForTest()
+            repo.startWorkoutTemplate(template, resumeId = sessionId)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        }
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        lift(reps = 12)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+        repo.awaitRememberedSavesForTest()
+        assertEquals(20.0, repo.localEngine.getExercisePref(alex, bench.id, ExercisePref.routineScope(10))?.weightLb)
     }
 }
