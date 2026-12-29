@@ -760,6 +760,16 @@ def _at(tablet, monkeypatch, window, action):
             loop.call_soon_threadsafe(ask)
 
         tablet.first.on_disable = on_disable
+    elif window == "as the confirmation ends":
+        wait = bridge._wait_for_board_resistance_off
+
+        async def waited_then_ask(*args, **kwargs):
+            await wait(*args, **kwargs)
+            if not asked:
+                ask()
+                await asyncio.wait(asked)  # its write is newer than every sample so far
+
+        monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", waited_then_ask)
     elif window == "between the confirmation and the close":
         confirm = bridge.disengage_and_confirm
 
@@ -794,6 +804,7 @@ def _at(tablet, monkeypatch, window, action):
     "window",
     [
         "during the confirmation",
+        "as the confirmation ends",
         "between the confirmation and the close",
         "during the last profile write",
         "while the port closes",
@@ -811,6 +822,26 @@ async def test_a_weight_off_while_going_to_sleep_keeps_the_motor_awake(
     assert tablet.bridge.supervised and tablet.bridge.engage_block_reason is None
     assert "asleep" not in tablet.sleep_statuses()
     assert tablet.named("MOTOR_LINK_LOST") == []
+
+
+async def test_a_later_weight_off_the_board_never_confirms_is_a_fault(tablet, monkeypatch):
+    """The confirmation waits for the newest disengage, but not for ever and never as "off"."""
+    bridge = tablet.bridge
+    await bridge.initialize()
+    monkeypatch.setattr(mb, "LINK_DISENGAGE_CONFIRM_SEC", 0.4)
+    seen = []
+
+    async def waited(*_args, **_kwargs):
+        monkeypatch.setattr(bridge, "_latest_disengage_write_confirmed", unconfirmed)
+
+    def unconfirmed():
+        seen.append((bridge.state, bridge.weight_enabled))
+        return False
+
+    monkeypatch.setattr(bridge, "_wait_for_board_resistance_off", waited)
+    assert await asyncio.wait_for(bridge.disengage_and_confirm(), 3.0) is False
+    assert len(seen) > 1 and set(seen) == {("FAULT", True)}
+    assert (bridge.state, bridge.weight_enabled) == ("FAULT", True)
 
 
 async def test_a_weight_off_still_running_when_sleep_is_asked_for_refuses_it(tablet):

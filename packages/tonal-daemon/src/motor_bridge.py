@@ -6554,8 +6554,8 @@ class MotorBridge:
         (mock mode, or the port is released for Stock). Returns False if it didn't confirm in
         time, with the bridge in FAULT and weight_enabled True ("possibly on"); the caller decides
         what to do (a switch to Custom then disengages again in its bring-up). The same if a
-        telemetry-loop fail-safe FAULT, or a newer disengage write the board hasn't confirmed,
-        comes before the commit. Until the commit, a WEIGHT OFF meanwhile still goes out but
+        telemetry-loop fail-safe FAULT comes before the commit, or the board doesn't confirm a
+        newer disengage write in time (LINK_DISENGAGE_CONFIRM_SEC again). Until the commit, a WEIGHT OFF meanwhile still goes out but
         leaves weight_enabled True (only this confirmation clears it). A failed disengage
         raises, as disable_resistance() does (weight_enabled stays True, state FAULT).
         ``timeout`` is ignored (kept for callers): the reconnect's deadline,
@@ -6619,24 +6619,31 @@ class MotorBridge:
             finally:
                 if tap is not None:
                     tap.stop()
-            async with self._cmd_lock:
-                # Not while the link is declared lost (the telemetry loop, or a handler's serial
-                # error, does that without _cmd_lock): the reconnect owns it now, and disengages
-                # first.
-                if (
-                    self._controller is ctrl
-                    and not self._link_lost
-                    and self._fault_events == fault_events
-                    and self._latest_disengage_write_confirmed()
-                ):
-                    self.weight_enabled = False
-                    if not was_fault and self.state not in ("STOCK_MODE", "DISCONNECTED"):
-                        self.state = "IDLE_WEIGHT_OFF"
-                    return True
-                if self._controller is ctrl:
-                    self.state = "FAULT"
-                    self.weight_enabled = True
-                return False
+            # A WEIGHT OFF (or any other disengage) sent while this one waited has no sample after
+            # it yet: wait for the board to confirm that one too, still FAULT and "possibly on"
+            # meanwhile, instead of leaving a board that is off in FAULT.
+            deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
+            while True:
+                async with self._cmd_lock:
+                    # Not while the link is declared lost (the telemetry loop, or a handler's
+                    # serial error, does that without _cmd_lock): the reconnect owns it now, and
+                    # disengages first.
+                    ours = (
+                        self._controller is ctrl
+                        and not self._link_lost
+                        and self._fault_events == fault_events
+                    )
+                    if ours and self._latest_disengage_write_confirmed():
+                        self.weight_enabled = False
+                        if not was_fault and self.state not in ("STOCK_MODE", "DISCONNECTED"):
+                            self.state = "IDLE_WEIGHT_OFF"
+                        return True
+                    if not ours or time.monotonic() >= deadline:
+                        if self._controller is ctrl:
+                            self.state = "FAULT"
+                            self.weight_enabled = True
+                        return False
+                await asyncio.sleep(0.01)
         except asyncio.CancelledError:
             # Also while it waits to reacquire the lock for the commit.
             if self._controller is ctrl:
