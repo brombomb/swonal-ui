@@ -66,19 +66,19 @@ class ScreenPlanTest {
     @Test
     fun `only rows of optional modules fold, in today's order first`() {
         assertEquals(listOf("heart-rate", "symmetry speed", "audio", "up-next"), ids(plan(classic).foldOrder))
-        val stacked = plan(file(listOf("\"exercise\"", "\"demo\"", "\"program\""), listOf("\"weight-steps\"", """["heart-rate", "coach"]""", "\"music\"", "\"audio\"", telemetry, deck, "\"modes\"", "\"attachment\"", "\"navigate\""),
-            mapOf("lower" to listOf("\"weight-steps\"", """["heart-rate", "coach"]""", "\"music\"", "\"audio\"", "\"rest\"", deck, "\"modes\"", "\"attachment\"", "\"navigate\""))))
+        val stacked = plan(file(listOf("\"exercise\"", "\"demo\"", "\"program\""), listOf("\"weight-steps\"", """["heart-rate", "coach"]""", "\"music\"", "\"audio\"", telemetry, deck, "\"modes\"", """["attachment", "navigate"]"""),
+            mapOf("lower" to listOf("\"weight-steps\"", """["heart-rate", "coach"]""", "\"music\"", "\"audio\"", "\"rest\"", deck, "\"modes\"", """["attachment", "navigate"]"""))))
         assertEquals(listOf("heart-rate coach", "symmetry speed", "music audio", "program", "demo"), ids(stacked.foldOrder))
         // The same four as today's screen, whose folding rows these boxes are.
         assertEquals(
             listOf(TodayBox.FOOTER, TodayBox.TELEMETRY_SLOT, TodayBox.DOCK, TodayBox.PROGRAM),
-            stacked.foldOrder.take(4).map { it.today ?: if (it.modules == listOf(LayoutModule.PROGRAM)) TodayBox.PROGRAM else null }
+            stacked.foldOrder.take(4).map { it.today }
         )
     }
 
     @Test
     fun `of two rows that fold alike the lower one goes first`() {
-        val plan = plan(file(listOf("\"exercise\""), listOf("\"weight-steps\"", deck, "\"modes\"", "\"attachment\"", "\"navigate\"", "\"music\"", "\"heart-rate\"", "\"audio\"", "\"rest\"")))
+        val plan = plan(file(listOf("\"exercise\""), listOf("\"weight-steps\"", deck, "\"modes\"", """["attachment", "navigate"]""", "\"music\"", "\"heart-rate\"", "\"audio\"", "\"rest\"")))
         // Last the rest timer's own spot, which only gives its room while no timer runs.
         assertEquals(listOf("heart-rate", "audio", "music", ""), ids(plan.foldOrder))
     }
@@ -96,13 +96,12 @@ class ScreenPlanTest {
         WorkoutCard.values().forEach { assertTrue(ScreenPlan.hide(setOf(it), WorkoutLayout.DEFAULT).isHidden(it)) }
     }
 
-    /** Rows with the standing row [spot] that the rest timer takes over. */
+    /** Rows with the standing row [spot] that the rest timer takes over, under rows as tall as the warnings. */
     private fun restOver(spot: String?): String {
-        val lower = listOf("\"weight-steps\"", """[["attachment", "navigate", "finish"], "modes"]""")
-        val others = listOf("\"exercise\"", "\"reps\"", "\"log-set\"").filterNot { it == spot }
-        val standing = others + listOfNotNull(spot)
-        val resting = others + "\"rest\""
-        return file(listOf("\"demo\"") + standing, lower, mapOf("upper" to listOf("\"demo\"") + resting))
+        val lower = listOf("\"weight-steps\"", """["attachment", "navigate", "finish"]""")
+        val others = listOf("\"reps\"", "\"log-set\"").filterNot { it == spot }
+        val above = listOf("\"demo\"", "\"exercise\"", "\"modes\"") + others
+        return file(above + listOfNotNull(spot), lower, mapOf("upper" to above + "\"rest\""))
     }
 
     @Test
@@ -120,7 +119,7 @@ class ScreenPlanTest {
         assertEquals(RestRule.WHILE_WEIGHT_OFF, alone.restRule)
         assertEquals(own, alone.foldOrder.last { it.timer })
 
-        val always = plan(file(listOf("\"exercise\"", "\"rest\""), listOf("\"weight-steps\"", deck, "\"modes\"", "\"attachment\"", "\"navigate\"")))
+        val always = plan(file(listOf("\"exercise\"", "\"modes\"", "\"rest\""), listOf("\"weight-steps\"", deck, "\"attachment\"", "\"navigate\"")))
         assertEquals(RestRule.ALWAYS, always.restRule)
     }
 
@@ -134,13 +133,13 @@ class ScreenPlanTest {
 
     @Test
     fun `what a built screen can't do yet is said`() {
-        val lower = listOf("\"weight-steps\"", deck, "\"modes\"", "\"attachment\"", "\"navigate\"", "\"rest\"")
+        val lower = listOf("\"weight-steps\"", deck, "\"modes\"", """["attachment", "navigate"]""", "\"rest\"")
         fun built(upper: List<String> = listOf("\"exercise\""), below: List<String> = lower, rest: Map<String, List<String>> = emptyMap(), extra: String = "") =
             file(upper, below, rest, extra)
         assertTrue(arrange(built()) is ScreenArrangement.Result.Built)
         assertNotYet("it has a panel", built(below = lower.map { if (it == "\"modes\"") """{ "panel": "Modes", "opens": ["modes"] }""" else it }))
         assertNotYet("something is beside the dial", built(below = lower - "\"navigate\"" + deck.replace(", \"finish\"", "") - deck, extra = """, "left": ["finish"]""")
-            .let { built(below = listOf("\"weight-steps\"", """["reps", "log-set"]""", "\"modes\"", "\"attachment\"", "\"navigate\"", "\"rest\""), extra = """, "left": ["finish"]""") })
+            .let { built(below = listOf("\"weight-steps\"", """["reps", "log-set"]""", "\"modes\"", """["attachment", "navigate"]""", "\"rest\""), extra = """, "left": ["finish"]""") })
         assertNotYet(
             "its rows change between moments in another way than the rest timer taking a row's place",
             built(rest = mapOf("upper" to listOf("\"exercise\"", "\"up-next\"")))
@@ -152,17 +151,111 @@ class ScreenPlanTest {
         assertNotYet("balance and speed can only be drawn side by side in a row of their own", built(below = lower + """["speed", "symmetry"]"""))
     }
 
+    /**
+     * Rows that never fold, with [last] stacked under three modules, and the rest timer over the reps: 1398 of the
+     * screen's 1402 dp with heart-rate (54), 1406 with audio (62).
+     */
+    private fun nearlyFull(last: String, stack: String = """[["attachment", "navigate", "up-next", "$last"]]"""): String {
+        val modes = """{ "module": "modes", "version": "row" }"""
+        val lower = listOf("\"weight-steps\"", "\"reps\"", """["log-set", "finish"]""", modes, stack)
+        return file(listOf("\"exercise\""), lower, mapOf("lower" to lower.map { if (it == "\"reps\"") "\"rest\"" else it }))
+    }
+
     @Test
     fun `a screen too full to leave the dial its room is not built`() {
-        // Each pair is accepted by the file's smallest sizes; drawn with a long title they are taller.
-        val plan = plan(classic)
-        val needed = ScreenArrangement.neededHeightDp(plan)
-        assertTrue(needed in 700..ScreenLayoutChecker.HEIGHT_DP, "$needed")
-        val tall = plan.upper.single().copy(foldRank = null)
-        assertTrue(ScreenArrangement.neededHeightDp(plan.copy(upper = List(6) { tall })) > ScreenLayoutChecker.HEIGHT_DP)
-        // Rows that fold take no room in that sum.
-        val folding = PlanRow(LayoutRow(listOf(listOf(LayoutItem.Module(LayoutModule.DEMO)))), foldRank = 8)
-        assertEquals(needed, ScreenArrangement.neededHeightDp(plan.copy(upper = plan.upper + List(6) { folding })))
+        assertEquals(1398, ScreenArrangement.neededHeightDp(plan(nearlyFull("heart-rate"))))
+        assertNotYet("its rows that can't fold leave too little room for the dial", nearlyFull("audio"))
+        // The same modules in rows of their own fold, and take no room in that sum.
+        val own = nearlyFull("audio", """["attachment", "navigate"], "up-next", "audio"""")
+        assertTrue(ScreenArrangement.neededHeightDp(plan(own)) < 1398)
+    }
+
+    @Test
+    fun `what is needed with the weight on is never under the warnings`() {
+        val reason = "the rest timer, reps, log set or finish would be under the warnings"
+        val rest = listOf("\"weight-steps\"", """["attachment", "navigate"]""")
+        for (module in listOf("reps", "log-set", "finish")) {
+            val others = listOf("reps", "log-set", "finish").filter { it != module }.map { "\"$it\"" }
+            val below = rest + """[${others.joinToString()}]""" + "\"rest\""
+            assertNotYet(reason, file(listOf("\"exercise\"", "\"$module\""), below + "\"modes\""))
+            // Under the modes' 342 dp it starts below the warnings.
+            plan(file(listOf("\"exercise\"", "\"modes\"", "\"$module\""), below))
+        }
+        // A row that folds counts for nothing above them, however tall it is.
+        assertNotYet(
+            reason,
+            file(listOf("\"demo\"", "\"exercise\"", "\"reps\""), rest + """["log-set", "finish"]""" + "\"modes\"" + "\"rest\"")
+        )
+        // The rows of the two layouts this step is for.
+        plan(classic)
+        val modesOnTop = classicLower - "\"modes\""
+        plan(file(listOf("\"modes\"", head), modesOnTop, mapOf("lower" to modesOnTop.map { if (it == telemetry) "\"rest\"" else it })))
+        assertTrue(ScreenArrangement.WARNINGS_DP >= 339, "the four warnings measured 339 dp")
+    }
+
+    private fun dimen(name: String): Int = Regex("""name="$name">(\d+)dp""")
+        .find(File("src/main/res/values/dimens.xml").readText())!!.groupValues[1].toInt()
+
+    private fun Element.dpOf(attribute: String): Int = getAttribute("android:$attribute").let {
+        if (it.startsWith("@dimen/")) dimen(it.substringAfter("/")) else it.removeSuffix("dp").toInt()
+    }
+
+    private fun parentView(id: String) = view(id).parentNode as Element
+
+    private fun source(path: String) = File("src/main/java/com/swonal/kiosk/$path").readText()
+
+    private fun number(source: String, pattern: String) = Regex(pattern).find(source)!!.groupValues[1].toInt()
+
+    private fun tallest(module: LayoutModule, version: String = module.defaultVersion.id, fullWidth: Boolean = true) =
+        ScreenArrangement.tallestDp(LayoutItem.Module(module, module.version(version)!!), fullWidth)
+
+    @Test
+    fun `the heights modules keep are the ones they are drawn at`() {
+        val builder = source("ui/WorkoutScreenBuilder.kt")
+        val head = number(builder, """MODE_HEAD_HEIGHT = (\d+)""")
+        val experimental = view("experimentalModesRow").let { it.dpOf("layout_height") + it.dpOf("layout_marginTop") }
+        assertEquals(head + dimen("kiosk_setup_height") + experimental, tallest(LayoutModule.MODES))
+        val buttons = number(builder, """box\.addView\(modeButtonsInARow\(\), LayoutParams\(match, dp\((\d+)\)""")
+        val above = number(builder, """apply \{ topMargin = dp\((\d+)\) \}\)\n\s+else take\(modeGrid""")
+        assertEquals(head + above + buttons + experimental, tallest(LayoutModule.MODES, "row"))
+
+        assertEquals(number(builder, """ARM_DIAGRAM_HEIGHT = (\d+)"""), tallest(LayoutModule.ARM_SETUP))
+        assertEquals(parentView("btnAccBar").dpOf("layout_height"), tallest(LayoutModule.ATTACHMENT))
+        val arrows = parentView("btnPrevExercise").dpOf("layout_height")
+        assertEquals(arrows, tallest(LayoutModule.NAVIGATE))
+        val todaySlot = number(builder, """box\.addView\(slot, LayoutParams\(match, dp\((\d+)\)""")
+        assertEquals(arrows + todaySlot, tallest(LayoutModule.NAVIGATE, fullWidth = false))
+        assertEquals(view("btnCompleteSet").dpOf("layout_height"), tallest(LayoutModule.LOG_SET))
+        assertEquals(view("btnCancelAutoComplete").dpOf("layout_height"), tallest(LayoutModule.LOG_SET))
+        assertEquals(view("btnFinishWorkout").dpOf("layout_height"), tallest(LayoutModule.FINISH))
+        assertEquals(dimen("kiosk_rest_timer_height"), tallest(LayoutModule.REST))
+        assertEquals(dimen("kiosk_weight_btn_height"), tallest(LayoutModule.WEIGHT_STEPS))
+        assertEquals(dimen("kiosk_form_demo_height"), tallest(LayoutModule.DEMO))
+        for (pill in listOf("prBadgePill", "prCelebrationPill", "overloadReadyPill")) {
+            assertEquals(view(pill).dpOf("layout_height"), tallest(LayoutModule.RECORDS))
+        }
+        val error = view("musicErrorRow").let {
+            it.dpOf("layout_marginBottom") + 2 * it.dpOf("paddingVertical") + view("btnDismissMusicError").dpOf("layout_height")
+        }
+        assertEquals(error + view("albumArtFrame").dpOf("layout_height"), tallest(LayoutModule.MUSIC))
+        val padding = number(builder, """box\.setPadding\(0, dp\((\d+)\), 0""")
+        assertEquals(view("btnNativeMedia").dpOf("layout_height") + 2 * padding, tallest(LayoutModule.AUDIO))
+        assertTrue(tallest(LayoutModule.HEART_RATE) >= view("btnHeartRatePill").dpOf("minHeight"))
+        val coach = view("inlineCoachRow").let { 2 * it.dpOf("paddingVertical") + view("btnOpenCoachModal").dpOf("layout_height") }
+        assertEquals(coach, tallest(LayoutModule.COACH))
+
+        // The program: every row ProgramWeekView adds, its days at the strip's (larger) height.
+        val week = source("ui/ProgramWeekView.kt")
+        val rows = Regex("""= row\((?:if \(large\) )?(\d+)(?: else \d+)?(?:, (\d+))?\)""").findAll(week).toList()
+        assertEquals(4, rows.size, "ProgramWeekView has another row")
+        assertEquals(rows.sumOf { it.groupValues[1].toInt() + (it.groupValues[2].toIntOrNull() ?: 0) }, tallest(LayoutModule.PROGRAM))
+
+        // Text heights can't be worked out here; these are the sizes they were measured with.
+        fun sp(id: String) = view(id).getAttribute("android:textSize")
+        assertEquals(listOf("27sp", "13sp", "13sp"), listOf(sp("tvExerciseTitle"), sp("tvExerciseSubtitle"), sp("tvLastTime")))
+        assertEquals("52sp", sp("tvCompletedReps"))
+        assertTrue("tvExerciseTitle.minLines = binding.tvExerciseTitle.maxLines" in builder)
+        assertTrue("tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.maxLines" in builder)
     }
 
     @Test
@@ -192,7 +285,7 @@ class ScreenPlanTest {
             val body = unit.substring(match.range.last, branches.getOrNull(i + 1)?.range?.first ?: unit.length)
             val moved = Regex("""take\((?:binding\.)?(\w+)|detach\((?:binding\.)?(\w+)\)""").findAll(body)
                 .map { it.groupValues[1] + it.groupValues[2] }.toSet()
-            val names = if ("take(today" in body) moved - "today" + "btnTodayRoutine" else moved
+            val names = if ("today" in moved) moved - "today" + "btnTodayRoutine" else moved
             val ids = names.flatMap { (parents[it] ?: view(it)).ids() }.toSet()
             Regex("""LayoutModule\.(\w+)""").findAll(match.groupValues[1]).map { LayoutModule.valueOf(it.groupValues[1]) to ids }.toList()
         }.toMap()

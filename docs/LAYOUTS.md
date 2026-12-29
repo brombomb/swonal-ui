@@ -100,7 +100,7 @@ Free Lift can have its own differences too, for example session history where a 
 
 `modes` comes in two versions: `buttons` (the usual block, two by two) and `row` (all six in one line, with a "+" before the assists).
 
-**Warnings are not modules**, and neither is the dial. The app draws the warnings itself, on top, in every layout (safety cutout, motor not answering, start point moved, and so on). They never cover the dial. The dial has its [own part](#dial-styles) in the file.
+**Warnings are not modules**, and neither is the dial. The app draws the warnings itself, on top, in every layout (safety cutout, motor not answering, start point moved, and so on). They never cover or move the dial: they float over the rows above it. A screen with rows of its own therefore keeps those rows at least as tall as all the warnings together (340 dp), and can't have the rest timer, reps, log set or finish starting within that height. The dial has its [own part](#dial-styles) in the file.
 
 ### Optional
 

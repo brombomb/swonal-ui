@@ -12,6 +12,7 @@ import com.swonal.kiosk.layout.LayoutModule
 import com.swonal.kiosk.layout.LayoutRow
 import com.swonal.kiosk.layout.LayoutItem
 import com.swonal.kiosk.layout.PlanRow
+import com.swonal.kiosk.layout.ScreenArrangement
 import com.swonal.kiosk.layout.ScreenPlan
 import com.swonal.kiosk.layout.TodayBox
 import com.swonal.kiosk.ui.views.LayoutBox
@@ -68,6 +69,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         boxes.filterKeys { it !in used }.values.filter { it.parent == null }.forEach { hidden.addView(it) }
         column.addView(hidden, LayoutParams(0, 0))
         column.setFoldingRows(plan.foldOrder.map { rows.getValue(it) })
+        // The warnings float over the stage and may not make it taller, or they would move the dial.
+        stage.minimumHeight = dp(ScreenArrangement.WARNINGS_DP)
 
         return BuiltScreen(
             plan = plan,
@@ -134,12 +137,12 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         columns.forEachIndexed { i, items ->
             val column = LayoutBox(context).apply {
                 orientation = LinearLayout.VERTICAL
-                if (i > 0) setPadding(dp(COLUMN_GAP), 0, 0, 0)
+                gapPx = dp(ScreenArrangement.STACK_GAP_DP)
             }
-            items.map { it as LayoutItem.Module }.forEachIndexed { j, item ->
+            items.map { it as LayoutItem.Module }.forEach { item ->
                 val module = item.module
                 val unit = unit(module, fullWidth = columns.size == 1, version = item.version.id)
-                if (j > 0) unit.setPadding(0, dp(STACK_GAP) + unit.paddingTop, 0, unit.paddingBottom)
+                keepHeight(unit, item, columns.size == 1, folds = row.foldRank != null)
                 column.addView(unit, LayoutParams(match, wrap))
                 if (module == LayoutModule.EXERCISE) exerciseAnchor = card
             }
@@ -148,8 +151,20 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         // A narrow navigate keeps room under its buttons: centred on that, its neighbor would sit low.
         if (columns.size > 1 && LayoutModule.NAVIGATE in row.modules) card.gravity = Gravity.TOP
         card.shares = shares
+        card.gapPx = dp(ScreenArrangement.COLUMN_GAP_DP)
         card.layoutParams = FrameLayout.LayoutParams(match, wrap).apply { topMargin = dp(ROW_GAP) }
         return card
+    }
+
+    /**
+     * What comes or goes inside a module must not move the dial, so it keeps its tallest height. In a row that never
+     * folds it also keeps it with nothing to show. In a folding row music, the program and balance/speed come and go
+     * with their height, as on today's screen.
+     */
+    private fun keepHeight(unit: LayoutBox, item: LayoutItem.Module, fullWidth: Boolean, folds: Boolean) {
+        if (folds && item.module in LIKE_TODAY) return
+        unit.minimumHeight = dp(ScreenArrangement.tallestDp(item, fullWidth))
+        if (!folds) unit.present = { true }
     }
 
     private fun isTelemetry(row: LayoutRow) =
@@ -193,21 +208,27 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 take(exerciseHead, width = wrap)
                 take(binding.tvExerciseTitle)
                 take(binding.tvExerciseSubtitle)
+                // A long name or target takes two lines: keep both, so the next exercise can't move the dial.
+                binding.tvExerciseTitle.minLines = binding.tvExerciseTitle.maxLines
+                binding.tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.maxLines
             }
             LayoutModule.LAST_TIME -> take(binding.tvLastTime)
             LayoutModule.UP_NEXT -> take(binding.upNextCard)
             LayoutModule.NAVIGATE -> {
                 val today = binding.btnTodayRoutine
+                // Today's room is kept while there is no routine for today, so nothing moves when one appears.
+                val slot = FrameLayout(context)
+                detach(today)
+                val place = FrameLayout.LayoutParams(wrap, dp(34), Gravity.START or if (fullWidth) Gravity.CENTER_VERTICAL else Gravity.BOTTOM)
                 if (fullWidth) {
                     horizontal()
                     take(navigateRow, width = 0, weight = 1f, margins = noMargins())
-                    take(today, width = wrap)
+                    place.leftMargin = dp(COLUMN_GAP_TODAY)
+                    slot.addView(today, place)
+                    box.addView(slot, LayoutParams(dp(TODAY_SLOT_WIDTH), match))
                 } else {
                     take(navigateRow, margins = noMargins())
-                    // Its room is kept while there is no routine for today, so it can't move the dial when one appears.
-                    val slot = FrameLayout(context)
-                    detach(today)
-                    slot.addView(today, FrameLayout.LayoutParams(wrap, dp(34), Gravity.BOTTOM or Gravity.START))
+                    slot.addView(today, place)
                     box.addView(slot, LayoutParams(match, dp(40)))
                 }
             }
@@ -306,8 +327,11 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
 
     private companion object {
         const val ROW_GAP = 10
-        const val COLUMN_GAP = 8
-        const val STACK_GAP = 8
+        /** Today's gap before the Today button, and the button at its widest: its 190 dp text and 12 dp each side. */
+        const val COLUMN_GAP_TODAY = 8
+        const val TODAY_SLOT_WIDTH = COLUMN_GAP_TODAY + 190 + 24
+        /** Modules that keep today's way of taking no room while they have nothing to show, in a row that may fold. */
+        val LIKE_TODAY = setOf(LayoutModule.MUSIC, LayoutModule.PROGRAM, LayoutModule.SYMMETRY, LayoutModule.SPEED)
         /** Today's arm diagram: the setup card's 198 dp less the attachment row and the gap above it. */
         const val ARM_DIAGRAM_HEIGHT = 142
         /** The mode's description, and the percentage row when the mode has one. */

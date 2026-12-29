@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import com.swonal.kiosk.R
+import com.swonal.kiosk.layout.LayoutBoxMath
 
 /**
  * The workout screen's main column. The load dial (WEIGHT ON/OFF) takes the height the other rows
@@ -69,6 +70,18 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     /** A built screen's rows that may fold, first to fold first; null for today's screen. */
     private var builtRows: List<LayoutRowBox>? = null
     private var builtCollapsed = emptySet<LayoutRowBox>()
+    private var builtFolded = emptySet<LayoutRowBox>()
+
+    /**
+     * For a built screen: true while the weight is or may be on. Folded rows then stay folded; more fold only if the
+     * dial would get too small. Today's screen doesn't read this.
+     */
+    var holdFolds = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value && builtRows != null) requestLayout()
+        }
 
     /** For a built screen: its own rows fold, in this order, in place of [YIELDING_ROWS]. */
     fun setFoldingRows(rows: List<LayoutRowBox>) {
@@ -77,17 +90,17 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     }
 
     private fun measureBuilt(rows: List<LayoutRowBox>, widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        rows.forEach { setFolded(it, false) }
-        forceDialMeasure()
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val dial = dial ?: return
-        for (row in rows) {
-            if (dial.measuredHeight >= minDialPx) return
-            if (row.measuredHeight == 0) continue
-            setFolded(row, true)
-            forceDialMeasure()
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        }
+        builtFolded = LayoutBoxMath.fold(
+            rows,
+            keep = if (holdFolds) builtFolded else emptySet(),
+            fits = { folded ->
+                rows.forEach { setFolded(it, it in folded) }
+                forceDialMeasure()
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                dial.let { it == null || it.measuredHeight >= minDialPx }
+            },
+            takesRoom = { it.measuredHeight > 0 }
+        )
     }
 
     /** Every view from the row up to here has to be measured again, or Android answers from its cache. */
@@ -132,7 +145,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
         builtRows?.let { rows ->
-            val collapsed = rows.filter { it.folded && it.measuredHeight == 0 }.toSet()
+            val collapsed = rows.filter { it.folded && !it.showsTimer }.toSet()
             (collapsed - builtCollapsed).forEach { cancelPress(it) }
             builtCollapsed = collapsed
             return

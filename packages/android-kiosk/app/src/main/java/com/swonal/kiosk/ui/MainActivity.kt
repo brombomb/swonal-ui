@@ -25,7 +25,6 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
-import com.swonal.kiosk.layout.RestRule
 import com.swonal.kiosk.model.User
 import android.widget.SeekBar
 import android.widget.TextView
@@ -2226,15 +2225,11 @@ class MainActivity : AppCompatActivity() {
             (layoutShowsSymmetry || layoutShowsVelocity)
         // The rest timer takes its spot, except once the weight is on again (the timer still counts). On today's
         // screen that spot is the strip's, which it only gives back to a strip that shows.
-        val showRest = ui.restSecondsRemaining > 0 && when (screen.restRule) {
-            RestRule.AS_TODAY -> !(frame.weightEnabled && showTelemetry)
-            RestRule.WHILE_WEIGHT_OFF -> !frame.weightEnabled
-            RestRule.ALWAYS -> true
-        }
+        val showRest = screen.restRule.showsTimer(ui.restSecondsRemaining > 0, frame.weightEnabled, showTelemetry)
         val restVis = if (showRest) View.VISIBLE else View.GONE
         if (binding.restTimerOverlay.visibility != restVis) binding.restTimerOverlay.visibility = restVis
         // INVISIBLE keeps the strip's height, so the dial below stays put
-        val stripMakesWay = showRest && screen.restRule == RestRule.AS_TODAY
+        val stripMakesWay = screen.restRule.stripMakesWay(showRest)
         val targetVis = if (!showTelemetry) View.GONE else if (stripMakesWay) View.INVISIBLE else View.VISIBLE
         if (binding.telemetryStrip.visibility != targetVis) {
             binding.telemetryStrip.visibility = targetVis
@@ -2689,6 +2684,8 @@ class MainActivity : AppCompatActivity() {
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
+        // A built screen's rows don't come back under a lifter.
+        binding.mainColumn.holdFolds = engagedNow || !app.repository.workoutScreenMayChange()
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
         if (!engagedNow) applyHeldThemeStyle()
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()

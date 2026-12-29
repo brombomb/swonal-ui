@@ -14,11 +14,6 @@ import com.swonal.kiosk.layout.ScreenLayoutCodec
 import com.swonal.kiosk.layout.ScreenPart
 
 /**
- * Arranges the workout screen as a layout file gives it. It moves the views the activity already has,
- * so everything bound to them keeps working. A file it can't use changes nothing: `activity_kiosk.xml` is
- * a whole workout screen by itself.
- */
-/**
  * What the activity has to know about the screen it was given. [plan] is null when the screen is today's, moved or
  * not; [cards] are the rows' cards, which it paints with the theme.
  */
@@ -36,6 +31,11 @@ class BuiltScreen(
     fun over(settings: WorkoutLayout): WorkoutLayout = plan?.over(settings) ?: settings
 }
 
+/**
+ * Arranges the workout screen as a layout file gives it. It moves the views the activity already has,
+ * so everything bound to them keeps working. A file it can't use changes nothing: `activity_kiosk.xml` is
+ * a whole workout screen by itself.
+ */
 object WorkoutScreenArranger {
     const val STANDARD_ASSET = "layouts/standard.json"
     private const val TAG = "WorkoutScreenArranger"

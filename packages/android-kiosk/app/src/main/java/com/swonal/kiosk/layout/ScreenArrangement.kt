@@ -144,6 +144,9 @@ object ScreenArrangement {
         }
         val plan = ScreenPlan(upper, underDial, below, LayoutModule.values().filter { it.level == LayoutLevel.Optional }
             .filter { it != LayoutModule.CABLE_BARS && it !in placed }.toSet(), restRule)
+        if (underWarnings(plan.upper)) {
+            return Result.NotYet("the rest timer, reps, log set or finish would be under the warnings")
+        }
         if (neededHeightDp(plan) > ScreenLayoutChecker.HEIGHT_DP) {
             return Result.NotYet("its rows that can't fold leave too little room for the dial")
         }
@@ -173,34 +176,91 @@ object ScreenArrangement {
     }
 
     /**
+     * The height of the warnings with all four showing at their longest texts (safety cutout with its longest reason,
+     * motor software not responding, the longest boot notice, start point moved), each with its 10 dp above: 339 dp,
+     * measured on a 1080x1920 display at 213 dpi with a throwaway build that forced them to show. A built screen's
+     * stage is never lower, so warnings can't push the dial; nothing needed with the weight on goes in that band.
+     */
+    const val WARNINGS_DP = 340
+
+    /**
+     * The tallest a module is drawn, its margins included. In a row that never folds it always takes this much.
+     * [fullWidth]: it is in a row of one column. ScreenPlanTest ties these to the dimens, XML and code they come from;
+     * those that depend on text were measured on the display above.
+     */
+    fun tallestDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
+        // The routine pill's line, then a name and a target of two lines each.
+        LayoutModule.EXERCISE -> 150
+        LayoutModule.REPS -> 70
+        LayoutModule.LOG_SET -> 52
+        LayoutModule.REST -> 56
+        LayoutModule.WEIGHT_STEPS -> 54
+        // The head, the buttons and the experimental modes' row.
+        LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 60 + 54 + 54 else 60 + 198 + 54
+        LayoutModule.ATTACHMENT -> 48
+        // Today's button goes beside the arrows in a full row, else under them.
+        LayoutModule.NAVIGATE -> if (fullWidth) 40 else 80
+        LayoutModule.FINISH -> 52
+        LayoutModule.DEMO -> 200
+        LayoutModule.ARM_SETUP -> 142
+        LayoutModule.LAST_TIME -> 24
+        LayoutModule.RECORDS -> 34
+        // The strip, with the spotter alert button in its heading.
+        LayoutModule.SYMMETRY, LayoutModule.SPEED -> 90
+        LayoutModule.UP_NEXT -> 50
+        // ProgramWeekView: its heading, week tabs, days and the day's summary.
+        LayoutModule.PROGRAM -> 40 + 4 + 48 + 8 + 104 + 8 + 72
+        LayoutModule.HEART_RATE -> 54
+        // The error row with its 8 dp under it, and the player.
+        LayoutModule.MUSIC -> 40 + 48
+        LayoutModule.AUDIO -> 7 + 48 + 7
+        LayoutModule.COACH -> 50
+        LayoutModule.CABLE_BARS, LayoutModule.LIFTER, LayoutModule.STATUS, LayoutModule.MENU -> item.minHeightDp
+    }
+
+    /** Today's boxes that never fold, as low as they are drawn. */
+    private val TODAY_LOWEST = mapOf(TodayBox.EXERCISE to 220, TodayBox.SETUP to 244, TodayBox.SET_DECK to 84)
+
+    /** The height a row that never folds takes with its gap above, without the rest timer. */
+    private fun standingDp(row: PlanRow): Int {
+        if (row.foldRank != null) return 0
+        val columns = row.row!!.columns
+        return columns.maxOf { column ->
+            column.sumOf { tallestDp(it as LayoutItem.Module, columns.size == 1) } + (column.size - 1) * STACK_GAP_DP
+        } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
+    }
+
+    /** Whether something needed with the weight on starts within [WARNINGS_DP] of the top of the rows above the dial. */
+    private fun underWarnings(upper: List<PlanRow>): Boolean {
+        var top = 0
+        for (row in upper) {
+            if (top < WARNINGS_DP && (row.timer || row.modules.any { it in NOT_UNDER_WARNINGS })) return true
+            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row)
+        }
+        return false
+    }
+
+    /**
      * The most height the screen can need with everything foldable folded, the queued workout's banner showing and
-     * the dial at its smallest. Higher than [ScreenLayoutChecker]'s smallest sizes on purpose: a long exercise name
-     * takes two lines, and nothing may squeeze the dial.
+     * the dial at its smallest.
      */
     fun neededHeightDp(plan: ScreenPlan): Int {
-        fun drawn(item: LayoutItem.Module): Int = when (item.module) {
-            LayoutModule.EXERCISE -> 150
-            // Both with the experimental modes' row.
-            LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 168 else 312
-            LayoutModule.NAVIGATE -> 80
-            LayoutModule.REPS -> 70
-            else -> item.minHeightDp
-        }
         fun height(row: PlanRow): Int {
-            val standing = if (row.foldRank != null) 0 else row.row!!.columns.maxOf { column ->
-                column.sumOf { drawn(it as LayoutItem.Module) } + (column.size - 1) * STACK_GAP_DP
-            } + ScreenLayoutChecker.ROW_PADDING_DP
-            val timer = if (row.timer) LayoutModule.REST.defaultVersion.minHeightDp else 0
-            val tallest = maxOf(standing, timer)
-            return if (tallest == 0) 0 else tallest + ScreenLayoutChecker.ROW_GAP_DP
+            val timer = if (row.timer) tallestDp(LayoutItem.Module(LayoutModule.REST), true) + ScreenLayoutChecker.ROW_GAP_DP else 0
+            return maxOf(standingDp(row), timer)
         }
-        return TOP_BAR_DP + QUEUED_BANNER_DP + (plan.upper + plan.below).sumOf { height(it) } +
-            plan.underDial.sumOf { drawn(LayoutItem.Module(it)) + ScreenLayoutChecker.ROW_GAP_DP } + ScreenLayoutChecker.DIAL_MIN_DP
+        val above = maxOf(WARNINGS_DP, plan.upper.sumOf { height(it) })
+        return TOP_BAR_DP + QUEUED_BANNER_DP + above + plan.below.sumOf { height(it) } +
+            plan.underDial.sumOf { tallestDp(LayoutItem.Module(it), true) + ScreenLayoutChecker.ROW_GAP_DP } +
+            ScreenLayoutChecker.DIAL_MIN_DP
     }
 
     private const val TOP_BAR_DP = 68
     private const val QUEUED_BANNER_DP = 80
-    private const val STACK_GAP_DP = 8
+    const val STACK_GAP_DP = 8
+    const val COLUMN_GAP_DP = ScreenLayoutChecker.COLUMN_GAP_DP
+
+    private val NOT_UNDER_WARNINGS = setOf(LayoutModule.REPS, LayoutModule.LOG_SET, LayoutModule.FINISH)
 
     /** The one version besides the usual ones that can be built. */
     private val MODES_IN_A_ROW = LayoutItem.Module(LayoutModule.MODES, LayoutModule.MODES.version("row")!!)

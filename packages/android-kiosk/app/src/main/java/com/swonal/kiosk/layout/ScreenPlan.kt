@@ -28,7 +28,17 @@ enum class RestRule {
     WHILE_WEIGHT_OFF,
 
     /** The file has it there while lifting too. */
-    ALWAYS
+    ALWAYS;
+
+    /** Whether the rest timer shows. [stripShows]: balance and speed would be drawn if it didn't. */
+    fun showsTimer(restRunning: Boolean, weightEnabled: Boolean, stripShows: Boolean): Boolean = restRunning && when (this) {
+        AS_TODAY -> !(weightEnabled && stripShows)
+        WHILE_WEIGHT_OFF -> !weightEnabled
+        ALWAYS -> true
+    }
+
+    /** Whether balance and speed go out of sight (keeping their height) for the timer that shows. */
+    fun stripMakesWay(timerShows: Boolean): Boolean = timerShows && this == AS_TODAY
 }
 
 /**
