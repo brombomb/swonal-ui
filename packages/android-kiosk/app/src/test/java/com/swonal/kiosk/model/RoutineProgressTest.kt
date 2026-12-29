@@ -324,7 +324,11 @@ class RoutineProgressTest {
         assertTrue(others.side1Done)
         assertFalse(others.awaitingSwitch)
         // Another lifter did both sides; this one has only done Side 1 and still has to switch
-        assertTrue(sideAt(2, setOf(2, 3), own = setOf(2))!!.awaitingSwitch)
+        val switching = sideAt(2, setOf(2, 3), own = setOf(2))!!
+        assertTrue(switching.awaitingSwitch)
+        // Their Side 2 is still to do: never shown or read out as done beside "switch sides"
+        assertFalse(switching.side2Done)
+        assertTrue("side 2 not done" in switching.description, switching.description)
     }
 
     @Test

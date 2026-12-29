@@ -200,13 +200,12 @@ class KeepWeightChangesRepositoryTest {
         // Side 2 keeps what the motor has: nothing is sent, so the dial still shows Side 1's weight.
         liftAndLog(reps = 10, lb = 60.0, nextIdx = 1, markLb = 60.0)
         assertEquals(60.0, telemetry().targetWeightLb)
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 2)
+        awaitTrue("Side 1's change kept for set 2") { telemetry().targetWeightLb == 60.0 }
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 3, markLb = 60.0)
         repo.stepWeight(5.0)
-        liftAndLog(reps = 10, lb = 65.0, nextIdx = 2)
-        awaitTrue("set 2, side 1 at 65") { telemetry().targetWeightLb == 65.0 }
-        liftAndLog(reps = 10, lb = 65.0, nextIdx = 3, markLb = 65.0)
-        assertEquals(65.0, telemetry().targetWeightLb)
         liftAndLog(reps = 10, lb = 65.0, nextIdx = 4)
-        awaitTrue("set 3, side 1 at 65") { telemetry().targetWeightLb == 65.0 }
+        awaitTrue("Side 2's change kept for set 3") { telemetry().targetWeightLb == 65.0 }
         // Back to the set before by hand: its Side 2 isn't a switch from Side 1 then, so it loads the kept weight.
         move(-1)
         awaitTrue("set 2, side 2 at 65") { telemetry().targetWeightLb == 65.0 }

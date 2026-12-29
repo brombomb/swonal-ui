@@ -282,6 +282,14 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the Free Lift side tag's padding is one API 23 reads`() {
+        val tag = File("src/main/res/layout/activity_kiosk.xml").readText()
+            .substringAfter("android:id=\"@+id/btnFreeLiftSide\"").substringBefore("/>")
+        // paddingHorizontal is API 26; Android 6 ignores it
+        assertTrue("android:paddingStart=" in tag && "android:paddingEnd=" in tag, tag)
+    }
+
+    @Test
     fun `optional cards sit outside the safety spine`() {
         // A card's views must not contain a spine view, or hiding the card would hide it too.
         WorkoutCard.values().forEach { card ->

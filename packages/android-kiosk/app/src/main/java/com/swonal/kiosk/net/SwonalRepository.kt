@@ -11692,6 +11692,8 @@ class SwonalRepository(
                             activeTemplateName = templateName,
                             routineSteps = steps,
                             currentStepIdx = initialIndex,
+                            // A routine's steps carry their own side; Free Lift after it starts at Side 1
+                            freeLiftSide = FreeLiftSide(),
                             activeExerciseId = step0.exerciseId,
                             sessionState = if (prepared != null) {
                                 it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
@@ -11873,7 +11875,15 @@ class SwonalRepository(
                         now.currentStepIdx == ui.currentStepIdx &&
                         now.activeExerciseId == ui.activeExerciseId
                 },
-                change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
+                change = {
+                    // "SWITCH SIDES" is the rest between one set's sides: not of a set moved on to
+                    val withinSet = sideSwitch || PerSide.isSideSwitch(step, ui.currentStep)
+                    it.copy(
+                        currentStepIdx = nextIdx,
+                        activeExerciseId = step.exerciseId,
+                        restIsSideSwitch = it.restIsSideSwitch && withinSet
+                    )
+                },
                 send = send@{
                     if (sideSwitch) {
                         // Only with the weight confirmed off: the lifter turns around or swaps hands.

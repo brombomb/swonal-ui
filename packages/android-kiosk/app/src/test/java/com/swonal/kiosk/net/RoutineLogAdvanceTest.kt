@@ -543,6 +543,27 @@ class RoutineLogAdvanceTest {
     }
 
     @Test
+    fun `the Free Lift side tag starts over after a routine`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        repo.toggleFreeLiftSide()
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = alexId, name = "Core",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(pallof.id, sets = 1, targetReps = 10))))
+            )
+        )
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isNotEmpty()) delay(20) }
+        assertEquals(1, repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
     fun `a Free Lift set of a one-side move logs the side tag, which then flips and can be tapped back`() = withRepo { repo ->
         val ui = repo.uiStateFlow.value
         val alexId = ui.users.first { it.name == "Alex" }.id
