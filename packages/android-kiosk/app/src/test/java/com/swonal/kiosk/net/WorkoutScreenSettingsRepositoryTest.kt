@@ -460,9 +460,9 @@ class WorkoutScreenSettingsRepositoryTest {
         server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":83}""")
         awaitTrue("a fresh frame lets the style change") { r.themeStyleMayChange() }
         server.send("""{"type":"telemetry","weight_enabled":false,"link_lost":true,"target_weight_lb":84}""")
-        awaitTrue("the frame without its board link reconciled") {
-            r.telemetryFlow.value.targetWeightLb == 84.0 && r.weightOffConfirmedForTest()
-        }
+        awaitTrue("the frame without its board link shown") { r.telemetryFlow.value.targetWeightLb == 84.0 }
+        Thread.sleep(200)
+        assertFalse(r.weightOffConfirmedForTest(), "an off reading without the motor board link confirmed off")
         assertFalse(r.themeStyleMayChange(), "an off reading without the motor board link let the style change")
     }
 

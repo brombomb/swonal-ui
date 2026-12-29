@@ -23,7 +23,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
@@ -266,11 +265,12 @@ class StaleTelemetryGatesTest {
         await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
         Thread.sleep(100)
         val stalled = CountDownLatch(1)
+        val release = CountDownLatch(1)
         val handled = CountDownLatch(1)
         repo.afterFrameArrivedForTest = { frame ->
             if (frame.targetWeightLb == 81.0) {
                 stalled.countDown()
-                Thread.sleep(MotorAccessoryGate.ENGAGE_SETTLE_MS + 100)
+                release.await(10, TimeUnit.SECONDS)
             }
             if (frame.targetWeightLb == 82.0) handled.countDown()
         }
@@ -282,16 +282,14 @@ class StaleTelemetryGatesTest {
         // A Smart Handle press: an engage request made after both frames came in.
         val pressedAt = System.nanoTime()
         repo.handleServerMessageForTest(handlePress())
+        fun sincePressMs() = (System.nanoTime() - pressedAt) / 1_000_000L
+        while (sincePressMs() <= MotorAccessoryGate.ENGAGE_SETTLE_MS + 50) Thread.sleep(5)
+        release.countDown()
         assertTrue(handled.await(5, TimeUnit.SECONDS))
-        Thread.sleep(5)
+        // Past the settle window before the check, and the pre-press frame still fresh after it: neither is why it blocks.
+        assertTrue(sincePressMs() > MotorAccessoryGate.ENGAGE_SETTLE_MS)
         val blocked = repo.loadBlockedNow()
-        // The case itself: past the settle window, with the pre-press frame still fresh, so staleness isn't why.
-        // A machine too slow to land between the two skips rather than passes.
-        assumeTrue(
-            (System.nanoTime() - pressedAt) / 1_000_000L > MotorAccessoryGate.ENGAGE_SETTLE_MS &&
-                repo.localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS),
-            "too slow to reach the case"
-        )
+        assertTrue(repo.localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS), "too slow to test")
         assertTrue(blocked, "a frame from before the press resolved it")
 
         await("a later frame resolves it", tick = { daemon.frame() }) { !repo.loadBlockedNow() }
@@ -358,10 +356,62 @@ class StaleTelemetryGatesTest {
         repo.latestTelemetryFrame().let { it.targetWeightLb == lb && !it.weightEnabled }
     }
 
-    private fun relayed(lb: Double, weightOn: Boolean = false, paired: Boolean = false) =
+    private fun relayed(lb: Double, weightOn: Boolean = false, paired: Boolean = false, linkLost: Boolean = false) =
         com.swonal.kiosk.model.WsInboundMessage.Telemetry(
-            com.swonal.kiosk.model.TelemetryFrame(weightEnabled = weightOn, targetWeightLb = lb), fromPairedKiosk = paired
+            com.swonal.kiosk.model.TelemetryFrame(weightEnabled = weightOn, targetWeightLb = lb, linkLost = linkLost),
+            fromPairedKiosk = paired
         )
+
+    /** Server only: the daemon read the weight on, then a paired kiosk's "off" took its place on screen. */
+    private fun showPairedOff() {
+        startKiosk(localDaemon = false)
+        repo.handleServerMessageForTest(relayed(45.0, weightOn = true))
+        repo.handleServerMessageForTest(relayed(46.0, paired = true))
+        assertFalse(repo.isWeightCurrentlyEngaged())
+        assertTrue(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `server only, a paired kiosk's frame still holds changes after a daemon_status`() {
+        showPairedOff()
+        repo.handleServerMessageForTest(com.swonal.kiosk.model.WsInboundMessage.DaemonStatus(connected = true))
+        assertTrue(repo.loadBlockedNow(), "the status unblocked a change on a paired kiosk's off")
+        repo.handleServerMessageForTest(relayed(47.0))
+        assertFalse(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `server only, a paired kiosk's frame still holds changes across a reconnect`() {
+        showPairedOff()
+        server.drop()
+        await("the server link down") { !repo.uiStateFlow.value.wsConnected }
+        assertTrue(repo.loadBlockedNow(), "the disconnect unblocked a change on a paired kiosk's off")
+        server.reject.set(false)
+        await("the server link back") { repo.uiStateFlow.value.let { it.wsConnected && it.daemonConnected } }
+        assertEquals(46.0, repo.latestTelemetryFrame().targetWeightLb, "its frame is still the one shown")
+        assertTrue(repo.loadBlockedNow(), "the reconnect unblocked a change on a paired kiosk's off")
+        await("the daemon's frame frees it", tick = { server.frame(source = "daemon") }) { !repo.loadBlockedNow() }
+    }
+
+    @Test
+    fun `server only, a daemon frame with its board link down neither confirms off nor resolves a press`() {
+        startKiosk(localDaemon = false)
+        repo.handleServerMessageForTest(relayed(45.0))
+        assertTrue(repo.weightOffConfirmedForTest())
+        repo.handleServerMessageForTest(handlePress())
+        Thread.sleep(MotorAccessoryGate.ENGAGE_SETTLE_MS + 50)
+        repo.handleServerMessageForTest(relayed(46.0, linkLost = true))
+        assertTrue(repo.loadBlockedNow(), "a link-lost frame resolved the press")
+        assertFalse(repo.weightOffConfirmedForTest())
+        assertFalse(repo.isWeightConfirmedOff())
+        repo.toggleWeight()
+        serverSettle()
+        assertFalse(server.got("enable_weight"))
+
+        repo.handleServerMessageForTest(relayed(47.0))
+        assertFalse(repo.loadBlockedNow())
+        assertTrue(repo.weightOffConfirmedForTest())
+    }
 
     @Test
     fun `server only, a daemon frame reading on never passes as off while it replaces a paired kiosk's`() {
