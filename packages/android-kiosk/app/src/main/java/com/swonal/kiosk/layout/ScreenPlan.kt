@@ -61,7 +61,8 @@ data class PlanRow(
     private companion object {
         val SELF_FRAMED = setOf(
             LayoutModule.HEART_RATE, LayoutModule.COACH, LayoutModule.PROGRAM, LayoutModule.SYMMETRY,
-            LayoutModule.SPEED, LayoutModule.RECORDS, LayoutModule.WEIGHT_STEPS, LayoutModule.PROGRESS
+            LayoutModule.SPEED, LayoutModule.RECORDS, LayoutModule.WEIGHT_STEPS, LayoutModule.PROGRESS,
+            LayoutModule.UP_NEXT
         )
     }
 }

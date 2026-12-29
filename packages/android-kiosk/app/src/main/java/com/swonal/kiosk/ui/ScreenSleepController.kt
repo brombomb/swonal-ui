@@ -154,6 +154,10 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         }
     }
 
+    /** The screen is asleep or about to be: the "Going to sleep" warning or the black overlay is up. */
+    val isSleepingOrWarning: Boolean
+        get() = blankOverlay != null || engageGate.overlayOnScreen || warningDialog?.isShowing == true
+
     private fun isScreenOn(): Boolean = powerManager.isInteractive
 
     private fun resetIdleState() {

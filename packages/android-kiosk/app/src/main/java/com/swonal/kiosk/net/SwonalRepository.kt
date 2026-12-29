@@ -1813,6 +1813,9 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+
+    /** Whether a set is being logged right now; only read, so the screen isn't rebuilt around it. */
+    val isSetLogRunning: Boolean get() = logSetMutex.isLocked
     /** The awards a logged set earned, checked and celebrated after [logSetMutex] is released. */
     internal val awardCelebrations = AwardCelebrations.of(localDb, scope, uiStateFlow) {
         // An older card's award sound still waiting must not follow this card on screen.

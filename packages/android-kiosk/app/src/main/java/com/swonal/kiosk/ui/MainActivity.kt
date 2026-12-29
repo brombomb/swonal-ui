@@ -75,6 +75,8 @@ import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WeightOffGate
 import com.swonal.kiosk.model.WorkoutLayoutGate
+import com.swonal.kiosk.model.RebuildConditions
+import com.swonal.kiosk.model.WorkoutScreenStyle
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
@@ -134,6 +136,9 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
+    /** The layout [binding] was arranged from; a newly picked one waits for [rebuildForScreenLayout]. */
+    private var screenStyle = WorkoutScreenStyle.STANDARD
+    private var screenRebuildStarted = false
     private val programStrip by lazy { ProgramStrip(binding.programStrip, app.repository, { currentPalette },
         open = ::showProgram) }
     private lateinit var floatingTrainerCamera: FloatingTrainerCamera
@@ -263,6 +268,9 @@ class MainActivity : AppCompatActivity() {
                 pending = restoreWorkoutSummaries(it, STATE_PENDING_SUMMARY),
                 shown = restoreWorkoutSummaries(it, STATE_SHOWN_SUMMARY).firstOrNull()
             )
+            confirmedAccessoryExerciseId = it.getString(STATE_CONFIRMED_EXERCISE)
+            confirmedAccessoryName = it.getString(STATE_CONFIRMED_ACCESSORY)
+            confirmedAccessoryUserId = it.getString(STATE_CONFIRMED_LIFTER)
         }
         // A summary closed: the next waiting one (if any) may show now.
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
@@ -288,8 +296,14 @@ class MainActivity : AppCompatActivity() {
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        screenStyle = WorkoutScreenStyle.of(app.prefs.workoutScreenLayoutId)
         screen = WorkoutScreenArranger.arrange(binding) {
-            assets.open(WorkoutScreenArranger.STANDARD_ASSET).bufferedReader().use { it.readText() }
+            assets.open(screenStyle.asset).bufferedReader().use { it.readText() }
+        }
+        if (screen.broken) {
+            // activity_kiosk.xml as it is: the standard screen.
+            binding = ActivityKioskBinding.inflate(layoutInflater)
+            screen = BuiltScreen()
         }
         // Cards the layout has no place for are hidden from the start (Voice must not start without its bar).
         layoutGate = WorkoutLayoutGate(screen.over(WorkoutLayout.DEFAULT))
@@ -299,6 +313,9 @@ class MainActivity : AppCompatActivity() {
         floatingTrainerCamera = FloatingTrainerCamera(
             binding.rootContainer, cameraPanel.root, cameraPanel.trainerCameraDragHandle, binding.loadDialView
         ) { app.repository.workoutScreenMayChange() }
+        savedInstanceState?.getFloatArray(STATE_CAMERA_POSITION)?.takeIf { it.size == 2 }?.let {
+            floatingTrainerCamera.draggedTo = it[0] to it[1]
+        }
         audioPopup = AudioControlsPopup(
             // The row's own holder: the dock, or its box on a screen a layout built.
             dock = binding.deviceVolumeRow.parent as ViewGroup,
@@ -809,6 +826,43 @@ class MainActivity : AppCompatActivity() {
         super.onSaveInstanceState(outState)
         saveWorkoutSummaries(outState, STATE_PENDING_SUMMARY, workoutSummaries.pending)
         saveWorkoutSummaries(outState, STATE_SHOWN_SUMMARY, listOfNotNull(workoutSummaries.shown))
+        outState.putString(STATE_CONFIRMED_EXERCISE, confirmedAccessoryExerciseId)
+        outState.putString(STATE_CONFIRMED_ACCESSORY, confirmedAccessoryName)
+        outState.putString(STATE_CONFIRMED_LIFTER, confirmedAccessoryUserId)
+        if (::floatingTrainerCamera.isInitialized) {
+            floatingTrainerCamera.draggedTo?.let { outState.putFloatArray(STATE_CAMERA_POSITION, floatArrayOf(it.first, it.second)) }
+        }
+    }
+
+    /**
+     * Shows a newly picked workout screen layout by recreating the activity, once nothing would be
+     * interrupted ([RebuildConditions]). The workout, rest timer, partner and motor link live in the
+     * repository, so they carry on.
+     */
+    private fun rebuildForScreenLayout() {
+        if (screenRebuildStarted || app.prefs.workoutScreenLayoutId == screenStyle.id) return
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val conditions = RebuildConditions(
+            weightConfirmedOff = repo.workoutScreenMayChange() && !repo.isWeightCurrentlyEngaged(),
+            setOpen = repo.setRepCountFlow.value > 0 || repo.setRepHeldFlow.value || repo.setRepReleaseLogPendingFlow.value ||
+                repo.isSetLogRunning || ui.intervalSeconds != null,
+            autoCompleteRunning = ui.autoCompleteCountdown != null,
+            screenCovered = !hasWindowFocus() || supportFragmentManager.isStateSaved ||
+                supportFragmentManager.fragments.any { it is androidx.fragment.app.DialogFragment } ||
+                audioPopup?.isShowing == true || profileMenu?.isShowing == true ||
+                prCelebration?.visibility == View.VISIBLE || screenSleepController.isSleepingOrWarning ||
+                app.mediaStageController.stateFlow.value.let { it.isActive && it.isExpanded },
+            motorWorkRunning = stockHandoffInProgress || startupLockReleaseJob?.isActive == true ||
+                com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() ||
+                com.swonal.kiosk.net.AppUpdateManager.daemonHandoffInProgress.get() ||
+                com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.get() ||
+                com.swonal.kiosk.util.DevicePower.actionInProgress.get(),
+            voiceListening = inlineVoiceActive
+        )
+        // The relaunch comes later, and until then the poll still sees the old layout.
+        screenRebuildStarted = conditions.allowsRebuild
+        if (conditions.allowsRebuild) recreate()
     }
 
     private fun saveWorkoutSummaries(out: Bundle, key: String, effects: List<KioskEffect.ShowWorkoutSummary>) {
@@ -1665,6 +1719,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { programStrip.observe() }
+                launch {
+                    while (isActive) {
+                        rebuildForScreenLayout()
+                        delay(500L)
+                    }
+                }
                 // 0. Main-thread watchdog heartbeat (stops automatically if UI thread freezes or stops)
                 launch {
                     while (isActive) {
@@ -4168,6 +4228,10 @@ class MainActivity : AppCompatActivity() {
         const val MIN_TOUCH_TARGET_DP = 48f
         const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"
         const val STATE_SHOWN_SUMMARY = "pr13.shownSummary"
+        const val STATE_CONFIRMED_EXERCISE = "confirmedAttachment.exercise"
+        const val STATE_CONFIRMED_ACCESSORY = "confirmedAttachment.accessory"
+        const val STATE_CONFIRMED_LIFTER = "confirmedAttachment.lifter"
+        const val STATE_CAMERA_POSITION = "trainerCamera.position"
         const val COMPLETE_SET_LABEL = "Complete & Log Set"
         /** How often the Auto-Complete countdown label/drain is redrawn while it shows. */
         const val AUTO_COMPLETE_REFRESH_MS = 100L
