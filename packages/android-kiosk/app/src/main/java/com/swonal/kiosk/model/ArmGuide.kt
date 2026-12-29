@@ -149,8 +149,8 @@ object ArmGuide {
         )
     }
 
-    /** What a screen reader says for one arm's guide. */
-    fun describe(state: ArmGuideState, isLeft: Boolean): String {
+    /** What a screen reader says for one arm's guide. [moving]: it is up because the arm is being moved, even if unused. */
+    fun describe(state: ArmGuideState, isLeft: Boolean, moving: Boolean = false): String {
         val arm = if (isLeft) state.left else state.right
         val side = if (isLeft) "Left arm" else "Right arm"
         val moves = listOfNotNull(
@@ -159,8 +159,8 @@ object ArmGuide {
             "angle to ${ArmPositionSets.formatSet(state.angles)}".takeIf { arm.angleStatus == ArmPartStatus.ADJUST }
         )
         return when {
-            !arm.used -> "$side not used"
-            state.heights.isEmpty() -> "$side: height ${arm.height}, rotation ${arm.rotation}, angle ${arm.angle}${if (arm.needsLock) ", lock it" else ""}"
+            !arm.used && !moving -> "$side not used"
+            !arm.used || state.heights.isEmpty() -> "$side: height ${arm.height}, rotation ${arm.rotation}, angle ${arm.angle}${if (arm.needsLock) ", lock it" else ""}"
             arm.matched -> "$side set"
             arm.needsLock -> "$side: lock it"
             else -> "$side: ${if (arm.stored) "not latched, " else ""}move ${moves.joinToString(", ")}"
@@ -224,7 +224,8 @@ class ArmGuideVisibility {
     private var choice: Boolean? = null
     private val leftMotion = ArmMotion(isLeft = true)
     private val rightMotion = ArmMotion(isLeft = false)
-    private var moving = false
+    private var leftMoves = false
+    private var rightMoves = false
 
     /** The arm is being moved, or was until the guides began to fade: its guide is up even if the move doesn't use it. */
     var leftMoving = false
@@ -255,14 +256,14 @@ class ArmGuideVisibility {
             leftMotion.forget()
             rightMotion.forget()
         }
-        val wasMoving = moving
-        moving = left || right
-        // Moving an arm brings hidden guides back; hiding them during the move still works.
-        if (moving && !wasMoving && choice == false) choice = null
+        // An arm that starts to move brings hidden guides back; hiding them during the move still works.
+        if (choice == false && ((left && !leftMoves) || (right && !rightMoves))) choice = null
+        leftMoves = left
+        rightMoves = right
         if (choice == true && (justSet || !live)) choice = null
         phase = when {
             !live || choice == false -> Phase.HIDDEN
-            choice == true || moving || (exerciseKey != null && !allMatched) -> Phase.SHOWN
+            choice == true || left || right || (exerciseKey != null && !allMatched) -> Phase.SHOWN
             phase != Phase.HIDDEN -> Phase.SET
             else -> Phase.HIDDEN
         }
@@ -271,9 +272,9 @@ class ArmGuideVisibility {
         return phase
     }
 
-    /** The lifter tapped a cable bar: hide the guides if they are up, else show them. */
+    /** The lifter tapped a cable bar: hide the guides if they are up, else show them (only with an exercise). */
     fun toggle() {
-        if (live && exerciseKey != null) choice = phase != Phase.SHOWN
+        if (live && (exerciseKey != null || phase == Phase.SHOWN)) choice = phase != Phase.SHOWN
     }
 
     companion object {

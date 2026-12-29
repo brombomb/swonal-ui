@@ -79,7 +79,7 @@ class ArmGuideView @JvmOverloads constructor(
         if (newState == state && armMoving == moving) return
         state = newState
         moving = armMoving
-        contentDescription = ArmGuide.describe(newState, isLeft)
+        contentDescription = ArmGuide.describe(newState, isLeft, armMoving)
         invalidate()
     }
 
