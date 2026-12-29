@@ -8,6 +8,8 @@ import android.view.View
 /** One graph of a set, both arms on one axis: how far each pulled, or how fast. No allocation while drawing. */
 internal class LookGraphView(ctx: Context, private val s: Float, private val speed: Boolean, private val c: LookColors) : View(ctx) {
     private var trace: SetTrace? = null
+    private val left = LookCurve()
+    private val right = LookCurve()
     private val pts = FloatArray(SetTrace.CAP * 4)
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeWidth = 2f * s
@@ -33,10 +35,14 @@ internal class LookGraphView(ctx: Context, private val s: Float, private val spe
                 x += 8f * s
             }
         }
-        val top = if (speed) t.peakSpeed else t.peakRange
-        if (t.size < 2 || top <= 0f) return
-        drawArm(canvas, if (speed) t.rightSpeed else t.rightRange, t, top, c.right)
-        drawArm(canvas, if (speed) t.leftSpeed else t.leftRange, t, top, c.left)
+        if (t.size < 2) return
+        val top = maxOf(
+            left.draw(if (speed) t.leftSpeed else t.leftRange, t.size, t.perPoint, speed),
+            right.draw(if (speed) t.rightSpeed else t.rightRange, t.size, t.perPoint, speed)
+        )
+        if (top <= 0f) return
+        drawArm(canvas, right.line, t, top, c.right)
+        drawArm(canvas, left.line, t, top, c.left)
     }
 
     private fun drawArm(canvas: Canvas, v: FloatArray, t: SetTrace, top: Float, color: Int) {

@@ -104,10 +104,41 @@ export class RingDrag {
 type Cable = { position: number; velocity: number };
 type Point = { l: number; r: number; vl: number; vr: number };
 
+/** Each point becomes the highest (or lowest) within [reach] of it. */
+const widen = (v: number[], reach: number, pick: (a: number, b: number) => number): number[] =>
+  reach === 0 ? v : v.map((_, i) => v.slice(Math.max(0, i - reach), i + reach + 1).reduce(pick));
+
+/**
+ * One arm's line as it is drawn: the points without the steps the motor's readings come in, as LookCurve does on the
+ * machine. For the picture only: every number shown or saved comes from the readings themselves.
+ */
+export function smoothLine(v: number[], perPoint: number, speed: boolean): number[] {
+  let line = v;
+  if (speed) {
+    // A pull's speed drops out for a few frames when the cable's steps are small: fill those gaps, then drop lone blips.
+    const gap = Math.round(3 / perPoint);
+    const blip = Math.round(2 / perPoint);
+    const high = (a: number, b: number) => Math.max(a, b);
+    const low = (a: number, b: number) => Math.min(a, b);
+    line = widen(widen(widen(widen(line, gap, high), gap, low), blip, low), blip, high);
+  }
+  // Average with the neighbours, nearer ones counting more. Before the set is zero, after it the last point.
+  const width = (speed ? 3.5 : 2.2) / perPoint;
+  const reach = Math.max(1, Math.ceil(2.5 * width));
+  const weights = Array.from({ length: 2 * reach + 1 }, (_, k) => Math.exp(-((k - reach) ** 2) / (2 * width * width)));
+  const total = weights.reduce((a, b) => a + b, 0);
+  return line.map((_, i) => {
+    let sum = 0;
+    for (let j = -reach; j <= reach; j++) if (i + j >= 0) sum += weights[j + reach] * line[Math.min(i + j, line.length - 1)];
+    return sum / total;
+  });
+}
+
 /** How far and how fast each arm pulled through the set: on screen only, never saved. */
 export class SetTrace {
-  static readonly CAP = 300;
+  static readonly CAP = 600;
   points: Point[] = [];
+  private perPoint = 1; // frames each point stands for
   private base: { l: number; r: number } | null = null;
   private prev = { l: 0, r: 0 };
   private pull = { l: false, r: false };
@@ -117,6 +148,7 @@ export class SetTrace {
 
   reset() {
     this.points = [];
+    this.perPoint = 1;
     this.base = null;
     this.pull = { l: false, r: false };
     this.peakRange = 0;
@@ -163,16 +195,23 @@ export class SetTrace {
       half.push({ l: Math.max(a.l, b.l), r: Math.max(a.r, b.r), vl: Math.max(a.vl, b.vl), vr: Math.max(a.vr, b.vr) });
     }
     this.points = half;
+    this.perPoint *= 2;
   }
 
-  /** An SVG path of one arm across [w] x [h]; the width is at least 150 points, so a first rep isn't stretched. */
-  path(key: keyof Point, w: number, h: number): string {
-    const top = key === 'l' || key === 'r' ? this.peakRange : this.peakSpeed;
-    if (this.points.length < 2 || top <= 0) return '';
-    const dx = w / (Math.max(this.points.length, 150) - 1);
-    return this.points
-      .map((p, i) => `${i ? 'L' : 'M'}${(i * dx).toFixed(1)} ${(h - 1.5 - (p[key] / top) * (h - 3)).toFixed(1)}`)
-      .join('');
+  /**
+   * SVG paths of the left and right arm across [w] x [h], on one scale. The width is at least ten seconds, so a first
+   * rep isn't stretched.
+   */
+  paths(speed: boolean, w: number, h: number): [string, string] {
+    if (this.points.length < 2) return ['', ''];
+    const left = smoothLine(this.points.map((p) => (speed ? p.vl : p.l)), this.perPoint, speed);
+    const right = smoothLine(this.points.map((p) => (speed ? p.vr : p.r)), this.perPoint, speed);
+    const top = Math.max(...left, ...right);
+    if (top <= 0) return ['', ''];
+    const dx = w / (Math.max(this.points.length, 300 / this.perPoint) - 1);
+    const path = (line: number[]) =>
+      line.map((v, i) => `${i ? 'L' : 'M'}${(i * dx).toFixed(2)} ${(h - 1.5 - (v / top) * (h - 3)).toFixed(2)}`).join('');
+    return [path(left), path(right)];
   }
 }
 

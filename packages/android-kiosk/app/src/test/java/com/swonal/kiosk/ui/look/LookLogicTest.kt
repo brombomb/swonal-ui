@@ -235,6 +235,47 @@ class LookLogicTest {
         assertEquals(0f, t.peakSpeed)
     }
 
+    /** Pulls with the gaps and lone blips small cable steps leave in the speed. */
+    private fun roughSpeed() = FloatArray(200) { i ->
+        val at = i % 50
+        if (at == 40) 6f else if (at >= 25 || at % 6 == 3) 0f else 30f * kotlin.math.sin(Math.PI * at / 25).toFloat()
+    }
+
+    private fun turns(v: FloatArray, n: Int): Int =
+        (1 until n - 1).count { (v[it] - v[it - 1] > 0.01f && v[it + 1] - v[it] < -0.01f) }
+
+    @Test
+    fun `the drawn speed is one smooth hump for each pull, still down to zero between them`() {
+        val v = roughSpeed()
+        assertTrue(turns(v, v.size) > 12)
+        val curve = LookCurve()
+        val top = curve.draw(v, v.size, 1, speed = true)
+        assertEquals(4, turns(curve.line, v.size))
+        assertEquals(30f, top, 4f)
+        for (rest in listOf(40, 90, 140)) assertEquals(0f, curve.line[rest], 0.3f)
+    }
+
+    @Test
+    fun `smoothing the picture leaves the readings as they were`() {
+        val t = SetTrace()
+        repeat(6) { rep(t, it) }
+        val range = t.leftRange.copyOf()
+        val speed = t.leftSpeed.copyOf()
+        val peaks = listOf(t.peakRange, t.peakSpeed, t.lastRepLeft, t.lastRepRight)
+        val curve = LookCurve()
+        assertEquals(t.peakRange, curve.draw(t.leftRange, t.size, t.perPoint, speed = false), 3f)
+        curve.draw(t.leftSpeed, t.size, t.perPoint, speed = true)
+        assertTrue(range.contentEquals(t.leftRange) && speed.contentEquals(t.leftSpeed))
+        assertEquals(peaks, listOf(t.peakRange, t.peakSpeed, t.lastRepLeft, t.lastRepRight))
+    }
+
+    @Test
+    fun `a line is drawn from the first two points to a full trace`() {
+        val curve = LookCurve()
+        assertEquals(0f, curve.draw(FloatArray(SetTrace.CAP), 2, 1, speed = true))
+        assertEquals(5f, curve.draw(FloatArray(SetTrace.CAP) { 5f }, SetTrace.CAP, 64, speed = true), 0.01f)
+    }
+
     // --- Free Lift
 
     private fun ex(name: String, group: String, groups: List<String> = listOf(group)) =

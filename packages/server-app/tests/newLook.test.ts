@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  engages, type LookPlace, lowestLoad, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen,
+  engages, type LookPlace, lowestLoad, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen, smoothLine,
 } from '../src/client/src/utils/newLook';
 
 const at = (p: Partial<LookPlace>): LookPlace => ({ chosen: 'home', weightOn: false, workoutOpen: false, ...p });
@@ -75,7 +75,9 @@ describe('the graphs', () => {
     expect(t.peakRange).toBe(30);
     expect(t.peakSpeed).toBe(50);
     expect(t.points[2].vl).toBe(0);
-    expect(t.path('l', 100, 40)).toMatch(/^M0\.0 /);
+    expect(t.paths(false, 100, 40)[0]).toMatch(/^M0\.00 /);
+    expect(t.peakRange).toBe(30); // the picture is smoothed, the numbers are not
+    expect(t.peakSpeed).toBe(50);
   });
 
   it('gives a slow pull a speed, and its way back none', () => {
@@ -96,6 +98,34 @@ describe('the graphs', () => {
     const last = new SetTrace();
     for (let i = 0; i <= SetTrace.CAP; i++) last.add(cable(i === SetTrace.CAP ? 90 : 0), cable(0));
     expect(last.points.at(-1)?.l).toBe(90);
+  });
+});
+
+describe('the drawn line', () => {
+  const turns = (v: number[]) => v.filter((x, i) => i > 0 && i < v.length - 1 && x - v[i - 1] > 0.01 && v[i + 1] - x < -0.01).length;
+
+  it('is one smooth hump for each pull, still down to zero between them', () => {
+    // Pulls with the gaps and lone blips small cable steps leave in the speed
+    const rough = Array.from({ length: 200 }, (_, i) => {
+      const k = i % 50;
+      if (k === 40) return 6;
+      return k >= 25 || k % 6 === 3 ? 0 : 30 * Math.sin((Math.PI * k) / 25);
+    });
+    const before = [...rough];
+    expect(turns(rough)).toBeGreaterThan(12);
+    const line = smoothLine(rough, 1, true);
+    expect(turns(line)).toBe(4);
+    expect(Math.abs(Math.max(...line) - 30)).toBeLessThan(4);
+    for (const rest of [40, 90, 140]) expect(line[rest]).toBeLessThan(0.3);
+    expect(rough).toEqual(before);
+  });
+
+  it('is empty until something moves', () => {
+    const t = new SetTrace();
+    expect(t.paths(true, 100, 40)).toEqual(['', '']);
+    t.add(cable(0), cable(0));
+    t.add(cable(0), cable(0));
+    expect(t.paths(true, 100, 40)).toEqual(['', '']);
   });
 });
 

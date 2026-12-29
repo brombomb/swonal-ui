@@ -140,8 +140,8 @@ const Graph: React.FC<{ title: string; peak: string; paths: [string, string]; he
     </div>
     <svg viewBox={`0 0 230 ${height}`} width="100%" height={height} preserveAspectRatio="none" aria-hidden="true">
       <path d={`M0 ${height - 0.5}H230`} stroke="var(--mute)" strokeWidth=".6" />
-      <path d={paths[0]} fill="none" stroke="var(--left)" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
-      <path d={paths[1]} fill="none" stroke="var(--right)" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
+      <path d={paths[0]} fill="none" stroke="var(--left)" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+      <path d={paths[1]} fill="none" stroke="var(--right)" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
     </svg>
   </div>
 );
@@ -409,8 +409,8 @@ export const KioskLook: React.FC<Props> = (props) => {
   const graphs = (h: number, beside = false) => (
     <>
       <div style={beside ? { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 } : undefined}>
-      <Graph title="Range" peak={`up to ${far(trace.current.peakRange)}`} height={h} paths={[trace.current.path('l', 230, h), trace.current.path('r', 230, h)]} />
-      <Graph title="Lifting speed" peak={`up to ${speed(trace.current.peakSpeed)}`} height={h} paths={[trace.current.path('vl', 230, h), trace.current.path('vr', 230, h)]} />
+      <Graph title="Range" peak={`up to ${far(trace.current.peakRange)}`} height={h} paths={trace.current.paths(false, 230, h)} />
+      <Graph title="Lifting speed" peak={`up to ${speed(trace.current.peakSpeed)}`} height={h} paths={trace.current.paths(true, 230, h)} />
       </div>
       <div className="look-row" style={{ fontSize: 11.5, gap: 12 }}>
         <span style={{ color: 'var(--left)' }}>━ Left</span>

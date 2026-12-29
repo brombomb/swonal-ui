@@ -2,7 +2,10 @@ package com.swonal.kiosk.ui.look
 
 import com.swonal.kiosk.model.Exercise
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -159,7 +162,10 @@ internal class SetTrace {
     val rightSpeed = FloatArray(CAP)
     var size = 0
         private set
-    private var perPoint = 2
+
+    /** Frames each point stands for. */
+    var perPoint = 1
+        private set
     private var held = 0
     private var baseL = Float.NaN
     private var baseR = Float.NaN
@@ -190,7 +196,7 @@ internal class SetTrace {
 
     fun reset() {
         size = 0
-        perPoint = 2
+        perPoint = 1
         held = 0
         pullL = false
         pullR = false
@@ -275,9 +281,81 @@ internal class SetTrace {
     }
 
     companion object {
-        const val CAP = 300
+        const val CAP = 600
         private const val FRAMES_MIN = 300
         private const val STILL = 0.15f
+    }
+}
+
+/**
+ * One arm's line as it is drawn: [SetTrace]'s points without the steps the motor's readings come in. For the picture
+ * only: every number shown or saved comes from the readings themselves. Nothing is allocated once it is made.
+ */
+internal class LookCurve {
+    /** The line, as many points as were given to [draw]. */
+    var line = FloatArray(SetTrace.CAP)
+        private set
+    private var spare = FloatArray(SetTrace.CAP)
+    private val weights = FloatArray(REACH_MAX + 1)
+
+    /** Smooths the first [size] of [v], each [perPoint] frames long. Returns the line's highest point. */
+    fun draw(v: FloatArray, size: Int, perPoint: Int, speed: Boolean): Float {
+        v.copyInto(line, 0, 0, size)
+        if (speed) {
+            // A pull's speed drops out for a few frames when the cable's steps are small: fill those gaps, then drop lone blips.
+            val gap = (GAP / perPoint).roundToInt()
+            val blip = (BLIP / perPoint).roundToInt()
+            widen(size, gap, up = true)
+            widen(size, gap, up = false)
+            widen(size, blip, up = false)
+            widen(size, blip, up = true)
+        }
+        return blur(size, (if (speed) SPEED_BLUR else RANGE_BLUR) / perPoint)
+    }
+
+    /** Each point becomes the highest (or lowest) within [reach] of it. */
+    private fun widen(size: Int, reach: Int, up: Boolean) {
+        if (reach == 0) return
+        for (i in 0 until size) {
+            var x = line[i]
+            for (j in max(0, i - reach)..minOf(size - 1, i + reach)) x = if (up) max(x, line[j]) else minOf(x, line[j])
+            spare[i] = x
+        }
+        swap()
+    }
+
+    /** Averages each point with its neighbours, nearer ones counting more. Before the set is zero, after it the last point. */
+    private fun blur(size: Int, width: Float): Float {
+        val reach = ceil(2.5f * width).toInt().coerceIn(1, REACH_MAX)
+        var total = 0f
+        for (j in 0..reach) {
+            weights[j] = exp(-j * j / (2f * width * width))
+            total += if (j == 0) weights[j] else 2 * weights[j]
+        }
+        var top = 0f
+        for (i in 0 until size) {
+            var x = 0f
+            for (j in -reach..reach) if (i + j >= 0) x += weights[abs(j)] * line[minOf(i + j, size - 1)]
+            spare[i] = x / total
+            top = max(top, spare[i])
+        }
+        swap()
+        return top
+    }
+
+    private fun swap() {
+        val was = line
+        line = spare
+        spare = was
+    }
+
+    private companion object {
+        // In frames, 30 a second.
+        const val GAP = 3f
+        const val BLIP = 2f
+        const val SPEED_BLUR = 3.5f
+        const val RANGE_BLUR = 2.2f
+        const val REACH_MAX = 9
     }
 }
 
