@@ -285,6 +285,9 @@ class MainActivity : AppCompatActivity() {
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        WorkoutScreenArranger.arrange(binding) {
+            assets.open(WorkoutScreenArranger.STANDARD_ASSET).bufferedReader().use { it.readText() }
+        }
         setContentView(binding.root)
         val cameraPanel = binding.trainerCameraPanel
         cameraPanel.trainerCameraLive.isSelected = true
