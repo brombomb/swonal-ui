@@ -226,6 +226,22 @@ enum class HrAuthStep { PAIRING_NEEDED, WAIT_FOR_BOND, SETUP_FAILED, WEIGHT_ON, 
 enum class HrPairingStop { NONE, WEIGHT_ON, OVERDUE }
 
 object HrPairingPolicy {
+    /** Android's own pairing gives up after 30 s per step; this only catches a lost "bond failed". */
+    const val STEP_TIMEOUT_MS = 35_000L
+
+    /** However many steps it has, a pairing is stopped after this. */
+    const val PAIRING_MAX_MS = 75_000L
+
+    /** Dialogs for one pairing: consent and passkey, plus the kiosk's own fallback consent. */
+    const val MAX_DIALOGS_PER_PAIRING = 3
+
+    /** Pairings one connect sequence raises dialogs for, so a failing watch can't pop them forever. */
+    const val MAX_PROMPTED_PAIRINGS = 2
+
+    /** Time left for a step that starts [bondingForMs] into the pairing. */
+    fun stepTimeoutMs(bondingForMs: Long): Long =
+        minOf(STEP_TIMEOUT_MS, PAIRING_MAX_MS - bondingForMs).coerceAtLeast(0L)
+
     /**
      * [bonding]: a pairing is already under way. [bonded]: the phone already holds a bond, so
      * pairing again wouldn't help. [allowed]: a pairing may start (weight off, screen on).
@@ -240,11 +256,13 @@ object HrPairingPolicy {
 
     /**
      * Checked all through a pairing, with or without a prompt on screen. [promptAgeMs] is how long
-     * the prompt has been up (null: none), and only a prompt has a time limit of its own.
+     * the latest step's prompt has been up (null: none) and [pairingAgeMs] how long since the first;
+     * only a prompt has time limits of its own.
      */
-    fun stop(allowed: Boolean, promptAgeMs: Long?, promptMaxMs: Long): HrPairingStop = when {
+    fun stop(allowed: Boolean, promptAgeMs: Long?, promptMaxMs: Long, pairingAgeMs: Long? = null): HrPairingStop = when {
         !allowed -> HrPairingStop.WEIGHT_ON
         promptAgeMs != null && promptAgeMs >= promptMaxMs -> HrPairingStop.OVERDUE
+        pairingAgeMs != null && pairingAgeMs >= PAIRING_MAX_MS -> HrPairingStop.OVERDUE
         else -> HrPairingStop.NONE
     }
 }
@@ -277,4 +295,78 @@ object HrPairingPromptSpec {
         variant in SHOWN && (variant !in NEEDS_KEY || (key != null && key != Int.MIN_VALUE))
 
     fun needsKey(variant: Int): Boolean = variant in NEEDS_KEY
+}
+
+/** What a `PAIRING_REQUEST` asks for, as far as telling one request from the next goes. */
+data class HrPairingRequest(val variant: Int, val key: Int?) {
+    companion object {
+        /** [key] only counts for the variants whose dialog shows it. */
+        fun of(variant: Int, key: Int?) =
+            HrPairingRequest(variant, key.takeIf { HrPairingPromptSpec.needsKey(variant) })
+    }
+}
+
+/** What to do with a `PAIRING_REQUEST`. */
+enum class HrPromptStep {
+    /** No dialog yet in this pairing. */
+    FIRST,
+    /** A further step of the same pairing: show its dialog too, with fresh time. */
+    NEXT_STEP,
+    /** The request whose dialog is still up (or about to be): don't launch it again. */
+    SAME_REQUEST,
+    /** This pairing has had all the dialogs it gets. */
+    STEP_LIMIT,
+    /** The connect sequence has had all the pairings it may prompt for. */
+    ATTEMPT_LIMIT
+}
+
+/**
+ * The Settings dialogs raised for one Android pairing. One pairing can ask more than once (LE Secure
+ * Connections on Android 6: a consent, then a passkey confirmation), and each request needs a dialog
+ * of its own: Settings reads a request only as its dialog is created.
+ *
+ * A request is new when it differs from the one on screen, or when that dialog is gone. The dialog
+ * counts as gone once it has covered the kiosk and the kiosk has come back.
+ */
+class HrPairingDialogs {
+    private var shown: HrPairingRequest? = null
+    private var steps = 0
+    private var startedAtMs = 0L
+    private var stepAtMs = 0L
+    private var coveredKiosk = false
+    private var gone = false
+
+    /** [pairingsPrompted]: pairings this connect sequence has already raised a dialog for. */
+    fun next(request: HrPairingRequest, pairingsPrompted: Int): HrPromptStep = when {
+        shown == null ->
+            if (pairingsPrompted >= HrPairingPolicy.MAX_PROMPTED_PAIRINGS) HrPromptStep.ATTEMPT_LIMIT
+            else HrPromptStep.FIRST
+        request == shown && !gone -> HrPromptStep.SAME_REQUEST
+        steps >= HrPairingPolicy.MAX_DIALOGS_PER_PAIRING -> HrPromptStep.STEP_LIMIT
+        else -> HrPromptStep.NEXT_STEP
+    }
+
+    /** A dialog for [request] was launched. [kioskCovered]: the kiosk was already behind one. */
+    fun onShown(request: HrPairingRequest, nowMs: Long, kioskCovered: Boolean) {
+        if (shown == null) startedAtMs = nowMs
+        shown = request
+        steps++
+        stepAtMs = nowMs
+        coveredKiosk = kioskCovered
+        gone = false
+    }
+
+    fun onKioskPaused() {
+        if (shown != null) coveredKiosk = true
+    }
+
+    fun onKioskResumed() {
+        if (coveredKiosk) gone = true
+    }
+
+    /** How long the latest dialog's step has had. */
+    fun stepAgeMs(nowMs: Long): Long = nowMs - stepAtMs
+
+    /** How long since this pairing's first dialog. */
+    fun pairingAgeMs(nowMs: Long): Long = nowMs - startedAtMs
 }

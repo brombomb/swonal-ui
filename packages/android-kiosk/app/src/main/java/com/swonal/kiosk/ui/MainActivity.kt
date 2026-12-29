@@ -406,8 +406,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        app.bleHeartRateMonitor.onKioskPaused()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        app.bleHeartRateMonitor.onKioskResumed()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
         // Put the lifter's DEVICE volume (and mute, or Silent Mode's 0) back: something outside Swonal

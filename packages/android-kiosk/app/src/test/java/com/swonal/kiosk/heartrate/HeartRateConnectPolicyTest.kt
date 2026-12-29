@@ -274,6 +274,111 @@ class HeartRateConnectPolicyTest {
     }
 
     @Nested
+    inner class PairingSteps {
+        private val consent = HrPairingRequest.of(HrPairingPromptSpec.VARIANT_CONSENT, null)
+        private val passkey = HrPairingRequest.of(HrPairingPromptSpec.VARIANT_PASSKEY_CONFIRMATION, 123456)
+        private val dialogs = HrPairingDialogs()
+
+        /** Launches the dialog if the rules say so, as the monitor does. */
+        private fun request(request: HrPairingRequest, atMs: Long, pairingsPrompted: Int = 0): HrPromptStep {
+            val step = dialogs.next(request, pairingsPrompted)
+            if (step == HrPromptStep.FIRST || step == HrPromptStep.NEXT_STEP) {
+                dialogs.onShown(request, atMs, kioskCovered = false)
+            }
+            return step
+        }
+
+        private fun answerDialog() {
+            dialogs.onKioskResumed()
+        }
+
+        @Test
+        fun `the second request of one pairing gets a dialog and fresh time (observed with a Pixel Watch)`() {
+            // Times from the bond starting: request at once, Pair tapped at 15.2 s, second request at 16.5 s.
+            assertEquals(HrPromptStep.FIRST, request(consent, 7L))
+            dialogs.onKioskPaused()
+            answerDialog() // 15.2 s
+            assertEquals(HrPromptStep.NEXT_STEP, request(consent, 16_502L, pairingsPrompted = 1))
+            // The old 35 s from the start of bonding cancelled the pairing at 35.1 s.
+            assertEquals(35_000L, HrPairingPolicy.stepTimeoutMs(16_502L))
+            assertEquals(HrPairingStop.NONE, HrPairingPolicy.stop(true, dialogs.stepAgeMs(35_107L), 45_000L, dialogs.pairingAgeMs(35_107L)))
+        }
+
+        @Test
+        fun `a different request is shown even while the first dialog looks open`() {
+            assertEquals(HrPromptStep.FIRST, request(consent, 0L))
+            dialogs.onKioskPaused()
+            assertEquals(HrPromptStep.NEXT_STEP, request(passkey, 1_000L, pairingsPrompted = 1))
+        }
+
+        @Test
+        fun `a repeated broadcast of the same request is not launched twice`() {
+            assertEquals(HrPromptStep.FIRST, request(consent, 0L))
+            // Before the dialog has covered the kiosk, a resume says nothing about it.
+            answerDialog()
+            assertEquals(HrPromptStep.SAME_REQUEST, request(consent, 5L))
+            dialogs.onKioskPaused()
+            assertEquals(HrPromptStep.SAME_REQUEST, request(consent, 10L))
+        }
+
+        @Test
+        fun `a key only tells requests apart where the dialog shows it`() {
+            val variant = HrPairingPromptSpec.VARIANT_CONSENT
+            assertEquals(HrPairingRequest.of(variant, null), HrPairingRequest.of(variant, 0))
+            assertFalse(passkey == HrPairingRequest.of(HrPairingPromptSpec.VARIANT_PASSKEY_CONFIRMATION, 654321))
+        }
+
+        @Test
+        fun `one pairing gets a bounded number of dialogs`() {
+            var at = 0L
+            val steps = (1..5).map {
+                val step = request(consent, at)
+                dialogs.onKioskPaused()
+                answerDialog()
+                at += 1_000L
+                step
+            }
+            assertEquals(
+                listOf(HrPromptStep.FIRST, HrPromptStep.NEXT_STEP, HrPromptStep.NEXT_STEP, HrPromptStep.STEP_LIMIT, HrPromptStep.STEP_LIMIT),
+                steps
+            )
+        }
+
+        @Test
+        fun `after refused pairings a sequence stops prompting, and second steps don't use up attempts`() {
+            // A refused pairing starts over with new dialogs; the count is of pairings.
+            assertEquals(HrPromptStep.FIRST, HrPairingDialogs().next(consent, pairingsPrompted = 1))
+            assertEquals(HrPromptStep.ATTEMPT_LIMIT, HrPairingDialogs().next(consent, pairingsPrompted = 2))
+            // The second allowed pairing still gets its second step.
+            assertEquals(HrPromptStep.FIRST, request(consent, 0L, pairingsPrompted = 1))
+            assertEquals(HrPromptStep.NEXT_STEP, request(passkey, 1_000L, pairingsPrompted = 2))
+        }
+
+        @Test
+        fun `the weight coming on between the steps stops the pairing`() {
+            request(consent, 0L)
+            dialogs.onKioskPaused()
+            answerDialog()
+            assertEquals(
+                HrPairingStop.WEIGHT_ON,
+                HrPairingPolicy.stop(false, dialogs.stepAgeMs(1_000L), 45_000L, dialogs.pairingAgeMs(1_000L))
+            )
+        }
+
+        @Test
+        fun `fresh time per step, within an overall limit`() {
+            assertEquals(35_000L, HrPairingPolicy.stepTimeoutMs(0L))
+            assertEquals(35_000L, HrPairingPolicy.stepTimeoutMs(40_000L))
+            assertEquals(15_000L, HrPairingPolicy.stepTimeoutMs(60_000L))
+            assertEquals(0L, HrPairingPolicy.stepTimeoutMs(90_000L))
+            request(consent, 0L)
+            request(passkey, 40_000L)
+            assertEquals(HrPairingStop.NONE, HrPairingPolicy.stop(true, dialogs.stepAgeMs(74_999L), 45_000L, dialogs.pairingAgeMs(74_999L)))
+            assertEquals(HrPairingStop.OVERDUE, HrPairingPolicy.stop(true, dialogs.stepAgeMs(75_000L), 45_000L, dialogs.pairingAgeMs(75_000L)))
+        }
+    }
+
+    @Nested
     inner class Disconnect {
         @Test
         fun `only a connect or connection the tap ended turns its lifter off`() {

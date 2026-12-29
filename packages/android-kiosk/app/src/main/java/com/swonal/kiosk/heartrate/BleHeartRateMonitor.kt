@@ -25,6 +25,7 @@ import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
@@ -74,7 +75,8 @@ data class HrSequenceResult(
  * - Pairing: when the watch asks for a secure link, Android starts pairing and sends
  *   `PAIRING_REQUEST` to the Settings app, whose confirmation would stay hidden behind the kiosk.
  *   For a connect the lifter started (weight off), the kiosk brings that confirmation to the
- *   front ([SettingsPairingPrompt]); the bond is then kept, so later sessions need no prompt.
+ *   front ([SettingsPairingPrompt]); the bond is then kept, so later sessions need no prompt. A
+ *   pairing can ask twice (consent, then passkey): each request gets its dialog ([HrPairingDialogs]).
  *   While the prompt is up the weight state is checked every [WEIGHT_GUARD_MS]: if the weight
  *   comes on, the kiosk comes back to the front and the pairing is cancelled, so WEIGHT OFF is
  *   never covered. Background reconnects never show a prompt.
@@ -124,21 +126,21 @@ class BleHeartRateMonitor(
     ) {
         var attempt = 0
         var bondedAddress: String? = null
-        var promptsShown = 0
+        /** Pairings this sequence raised a dialog for (not dialogs: one pairing can need two). */
+        var pairingsPrompted = 0
 
         // Per try (reset by [resetTry]):
         var linkUp = false
         var bonding = false
         var awaitingBondToSubscribe = false
         var pairingRequestSeen = false
-        var promptShown = false
+        var bondingStartedAtMs = 0L
 
         fun resetTry() {
             linkUp = false
             bonding = false
             awaitingBondToSubscribe = false
             pairingRequestSeen = false
-            promptShown = false
         }
     }
 
@@ -190,7 +192,7 @@ class BleHeartRateMonitor(
     private val promptFallback = Runnable {
         val s = seq ?: return@Runnable
         val device = gatt?.device ?: return@Runnable
-        if (s.bonding && !s.pairingRequestSeen && !s.promptShown) {
+        if (s.bonding && !s.pairingRequestSeen && promptDevice == null) {
             maybeShowPrompt(s, device, HrPairingPromptSpec.VARIANT_CONSENT, null)
         }
     }
@@ -198,16 +200,20 @@ class BleHeartRateMonitor(
     /**
      * Runs all through a pairing: if the weight comes on (or the screen sleeps), the pairing is
      * cancelled, and a prompt on screen is covered by the kiosk first, so WEIGHT OFF never is. Also
-     * takes a prompt down if no bond result arrives within [PROMPT_MAX_MS].
+     * takes a prompt down if no bond result arrives within [PROMPT_MAX_MS] of its latest step, or
+     * [HrPairingPolicy.PAIRING_MAX_MS] of its first.
      */
     private val weightGuard = object : Runnable {
         override fun run() {
             val prompt = promptDevice
             val device = prompt ?: gatt?.device?.takeIf { seq?.bonding == true } ?: return
+            val now = SystemClock.elapsedRealtime()
+            val dialogs = promptDialogs.takeIf { prompt != null }
             val stop = HrPairingPolicy.stop(
                 allowed = pairingPromptAllowed(),
-                promptAgeMs = prompt?.let { SystemClock.elapsedRealtime() - promptShownAtMs },
-                promptMaxMs = PROMPT_MAX_MS
+                promptAgeMs = dialogs?.stepAgeMs(now),
+                promptMaxMs = PROMPT_MAX_MS,
+                pairingAgeMs = dialogs?.pairingAgeMs(now)
             )
             if (stop == HrPairingStop.NONE) {
                 handler.postDelayed(this, WEIGHT_GUARD_MS)
@@ -216,6 +222,7 @@ class BleHeartRateMonitor(
             // Kiosk to the front first, then stop pairing (the dialog closes itself on "no bond").
             if (prompt != null) bringKioskToFront()
             promptDevice = null
+            promptDialogs = null
             SettingsPairingPrompt.cancelPairing(device)
             val kind = if (stop == HrPairingStop.OVERDUE) HrFailureKind.PAIRING_FAILED else HrFailureKind.WEIGHT_ON
             seq?.let { endSequence(it, HrFailure(kind)) }
@@ -226,7 +233,9 @@ class BleHeartRateMonitor(
 
     /** The device whose Settings pairing prompt the kiosk raised and that hasn't resolved yet. */
     private var promptDevice: BluetoothDevice? = null
-    private var promptShownAtMs = 0L
+    /** The dialogs of [promptDevice]'s pairing; set and cleared with it. */
+    private var promptDialogs: HrPairingDialogs? = null
+    private var kioskPaused = false
 
     private val staleTimeout = Runnable {
         onGap()
@@ -416,6 +425,17 @@ class BleHeartRateMonitor(
             onSequenceFinished?.invoke(HrSequenceResult(s.userInitiated, s.ownerUserId, success = false, failure = null))
         }
         if (byUser) onUserDisconnected?.invoke(owner)
+    }
+
+    /** The kiosk's screen was covered or came back: how it knows a pairing dialog was closed. */
+    fun onKioskPaused() {
+        kioskPaused = true
+        promptDialogs?.onKioskPaused()
+    }
+
+    fun onKioskResumed() {
+        kioskPaused = false
+        promptDialogs?.onKioskResumed()
     }
 
     // --- Connect sequence ---
@@ -627,6 +647,7 @@ class BleHeartRateMonitor(
     private fun promptResolved() {
         if (promptDevice == null) return
         promptDevice = null
+        promptDialogs = null
         handler.removeCallbacks(weightGuard)
         handler.removeCallbacks(bringFrontAfterPrompt)
         handler.postDelayed(bringFrontAfterPrompt, BRING_FRONT_DELAY_MS)
@@ -657,9 +678,10 @@ class BleHeartRateMonitor(
     private fun onBondingStarted(s: Sequence, device: BluetoothDevice) {
         if (s.bonding) return
         s.bonding = true
+        s.bondingStartedAtMs = SystemClock.elapsedRealtime()
         handler.removeCallbacks(connectTimeout)
         handler.removeCallbacks(firstSampleGrace)
-        handler.postDelayed(bondTimeout, BOND_TIMEOUT_MS)
+        handler.postDelayed(bondTimeout, HrPairingPolicy.stepTimeoutMs(0L))
         handler.removeCallbacks(weightGuard)
         handler.postDelayed(weightGuard, WEIGHT_GUARD_MS)
         if (!s.userInitiated) {
@@ -679,8 +701,19 @@ class BleHeartRateMonitor(
     }
 
     private fun onPairingRequest(device: BluetoothDevice, variant: Int, key: Int?) {
-        val s = seq ?: return
-        if (!isCurrentDevice(device)) return
+        val current = isCurrentDevice(device)
+        // Never the key or the address.
+        Log.i(TAG, "pairing request: variant $variant, key ${key != null}, current sensor $current")
+        if (!current) return
+        val s = seq
+        if (s == null) {
+            // Readings can start before the pairing ends: a further step of a pairing whose dialog
+            // the kiosk raised (for a connect the lifter started) still needs its own.
+            if (promptDevice?.address?.equals(device.address, ignoreCase = true) == true) {
+                maybeShowPrompt(null, device, variant, key)
+            }
+            return
+        }
         s.pairingRequestSeen = true
         handler.removeCallbacks(promptFallback)
         if (!s.bonding) onBondingStarted(s, device)
@@ -688,35 +721,49 @@ class BleHeartRateMonitor(
         maybeShowPrompt(s, device, variant, key)
     }
 
-    private fun maybeShowPrompt(s: Sequence, device: BluetoothDevice, variant: Int, key: Int?) {
-        if (s.promptShown || !s.userInitiated) return
+    /** [s] is null once the sequence has finished and only the pairing is left. */
+    private fun maybeShowPrompt(s: Sequence?, device: BluetoothDevice, variant: Int, key: Int?) {
+        if (s != null && !s.userInitiated) return
+        val request = HrPairingRequest.of(variant, key)
+        val dialogs = promptDialogs ?: HrPairingDialogs()
+        val step = dialogs.next(request, s?.pairingsPrompted ?: 0)
+        Log.i(TAG, "pairing request: $step")
+        if (step == HrPromptStep.SAME_REQUEST || step == HrPromptStep.STEP_LIMIT) return
         if (!pairingPromptAllowed()) {
+            // Between two steps a dialog may still be up: kiosk to the front first.
+            if (promptDevice != null) bringKioskToFront()
             SettingsPairingPrompt.cancelPairing(device)
-            endSequence(s, HrFailure(HrFailureKind.WEIGHT_ON))
+            if (s != null) endSequence(s, HrFailure(HrFailureKind.WEIGHT_ON)) else takeDownPrompt()
             return
         }
-        if (s.promptsShown >= MAX_PROMPTS_PER_SEQUENCE) {
+        if (step == HrPromptStep.ATTEMPT_LIMIT && s != null) {
             // Already asked (and it didn't finish): don't keep popping dialogs; try without pairing.
             SettingsPairingPrompt.cancelPairing(device)
             attemptFailed(s, HrFailure(HrFailureKind.PAIRING_FAILED))
             return
         }
         if (SettingsPairingPrompt.launch(appContext, device, variant, key)) {
-            s.promptShown = true
-            s.promptsShown++
+            val now = SystemClock.elapsedRealtime()
+            dialogs.onShown(request, now, kioskCovered = kioskPaused)
             promptDevice = device
-            promptShownAtMs = SystemClock.elapsedRealtime()
-            publish(s, HeartRateConnection.BONDING, "Tap Pair on the Tonal, then accept on $activeDeviceName if it asks.")
+            promptDialogs = dialogs
+            if (s != null) {
+                if (step == HrPromptStep.FIRST) s.pairingsPrompted++
+                // A new step gets its own time, not what the earlier one left.
+                handler.removeCallbacks(bondTimeout)
+                handler.postDelayed(bondTimeout, HrPairingPolicy.stepTimeoutMs(now - s.bondingStartedAtMs))
+                val again = if (step == HrPromptStep.NEXT_STEP) " again" else ""
+                publish(s, HeartRateConnection.BONDING, "Tap Pair on the Tonal$again, then accept on $activeDeviceName if it asks.")
+            }
             handler.removeCallbacks(weightGuard)
             handler.postDelayed(weightGuard, WEIGHT_GUARD_MS)
-        } else {
+        } else if (s != null) {
             publish(s, HeartRateConnection.BONDING, "Accept the pairing request on the watch and on the Tonal…")
         }
     }
 
     private fun onBonded(s: Sequence) {
         s.bonding = false
-        s.promptShown = false
         handler.removeCallbacks(bondTimeout)
         handler.removeCallbacks(promptFallback)
         val connection = gatt ?: return
@@ -1022,15 +1069,13 @@ class BleHeartRateMonitor(
     }
 
     private companion object {
+        const val TAG = "HrPairingPrompt"
         const val SCAN_TIMEOUT_MS = 15_000L
         const val RETRY_SCAN_WINDOW_MS = 8_000L
         const val CONNECT_TIMEOUT_MS = 15_000L
 
-        /** Android's own pairing gives up after 30 s; this only catches a lost "bond failed". */
-        const val BOND_TIMEOUT_MS = 35_000L
         const val FIRST_SAMPLE_GRACE_MS = 10_000L
         const val PROMPT_FALLBACK_MS = 2_500L
-        const val MAX_PROMPTS_PER_SEQUENCE = 2
         const val WEIGHT_GUARD_MS = 250L
 
         /** Takes a prompt down if Android never reports the pairing's end. */

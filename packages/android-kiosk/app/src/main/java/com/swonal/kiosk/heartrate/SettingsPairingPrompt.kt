@@ -45,7 +45,12 @@ object SettingsPairingPrompt {
             if (key != null && HrPairingPromptSpec.needsKey(variant)) {
                 putExtra(BluetoothDevice.EXTRA_PAIRING_KEY, key)
             }
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            // CLEAR_TASK: the dialog reads its extras only in onCreate, so an earlier one still open
+            // would otherwise come forward with the old request.
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
         }
         val info = runCatching {
             context.packageManager.getActivityInfo(intent.component!!, 0)
