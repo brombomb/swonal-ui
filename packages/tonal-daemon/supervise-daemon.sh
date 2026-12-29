@@ -495,8 +495,9 @@ stopping=""
 signals=0
 
 # SIGTERM / SIGINT only ask for the stop; the script then goes on and does the work outside the trap.
-# The dead-man write failed every time it ran inside this trap on a Tonal V1 (`wait` for the printf
-# returned non-zero), and never outside it. The cause is not known, so nothing is written from here.
+# Nothing is written from in here: the Tonal runs this in Termux's dash 0.5.10.2, where a builtin run in
+# the background inside a trap (the dead-man's printf) ends with the interrupted `wait`'s status, 143,
+# instead of its own. The frame went out, but every stop logged "could not open or write".
 on_signal() {
     signals=$((signals + 1))
     stopping=1

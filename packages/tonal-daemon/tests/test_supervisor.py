@@ -1442,10 +1442,11 @@ def test_term_writes_resistance_off_and_logs_that_it_did(rig):
 
 
 def test_term_writes_nothing_from_inside_the_trap(rig):
-    """On a Tonal V1 `wait` for the dead-man's printf returned non-zero inside the TERM trap, on every stop.
+    """In Termux's dash 0.5.10.2 a builtin run in the background inside a trap ends with the interrupted `wait`'s
+    status (143), so the dead-man's printf looked like a failure on every stop of a Tonal V1.
 
-    No shell here does that by itself, so emulate it: while the trap runs (and in whatever it starts), `wait`
-    reports failure.
+    The shells on a test host may not do that, so emulate it: while the trap runs (and in whatever it starts),
+    `wait` reports failure.
     """
     board = rig.use_board()
     rig.set_mode("hold-port")
