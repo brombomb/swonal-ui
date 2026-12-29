@@ -15,6 +15,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -27,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The kiosk's workout runner saves the current routine step's plan with each set it logs. */
 class SetPlanRepositoryTest {
@@ -81,6 +87,7 @@ class SetPlanRepositoryTest {
     @AfterEach
     fun tearDown() {
         localDaemon.stop()
+        runCatching { repo.stop() }
         scope.cancel()
         mockDaemon.stop()
     }
@@ -130,6 +137,99 @@ class SetPlanRepositoryTest {
         // What the broadcast showed is what was stored.
         val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", "ex-bench", 10) }
         assertTrue(stored.any { planOf(it) == SetPlan(6, 55.0, 1, 2) }, "stored: $stored")
+    }
+
+    @Test
+    fun `a new session's sets are read at once, and a saved set is there before the routine moves on`() {
+        repo.start()
+        startBench()
+        // Known, and empty, before anything is logged (recentSessions has no such session yet)
+        awaitTrue("the new session's sets read") { repo.uiStateFlow.value.activeSessionSets?.isEmpty() == true }
+        // No more reads: only the save itself can add the sets from here
+        repo.afterSessionSetsReadForTest = { awaitCancellation() }
+        // No state may show the routine past a step without that step's set
+        val missing = CopyOnWriteArrayList<Int>()
+        scope.launch(Dispatchers.Unconfined) {
+            repo.uiStateFlow.collect { ui ->
+                if (ui.routineSteps.size == 3 && ui.activeSessionSets.orEmpty().size < ui.currentStepIdx) {
+                    missing += ui.currentStepIdx
+                }
+            }
+        }
+        for (n in 1..2) {
+            repo.logCompletedSet(7)
+            awaitTrue("set $n logged and the routine moved on") { repo.uiStateFlow.value.currentStepIdx == n }
+            assertEquals((0 until n).toList(), repo.uiStateFlow.value.activeSessionSets?.map { it.stepIndex })
+        }
+        assertTrue(missing.isEmpty(), "moved on without the set: $missing")
+    }
+
+    @Test
+    fun `sets saved by another path are read when the sets change`() {
+        repo.start()
+        startBench()
+        awaitTrue("the new session's sets read") { repo.uiStateFlow.value.activeSessionSets?.isEmpty() == true }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        runBlocking {
+            repo.logSetFromCompanion({ false }) {
+                repo.localEngine.logSet(sessionId, "u-alex", "ex-bench", setNumber = 1, weightLb = 50.0, repsCompleted = 8)
+            }
+        }
+        awaitTrue("the companion's set read") { repo.uiStateFlow.value.activeSessionSets?.size == 1 }
+    }
+
+    @Test
+    fun `a set saved without being noted shows once the sets change`() {
+        repo.start()
+        startBench()
+        awaitTrue("the new session's sets read") { repo.uiStateFlow.value.activeSessionSets?.isEmpty() == true }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        runBlocking {
+            // As a sync pull or a History edit: the database changes, then only the change count moves
+            repo.localEngine.logSet(sessionId, "u-alex", "ex-bench", setNumber = 1, weightLb = 50.0, repsCompleted = 8)
+            repo.refreshAfterHistoryEdit()
+        }
+        awaitTrue("the sets read again") { repo.uiStateFlow.value.activeSessionSets?.size == 1 }
+    }
+
+    @Test
+    fun `a read still on its way when a set is saved doesn't drop that set`() {
+        repo.start()
+        startBench()
+        awaitTrue("the new session's sets read") { repo.uiStateFlow.value.activeSessionSets?.isEmpty() == true }
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val readAgain = CompletableDeferred<Unit>()
+        val reads = AtomicInteger()
+        repo.afterSessionSetsReadForTest = {
+            if (reads.incrementAndGet() == 1) {
+                // Holds its result, the sets from before the save, past its own cancellation
+                withContext(NonCancellable) { held.complete(Unit); release.await() }
+            } else {
+                readAgain.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        runBlocking {
+            repo.refreshAfterHistoryEdit()
+            withTimeout(5_000L) { held.await() }
+            repo.logCompletedSet(7)
+            awaitTrue("set logged and the routine moved on") { repo.uiStateFlow.value.currentStepIdx == 1 }
+            release.complete(Unit)
+            // The next read starts only once the held one is over, published or not
+            withTimeout(5_000L) { readAgain.await() }
+        }
+        assertEquals(listOf(0), repo.uiStateFlow.value.activeSessionSets?.map { it.stepIndex })
+    }
+
+    private fun startBench() {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-sets", userId = "u-alex", name = "Sets",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem("ex-bench", sets = 3, targetReps = 8, targetWeightLb = 50.0))))
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.size == 3 }
     }
 
     private fun planOf(l: SetLog) = SetPlan(l.targetReps, l.targetWeightLb, l.blockIndex, l.stepIndex)
