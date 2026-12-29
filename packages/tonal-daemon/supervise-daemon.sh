@@ -492,6 +492,7 @@ child=""
 sleeper=""
 killer=""
 stopping=""
+stop_sent=""
 signals=0
 
 # SIGTERM / SIGINT only ask for the stop; the script then goes on and does the work outside the trap.
@@ -502,16 +503,17 @@ on_signal() {
     signals=$((signals + 1))
     stopping=1
     if [ -n "$sleeper" ]; then
-        kill "$sleeper" 2>/dev/null
+        kill -KILL "$sleeper" 2>/dev/null # KILL: a child just forked can still swallow a TERM
     fi
     stop_daemon
 }
 
 # Stop the daemon, if one is running: SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s. Once only.
 stop_daemon() {
-    [ -n "$child" ] && [ -z "$killer" ] || return 0
+    [ -n "$child" ] && [ -z "$stop_sent" ] || return 0
+    stop_sent=1 # before anything slow: a second signal can come in here
     log INFO "stop requested; sending SIGTERM to daemon pid $child"
-    kill -TERM "$child" 2>/dev/null
+    kill -TERM "$child" 2>/dev/null || return 0 # already gone: nothing to follow up on
     (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
     killer=$!
 }
@@ -648,10 +650,11 @@ next_delay() {
 # Wait $1 s before the next start. The sleep runs in the background so a SIGTERM (stop) is handled
 # at once instead of after up to RESTART_DELAY_MAX s.
 backoff() {
+    [ -z "$stopping" ] || return 0
     sleep "$1" &
     sleeper=$!
     # A stop that came before $sleeper was set has not ended this sleep.
-    [ -z "$stopping" ] || kill "$sleeper" 2>/dev/null
+    [ -z "$stopping" ] || kill -KILL "$sleeper" 2>/dev/null
     wait_for_exit "$sleeper"
     sleeper=""
 }
@@ -686,6 +689,7 @@ run() {
         lines_before=$(log_lines)
         inode_before=$(file_inode "$LOG")
         started=$(now)
+        [ -z "$stopping" ] || finish_stop # a stop during the steps above
         start_daemon
         run_pid=$child
         log INFO "daemon started (pid $child)"
@@ -695,7 +699,7 @@ run() {
         status=$?
         child=""
         if [ -n "$killer" ]; then
-            kill "$killer" 2>/dev/null
+            kill -KILL "$killer" 2>/dev/null
             killer=""
         fi
         if [ -n "$stopping" ]; then

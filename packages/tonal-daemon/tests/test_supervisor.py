@@ -1508,6 +1508,84 @@ def test_term_with_a_stuck_write_reports_it_and_leaves_nothing_running(rig):
     assert "written to" not in log
 
 
+KILLER = '(sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &'
+
+
+def _start_with(rig, *edits, **env):
+    """Run a copy of the supervisor with each (old, new) edit made once: signals land at an exact line."""
+    text = SUPERVISOR.read_text()
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    script = rig.dir / "supervise-daemon-edited.sh"
+    script.write_text(text)
+    return rig.popen(rig.shell + [str(script), "run"], dict(rig.env, **{k: str(v) for k, v in env.items()}))
+
+
+def _killer_that_tells(rig):
+    """The SIGKILL fallback, leaving a file if it was not called off in time."""
+    fired = rig.dir / "killer-fired"
+    return fired, (KILLER, KILLER.replace(") &", '; echo x > "%s") &' % fired))
+
+
+def test_a_stop_just_before_a_start_starts_no_daemon(rig):
+    line = '        inode_before=$(file_inode "$LOG")\n'
+    sup = _start_with(rig, (line, line + "        kill -TERM $$\n"))
+
+    assert sup.wait(timeout=5) == 0
+
+    assert rig.daemon_pids() == []
+    assert "will not be restarted" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_a_stop_during_the_checks_after_an_exit_does_not_wait_out_the_restart_delay(rig):
+    rig.set_mode("hang")
+    line = '        backoff "$delay"\n'
+    # $sleeper must stay empty: no restart delay is started at all
+    begun = rig.dir / "delay-begun"
+    sup = _start_with(rig, (line, "        kill -TERM $$\n" + line),
+                      ('    sleep "$1" &\n', '    echo x > "%s"\n    sleep "$1" &\n' % begun), SWONAL_RESTART_DELAY=30)
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+
+    assert not begun.exists()
+    assert len(rig.daemon_pids()) == 1
+
+
+def test_a_second_signal_while_the_first_is_handled_stops_the_daemon_once(rig):
+    rig.set_mode("hang")
+    fired, tell = _killer_that_tells(rig)
+    line = '    log INFO "stop requested; sending SIGTERM to daemon pid $child"\n'
+    sup = _start_with(rig, tell, (line, '    [ -n "$again" ] || { again=1; kill -INT $$; }\n' + line), SWONAL_STOP_TIMEOUT=1)
+    rig.wait_starts(1)
+    rig.wait_log("daemon started")
+
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=5) == 0
+
+    assert rig.log_text().count("sending SIGTERM to daemon") == 1
+    time.sleep(1.5)
+    assert not fired.exists()
+
+
+def test_a_stop_right_after_the_daemon_ended_leaves_no_kill_for_its_old_pid(rig):
+    rig.set_mode("hang")
+    fired, tell = _killer_that_tells(rig)
+    line = '        status=$?\n        child=""\n'
+    sup = _start_with(rig, tell, (line, '        status=$?\n        kill -TERM $$\n        child=""\n'), SWONAL_STOP_TIMEOUT=1)
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+
+    assert len(rig.daemon_pids()) == 1
+    time.sleep(1.5)
+    assert not fired.exists()
+
+
 def _fake_proc(root, links):
     """A /proc tree like Android's: <pid>/fd/<n> symlinks. links: {pid: {fd: target}}."""
     (root / "self" / "fd").mkdir(parents=True)
