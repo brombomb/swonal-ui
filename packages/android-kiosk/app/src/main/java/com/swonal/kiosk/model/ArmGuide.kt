@@ -181,6 +181,9 @@ private class ArmMotion(private val isLeft: Boolean) {
     private var unlocked = false
     private var until = Long.MIN_VALUE
 
+    /** Unlocked when last seen. A stored arm (rotation 1) never locks: it would count as moving for as long as it is put away. */
+    val loose: Boolean get() = unlocked && rotation != ArmPositionSets.ROTATION_LOCKS.first - 1
+
     fun forget() {
         seen = false
         until = Long.MIN_VALUE
@@ -197,8 +200,7 @@ private class ArmMotion(private val isLeft: Boolean) {
         rotation = r
         angle = a
         unlocked = u
-        // A stored arm (rotation 1) never locks: it would count as moving for as long as it is put away.
-        return nowMs < until || (u && r != ArmPositionSets.ROTATION_LOCKS.first - 1)
+        return nowMs < until || loose
     }
 }
 
@@ -252,14 +254,16 @@ class ArmGuideVisibility {
         if (live && arms != null) {
             left = leftMotion.see(arms, nowMs)
             right = rightMotion.see(arms, nowMs)
-            // An arm that starts to move brings hidden guides back; hiding them during the move still works. Kept over
-            // a gap in the readings: an arm that was loose before it and still is hasn't started to move.
+            // An arm that starts to move brings hidden guides back; hiding them during the move still works.
             if (choice == false && ((left && !leftMoves) || (right && !rightMoves))) choice = null
             leftMoves = left
             rightMoves = right
         } else {
             leftMotion.forget()
             rightMotion.forget()
+            // Over a gap in the readings, only an arm that was loose before it is still on the same move after it
+            leftMoves = leftMoves && leftMotion.loose
+            rightMoves = rightMoves && rightMotion.loose
         }
         if (choice == true && (justSet || !live)) choice = null
         phase = when {
