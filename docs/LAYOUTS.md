@@ -206,7 +206,7 @@ A calm screen with the demo behind everything and a low dial:
 }
 ```
 
-Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json).
+Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json). The app has a second one, [`flow.json`](../packages/android-kiosk/app/src/main/assets/layouts/flow.json): the routine progress card on top, the exercise beside the arm setup and attachment, the modes in one row, everything else under the dial, and no demo.
 
 - A module is its name, or an object when you want a certain `version`.
 - **Lists:** in `upper`, `lower` and `bottom`, each entry is a row. `["reps", "log-set"]` is a row of two. `[["exercise", "last-time"], "demo"]` is a row of two columns, with two modules under each other in the first.
