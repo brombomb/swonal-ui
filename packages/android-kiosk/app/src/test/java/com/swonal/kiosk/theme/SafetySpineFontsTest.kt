@@ -221,7 +221,8 @@ class SafetySpineFontsTest {
         assertEquals(1, Regex("""\brecreate\(\)""").findAll(activity).count())
         val rebuild = body(activity, "rebuildForScreenLayout")
         assertTrue("weightConfirmedOff = repo.workoutScreenMayChange()" in rebuild)
-        assertTrue("if (conditions.allowsRebuild) recreate()" in rebuild)
+        assertTrue("rebuildQuietTime.isOver(conditions.allowsRebuild, " in rebuild)
+        assertTrue("if (screenRebuildStarted) recreate()" in rebuild)
         // applyUiFonts runs at start and from renderThemePalette, nowhere else.
         assertEquals(setOf("applyTypographyAndClipping", "renderThemePalette"), applyUiFontsCallers(activity))
         assertTrue(body(activity, "applyTypographyAndClipping").contains("applyUiFonts(ThemeStyleGate.shown.fontFamily)"))
