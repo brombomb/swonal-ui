@@ -2357,9 +2357,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             slot.addView(row)
             slot.addView(TextView(requireContext()).apply {
                 text = "Needs root. On: Sleep turns the screen off completely, and the motor parks as it does under stock " +
-                    "Tonal. Tap the screen to wake it; the motor takes a few seconds. Nothing watches the motor while it " +
-                    "sleeps, so don't press the handle buttons until the screen is back. Music stops, and a Companion " +
-                    "can't turn the weight on until someone taps the screen." +
+                    "Tonal. Tap the screen to wake it; the motor takes a few seconds. The app can't watch the motor while " +
+                    "it sleeps, so don't press the handle buttons until the screen is back: a press and a pull can " +
+                    "still give about 5 lb while the cable moves. The motor is set to let go once the cable is still " +
+                    "(not yet tested on a Tonal). Music stops, and a Companion can't turn the weight on until someone " +
+                    "taps the screen." +
                     if (offered) "" else " Not available right now: Sleep only turns the screen dark."
                 textSize = 13f
                 setTextColor(palette.textMuted)

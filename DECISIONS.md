@@ -168,10 +168,13 @@
 - The weight kept is the one that went out, after the range clamp. If the server path refuses that send afterwards, the carry goes back to what it was before it.
 - Not carried: a change that was refused or put back, AUTO steps with Auto-Adjust on and imported program steps (they load the lifter's own remembered weight), a Work-In partner's rotation weight (section 7), and weights set from the Companion, the coach or the overload pill.
 
-## 19. Deep Sleep Is Opt-In, and Nothing Watches the Board While It Lasts (`tonal-daemon`, kiosk)
+## 19. Deep Sleep Is Opt-In, and Only the Board Watches Itself While It Lasts (`tonal-daemon`, kiosk)
 - **Why.** The kiosk's Sleep only blanks the screen, so the motor board stays powered. On a Tonal V1 the board switches its power stage off only when its USB power goes, which takes a real screen-off.
 - **Opt-in, off by default.** The daemon changes state only when `POST /api/motor/sleep` asks it to, and only a kiosk with the setting on asks. Offered on a Tonal V1 with verified motor firmware.
-- **Order.** Weight off confirmed by the board, the minimum-weight profile written, one more sample reading off, port closed (`SLEEPING`), then the screen off. Anything short of that refuses the sleep.
-- **Unsupervised.** While `SLEEPING` no cutoff, guard or telemetry runs, and a handle press goes to the board alone. The minimum profile is what such a press could engage.
+- **Order.** Weight off confirmed by the board, the minimum-weight profile written, one more sample reading off, the board's Timed Weight Off switched on and read back, port closed (`SLEEPING`), then the screen off. Anything short of that refuses the sleep.
+- **Unsupervised.** While `SLEEPING` no cutoff, guard or telemetry of the daemon's runs, and a handle press goes to the board alone. The minimum profile is what such a press could engage.
+- **Timed Weight Off (feature 6, `0x102A` set, `0x102B` read, `0x102C` answer).** A board setting: it takes the weight off by itself once the cables have been still for the delay (1 s here). It is the only guard while asleep. Limit: a press plus a pull can still give the minimum weight (about 5 lb) while the cable moves. The automatic drop itself is not yet tested on a device.
+- **Never on in normal use**, where it would drop the weight during a still hold. It outlives the daemon, so every bring-up switches it off and reads it back, after the disengage, as does a refused sleep. If the disengage is not confirmed it is left alone (it only takes weight off). If the board does not confirm it off, engages are refused (each one tries again) rather than letting a set drop unannounced; WEIGHT OFF is unaffected.
+- **Boards that never answer** about it (other hardware or firmware) work as before and are not offered Deep sleep. So on such a start no engage is held, also if the answers were only lost.
 - **Waking.** A bring-up that disengages first and checks the firmware; engages are refused until it ends. WEIGHT OFF, a mode switch and a maintenance lock wake the motor first.
 - **The screen-off that follows "asleep".** A wake asked for in the seconds after the daemon answered waits for the port to vanish (at most `SLEEP_SCREEN_OFF_GRACE_SEC`), then turns the screen on: a link opened earlier would be cut under it. A caller that sent no screen-off says so (`screen_stays_on`).
