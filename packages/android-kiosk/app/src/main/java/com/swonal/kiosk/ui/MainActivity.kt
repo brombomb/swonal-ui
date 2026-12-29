@@ -2966,7 +2966,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderArmGuides(frame: TelemetryFrame, ui: KioskUiState) {
         // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
-        // A move done off the Tonal has no arm target: treated as none (no guides, no ticks, no chime).
+        // A move done off the Tonal has no arm target: treated as none (guides only while an arm moves, no ticks, no chime).
         val ex = ui.activeExercise?.takeUnless { OffTonal.isOffTonal(it) }?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
         val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
 
@@ -2994,7 +2994,7 @@ class MainActivity : AppCompatActivity() {
         if (ex != lastArmGuideExercise || frame.armPositions != lastArmGuideArms) {
             lastArmGuideExercise = ex
             lastArmGuideArms = frame.armPositions
-            lastArmGuide = ex?.let { ArmGuide.build(frame, it, lastArmGuide) }
+            lastArmGuide = ArmGuide.build(frame, ex, lastArmGuide)
         }
         val guide = lastArmGuide
         armGuideWeightOn = armGuidesBlocked(frame.weightEnabled)
@@ -3005,15 +3005,17 @@ class MainActivity : AppCompatActivity() {
         val phase = armGuideVisibility.update(
             exerciseKey = ex?.id,
             allMatched = guide?.allMatched == true,
-            live = readingsLive && !armGuideWeightOn
+            live = readingsLive && !armGuideWeightOn,
+            arms = frame.armPositions,
+            nowMs = SystemClock.elapsedRealtime()
         )
         if (guide != null) {
-            binding.leftArmGuide.update(guide)
-            binding.rightArmGuide.update(guide)
+            binding.leftArmGuide.update(guide, armGuideVisibility.leftMoving)
+            binding.rightArmGuide.update(guide, armGuideVisibility.rightMoving)
         }
         binding.leftArmGuide.show(phase)
         binding.rightArmGuide.show(phase)
-        look?.showGuides(guide, phase)
+        look?.showGuides(guide, phase, armGuideVisibility.leftMoving, armGuideVisibility.rightMoving)
         binding.leftCableBar.armSet = readingsLive && guide?.left?.matched == true
         binding.rightCableBar.armSet = readingsLive && guide?.right?.matched == true
     }

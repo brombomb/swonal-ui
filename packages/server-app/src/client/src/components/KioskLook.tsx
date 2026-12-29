@@ -3,7 +3,7 @@ import { BarChart3, ChevronLeft, ChevronRight, Heart, Mic, Music, SlidersHorizon
 import type { useSwonalState } from '../hooks/useSwonalState';
 import type { Exercise, UserProfile, WorkoutTemplate } from '../types';
 import { modeSupportsModifier } from '../types';
-import { acceptedPositions, acceptedRotations, armsSet } from '../utils/armPositions';
+import { acceptedPositions, acceptedRotations, ArmMotion, armsSet } from '../utils/armPositions';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { barPerArmLimits, isBarMove, perArmFromShown, shownWeight, stepPerArm } from '../utils/barWeight';
 import { ASSISTS, WEIGHT_MODES, weightPart } from '../utils/modeCombos';
@@ -70,8 +70,11 @@ const Face: React.FC<{ user: UserProfile; big?: boolean; dim?: boolean; badge?: 
   </span>
 );
 
-/** One arm's guide: rotation, angle and height as dots with a pointer where the arm is. The kiosk's `ArmGuideView`. */
-const ArmGuide: React.FC<{ ex: Exercise; arms: Swonal['telemetry']['arm_positions']; side: 'left' | 'right'; phase: string }> = ({
+/**
+ * One arm's guide: rotation, angle and height as dots with a pointer where the arm is. The kiosk's `ArmGuideView`.
+ * With no exercise no dot is lit, and the pointer is plain.
+ */
+const ArmGuide: React.FC<{ ex: Exercise | undefined; arms: Swonal['telemetry']['arm_positions']; side: 'left' | 'right'; phase: string }> = ({
   ex, arms, side, phase,
 }) => {
   const x = (v: number) => (side === 'left' ? v : 78 - v);
@@ -83,7 +86,7 @@ const ArmGuide: React.FC<{ ex: Exercise; arms: Swonal['telemetry']['arm_position
     const [dx, dy] = [Math.cos(r), Math.sin(r)];
     const [tx, ty] = [px - dx * 11.5, py - dy * 11.5];
     const [bx, by] = [tx - dx * 13, ty - dy * 13];
-    const color = good && !unlocked ? 'var(--set)' : 'var(--adjust)';
+    const color = !ex ? 'var(--text-primary)' : good && !unlocked ? 'var(--set)' : 'var(--adjust)';
     const stored = name === 'ROTATION' && now === 1;
     return (
       <g key={name}>
@@ -113,7 +116,7 @@ const ArmGuide: React.FC<{ ex: Exercise; arms: Swonal['telemetry']['arm_position
     cx + r * Math.cos((a * Math.PI) / 180), cy + r * Math.sin((a * Math.PI) / 180), a,
   ];
   const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-  const heights = acceptedPositions(ex.allowedHeights, ex.recommendedHeight);
+  const heights = ex ? acceptedPositions(ex.allowedHeights, ex.recommendedHeight) : [];
   const top = Math.max(9, ...heights);
   return (
     <svg
@@ -121,9 +124,9 @@ const ArmGuide: React.FC<{ ex: Exercise; arms: Swonal['telemetry']['arm_position
       aria-label={`${side} arm: height ${arms.height[side]}, rotation ${arms.rotation[side]}, angle ${arms.angle[side]}`}
       style={side === 'left' ? { left: 22, top: 328 } : { right: 22, top: 328 }}
     >
-      {row('ROTATION', 10.5, Math.round(arms.rotation[side]), acceptedRotations(ex), [2, 3, 4, 5, 6], (n) =>
+      {row('ROTATION', 10.5, Math.round(arms.rotation[side]), ex ? acceptedRotations(ex) : [], [2, 3, 4, 5, 6], (n) =>
         arc(59, 27, 54, 176 - (clamp(n, 2, 6) - 2) * 23))}
-      {row('ANGLE', 126, Math.round(arms.angle[side]), acceptedPositions(ex.allowedAngles, ex.recommendedAngle), [1, 2, 3, 4, 5], (n) =>
+      {row('ANGLE', 126, Math.round(arms.angle[side]), ex ? acceptedPositions(ex.allowedAngles, ex.recommendedAngle) : [], [1, 2, 3, 4, 5], (n) =>
         arc(62, 182, 47, 180 - (3 - clamp(n, 0, 5)) * 26))}
       {row('HEIGHT', 252, Math.round(arms.height[side]), heights, Array.from({ length: top }, (_, i) => i + 1), (n) =>
         [27, 401 - (clamp(n, 1, top) - 1) * (132 / (top - 1)), 180])}
@@ -194,7 +197,7 @@ export const KioskLook: React.FC<Props> = (props) => {
   const trace = useRef(new SetTrace());
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const balanceDot = useRef<SVGCircleElement>(null);
-  const evenArms = !!ex && sidesOf(ex) === 'together';
+  const evenArms = !ex || sidesOf(ex) === 'together';
   useEffect(() => {
     let wasOn = false;
     let last = 0;
@@ -370,9 +373,20 @@ export const KioskLook: React.FC<Props> = (props) => {
   const parts = useMemo(() => bodyParts(exercises), [exercises]);
   const found = useMemo(() => pickExercises(exercises, movement, part, query), [exercises, movement, part, query]);
 
-  // ---- arm guides: up while an arm has to move, faded out once set, gone with the weight on
-  const armed = !!ex && ex.place !== 'off-tonal' && known && !!telemetry.arm_positions?.height;
-  const guide = !armed || on ? 'hidden-now' : armsSet(ex, telemetry.arm_positions) ? 'gone' : '';
+  // ---- arm guides: up while an arm moves or has to, faded out once set, gone with the weight on
+  const target = ex && ex.place !== 'off-tonal' ? ex : undefined;
+  const armed = known && !!telemetry.arm_positions?.height;
+  const motion = useRef(new ArmMotion());
+  const [armsMoving, setArmsMoving] = useState(false);
+  const armsLive = armed && !on;
+  useEffect(() => {
+    const left = motion.current.see(telemetry.arm_positions, armsLive, performance.now());
+    setArmsMoving(left > 0);
+    if (left <= 0 || left === Infinity) return undefined;
+    const over = setTimeout(() => setArmsMoving(false), left);
+    return () => clearTimeout(over);
+  }, [telemetry.arm_positions, armsLive]);
+  const guide = !armsLive ? 'hidden-now' : armsMoving || (target && !armsSet(target, telemetry.arm_positions)) ? '' : 'gone';
 
   const timed = !!step?.targetSeconds;
   // Past zero the rest clock counts up until the next lift. A timed step needs its own button as soon as the rest is up.
@@ -681,7 +695,7 @@ export const KioskLook: React.FC<Props> = (props) => {
               <button type="button" className="look-at look-pill" style={{ left: 26, top: 292, height: 34 }} onClick={swonal.interval.toggle}>{time} · start or pause</button>
             )}
 
-            {ex && armed && (['left', 'right'] as const).map((side) => <ArmGuide key={side} ex={ex} arms={telemetry.arm_positions} side={side} phase={guide} />)}
+            {armed && (['left', 'right'] as const).map((side) => <ArmGuide key={side} ex={target} arms={telemetry.arm_positions} side={side} phase={guide} />)}
 
             <svg
               className="look-at look-dial" style={{ left: 220 - MID, top: 444 - MID }} width={DIAL} height={DIAL} viewBox={`0 0 ${DIAL} ${DIAL}`}

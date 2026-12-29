@@ -216,6 +216,81 @@ class ArmGuideTest {
         assertEquals(Phase.SHOWN, v.update("b", allMatched = false, live = true))
     }
 
+    private val hold = ArmGuideVisibility.MOVE_HOLD_MS
+
+    private fun arms(height: Int = 4, unlocked: Boolean = false, rotation: Int = 4, rightHeight: Int = 4) =
+        frame(height to rightHeight, rotation to 4, 2 to 2, leftUnlocked = unlocked).armPositions
+
+    @Test
+    fun `moving an arm brings the guides up even when it stays in position`() {
+        val v = ArmGuideVisibility()
+        assertEquals(Phase.HIDDEN, v.update("a", true, true, arms(), 0))
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5), 100))
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5), 100 + hold - 1))
+        assertEquals(Phase.SET, v.update("a", true, true, arms(height = 5), 100 + hold))
+        // Moved again while they fade
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 6), 200 + hold))
+    }
+
+    @Test
+    fun `an unlocked arm keeps the guides up until it locks, a stored one does not`() {
+        val v = ArmGuideVisibility()
+        v.update(null, true, true, arms(), 0)
+        assertEquals(Phase.SHOWN, v.update(null, true, true, arms(unlocked = true), 10))
+        assertEquals(Phase.SHOWN, v.update(null, true, true, arms(unlocked = true), 10 * hold))
+        assertEquals(Phase.SHOWN, v.update(null, true, true, arms(), 10 * hold + 1))
+        assertEquals(Phase.SET, v.update(null, true, true, arms(), 11 * hold + 1))
+
+        val stored = ArmGuideVisibility()
+        assertEquals(Phase.HIDDEN, stored.update(null, true, true, arms(unlocked = true, rotation = 1), 0))
+        assertEquals(Phase.HIDDEN, stored.update(null, true, true, arms(unlocked = true, rotation = 1), 100))
+    }
+
+    @Test
+    fun `moving an arm brings hidden guides back, and they can be hidden during the move`() {
+        val v = ArmGuideVisibility()
+        v.update("a", false, true, arms(), 0)
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(), 10))
+        assertEquals(Phase.SHOWN, v.update("a", false, true, arms(height = 5), 20))
+        v.toggle()
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(height = 5), 30))
+        assertEquals(Phase.HIDDEN, v.update("a", false, true, arms(height = 6), 40))
+    }
+
+    @Test
+    fun `SAFETY a moved or unlocked arm never brings the guides up with the weight on`() {
+        val v = ArmGuideVisibility()
+        v.update("a", true, true, arms(), 0)
+        assertEquals(Phase.SHOWN, v.update("a", true, true, arms(height = 5, unlocked = true), 10))
+        assertEquals(Phase.HIDDEN, v.update("a", true, false, arms(height = 6, unlocked = true), 20))
+        // What changed under load is not a move once the weight is off
+        assertEquals(Phase.HIDDEN, v.update("a", true, true, arms(height = 7), 30))
+    }
+
+    @Test
+    fun `the idle arm of a one-arm move is guided only while it is moved`() {
+        val v = ArmGuideVisibility()
+        v.update("a", true, true, arms(), 0)
+        v.update("a", true, true, arms(rightHeight = 5), 10)
+        assertEquals(false to true, v.leftMoving to v.rightMoving)
+        v.update("a", true, true, arms(rightHeight = 5), 10 + hold)
+        assertEquals(Phase.SET to true, v.phase to v.rightMoving)
+        v.update("a", true, false, arms(rightHeight = 5), 20 + hold)
+        assertEquals(false, v.rightMoving)
+    }
+
+    @Test
+    fun `with no exercise the guides show where the arms are, with no targets`() {
+        val s = ArmGuide.build(frame(5 to 0, 3 to 4, 0 to 2, leftUnlocked = true), null)
+        assertEquals(emptyList<Int>(), s.heights + s.rotations + s.angles)
+        assertEquals(List(3) { ArmPartStatus.IDLE }, s.left.statuses())
+        assertEquals(listOf(true, false, true, true), listOf(s.allMatched, s.left.matched, s.left.needsLock, s.right.used))
+        assertEquals("Left arm: height 5, rotation 3, angle 0, lock it", ArmGuide.describe(s, isLeft = true))
+        // Between notches the pointer stays where it was
+        assertEquals(5, ArmGuide.build(frame(0 to 0, 3 to 4, 0 to 2), null, s).left.height)
+    }
+
     @Test
     fun `guides brought back by hand still fade once the arms are set, and not over the next set`() {
         val v = ArmGuideVisibility()

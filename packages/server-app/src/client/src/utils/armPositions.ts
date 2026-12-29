@@ -56,6 +56,35 @@ export function armsSet(ex: Exercise, arms: ArmPositions | undefined): boolean {
   return armsMatchExercise(ex, { height: locked(arms?.height), rotation: locked(arms?.rotation), angle: locked(arms?.angle) });
 }
 
+/**
+ * Whether an arm is being moved: a setting changed in the last [ARM_MOVE_HOLD_MS], or an arm is unlocked. Same rule as
+ * the kiosk's `ArmMotion`.
+ */
+export const ARM_MOVE_HOLD_MS = 2500;
+export class ArmMotion {
+  private last: string | null = null;
+  private until = 0;
+
+  /** [live]: the readings are current and the weight is off. Returns how long the arms still count as moving, in ms. */
+  see(arms: ArmPositions | undefined, live: boolean, now: number): number {
+    if (!live || !arms) {
+      this.last = null;
+      this.until = 0;
+      return 0;
+    }
+    const { height, rotation, angle } = arms;
+    const next = [
+      height?.left, height?.right, rotation?.left, rotation?.right, angle?.left, angle?.right,
+      !!rotation?.left_unlocked, !!rotation?.right_unlocked,
+    ].join();
+    if (this.last !== null && this.last !== next) this.until = now + ARM_MOVE_HOLD_MS;
+    this.last = next;
+    // A stored arm (rotation 1) never locks: it would count as moving for as long as it is put away.
+    const loose = (rotation?.left_unlocked && rotation.left !== 1) || (rotation?.right_unlocked && rotation.right !== 1);
+    return loose ? Infinity : Math.max(0, this.until - now);
+  }
+}
+
 /** Compact set label: [4, 5] -> "4–5", [4, 6] -> "4,6", [3, 4, 5, 7] -> "3–5,7". */
 export function formatPositionSet(allowed: number[] | undefined, recommended: number): string {
   const values = Array.from(new Set(acceptedPositions(allowed, recommended))).sort((a, b) => a - b);

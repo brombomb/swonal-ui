@@ -6,7 +6,7 @@ enum class ArmPartStatus {
     IN_SET,
     /** Not in the allowed set yet, including between notches. */
     ADJUST,
-    /** The idle arm of a one-arm move. */
+    /** Nothing to compare with: no exercise, or the idle arm of a one-arm move. */
     IDLE
 }
 
@@ -20,7 +20,7 @@ data class ArmGuideArm(
     val rotationStatus: ArmPartStatus,
     val angleStatus: ArmPartStatus,
     val unlocked: Boolean,
-    /** False for the idle arm of a one-arm move: it gets no guide. */
+    /** False for the idle arm of a one-arm move: it gets a guide only while it is being moved. */
     val used: Boolean,
     /** All three settings in the allowed sets and the arm locked (same rule as [ArmAlignmentHelper]). */
     val matched: Boolean
@@ -29,14 +29,14 @@ data class ArmGuideArm(
     val stored: Boolean
         get() = rotation < ArmPositionSets.ROTATION_LOCKS.first
 
-    /** In position but not locked: the only thing left to do is lock it. */
+    /** In position (or anywhere, with no exercise) but not locked: the only thing left to do is lock it. */
     val needsLock: Boolean
-        get() = used && unlocked && heightStatus == ArmPartStatus.IN_SET &&
-            rotationStatus == ArmPartStatus.IN_SET && angleStatus == ArmPartStatus.IN_SET
+        get() = used && unlocked && !stored && heightStatus != ArmPartStatus.ADJUST &&
+            rotationStatus != ArmPartStatus.ADJUST && angleStatus != ArmPartStatus.ADJUST
 }
 
 data class ArmGuideState(
-    /** Every allowed value: any of them is a target. */
+    /** Every allowed value: any of them is a target. Empty with no exercise. */
     val heights: List<Int>,
     val rotations: List<Int>,
     val angles: List<Int>,
@@ -56,8 +56,10 @@ data class ArmGuideState(
 object ArmGuide {
     const val RAIL_TOP_V1 = 9
 
-    fun build(frame: TelemetryFrame, ex: Exercise, previous: ArmGuideState? = null): ArmGuideState {
+    /** With no exercise ([ex] null) it only shows where the arms are: no targets, nothing to match. */
+    fun build(frame: TelemetryFrame, ex: Exercise?, previous: ArmGuideState? = null): ArmGuideState {
         val arms = frame.armPositions
+        if (ex == null) return untargeted(arms, previous)
         val alignment = ArmAlignmentHelper.evaluate(frame, ex)
         val heights = ArmPositionSets.heightSet(ex)
 
@@ -122,6 +124,31 @@ object ArmGuide {
         )
     }
 
+    private fun untargeted(arms: ArmPositions, previous: ArmGuideState?): ArmGuideState {
+        fun arm(h: Int, r: Int, a: Int, unlocked: Boolean, prev: ArmGuideArm?) = ArmGuideArm(
+            height = if (h > 0) h else prev?.height ?: 1,
+            rotation = if (r > 0) r else prev?.rotation ?: ArmPositionSets.ROTATION_LOCKS.first,
+            angle = a,
+            heightStatus = ArmPartStatus.IDLE,
+            rotationStatus = ArmPartStatus.IDLE,
+            angleStatus = ArmPartStatus.IDLE,
+            unlocked = unlocked,
+            used = true,
+            matched = false
+        )
+        val left = arm(arms.height.left, arms.rotation.left, arms.angle.left, arms.unlocked(left = true), previous?.left)
+        val right = arm(arms.height.right, arms.rotation.right, arms.angle.right, arms.unlocked(left = false), previous?.right)
+        return ArmGuideState(
+            heights = emptyList(),
+            rotations = emptyList(),
+            angles = emptyList(),
+            left = left,
+            right = right,
+            railTop = maxOf(left.height, right.height, RAIL_TOP_V1).coerceAtMost(ArmPositionSets.HEIGHT_RANGE.last),
+            allMatched = true
+        )
+    }
+
     /** What a screen reader says for one arm's guide. */
     fun describe(state: ArmGuideState, isLeft: Boolean): String {
         val arm = if (isLeft) state.left else state.right
@@ -133,6 +160,7 @@ object ArmGuide {
         )
         return when {
             !arm.used -> "$side not used"
+            state.heights.isEmpty() -> "$side: height ${arm.height}, rotation ${arm.rotation}, angle ${arm.angle}${if (arm.needsLock) ", lock it" else ""}"
             arm.matched -> "$side set"
             arm.needsLock -> "$side: lock it"
             else -> "$side: ${if (arm.stored) "not latched, " else ""}move ${moves.joinToString(", ")}"
@@ -140,10 +168,45 @@ object ArmGuide {
     }
 }
 
+private fun ArmPositions.unlocked(left: Boolean): Boolean =
+    if (left) rotation.leftUnlocked || height.leftUnlocked || angle.leftUnlocked
+    else rotation.rightUnlocked || height.rightUnlocked || angle.rightUnlocked
+
+/** Whether one arm is being moved: a setting just changed, or it is unlocked. Allocates nothing. */
+private class ArmMotion(private val isLeft: Boolean) {
+    private var seen = false
+    private var height = 0
+    private var rotation = 0
+    private var angle = 0
+    private var unlocked = false
+    private var until = Long.MIN_VALUE
+
+    fun forget() {
+        seen = false
+        until = Long.MIN_VALUE
+    }
+
+    fun see(arms: ArmPositions, nowMs: Long): Boolean {
+        val h = if (isLeft) arms.height.left else arms.height.right
+        val r = if (isLeft) arms.rotation.left else arms.rotation.right
+        val a = if (isLeft) arms.angle.left else arms.angle.right
+        val u = arms.unlocked(isLeft)
+        if (seen && (h != height || r != rotation || a != angle || u != unlocked)) until = nowMs + ArmGuideVisibility.MOVE_HOLD_MS
+        seen = true
+        height = h
+        rotation = r
+        angle = a
+        unlocked = u
+        // A stored arm (rotation 1) never locks: it would count as moving for as long as it is put away.
+        return nowMs < until || (u && r != ArmPositionSets.ROTATION_LOCKS.first - 1)
+    }
+}
+
 /**
- * When the arm guides are on screen: from the moment an arm has to move until every arm the move uses is in
- * position, and never while the weight is on or the arm readings aren't live. The lifter can show or hide them
- * by hand: hidden lasts for the exercise, shown until the arms are set or the weight goes on.
+ * When the arm guides are on screen: whenever an arm is being moved, and from the moment an arm has to move until
+ * every arm the move uses is in position. Never while the weight is on or the arm readings aren't live. The lifter
+ * can show or hide them by hand: hidden lasts for the exercise or until an arm is moved, shown until the arms are
+ * set or the weight goes on.
  */
 class ArmGuideVisibility {
     enum class Phase {
@@ -159,32 +222,62 @@ class ArmGuideVisibility {
     private var live = false
     private var matched = false
     private var choice: Boolean? = null
+    private val leftMotion = ArmMotion(isLeft = true)
+    private val rightMotion = ArmMotion(isLeft = false)
+    private var moving = false
+
+    /** The arm is being moved, or was until the guides began to fade: its guide is up even if the move doesn't use it. */
+    var leftMoving = false
+        private set
+    var rightMoving = false
+        private set
 
     /**
-     * [exerciseKey] is null with no exercise. [live]: the arm readings are current and the weight is off.
+     * [exerciseKey] is null with no exercise: then only moving an arm brings the guides up. [live]: the arm readings
+     * are current and the weight is off. [nowMs] is a monotonic clock.
      * Returns the phase now; [Phase.SET] holds until something changes, so the fade is never cut short.
      */
-    fun update(exerciseKey: String?, allMatched: Boolean, live: Boolean): Phase {
+    fun update(exerciseKey: String?, allMatched: Boolean, live: Boolean, arms: ArmPositions? = null, nowMs: Long = 0L): Phase {
         if (exerciseKey != this.exerciseKey) {
             this.exerciseKey = exerciseKey
             choice = null
             phase = Phase.HIDDEN
         }
         val justSet = phase == Phase.SHOWN && allMatched && !matched
-        this.live = live && exerciseKey != null
+        this.live = live
         matched = allMatched
-        if (choice == true && (justSet || !this.live)) choice = null
+        var left = false
+        var right = false
+        if (live && arms != null) {
+            left = leftMotion.see(arms, nowMs)
+            right = rightMotion.see(arms, nowMs)
+        } else {
+            leftMotion.forget()
+            rightMotion.forget()
+        }
+        val wasMoving = moving
+        moving = left || right
+        // Moving an arm brings hidden guides back; hiding them during the move still works.
+        if (moving && !wasMoving && choice == false) choice = null
+        if (choice == true && (justSet || !live)) choice = null
         phase = when {
-            !this.live || choice == false -> Phase.HIDDEN
-            choice == true || !allMatched -> Phase.SHOWN
-            justSet || phase == Phase.SET -> Phase.SET
+            !live || choice == false -> Phase.HIDDEN
+            choice == true || moving || (exerciseKey != null && !allMatched) -> Phase.SHOWN
+            phase != Phase.HIDDEN -> Phase.SET
             else -> Phase.HIDDEN
         }
+        leftMoving = left || (leftMoving && phase == Phase.SET)
+        rightMoving = right || (rightMoving && phase == Phase.SET)
         return phase
     }
 
     /** The lifter tapped a cable bar: hide the guides if they are up, else show them. */
     fun toggle() {
-        if (live) choice = phase != Phase.SHOWN
+        if (live && exerciseKey != null) choice = phase != Phase.SHOWN
+    }
+
+    companion object {
+        /** How long after its last change an arm still counts as being moved: between notches nothing is reported. */
+        const val MOVE_HOLD_MS = 2_500L
     }
 }

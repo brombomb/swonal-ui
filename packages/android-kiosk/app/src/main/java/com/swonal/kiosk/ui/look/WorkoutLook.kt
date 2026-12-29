@@ -303,7 +303,7 @@ internal class WorkoutLook(
             g.availableWidth = k.u(90f)
             k.place(lift, g, x, 328f, 90f, 246f)
         }
-        lastGuide?.let { showGuides(it, lastPhase) }
+        lastGuide?.let { showGuides(it, lastPhase, leftMoving, rightMoving) }
 
         val row = k.row(10f).apply { gravity = Gravity.CENTER }
         val taps = listOf(binding.btnStepMinusLarge, binding.btnStepMinusSmall, binding.btnStepPlusSmall, binding.btnStepPlusLarge)
@@ -436,7 +436,7 @@ internal class WorkoutLook(
     fun onVbt(vbt: VbtMetrics) {
         val ex = ui.activeExercise
         val even = ex == null || SidesLabel.sidesOf(ex) == ExerciseFields.SIDES_TOGETHER
-        dial.setBalance(if (even && !ui.activeBarMove) (vbt.symmetry.puckPercent - 50f) / 44f else Float.NaN)
+        dial.setBalance(if (even) (vbt.symmetry.puckPercent - 50f) / 44f else Float.NaN)
     }
 
     fun setMotorUnknown(unknown: Boolean) {
@@ -791,14 +791,18 @@ internal class WorkoutLook(
 
     private var lastGuide: ArmGuideState? = null
     private var lastPhase = ArmGuideVisibility.Phase.HIDDEN
+    private var leftMoving = false
+    private var rightMoving = false
 
-    fun showGuides(guide: ArmGuideState?, phase: ArmGuideVisibility.Phase) {
+    fun showGuides(guide: ArmGuideState?, phase: ArmGuideVisibility.Phase, leftMoving: Boolean, rightMoving: Boolean) {
         lastGuide = guide
         lastPhase = phase
+        this.leftMoving = leftMoving
+        this.rightMoving = rightMoving
         if (paletteShown == null) return
         if (guide != null) {
-            leftGuide.update(guide)
-            rightGuide.update(guide)
+            leftGuide.update(guide, leftMoving)
+            rightGuide.update(guide, rightMoving)
         }
         leftGuide.show(phase)
         rightGuide.show(phase)

@@ -24,7 +24,7 @@ import kotlin.math.sin
 /**
  * One arm's setup guide, in the empty space outside its cable bar: a dot per rotation that locks, angle step and
  * height notch. The lit dots are where the exercise wants the arm, the pointer is where the arm is; both turn
- * green once they meet. A hollow pointer is an unlocked arm.
+ * green once they meet. A hollow pointer is an unlocked arm. With no exercise no dot is lit, and the pointer is plain.
  *
  * It runs from just below the row above the dial to the weight buttons, draws straight on the background,
  * takes no touches and never reaches the load dial.
@@ -50,6 +50,7 @@ class ArmGuideView @JvmOverloads constructor(
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var state: ArmGuideState? = null
     private var phase = ArmGuideVisibility.Phase.HIDDEN
+    private var moving = false
 
     private val density = context.resources.displayMetrics.density
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -73,14 +74,16 @@ class ArmGuideView @JvmOverloads constructor(
         invalidate()
     }
 
-    fun update(newState: ArmGuideState) {
-        if (newState == state) return
+    /** [armMoving]: draw this arm even if the exercise doesn't use it. */
+    fun update(newState: ArmGuideState, armMoving: Boolean) {
+        if (newState == state && armMoving == moving) return
         state = newState
+        moving = armMoving
         contentDescription = ArmGuide.describe(newState, isLeft)
         invalidate()
     }
 
-    /** Fades in when an arm has to move and out once it is set; weight on hides it at once. */
+    /** Fades in when an arm moves or has to, and out once it is set; weight on hides it at once. */
     fun show(newPhase: ArmGuideVisibility.Phase) {
         if (newPhase == phase) return
         phase = newPhase
@@ -100,7 +103,7 @@ class ArmGuideView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         val s = state ?: return
         val arm = if (isLeft) s.left else s.right
-        if (!arm.used || width <= 0 || height <= 0) return
+        if (!(arm.used || moving) || width <= 0 || height <= 0) return
         val room = if (availableWidth > 0) min(availableWidth, width) else width
         // Everything below is in design units (1 = 1dp at full size), scaled to the space there is.
         val scale = fitScale(room.toFloat(), height.toFloat(), density)
@@ -162,12 +165,13 @@ class ArmGuideView @JvmOverloads constructor(
     }
 
     private fun drawDot(canvas: Canvas, x: Float, y: Float, target: Boolean, status: ArmPartStatus) {
+        val lit = target && status != ArmPartStatus.IDLE
         fill.color = when {
-            !target -> ColorMath.withAlpha(palette.textPrimary, 0.28f)
+            !lit -> ColorMath.withAlpha(palette.textPrimary, 0.28f)
             status == ArmPartStatus.IN_SET -> setColor()
             else -> palette.accentInk
         }
-        canvas.drawCircle(side(x), y, if (target) 5.6f else 3.9f, fill)
+        canvas.drawCircle(side(x), y, if (lit) 5.6f else 3.9f, fill)
     }
 
     /** A triangle inside the arc, its tip aimed along [angle] at the dot at ([x], [y]). */
@@ -184,7 +188,11 @@ class ArmGuideView @JvmOverloads constructor(
         pointer.lineTo(side(baseX - dy * POINTER_HALF_W), baseY + dx * POINTER_HALF_W)
         pointer.lineTo(side(baseX + dy * POINTER_HALF_W), baseY - dx * POINTER_HALF_W)
         pointer.close()
-        val color = if (status == ArmPartStatus.IN_SET && !hollow) setColor() else adjustColor()
+        val color = when {
+            status == ArmPartStatus.IDLE -> palette.textPrimary
+            status == ArmPartStatus.IN_SET && !hollow -> setColor()
+            else -> adjustColor()
+        }
         stroke.color = color
         canvas.drawPath(pointer, stroke)
         if (!hollow) {
