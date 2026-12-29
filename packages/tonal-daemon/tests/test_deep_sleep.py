@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import struct
+import threading
 import time
 from types import SimpleNamespace
 
@@ -26,6 +27,7 @@ from src.motor_bridge import (
     SleepRefused,
 )
 from tests.test_bring_up_profile import (  # noqa: F401  (_stop_board_readers is a fixture)
+    COLD,
     MIN_LB,
     ProfileBoard,
     _config,
@@ -57,6 +59,7 @@ class SleepyBoard(ProfileBoard):
         self.frame_callbacks = []
         self.answers = None  # (kind, default payload) -> the payloads sent back
         self.takes = lambda kind: True  # False: the set is lost
+        self.late = 0.0  # seconds after send_raw returns that the answer arrives (0: during it)
 
     def add_frame_callback(self, callback):
         self.frame_callbacks.append(callback)
@@ -81,7 +84,10 @@ class SleepyBoard(ProfileBoard):
             self.setting.update(enabled=enabled, delay=delay)
         reply = _state_reply(self.setting["enabled"], self.setting["delay"])
         for sent in [reply] if self.answers is None else self.answers(kind, reply):
-            self.deliver(sent)
+            if self.late:
+                threading.Timer(self.late, self.deliver, (sent,)).start()
+            else:
+                self.deliver(sent)
 
 
 def _mute(kind, reply):
@@ -112,6 +118,7 @@ class Tablet:
         self.opened = []
         self.nodes = 1
         self.setting = {"enabled": 0, "delay": 1000}
+        self.late = 0.0
         self.first = SleepyBoard("first", self.log, held_lb=80.0, setting=self.setting)
         self.boards = [self.another("second")]
         self.bridge = MotorBridge(
@@ -130,9 +137,17 @@ class Tablet:
         monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 0.3, raising=False)
 
     def another(self, name):
-        return SleepyBoard(
+        board = SleepyBoard(
             name, self.log, held_lb=MIN_LB, announcement=None, setting=self.setting
         )
+        board.late = self.late
+        return board
+
+    def answer_late(self, seconds=0.03):
+        """As on the device: every answer arrives after send_raw has returned."""
+        self.late = seconds
+        for board in [self.first] + self.boards:
+            board.late = seconds
 
     @property
     def second(self):
@@ -201,7 +216,9 @@ def _awake(bridge):
 # ---- going to sleep ------------------------------------------------------------------------------
 
 
-async def test_sleep_confirms_off_and_writes_the_minimum_before_it_closes_the_port(tablet):
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_sleep_confirms_off_and_writes_the_minimum_before_it_closes_the_port(tablet, late):
+    tablet.answer_late(late)
     await tablet.bridge.initialize()
     await tablet.bridge.set_target_weight(60.0)
     tablet.log.clear()
@@ -1138,7 +1155,9 @@ async def _refused_and_off_again(tablet, match="auto weight-off"):
     ],
     ids=["no_answer", "error", "wrong_delay", "reads_off", "unrelated"],
 )
-async def test_no_sleep_unless_the_auto_off_reads_on(tablet, answer):
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_no_sleep_unless_the_auto_off_reads_on(tablet, answer, late):
+    tablet.answer_late(late)
     await tablet.bridge.initialize()
     tablet.log.clear()
     # Only the arming goes wrong: the board answers again for the switch-off.
@@ -1168,7 +1187,9 @@ async def test_an_answer_from_before_the_request_does_not_count(tablet):
     assert not tablet.first.closed
 
 
-async def test_no_engage_until_the_auto_off_reads_off_again(tablet):
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_no_engage_until_the_auto_off_reads_off_again(tablet, late):
+    tablet.answer_late(late)
     await tablet.bridge.initialize()
     tablet.first.takes = lambda kind: kind == "timed_on"  # every switch-off is lost
     tablet.first.answers = _mute_from_arming()
@@ -1217,7 +1238,9 @@ async def test_no_engage_when_a_start_finds_it_on_and_cannot_switch_it_off(table
     assert "enable_resistance" not in _writes(tablet.log, "first")
 
 
-async def test_a_wake_switches_the_auto_off_off_before_any_engage(tablet):
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_a_wake_switches_the_auto_off_off_before_any_engage(tablet, late):
+    tablet.answer_late(late)
     await tablet.asleep()
     assert tablet.setting["enabled"] == 1
     await tablet.bridge.wake_from_sleep("test")
@@ -1247,11 +1270,14 @@ async def test_an_unconfirmed_disengage_leaves_the_auto_off_on(tablet):
     tablet.second.disable_takes_effect = True
 
 
-async def test_a_press_during_the_read_back_stops_the_sleep(tablet):
+@pytest.mark.parametrize("disengages", [True, False], ids=["guard_off", "stays_on"])
+async def test_a_press_during_the_read_back_leaves_the_auto_off_on(tablet, disengages):
+    """Refused with the board latched on: the feature is what takes the weight off."""
     await tablet.bridge.initialize()
 
     def answers(kind, reply):
         if kind == "timed_on":
+            tablet.first.disable_takes_effect = disengages
             tablet.first.press_handle()
         return [reply]
 
@@ -1259,11 +1285,10 @@ async def test_a_press_during_the_read_back_stops_the_sleep(tablet):
     tablet.log.clear()
     with pytest.raises(SleepRefused):
         await tablet.switcher.sleep_motor()
-    assert not tablet.first.closed and tablet.setting["enabled"] == 0
-    writes = _writes(tablet.log, "first")
-    armed = writes.index("timed_on")
-    assert writes.index("disable_resistance", armed) < writes.index("timed_off", armed)
-    assert tablet.first.telemetry.device_enabled is False
+    assert not tablet.first.closed
+    assert "timed_off" not in _writes(tablet.log, "first")
+    assert tablet.setting["enabled"] == 1 and tablet.bridge._timed_off_pending
+    tablet.first.answers, tablet.first.disable_takes_effect = None, True
 
 
 @pytest.mark.parametrize("wait", ["arming", "bring_up", "engage"])
@@ -1292,6 +1317,7 @@ async def test_weight_off_does_not_wait_for_the_auto_off(tablet, monkeypatch, wa
     assert await _wait_for(lambda: "disable_resistance" in _writes(tablet.log, "first"), 2.0)
     await asyncio.wait_for(off, 3.0)
     if wait == "bring_up":  # its WEIGHT OFF went past the lock: let the board answer now
+        tablet.first.answers = None
         tablet.first.deliver(_state_reply(0, 1000))
     with contextlib.suppress(RuntimeError, SleepRefused):
         await asyncio.wait_for(busy, 3.0)
@@ -1299,9 +1325,26 @@ async def test_weight_off_does_not_wait_for_the_auto_off(tablet, monkeypatch, wa
     assert not tablet.first.closed
 
 
-async def test_a_board_that_never_answers_works_without_deep_sleep(tablet):
+OTHER_FW = "6.0.0.0"  # not known to have Timed Weight Off
+
+
+@pytest.fixture
+async def other_board(monkeypatch):
+    """A verified board of a firmware not known to have the feature."""
+    config = _config()
+    config["serial"]["expected_firmware"] = OTHER_FW
+    t = Tablet(monkeypatch, config)
+    t.first.last_announcement = SimpleNamespace(**dict(vars(COLD), firmware_version=OTHER_FW))
+    yield t
+    await t.stop()
+
+
+async def test_a_board_that_never_answers_works_without_deep_sleep(other_board):
+    tablet = other_board
     tablet.first.answers = _mute
     await tablet.bridge.initialize()
+    assert _writes(tablet.log, "first").count("timed_off") == 1  # one short wait at startup
+    assert "timed_read" not in _writes(tablet.log, "first")
     assert tablet.bridge.sleep_modes == []
     with pytest.raises(SleepRefused, match="not supported"):
         await tablet.switcher.sleep_motor()
@@ -1310,7 +1353,177 @@ async def test_a_board_that_never_answers_works_without_deep_sleep(tablet):
     assert _awake(tablet.bridge)
 
 
-async def test_a_reconnect_switches_the_auto_off_off(tablet):
+@pytest.mark.parametrize("warm", [False, True], ids=["cold_start", "warm_restart"])
+async def test_silence_from_firmware_known_to_have_it_refuses_engages(
+    tablet, firmware_record_path, warm
+):
+    """The answers lost at startup: the setting may be on."""
+    if warm:  # no announcement: the firmware comes from the record of a cold start
+        await tablet.bridge.initialize()
+        await tablet.bridge.finish_record_writes(timeout=6.0)
+        await _stop_loop(tablet.bridge)
+        tablet.bridge = MotorBridge(_config(), controller=tablet.first)
+        tablet.first.last_announcement = None
+        tablet.first.frame_callbacks.clear()
+    tablet.setting["enabled"] = 1
+    tablet.first.answers, tablet.first.takes = _mute, lambda kind: False
+    await tablet.bridge.initialize()
+    with pytest.raises(RuntimeError, match="auto weight-off"):
+        await tablet.bridge.enable_resistance()
+    assert "enable_resistance" not in _writes(tablet.log, "first")
+
+
+async def test_a_switch_off_cut_short_stays_pending(other_board):
+    tablet = other_board
+    tablet.first.answers = _mute
+    await tablet.bridge.initialize()
+    tablet.bridge._timed_off_pending = True
+    tablet.log.clear()
+    async with tablet.bridge._cmd_lock:
+        assert not await tablet.bridge._switch_timed_off_off(tablet.first, lambda: True)
+    assert tablet.bridge._timed_off_pending
+    assert _writes(tablet.log, "first") == []  # nothing written ahead of what waits
+
+
+async def test_a_start_that_skips_the_switch_off_stays_pending(tablet):
+    tablet.setting["enabled"] = 1
+    tablet.first.disable_takes_effect = False
+    tablet.first.press_handle()
+    with pytest.raises(RuntimeError):
+        await tablet.bridge.initialize()
+    assert "timed_off" not in _writes(tablet.log, "first")
+    assert tablet.bridge._timed_off_pending
+    tablet.first.disable_takes_effect = True
+
+
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_the_switch_off_is_read_back_not_taken_from_the_sets_answer(tablet, late):
+    tablet.answer_late(late)
+    tablet.setting["enabled"] = 1
+    tablet.first.takes = lambda kind: False
+    tablet.first.answers = lambda kind, reply: (
+        [_state_reply(0, 1000)] if kind == "timed_off" else [reply]
+    )
+    await tablet.bridge.initialize()
+    with pytest.raises(RuntimeError, match="auto weight-off"):
+        await tablet.bridge.enable_resistance()
+
+
+async def test_weight_off_while_arming_goes_out_before_any_feature_write(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+    monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 30.0)
+    asked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def answers(kind, reply):
+        loop.call_soon_threadsafe(asked.set)
+        return []
+
+    tablet.first.answers = answers
+    going = asyncio.ensure_future(tablet.switcher.sleep_motor())
+    await asyncio.wait_for(asked.wait(), 3.0)
+    tablet.log.clear()
+    await asyncio.wait_for(tablet.bridge.disable_resistance(), 3.0)
+    with pytest.raises(SleepRefused):
+        await going
+    assert _writes(tablet.log, "first")[0] == "disable_resistance"
+
+
+async def test_a_switch_to_stock_keeps_the_auto_off_while_the_weight_may_be_on(tablet):
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.first.press_handle()
+    tablet.first.disable_takes_effect = False
+    tablet.log.clear()
+    await tablet.bridge.release_port()
+    assert "timed_off" not in _writes(tablet.log, "first")
+    assert tablet.setting["enabled"] == 1
+
+
+async def test_a_press_waiting_for_the_lock_ends_the_engages_wait(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+    monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 30.0)
+    tablet.bridge._timed_off_pending = True
+    asked = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def answers(kind, reply):
+        loop.call_soon_threadsafe(asked.set)
+        return []
+
+    tablet.first.answers = answers
+    engage = asyncio.ensure_future(tablet.bridge.enable_resistance())
+    await asyncio.wait_for(asked.wait(), 3.0)
+    tablet.first.answers = None
+    press = asyncio.ensure_future(tablet.bridge.toggle_resistance())  # waits for the lock
+    with pytest.raises(RuntimeError, match="WEIGHT OFF"):
+        await asyncio.wait_for(engage, 3.0)
+    await asyncio.wait_for(press, 3.0)
+
+
+@pytest.mark.parametrize("during", ["engage", "bring_up"])
+async def test_a_press_waiting_as_the_answer_comes_goes_first(tablet, during):
+    await tablet.bridge.initialize()
+    tablet.bridge._timed_off_pending = True
+    loop = asyncio.get_running_loop()
+    press = loop.create_future()  # a press parked for _cmd_lock
+
+    def answers(kind, reply):
+        if not tablet.bridge._weight_off_bypass_waiters:
+            tablet.bridge._weight_off_bypass_waiters.append(press)
+        return [reply]
+
+    tablet.log.clear()
+    if during == "engage":
+        tablet.first.answers = answers
+        with pytest.raises(RuntimeError, match="WEIGHT OFF"):
+            await tablet.bridge.enable_resistance()
+        assert "enable_resistance" not in _writes(tablet.log, "first")
+    else:  # parked when the switch-off starts: no write ahead of it
+        tablet.first.on_configure = lambda: tablet.bridge._weight_off_bypass_waiters.append(press)
+        await tablet.bridge.initialize()
+        assert "timed_off" not in _writes(tablet.log, "first")
+        assert tablet.bridge._timed_off_pending
+    tablet.bridge._weight_off_bypass_waiters.clear()
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_weight_off_during_a_reconnect_does_not_wait_for_the_auto_off(
+    tablet, monkeypatch, when
+):
+    """A reconnect's bring-up: WEIGHT OFF can't go past its lock, so it must let go."""
+    await tablet.bridge.initialize()
+    monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 30.0)
+    loop = asyncio.get_running_loop()
+    offs = []
+
+    def ask():
+        if not offs:
+            offs.append(None)
+            loop.call_soon_threadsafe(
+                lambda: offs.append(asyncio.ensure_future(tablet.bridge.disable_resistance()))
+            )
+            time.sleep(0.1)  # parked on the lock before the bring-up goes on
+
+    if when == "before":
+        tablet.second.on_configure = ask
+        tablet.second.answers = _mute
+    else:
+        tablet.second.answers = lambda kind, reply: ask() or []
+    tablet.log.clear()
+    tablet.first.break_link()
+    assert await _wait_for(lambda: len(offs) == 2 and offs[1].done())
+    await offs[1]
+    writes = _writes(tablet.log, "second")
+    last_off = len(writes) - 1 - writes[::-1].index("disable_resistance")
+    assert writes[:last_off].count("timed_off") == (0 if when == "before" else 1)
+    assert writes.count("disable_resistance") == 2
+    assert tablet.bridge._timed_off_pending
+
+
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_a_reconnect_switches_the_auto_off_off(tablet, late):
+    tablet.answer_late(late)
     await tablet.bridge.initialize()
     tablet.setting["enabled"] = 1
     tablet.first.break_link()
@@ -1320,7 +1533,9 @@ async def test_a_reconnect_switches_the_auto_off_off(tablet):
     assert tablet.setting["enabled"] == 0
 
 
-async def test_a_switch_to_stock_tries_again_to_switch_it_off(tablet):
+@pytest.mark.parametrize("late", [0.0, 0.03], ids=["prompt", "late"])
+async def test_a_switch_to_stock_tries_again_to_switch_it_off(tablet, late):
+    tablet.answer_late(late)
     await tablet.bridge.initialize()
     tablet.first.takes = lambda kind: kind == "timed_on"
     tablet.first.answers = _mute_from_arming()

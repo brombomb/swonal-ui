@@ -148,7 +148,8 @@ TIMED_OFF_FEATURE = 6
 TIMED_OFF_READ = (MSG_TIMED_OFF_GET, struct.pack("<2H", TIMED_OFF_FEATURE, 0))
 TIMED_OFF_DELAY_MS = 1000  # the board raises anything under 350
 TIMED_OFF_REPLY_WAIT_SEC = 0.5
-TIMED_OFF_CLEAR_ATTEMPTS = 2
+TIMED_OFF_CLEAR_ATTEMPTS = 2  # for a board known to have the feature, else one
+TIMED_OFF_FIRMWARE = ("5.2.18.0",)  # has it (seen on a V1): silence from it is not "no feature"
 # After the reconnect disengage, how long to wait for the board's own enable latch to read off.
 # Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
@@ -2067,9 +2068,10 @@ class MotorBridge:
         self._sleep_entry_cancelled = False
         self._sleep_node: Optional[Tuple[str, int, int, int]] = None  # the port as released
         # Timed Weight Off (see TIMED_OFF_FEATURE). Supported: the board has answered about it.
-        # Pending: it may be on; no engage until the board reads it off.
+        # Pending: it is on or unknown; an engage first switches it off. Set at every bring-up,
+        # as the setting outlives the daemon and Stock uses it too.
         self._timed_off_supported = False
-        self._timed_off_pending = False
+        self._timed_off_pending = True
         self._timed_off_replies: Optional[list] = None  # answers to the request now waiting
         # Until when the app's screen-off may still land (SLEEP_SCREEN_OFF_GRACE_SEC), or None.
         self._sleep_screen_off_due: Optional[float] = None
@@ -3323,6 +3325,7 @@ class MotorBridge:
         # Nothing verified on this link yet (see firmware_status()): until _verify_link_firmware()
         # says otherwise, loads are refused (see _check_firmware_verified_for_load()).
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, FIRMWARE_NOT_CHECKED_PROBLEM)
+        self._timed_off_pending = True  # unknown on this link until the board reads it off
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -3433,10 +3436,7 @@ class MotorBridge:
         if write_profile and redisengage_error is None:
             # Only with the weight confirmed off: while it may be on, a feature left on is what
             # takes it off. The setting outlives the daemon and the port, so every bring-up does it.
-            await self._switch_timed_off_off(
-                self._controller,
-                lambda: self._weight_offs_running > 0 and not self._can_preempt_bring_up(),
-            )
+            await self._switch_timed_off_off(self._controller, self._weight_off_waits)
         failed = (
             firmware_problem is not None or profile_error is not None or redisengage_error is not None
         )
@@ -4582,10 +4582,8 @@ class MotorBridge:
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
         if self._timed_off_pending and not self.mock_mode:
-            off = await self._switch_timed_off_off(
-                self._controller, lambda: self._weight_offs_running > 0
-            )
-            if self._weight_offs_running:
+            off = await self._switch_timed_off_off(self._controller, self._weight_off_waits)
+            if self._weight_off_waits():
                 raise RuntimeError("Cannot enable resistance: WEIGHT OFF was asked for")
             if not off:
                 raise RuntimeError(
@@ -6405,19 +6403,19 @@ class MotorBridge:
             raise SleepRefused("Sleep refused: the board did not confirm the weight off")
 
     async def _undo_timed_off_unlocked(self) -> None:
-        """A sleep that was armed and then refused: the feature off again. A board that latched on
-        meanwhile (a handle press) is disengaged first; if that fails, the feature stays on."""
-        if self._hardware_reports_engaged():
-            try:
-                await self._disable_resistance_unlocked()
-            except Exception as exc:
-                logger.critical("Disengage after the refused sleep failed: %s", exc)
-                return
+        """A sleep that was armed and then refused: the feature off again, but only with the weight
+        confirmed off. While it may be on (e.g. a handle press latched it) the feature stays on:
+        it only takes weight off, and it stays pending."""
+        if self._hardware_reports_engaged() or not self._latest_disengage_write_confirmed():
+            return
         await self._switch_timed_off_off(self._controller, self._weight_off_waits)
 
     def _weight_off_waits(self) -> bool:
-        """A WEIGHT OFF (or a press) is waiting: stop waiting for the board and let go of the lock."""
-        return bool(self._weight_offs_running or self._weight_off_bypass_waiters)
+        """A WEIGHT OFF or a press waits for _cmd_lock: no feature writes ahead of it, and no wait
+        for the board's answer. One that goes past a bring-up's lock is not waiting."""
+        return bool(self._weight_off_bypass_waiters) or (
+            self._weight_offs_running > 0 and not self._can_preempt_bring_up()
+        )
 
     def _note_timed_off_frame(self, payload: bytes) -> None:
         """Reader thread: an 0x102C frame. Only feature 6's state or error answers count, never its
@@ -6439,30 +6437,24 @@ class MotorBridge:
             replies.append(reply)  # None: an error answer
 
     async def _timed_off_exchange(
-        self,
-        ctrl: Any,
-        requests: list,
-        accept: Callable[[Optional[Tuple[int, int]]], bool],
-        abort: Callable[[], bool],
+        self, ctrl: Any, request: tuple, abort: Callable[[], bool]
     ) -> Optional[Tuple[int, int]]:
-        """Send ``requests`` and return the first answer received from then on that ``accept``
-        takes, or None (an error answer, a failed write, no answer in time, or ``abort``, which
-        never stops the writes). Caller holds _cmd_lock."""
+        """Send ``request`` and return the first answer received from then on, or None (an error
+        answer, a failed write, no answer in time, or ``abort``: the caller checks it before the
+        write). Caller holds _cmd_lock."""
         replies: list = []
         self._timed_off_replies = replies
         try:
-            for message_type, payload in requests:
-                await _finish_even_if_cancelled(
-                    _invoke_controller(ctrl.send_raw, message_type, payload, destination=1)
-                )
+            message_type, payload = request
+            await _finish_even_if_cancelled(
+                _invoke_controller(ctrl.send_raw, message_type, payload, destination=1)
+            )
             deadline = time.monotonic() + TIMED_OFF_REPLY_WAIT_SEC
-            while True:
-                for reply in list(replies):
-                    if accept(reply):
-                        return reply
+            while not replies:
                 if abort() or time.monotonic() >= deadline:
                     return None
                 await asyncio.sleep(0.01)
+            return replies[0]
         except Exception as exc:
             logger.warning("Motor board Timed Weight Off request failed: %s", exc)
             return None
@@ -6499,38 +6491,45 @@ class MotorBridge:
 
         self._timed_off_pending = True  # from before the write until the board reads it off
         # The set is answered too: taken first, so it isn't mistaken for the read's answer.
-        await self._timed_off_exchange(ctrl, [self._timed_off_set(True)], lambda _: True, abort)
         reply = None
         if not abort():
-            reply = await self._timed_off_exchange(ctrl, [TIMED_OFF_READ], lambda _: True, abort)
+            await self._timed_off_exchange(ctrl, self._timed_off_set(True), abort)
+        if not abort():
+            reply = await self._timed_off_exchange(ctrl, TIMED_OFF_READ, abort)
         self._check_ready_to_sleep()  # an aborted wait: say why
         if reply != (1, TIMED_OFF_DELAY_MS):
             raise SleepRefused("Sleep refused: the board did not confirm its auto weight-off")
 
     async def _switch_timed_off_off(self, ctrl: Any, abort: Callable[[], bool]) -> bool:
         """Switch the board's Timed Weight Off off and read it back (caller holds _cmd_lock, and
-        the disengage, where one is due, has gone already). True: it reads off, or the board has
-        never answered about it (other boards or firmware: nothing to hold engages for, and Deep
-        sleep is not offered). False: it may still be on, and engages wait for it (each tries
-        again); left on, it only ever takes weight off."""
+        the weight is confirmed off). True: it reads off, or a board not known to have it stayed
+        silent through attempts nothing cut short (other boards or firmware: nothing to hold
+        engages for, and Deep sleep is not offered). Also True where nothing can be asked (mock,
+        read-only, a controller without raw frames). False: still pending, so the next engage
+        tries again; left on, it only ever takes weight off."""
         if not self._can_ask_timed_off(ctrl):
-            return not self._timed_off_pending
-        if self._timed_off_supported:
-            self._timed_off_pending = True
-        for _ in range(TIMED_OFF_CLEAR_ATTEMPTS):
-            reply = await self._timed_off_exchange(
-                ctrl,
-                [self._timed_off_set(False), TIMED_OFF_READ],
-                lambda r: r is not None and r[0] == 0,
-                abort,
-            )
-            if reply is not None:
+            return True
+        self._timed_off_pending = True
+
+        def known() -> bool:
+            return self._timed_off_supported or self._firmware_version in TIMED_OFF_FIRMWARE
+
+        for _ in range(TIMED_OFF_CLEAR_ATTEMPTS if known() else 1):
+            if abort():
+                return False
+            answer = await self._timed_off_exchange(ctrl, self._timed_off_set(False), abort)
+            if abort():
+                return False
+            if answer is None and not known():
+                continue  # a board without the feature: no second wait for the read
+            reply = await self._timed_off_exchange(ctrl, TIMED_OFF_READ, abort)
+            if reply is not None and reply[0] == 0:
                 self._timed_off_pending = False
                 return True
-            if abort():
-                break
-        self._timed_off_pending = self._timed_off_supported
-        if not self._timed_off_pending:
+        if abort():
+            return False
+        if not known():
+            self._timed_off_pending = False
             logger.warning(
                 "The motor board did not answer about Timed Weight Off: Deep sleep not offered"
             )
@@ -8576,6 +8575,17 @@ class MotorBridge:
             motor_state=self.state,
         )
 
+    async def _release_timed_off_unlocked(self, ctrl: Any) -> None:
+        """Not left on for Stock: one more try, sent without waiting for the answer. Only once the
+        board has confirmed the release's disengage; a feature left on only takes weight off."""
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while not self._latest_disengage_write_confirmed():
+            if self._weight_off_waits() or time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(0.01)
+        if not self._hardware_reports_engaged() and not self._weight_off_waits():
+            await self._timed_off_exchange(ctrl, self._timed_off_set(False), lambda: True)
+
     async def release_port(self) -> None:
         """Disengage motor power, stop telemetry loop, and release serial port for Stock mode / shutdown."""
         # Counted from here, with no await before the release takes its place in the _cmd_lock
@@ -8639,10 +8649,7 @@ class MotorBridge:
                     and not release_off_failed
                     and self._can_ask_timed_off(ctrl)
                 ):
-                    # Not left on for Stock: one more try, sent without waiting for the answer.
-                    await self._timed_off_exchange(
-                        ctrl, [self._timed_off_set(False)], lambda _: True, lambda: True
-                    )
+                    await self._release_timed_off_unlocked(ctrl)
                 if not self._loop_stall.begin_release():  # before the loop stops: no stall
                     # The watchdog has committed to exit (within LOOP_STALL_EXIT_GRACE_SEC): keep
                     # the port, and the weight as recorded above; a restart disengages first.
