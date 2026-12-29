@@ -63,7 +63,10 @@ class WorkoutScreenStyleWiringTest {
                 "com.swonal.kiosk.util.DevicePower.actionInProgress.get(),",
             "voiceListening = inlineVoiceActive )"
         ).forEach { assertTrue(it in flat, "the rebuild does not gate on: $it") }
-        assertTrue("if (conditions.allowsRebuild) recreate()" in rebuild)
+        assertTrue(
+            "screenRebuildStarted = rebuildQuietTime.isOver(conditions.allowsRebuild, touching, lastTouchMs, " +
+                "SystemClock.elapsedRealtime()) if (screenRebuildStarted) recreate()" in rebuild.replace(Regex("""\s+"""), " ")
+        )
         assertEquals(1, Regex("""\brecreate\(\)""").findAll(activity).count(), "recreate() outside the gate")
     }
 
@@ -71,7 +74,14 @@ class WorkoutScreenStyleWiringTest {
     fun `one rebuild is asked for, not one per poll`() {
         val rebuild = function(activity, "private fun rebuildForScreenLayout()")
         assertTrue("if (screenRebuildStarted || " in rebuild)
-        assertTrue("screenRebuildStarted = conditions.allowsRebuild" in rebuild)
+        assertTrue("if (screenRebuildStarted) recreate()" in rebuild)
+    }
+
+    @Test
+    fun `every touch on the workout screen starts the quiet time again`() {
+        val touch = function(activity, "override fun dispatchTouchEvent(")
+        assertTrue("lastTouchMs = SystemClock.elapsedRealtime()" in touch)
+        assertTrue("touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL" in touch)
     }
 
     @Test

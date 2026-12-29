@@ -58,3 +58,27 @@ data class RebuildConditions(
         get() = weightConfirmedOff && !setOpen && !autoCompleteRunning && !screenCovered &&
             !motorWorkRunning && !voiceListening
 }
+
+/**
+ * Lets a rebuild go ahead only after [RebuildConditions.allowsRebuild] has held for [QUIET_MS] without a touch.
+ * While the screen is rebuilt its WEIGHT OFF doesn't respond, so it mustn't happen just as a lifter reaches for
+ * the next set, and an award for a set just logged is still being looked up for a moment after the log.
+ */
+class RebuildQuietTime {
+    private var quietSinceMs: Long? = null
+
+    /** Called on each poll. [touching]: a finger is on the screen; [lastTouchMs]: the last touch event. */
+    fun isOver(allowed: Boolean, touching: Boolean, lastTouchMs: Long, nowMs: Long): Boolean {
+        if (!allowed || touching) {
+            quietSinceMs = null
+            return false
+        }
+        val since = maxOf(quietSinceMs ?: nowMs, lastTouchMs)
+        quietSinceMs = since
+        return nowMs - since >= QUIET_MS
+    }
+
+    companion object {
+        const val QUIET_MS = 3_000L
+    }
+}

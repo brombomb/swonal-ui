@@ -56,4 +56,29 @@ class WorkoutScreenStyleTest {
             quiet.copy(screenCovered = true), quiet.copy(motorWorkRunning = true), quiet.copy(voiceListening = true)
         ).forEach { assertFalse(it.allowsRebuild, "$it") }
     }
+
+    private val quietMs = RebuildQuietTime.QUIET_MS
+
+    @Test
+    fun `a rebuild waits until it has been allowed for the whole quiet time`() {
+        val wait = RebuildQuietTime()
+        fun poll(nowMs: Long, allowed: Boolean = true) = wait.isOver(allowed, touching = false, lastTouchMs = 0, nowMs = nowMs)
+        assertFalse(poll(100_000))
+        assertFalse(poll(100_000 + quietMs - 1))
+        assertFalse(poll(100_000 + quietMs, allowed = false), "the weight came on")
+        assertFalse(poll(100_001 + quietMs), "allowed again: from the start")
+        assertFalse(poll(100_000 + 2 * quietMs))
+        assertTrue(poll(100_001 + 2 * quietMs))
+    }
+
+    @Test
+    fun `a touch starts the quiet time again, and a finger held still blocks it`() {
+        val wait = RebuildQuietTime()
+        assertFalse(wait.isOver(true, touching = false, lastTouchMs = 0, nowMs = 100_000))
+        assertFalse(wait.isOver(true, touching = false, lastTouchMs = 102_000, nowMs = 100_000 + quietMs), "touched since")
+        assertTrue(wait.isOver(true, touching = false, lastTouchMs = 102_000, nowMs = 102_000 + quietMs))
+        assertFalse(wait.isOver(true, touching = true, lastTouchMs = 102_000, nowMs = 200_000), "still dragging")
+        assertFalse(wait.isOver(true, touching = false, lastTouchMs = 200_100, nowMs = 200_100), "just let go")
+        assertTrue(wait.isOver(true, touching = false, lastTouchMs = 200_100, nowMs = 200_100 + quietMs))
+    }
 }

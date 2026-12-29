@@ -76,6 +76,7 @@ import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WeightOffGate
 import com.swonal.kiosk.model.WorkoutLayoutGate
 import com.swonal.kiosk.model.RebuildConditions
+import com.swonal.kiosk.model.RebuildQuietTime
 import com.swonal.kiosk.model.WorkoutScreenStyle
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
@@ -139,6 +140,9 @@ class MainActivity : AppCompatActivity() {
     /** The layout [binding] was arranged from; a newly picked one waits for [rebuildForScreenLayout]. */
     private var screenStyle = WorkoutScreenStyle.STANDARD
     private var screenRebuildStarted = false
+    private val rebuildQuietTime = RebuildQuietTime()
+    private var touching = false
+    private var lastTouchMs = 0L
     private val programStrip by lazy { ProgramStrip(binding.programStrip, app.repository, { currentPalette },
         open = ::showProgram) }
     private lateinit var floatingTrainerCamera: FloatingTrainerCamera
@@ -504,6 +508,8 @@ class MainActivity : AppCompatActivity() {
      * on unchanged, to whatever is under it.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+        lastTouchMs = SystemClock.elapsedRealtime()
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && prCelebration?.visibility == View.VISIBLE) {
             runCatching { stepCelebrationAside() }
         }
@@ -836,7 +842,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Shows a newly picked workout screen layout by recreating the activity, once nothing would be
-     * interrupted ([RebuildConditions]). The workout, rest timer, partner and motor link live in the
+     * interrupted ([RebuildConditions]) and that has held for a moment ([RebuildQuietTime]). The workout, rest timer, partner and motor link live in the
      * repository, so they carry on.
      */
     private fun rebuildForScreenLayout() {
@@ -861,8 +867,9 @@ class MainActivity : AppCompatActivity() {
             voiceListening = inlineVoiceActive
         )
         // The relaunch comes later, and until then the poll still sees the old layout.
-        screenRebuildStarted = conditions.allowsRebuild
-        if (conditions.allowsRebuild) recreate()
+        screenRebuildStarted =
+            rebuildQuietTime.isOver(conditions.allowsRebuild, touching, lastTouchMs, SystemClock.elapsedRealtime())
+        if (screenRebuildStarted) recreate()
     }
 
     private fun saveWorkoutSummaries(out: Bundle, key: String, effects: List<KioskEffect.ShowWorkoutSummary>) {
