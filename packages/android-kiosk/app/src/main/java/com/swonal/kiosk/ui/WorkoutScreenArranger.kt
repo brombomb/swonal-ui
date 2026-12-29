@@ -68,6 +68,7 @@ object WorkoutScreenArranger {
     private fun ActivityKioskBinding.view(part: ScreenPart): View = when (part) {
         ScreenPart.PROGRAM -> programStrip
         ScreenPart.EXERCISE_AND_SETUP -> exerciseSetupStage
+        ScreenPart.PROGRESS -> routineProgressStrip
         ScreenPart.SET_DECK -> setControlDeck
         ScreenPart.TELEMETRY -> telemetrySlot
         ScreenPart.LOAD_STAGE -> centerLoadStage

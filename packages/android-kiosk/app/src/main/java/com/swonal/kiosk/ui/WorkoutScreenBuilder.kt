@@ -55,7 +55,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         // Out of the way first, so a box used again is free to move and one left unused stays in the tree, hidden.
         val hidden = FrameLayout(context).apply { visibility = View.GONE }
         val boxes = TodayBox.values().associateWith { view(it) }
-        listOf(TodayBox.SET_DECK, TodayBox.TELEMETRY_SLOT, TodayBox.FOOTER, TodayBox.DOCK, TodayBox.PROGRAM, TodayBox.EXERCISE, TodayBox.SETUP)
+        listOf(TodayBox.SET_DECK, TodayBox.TELEMETRY_SLOT, TodayBox.FOOTER, TodayBox.DOCK, TodayBox.PROGRAM, TodayBox.PROGRESS, TodayBox.EXERCISE, TodayBox.SETUP)
             .forEach { detach(boxes.getValue(it)) }
         val used = (plan.upper + plan.below).mapNotNull { it.today }.toSet()
 
@@ -83,6 +83,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         TodayBox.PROGRAM -> binding.programStrip
         TodayBox.EXERCISE -> binding.exerciseHeaderCard
         TodayBox.SETUP -> binding.setupCard
+        TodayBox.PROGRESS -> binding.routineProgressStrip
         TodayBox.SET_DECK -> binding.setControlDeck
         TodayBox.TELEMETRY_SLOT -> binding.telemetrySlot
         TodayBox.FOOTER -> binding.footerRow
@@ -282,6 +283,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             LayoutModule.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
             LayoutModule.COACH -> take(binding.inlineCoachRow) { marginStart = 0 }
             LayoutModule.PROGRAM -> take(binding.programStrip, margins = noMargins())
+            LayoutModule.PROGRESS -> take(binding.routineProgressStrip, margins = noMargins())
             LayoutModule.MUSIC -> {
                 take(binding.musicErrorRow)
                 take(binding.musicPlayerRow)

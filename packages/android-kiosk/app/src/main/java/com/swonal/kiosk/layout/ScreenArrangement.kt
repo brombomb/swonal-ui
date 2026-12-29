@@ -9,6 +9,9 @@ enum class ScreenPart(val viewId: String) {
 
     /** The exercise card, the setup card under it, and the warnings that float over both. */
     EXERCISE_AND_SETUP("exerciseSetupStage"),
+
+    /** The routine progress card. */
+    PROGRESS("routineProgressStrip"),
     SET_DECK("setControlDeck"),
 
     /** Balance and speed, or the rest timer in their place. */
@@ -54,6 +57,7 @@ object ScreenArrangement {
             ),
             row(listOf(LayoutModule.ARM_SETUP, LayoutModule.ATTACHMENT), listOf(LayoutModule.MODES))
         ),
+        ScreenPart.PROGRESS to listOf(row(LayoutModule.PROGRESS)),
         ScreenPart.SET_DECK to listOf(row(LayoutModule.REPS, LayoutModule.LOG_SET, LayoutModule.FINISH)),
         ScreenPart.TELEMETRY to listOf(TELEMETRY),
         ScreenPart.LOAD_STAGE to listOf(row(LayoutModule.WEIGHT_STEPS), row(LayoutModule.RECORDS)),
@@ -208,6 +212,8 @@ object ScreenArrangement {
         // The strip, with the spotter alert button in its heading.
         LayoutModule.SYMMETRY, LayoutModule.SPEED -> 90
         LayoutModule.UP_NEXT -> 50
+        // RoutineProgressStripView's own height: its header, bar and chips, or the compact line.
+        LayoutModule.PROGRESS -> if (item.version.id == "compact") 36 else 150
         // ProgramWeekView: its heading, week tabs, days and the day's summary.
         LayoutModule.PROGRAM -> 40 + 4 + 48 + 8 + 104 + 8 + 72
         LayoutModule.HEART_RATE -> 54
@@ -222,10 +228,10 @@ object ScreenArrangement {
      * The height a module always keeps, so that nothing that can come or go with the weight on moves the dial (a mode's
      * percentage row, Finish after an automatic log, the Today button). What only changes with the weight off takes no
      * room until it shows, as on today's screen: a longer exercise name, the next exercise's details, the experimental
-     * modes' row. [neededHeightDp] counts those too, so there is always room for them.
+     * modes' row, the routine progress card (it comes with a routine). [neededHeightDp] counts those too, so there is always room for them.
      */
     fun keptDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
-        LayoutModule.EXERCISE, LayoutModule.UP_NEXT -> 0
+        LayoutModule.EXERCISE, LayoutModule.UP_NEXT, LayoutModule.PROGRESS -> 0
         LayoutModule.MODES -> tallestDp(item, fullWidth) - EXPERIMENTAL_ROW_DP
         else -> tallestDp(item, fullWidth)
     }
@@ -294,11 +300,16 @@ object ScreenArrangement {
         ROWS.getValue(ScreenPart.PROGRAM)[0] to TodayBox.PROGRAM,
         ROWS.getValue(ScreenPart.EXERCISE_AND_SETUP)[0] to TodayBox.EXERCISE,
         ROWS.getValue(ScreenPart.EXERCISE_AND_SETUP)[1] to TodayBox.SETUP,
+        ROWS.getValue(ScreenPart.PROGRESS)[0] to TodayBox.PROGRESS,
         ROWS.getValue(ScreenPart.SET_DECK)[0] to TodayBox.SET_DECK,
         ROWS.getValue(ScreenPart.FOOTER)[0] to TodayBox.FOOTER
     )
 
-    /** What folds first when it gets tight; the first four are today's order ([ScreenPart]'s folding rows). */
+    /**
+     * What folds first when it gets tight; the first four are today's order ([ScreenPart]'s folding rows). Today's
+     * screen gives up the routine progress card before all of them. A built screen keeps it until late: a layout that
+     * puts it at the top means it to be seen.
+     */
     private val FOLD_RANKS: List<Set<LayoutModule>> = listOf(
         setOf(LayoutModule.HEART_RATE, LayoutModule.COACH),
         TELEMETRY_MODULES,
@@ -307,6 +318,7 @@ object ScreenArrangement {
         setOf(LayoutModule.UP_NEXT),
         setOf(LayoutModule.RECORDS),
         setOf(LayoutModule.LAST_TIME),
+        setOf(LayoutModule.PROGRESS),
         setOf(LayoutModule.ARM_SETUP),
         setOf(LayoutModule.DEMO)
     )
