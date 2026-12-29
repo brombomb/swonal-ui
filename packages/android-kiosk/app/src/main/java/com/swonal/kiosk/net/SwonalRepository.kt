@@ -1742,7 +1742,8 @@ class SwonalRepository(
     private var checkServerDaemonAccessory = false
     @Volatile
     private var serverLastSeenAccessory: String? = null
-    /** The last live frame the server relayed from its daemon, as the daemon sent it (see [oweRefusedWeight]). */
+    /** The last live frame the server relayed from its daemon, as the daemon sent it (see [oweRefusedWeight]); null with
+     *  a daemon on this Tonal, or after a paired kiosk's. */
     @Volatile
     private var lastServerLiveFrame: TelemetryFrame? = null
 
@@ -3091,9 +3092,12 @@ class SwonalRepository(
                 if (msg.frame.snapshot) {
                     handleTelemetryFrame(msg.frame, TelemetrySource.SERVER, live = false)
                 } else {
-                    lastServerLiveFrame = msg.frame
+                    // Only the server daemon's own frames say what this kiosk's motor has, and with a daemon on
+                    // this Tonal its own link does: a relayed frame may be another Tonal's.
+                    val ofThisMotor = !msg.fromPairedKiosk && !localDaemonExpected()
+                    lastServerLiveFrame = msg.frame.takeIf { ofThisMotor }
                     handleTelemetryFrame(msg.frame, TelemetrySource.SERVER, fromPairedKiosk = msg.fromPairedKiosk) {
-                        noteServerDaemonAccessory(msg.frame)
+                        if (ofThisMotor) noteServerDaemonAccessory(msg.frame)
                     }
                 }
             }

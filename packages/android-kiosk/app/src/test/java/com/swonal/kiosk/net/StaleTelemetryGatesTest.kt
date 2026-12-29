@@ -90,7 +90,7 @@ class StaleTelemetryGatesTest {
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val type = SwonalJson.parseToJsonElement(text).jsonObject["type"]?.jsonPrimitive?.content ?: return
                             if (type == "ping") webSocket.send("""{"type":"pong"}""") else commands += type
-                            if ("\"BAR\"" in text) barSent.set(true)
+                            if (type == "set_accessory" && "\"BAR\"" in text) barSent.set(true)
                         }
 
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -282,6 +282,18 @@ class StaleTelemetryGatesTest {
         assertTrue(repo.loadBlockedNow(), "a frame from before the press resolved it")
 
         await("a later frame resolves it", tick = { daemon.frame() }) { !repo.loadBlockedNow() }
+    }
+
+    @Test
+    fun `a relayed frame's attachment doesn't cancel a change held for this motor`() {
+        startKiosk(localDaemon = true)
+        await("local on", tick = { daemon.frame(weightOn = true) }) { repo.isWeightCurrentlyEngaged() }
+        stream(MotorAccessoryGate.SEND_RESOLVE_MS + 300) { daemon.frame(weightOn = true) }
+        repo.setAccessory("BAR")
+        // Another tablet's attachment changes, relayed while BAR waits for the weight to go off.
+        stream { daemon.frame(weightOn = true); server.frame(source = "kiosk", accessory = "HANDLES") }
+        stream { daemon.frame(weightOn = true); server.frame(source = "kiosk", accessory = "ROPE") }
+        await("the held change goes out once off", tick = { daemon.frame() }) { daemon.barSent.get() }
     }
 
     @Test
