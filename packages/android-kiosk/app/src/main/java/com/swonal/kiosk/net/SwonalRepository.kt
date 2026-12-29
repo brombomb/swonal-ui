@@ -1552,8 +1552,26 @@ class SwonalRepository(
     private fun weightOffConfirmed(nowMs: Long, lastEngageRequestAtMs: Long = lastEngageRequestAtMs()): Boolean {
         val lastFrameAtMs = lastFrameAtMs()
         val engaged = isWeightCurrentlyEngaged()
-        return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
+        // Asked again after the weight state: a paired kiosk's frame may have been published since the stamps.
+        return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs) &&
+            !showsPairedKioskFrame()
     }
+
+    /**
+     * Whether the server frame last shown is a paired kiosk's while the server is this kiosk's only motor path (no
+     * daemon on this Tonal, [localDaemonExpected]): it is another tablet's reading, while this kiosk's commands go to
+     * the server's daemon, so its "off" confirms nothing. With a daemon here no server frame does anyway.
+     */
+    private fun showsPairedKioskFrame(): Boolean =
+        shownServerFrameFromPairedKiosk && !localDaemonExpected() && _uiStateFlow.value.wsConnected
+
+    /**
+     * Whether a connected server's frames could pass for the motor's state while nothing may vouch for it: no fresh
+     * frame that may speak for the motor ([motorFramesStale]) with a daemon on this Tonal, or with a paired kiosk's
+     * frame shown ([showsPairedKioskFrame]). For the changes [loadBlockedNow] holds, which ask for no fresh frame.
+     */
+    private fun serverOffUnvouched(nowMs: Long): Boolean =
+        _uiStateFlow.value.wsConnected && (localDaemonExpected() || showsPairedKioskFrame()) && motorFramesStale(nowMs)
 
     /**
      * When the latest frame that may speak for the motor now arrived (monotonic), or 0 if none does.
@@ -1573,14 +1591,18 @@ class SwonalRepository(
         // before (the server may not have reported the restart yet), while an engage would go out
         // on this new socket. Nothing is admitted until that first frame has run the restore check.
         if (localDaemon.isConnectionAwaitingFirstFrame()) return 0L
-        // A local frame counts only while its connection is still open and that connection's first
-        // frame has been reconciled: a frame from a socket that dropped (or one reopened before its
-        // first frame, e.g. after a daemon restart on HANDLES) says nothing about the motor now.
-        val localAtMs = if (localDaemon.hasReconciledCurrentConnection()) lastLocalTelemetryAtMs else 0L
-        // Likewise a server frame counts only while the server socket is open: once it closed, no
+        // With a daemon on this Tonal only its own frames count: the server relays other tablets' telemetry, and
+        // nothing says which Tonal a server frame is about. Without one, the server's daemon's frames do.
+        if (localDaemonExpected()) {
+            // A local frame counts only while its connection is still open and that connection's first
+            // frame has been reconciled: a frame from a socket that dropped (or one reopened before its
+            // first frame, e.g. after a daemon restart on HANDLES) says nothing about the motor now.
+            // As old as when the daemon client received it, not when the collector handled it.
+            return if (localDaemon.hasReconciledCurrentConnection()) localTelemetryReceivedAtMs() else 0L
+        }
+        // A server frame counts only while the server socket is open: once it closed, no
         // newer frame can arrive to correct the last one (as for isWeightConfirmedOff).
-        val serverAtMs = if (_uiStateFlow.value.wsConnected) lastServerTelemetryAtMs else 0L
-        return maxOf(localAtMs, serverAtMs)
+        return if (_uiStateFlow.value.wsConnected && !showsPairedKioskFrame()) lastServerTelemetryAtMs else 0L
     }
 
     /** The latest engage request telemetry may not show yet: a kiosk Weight On tap or a Smart Handle press. */
@@ -1588,7 +1610,8 @@ class SwonalRepository(
 
     /**
      * Whether an exercise, step, workout or attachment change must wait now: the weight reads on,
-     * or an engage request (a Weight On tap, a Smart Handle press) is still unresolved
+     * a server's frames can't be taken as "off" ([serverOffUnvouched]), or an engage request
+     * (a Weight On tap, a Smart Handle press) is still unresolved
      * ([MotorAccessoryGate.enableUnresolved]: no frame since it, or under
      * [MotorAccessoryGate.ENGAGE_SETTLE_MS] ago). The unresolved part counts only while a motor is
      * expected ([motorLinkExpected]): once the link has been gone longer than its grace nothing can
@@ -1599,6 +1622,7 @@ class SwonalRepository(
     internal fun loadBlockedNow(nowMs: Long = monotonicNowMs()): Boolean {
         if (isWeightCurrentlyEngaged()) return true
         if (!motorLinkExpected()) return false
+        if (serverOffUnvouched(nowMs)) return true
         // The previous frame's timestamp while a server frame reconciles: an owed attachment is
         // resent from inside that window (resendPendingAttachment), and 0 there would read every
         // engage request this run as unresolved, so with only a server link it would never go out.
@@ -2032,8 +2056,8 @@ class SwonalRepository(
     private var lastReconciledServerFrame: ReconciledServerFrame? = null
 
     /**
-     * [arrivedAtMs]: when the frame came in (monotonic, read before the locks). [lastServerTelemetryAtMs] is
-     * when it was reconciled, which can be long after a frame held up behind the locks arrived.
+     * [arrivedAtMs]: when the frame came in (monotonic, read before the locks), which [lastServerTelemetryAtMs] is
+     * stamped with once the frame is reconciled.
      */
     private class ReconciledServerFrame(val frame: TelemetryFrame, val arrivedAtMs: Long, val fromPairedKiosk: Boolean)
     /**
@@ -2043,12 +2067,12 @@ class SwonalRepository(
      */
     private val frameAdmissionLock = Any()
 
+    /** Whether the last live server frame published was a paired kiosk's; set before the frame is visible. */
+    @Volatile
+    private var shownServerFrameFromPairedKiosk = false
     /** True while a server frame is published but its attachment report not yet reconciled. */
     @Volatile
     private var reconcilingServerFrame = false
-    /** When the last frame arrived from the local daemon (monotonic, see monotonicNowMs), so the accessory gate knows it is current. */
-    @Volatile
-    private var lastLocalTelemetryAtMs: Long = 0L
     /**
      * When the last live frame from either source reached [handleTelemetryFrame] (monotonic), or 0.
      * Unlike [lastServerTelemetryAtMs] it isn't cleared when a socket closes, so
@@ -2168,7 +2192,6 @@ class SwonalRepository(
 
             managedJobs += scope.launch {
                 localDaemon.localTelemetryFrames.collect { (frame, receivedNanoTime) ->
-                    lastLocalTelemetryAtMs = monotonicNowMs()
                     val receivedAtMs = nanoTimeToMonotonicMs(receivedNanoTime)
                     // Also while the server's frames are the ones shown (handleTelemetryFrame skips
                     // this one then): the daemon reading the weight on closes the rep prompt.
@@ -3407,7 +3430,10 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
-            if (source == TelemetrySource.SERVER && live) reconcilingServerFrame = true
+            if (source == TelemetrySource.SERVER && live) {
+                reconcilingServerFrame = true
+                shownServerFrameFromPairedKiosk = fromPairedKiosk
+            }
 
             // Before _telemetryFlow so collectors of either flow see this frame's set count. A frame
             // the server replays from its cache (not [live]) can be the startup default or out of
@@ -3522,13 +3548,13 @@ class SwonalRepository(
         } finally {
             if (source == TelemetrySource.SERVER) {
                 lastReconciledServerFrame = ReconciledServerFrame(frame, arrivedAtMs, fromPairedKiosk)
-                lastServerTelemetryAtMs = monotonicNowMs()
+                // When it came in, not now: a frame held up behind the locks is no fresher for the wait.
+                lastServerTelemetryAtMs = arrivedAtMs
                 reconcilingServerFrame = false
             }
         }
-        // Whether this reconciled server frame came in fresh and after the last engage request. Its stamp (above) is
-        // the time it was reconciled, so a frame held up behind the locks would pass as fresh on the stamp alone
-        // while a newer frame, maybe reading the weight on, still waits behind it.
+        // Whether this reconciled server frame came in fresh and after the last engage request: one held up behind the
+        // locks may have a newer frame, maybe reading the weight on, still waiting behind it.
         fun reconciledFrameFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
             arrivedAtMs > lastEngageRequestAtMs()
         // A held screen change is checked again only on a fresh frame; a late one leaves it for the next frame.
@@ -4460,15 +4486,6 @@ class SwonalRepository(
 
     // --- Safety-Critical Motor Commands (with Phase 3 Local Fail-Safe Fast Path) ---
 
-    /**
-     * Engaged if the telemetry shown or the local daemon's last frame says so. That last frame is
-     * kept when the local link drops. It counts while it is fresh, or while the local link is up
-     * (a link gone quiet is reconnected by its stall watchdog), or while the server's telemetry
-     * isn't live: it is skipped only once it is stale, the local link is down and the server's
-     * frames are the current ones, so a dropped link's last frame can't keep every step change
-     * refused or block engaging on the server. With no fresh frame from either link,
-     * weightOffConfirmed still can't confirm "off", so attachment changes and engaging stay held.
-     */
     /** Frames shown (any source, live or replayed) that read the weight on; see [weightOnMark]. */
     private val weightOnFramesSeen = AtomicLong(0L)
 
@@ -4489,26 +4506,25 @@ class SwonalRepository(
         com.swonal.kiosk.util.TelemetryFrameCounter.weightOnBetween(mark.local, localDaemon.telemetrySnapshot()) ||
             weightOnFramesSeen.get() != mark.shownOn
 
-    fun isWeightCurrentlyEngaged(): Boolean {
-        if (_telemetryFlow.value.weightEnabled) return true
-        if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
-        val now = monotonicNowMs()
-        val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
-            localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)
-        if (localFresh) return true
-        val serverTelemetryLive = (now - lastServerTelemetryAtMs) in 0L..500L
-        return localDaemon.connected.value || !serverTelemetryLive
-    }
+    /**
+     * Engaged if the telemetry shown or the local daemon's last frame says so. That last frame is kept when the local
+     * link drops, and keeps counting until the daemon reports the weight off: no server frame outvotes it, as the
+     * server may be relaying another Tonal.
+     */
+    fun isWeightCurrentlyEngaged(): Boolean =
+        _telemetryFlow.value.weightEnabled || localDaemon.lastLocalTelemetry.value?.weightEnabled == true
 
     /**
      * Whether live telemetry shows the weight off. Stricter than `!isWeightCurrentlyEngaged()`: a
-     * frame must have arrived from a source that is still connected (the local daemon socket, or
-     * server telemetry within [TELEMETRY_LIVE_MS]). Before any telemetry the default frame also
+     * frame must have arrived from a source that is still connected (the local daemon socket, or,
+     * with no daemon on this Tonal, server telemetry within [TELEMETRY_LIVE_MS]). Before any telemetry the default frame also
      * reads "off", which says nothing about the motor.
      */
     fun isWeightConfirmedOff(): Boolean {
         val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
-        return (localLive || serverTelemetryLive()) && !isWeightCurrentlyEngaged()
+        // With a daemon on this Tonal, server telemetry is no evidence: it may be another Tonal's.
+        val serverLive = !localDaemonExpected() && serverTelemetryLive() && !showsPairedKioskFrame()
+        return (localLive || serverLive) && !isWeightCurrentlyEngaged()
     }
 
     /**
@@ -4521,9 +4537,8 @@ class SwonalRepository(
      * - [isWeightConfirmedOff] and not [isWeightCurrentlyEngaged]: live telemetry reads off.
      * - not [weightOffUnvouched]: the daemon's motor board link is up and the frame isn't a replay.
      * - not [loadBlockedNow]: no engage request is unresolved.
-     * - [workoutScreenMayChange]: with a daemon on this Tonal, the fresh frame is this Tonal's own and
-     *   resolves any engage request (a relayed server frame may be another Tonal's; see there). A font
-     *   change can relayout the dial, so this gate is at least as strict as the workout-screen layout's.
+     * - [workoutScreenMayChange]: a font change can relayout the dial, so this gate is at least as strict
+     *   as the workout-screen layout's.
      * - Without a daemon on this Tonal, [serverFrameConfirmsOff]: one server frame, from the daemon this
      *   kiosk's commands go to, meets all of it, and was fresh when it came in, not only when reconciled.
      * The conditions the "No reps counted" prompt needs, plus a fresh frame after any engage request.
@@ -4538,10 +4553,8 @@ class SwonalRepository(
      * For [themeStyleMayChange] when the kiosk reaches a motor only through the server: the last
      * reconciled server frame alone reads the weight off with the motor board link up, came in fresh and
      * resolves any engage request, and no newer frame is being taken in.
-     * - By when it came in: [weightOffConfirmed] uses the reconcile stamp, so a frame held up behind the
-     *   locks past [MotorAccessoryGate.TELEMETRY_FRESH_MS] reads fresh (and can resolve an engage request
-     *   made while it waited) as it is published, while a newer frame, maybe reading the weight on, still
-     *   waits behind it.
+     * - By when it came in, as [weightOffConfirmed]: a frame held up behind the locks is no fresher for
+     *   the wait, while a newer frame, maybe reading the weight on, may still wait behind it.
      * - All from one frame: the other checks read the weight, the link and the stamps one after another,
      *   so a frame published between them could pair its "off" with the arrival of the frame before it.
      *   [reconcilingServerFrame] is read after them, then the frame again: a newer one published by
@@ -4619,35 +4632,14 @@ class SwonalRepository(
      * ([weightOffUnvouched]), it comes from a fresh frame on the current connection, and no engage
      * request is still unresolved ([loadBlockedNow]).
      *
-     * The fresh frame must be this Tonal's own. With a daemon on this Tonal ([localDaemonExpected]),
-     * only [localFrameFresh]: a frame received on the current, reconciled connection within
-     * [MotorAccessoryGate.TELEMETRY_FRESH_MS], by the daemon client's receipt stamp. The server
-     * relays any synced tablet's telemetry (as for [isMotorSoftwareUnreachable]), so with the local
-     * link down a fresh server frame may be another Tonal's; and the repository's own local stamp
-     * ([lastLocalTelemetryAtMs], used by [weightOffConfirmed]) is when its collector handled a
-     * frame, so a collector that stalled would renew an old frame. That local frame must also
-     * resolve any engage request ([localFrameResolvesEngage]): [loadBlockedNow] takes the later of
-     * the local and server stamps, so a relayed server frame after the request would otherwise
-     * resolve it while this Tonal's own last frame came before it. Otherwise (the kiosk reaches a
-     * motor only through the server) [weightOffConfirmed]: a server frame within the window, on an
-     * open server link. [isWeightConfirmedOff] alone accepts the local link's last frame as soon as
-     * the link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
-     * frame times against an engage request, so with none it doesn't ask for a current frame.
+     * That fresh frame is [weightOffConfirmed]'s: this Tonal's own with a daemon on it, else the server daemon's.
+     * [isWeightConfirmedOff] alone accepts the local link's last frame as soon as the link is up again, even one kept
+     * from before a disconnect, and [loadBlockedNow] only checks frame times against an engage request, so with none
+     * it doesn't ask for a current frame.
      */
     fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
         isWeightConfirmedOff() && !weightOffUnvouched() &&
-            (if (localDaemonExpected()) localFrameFresh() && localFrameResolvesEngage(nowMs) else weightOffConfirmed(nowMs)) &&
-            !loadBlockedNow(nowMs)
-
-    /**
-     * For [workoutScreenMayChange] with a daemon on this Tonal: the last engage request (a Weight On
-     * tap, a Smart Handle press) is resolved by the local daemon's own frames alone
-     * ([MotorAccessoryGate.enableUnresolved] against the daemon client's receipt stamp, not the
-     * server's), so a stalled local stream whose last frame came before the request keeps it
-     * unresolved however many relayed server frames follow. Lock-free.
-     */
-    private fun localFrameResolvesEngage(nowMs: Long): Boolean =
-        !MotorAccessoryGate.enableUnresolved(nowMs, localTelemetryReceivedAtMs(), lastEngageRequestAtMs())
+            weightOffConfirmed(nowMs) && !loadBlockedNow(nowMs)
 
     /** When the local daemon client last received a telemetry frame, on [monotonicNowMs]'s clock, or 0 for none. */
     private fun localTelemetryReceivedAtMs(): Long =

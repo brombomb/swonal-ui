@@ -1,0 +1,349 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.receiver.DaemonPresence
+import com.swonal.kiosk.receiver.MotorBootOutcome
+import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Which telemetry may say the weight is off: with a daemon on this Tonal only its own frames, never a
+ * frame the server relays; without one, the server's daemon's frames, never a paired kiosk's; and a
+ * frame is as old as its arrival, however late it is handled. A frame reading the weight on still blocks.
+ */
+class StaleTelemetryGatesTest {
+
+    private class MemoryPrefs : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { data.clear() }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    /** A daemon or a Swonal server: one WebSocket, keeping the type of every command it got. */
+    private class Peer(private val greeting: String? = null) {
+        val server = MockWebServer()
+        private val commands = CopyOnWriteArrayList<String>()
+        val reject = AtomicBoolean(false)
+        val barSent = AtomicBoolean(false)
+        @Volatile var socket: WebSocket? = null
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path?.substringBefore('?')
+                    if (path != "/ws") return MockResponse().setResponseCode(200).setBody("{}")
+                    if (reject.get()) return MockResponse().setResponseCode(503)
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            socket = webSocket
+                            greeting?.let { webSocket.send(it) }
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val type = SwonalJson.parseToJsonElement(text).jsonObject["type"]?.jsonPrimitive?.content ?: return
+                            if (type == "ping") webSocket.send("""{"type":"pong"}""") else commands += type
+                            if ("\"BAR\"" in text) barSent.set(true)
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(1000, null)
+                        }
+                    })
+                }
+            }
+            server.start()
+        }
+
+        val url: String get() = "http://127.0.0.1:${server.port}"
+        fun got(type: String) = type in commands
+        fun send(json: String) {
+            socket?.send(json)
+        }
+
+        fun frame(weightOn: Boolean = false, lb: Double = 45.0, source: String? = null, accessory: String = "HANDLES") = send(
+            """{"type":"telemetry","weight_enabled":$weightOn,"target_weight_lb":$lb,"accessory":"$accessory"""" +
+                (source?.let { ""","source":"$it"""" } ?: "") + "}"
+        )
+
+        fun drop() {
+            reject.set(true)
+            socket?.close(1001, "gone")
+        }
+    }
+
+    private val cleanup = mutableListOf<() -> Unit>()
+    private lateinit var daemon: Peer
+    private lateinit var server: Peer
+    private lateinit var repo: SwonalRepository
+
+    @AfterEach
+    fun tearDown() {
+        cleanup.asReversed().forEach { runCatching { it() } }
+        cleanup.clear()
+    }
+
+    /** A synced kiosk, with a daemon on this Tonal ([localDaemon]) or reaching the motor only through the server. */
+    private fun startKiosk(localDaemon: Boolean) {
+        daemon = Peer()
+        if (!localDaemon) daemon.reject.set(true)
+        server = Peer(greeting = """{"type":"daemon_status","connected":true}""")
+        val tempDir = Files.createTempDirectory("swonal-stale-gates-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val store = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = store
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = server.url
+            if (localDaemon) it.recordBootMotorOutcome(MotorBootOutcome.TAKEN_OVER, DaemonPresence.INSTALLED)
+        }
+        repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { server.url }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { daemon.url },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { daemon.server.shutdown() }
+        cleanup += { server.server.shutdown() }
+        cleanup += { server.socket?.close(1000, "done"); daemon.socket?.close(1000, "done") }
+        cleanup += { scope.cancel() }
+        cleanup += { repo.stop() }
+        repo.start()
+        await("the server link up") {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.activeUser != null && !ui.authRequired
+        }
+        if (localDaemon) await("the local link up") { repo.localDaemon.connected.value }
+    }
+
+    private fun await(what: String, tick: () -> Unit = {}, condition: () -> Boolean) {
+        val until = System.currentTimeMillis() + 15_000
+        while (!condition()) {
+            check(System.currentTimeMillis() < until) { "timed out: $what" }
+            tick()
+            Thread.sleep(25)
+        }
+    }
+
+    /** Streams from [send] for long enough that the kiosk has handled several frames. */
+    private fun stream(ms: Long = 500, send: () -> Unit) {
+        val until = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < until) {
+            send()
+            Thread.sleep(40)
+        }
+    }
+
+    private fun serverSettle() = Thread.sleep(300)
+
+    private fun assertRefusesEngageAndChange(why: String) {
+        assertFalse(repo.weightOffConfirmedForTest(), why)
+        assertFalse(repo.workoutScreenMayChange(), why)
+        assertEquals(MotorSend.REFUSED, repo.setAccessory("BAR", allowWhileEngaged = false), why)
+        repo.toggleWeight()
+        serverSettle()
+        assertFalse(server.got("enable_weight") || daemon.got("enable_weight"), why)
+        assertFalse(server.barSent.get() || daemon.barSent.get(), why)
+    }
+
+    @Test
+    fun `with a daemon here, its own fresh frames permit engaging, on its link`() {
+        startKiosk(localDaemon = true)
+        await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
+        assertFalse(repo.loadBlockedNow())
+        daemon.frame()
+        repo.toggleWeight()
+        await("the engage") { daemon.got("enable_weight") }
+        assertFalse(server.got("enable_weight"))
+    }
+
+    @Test
+    fun `with the daemon's link down, relayed off frames permit nothing until it reconnects`() {
+        startKiosk(localDaemon = true)
+        await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
+        daemon.drop()
+        await("the local link down") { !repo.localDaemon.connected.value }
+        stream { server.frame(source = "kiosk"); server.frame(source = "daemon") }
+        assertTrue(repo.loadBlockedNow(), "a step change went ahead on a relayed frame")
+        assertRefusesEngageAndChange("a relayed frame vouched for this motor")
+
+        // WEIGHT OFF still goes out.
+        repo.disableWeight()
+        await("WEIGHT OFF") { server.got("disable_weight") }
+
+        daemon.reject.set(false)
+        await("its own frames again", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
+        assertFalse(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `with the daemon's stream stalled, relayed off frames permit nothing`() {
+        startKiosk(localDaemon = true)
+        await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
+        Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 200)
+        stream { server.frame(source = "daemon") }
+        assertTrue(repo.localDaemon.connected.value)
+        assertTrue(repo.loadBlockedNow())
+        assertRefusesEngageAndChange("a relayed frame vouched for a stalled local stream")
+    }
+
+    @Test
+    fun `the daemon's last frame reading the weight on keeps blocking after its link drops`() {
+        startKiosk(localDaemon = true)
+        await("local on", tick = { daemon.frame(weightOn = true) }) { repo.isWeightCurrentlyEngaged() }
+        daemon.drop()
+        await("the local link down") { !repo.localDaemon.connected.value }
+        stream(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300) { server.frame(source = "kiosk") }
+        assertTrue(repo.isWeightCurrentlyEngaged(), "a relayed frame cleared the daemon's weight on")
+    }
+
+    @Test
+    fun `a local frame received before an engage request and handled after it doesn't resolve it`() {
+        startKiosk(localDaemon = true)
+        await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
+        Thread.sleep(100)
+        val stalled = CountDownLatch(1)
+        val handled = CountDownLatch(1)
+        repo.afterFrameArrivedForTest = { frame ->
+            if (frame.targetWeightLb == 81.0) {
+                stalled.countDown()
+                Thread.sleep(MotorAccessoryGate.ENGAGE_SETTLE_MS + 600)
+            }
+            if (frame.targetWeightLb == 82.0) handled.countDown()
+        }
+        daemon.frame(lb = 81.0)
+        daemon.frame(lb = 82.0)
+        assertTrue(stalled.await(5, TimeUnit.SECONDS))
+        await("both received") { repo.localDaemon.lastLocalTelemetry.value?.targetWeightLb == 82.0 }
+        Thread.sleep(50)
+        // A Smart Handle press: an engage request made after both frames came in.
+        repo.handleServerMessageForTest(handlePress())
+        assertTrue(handled.await(5, TimeUnit.SECONDS))
+        Thread.sleep(50)
+        assertTrue(repo.loadBlockedNow(), "a frame from before the press resolved it")
+
+        await("a later frame resolves it", tick = { daemon.frame() }) { !repo.loadBlockedNow() }
+    }
+
+    @Test
+    fun `server only, the server daemon's fresh frames permit engaging`() {
+        startKiosk(localDaemon = false)
+        await("server off", tick = { server.frame(source = "daemon") }) { repo.weightOffConfirmedForTest() }
+        assertFalse(repo.loadBlockedNow())
+        server.frame(source = "daemon")
+        repo.toggleWeight()
+        await("the engage") { server.got("enable_weight") }
+    }
+
+    @Test
+    fun `server only, a paired kiosk's frames permit nothing, even right after the daemon's`() {
+        startKiosk(localDaemon = false)
+        await("server off", tick = { server.frame(source = "daemon") }) { repo.weightOffConfirmedForTest() }
+        stream(200) { server.frame(lb = 46.0, source = "kiosk") }
+        assertTrue(repo.loadBlockedNow())
+        assertRefusesEngageAndChange("another tablet's frame vouched for the motor")
+
+        // Its weight on still blocks, and the daemon's own frames restore the path.
+        server.frame(weightOn = true, source = "kiosk")
+        await("their weight on") { repo.isWeightCurrentlyEngaged() }
+        await("the daemon's frames again", tick = { server.frame(source = "daemon") }) { repo.weightOffConfirmedForTest() }
+        assertFalse(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `server only, a frame held up before it is handled is as old as its arrival`() {
+        startKiosk(localDaemon = false)
+        await("server off", tick = { server.frame(source = "daemon") }) { repo.weightOffConfirmedForTest() }
+        var vouched: Boolean? = null
+        val handled = CountDownLatch(1)
+        repo.afterFrameArrivedForTest = { frame ->
+            if (frame.targetWeightLb == 81.0) Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300)
+        }
+        kotlin.concurrent.thread {
+            repo.handleServerMessageForTest(serverOff(81.0))
+            vouched = repo.weightOffConfirmedForTest()
+            handled.countDown()
+        }
+        assertTrue(handled.await(10, TimeUnit.SECONDS))
+        assertEquals(81.0, repo.latestTelemetryFrame().targetWeightLb)
+        assertEquals(false, vouched, "a frame that old confirmed the weight off")
+    }
+
+    private fun handlePress() = com.swonal.kiosk.model.WsInboundMessage.Handle(
+        com.swonal.kiosk.model.HandleEvent(action = "toggle_weight")
+    )
+
+    private fun serverOff(lb: Double) = com.swonal.kiosk.model.WsInboundMessage.Telemetry(
+        com.swonal.kiosk.model.TelemetryFrame(weightEnabled = false, targetWeightLb = lb)
+    )
+
+    private companion object {
+        val SEED = """
+            {
+              "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+              "exercises": [
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+              ]
+            }
+        """.trimIndent()
+    }
+}
