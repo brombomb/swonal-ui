@@ -28,6 +28,14 @@ describe('saved routine cards on a phone', () => {
     expect(card).toMatch(/<h3 className="[^"]*min-w-0 break-words/);
     expect(view('CompanionView')).toMatch(/<p className="min-w-0 [^"]*break-words[^"]*">\{tpl\.name\}<\/p>/);
   });
+
+  it("keeps a long lifter name's badge inside the card", () => {
+    const badge = card.slice(card.indexOf('{owner && ('), card.indexOf('{owner.name}'));
+    const pill = badge.match(/<span\s+className="([^"]*)"/)?.[1];
+    expect(pill).toContain('min-w-0 max-w-full');
+    expect(pill?.split(' ')).not.toContain('shrink-0');
+    expect(badge).toMatch(/<span className="min-w-0 break-words">$/);
+  });
 });
 
 describe('page headers on a phone', () => {

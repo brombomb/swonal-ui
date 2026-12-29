@@ -1429,17 +1429,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               <h3 className="min-w-0 break-words text-base font-black tracking-tight">{tmpl.name}</h3>
                               {owner && (
                                 <span
-                                  className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
+                                  className="min-w-0 max-w-full px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
                                   style={{
                                     backgroundColor: `${owner.accentColor || '#00F0FF'}25`,
                                     color: owner.accentColor || '#00F0FF',
                                   }}
                                 >
                                   <span
-                                    className="w-1.5 h-1.5 rounded-full"
+                                    className="w-1.5 h-1.5 shrink-0 rounded-full"
                                     style={{ backgroundColor: owner.accentColor || '#00F0FF' }}
                                   />
-                                  {owner.name}
+                                  <span className="min-w-0 break-words">{owner.name}</span>
                                 </span>
                               )}
                             </div>
