@@ -76,7 +76,7 @@ object ScreenArrangement {
         }
         val all = LayoutMoment.values().flatMap { screens.at(it).items }
         if (all.any { it is LayoutItem.Panel }) return Result.NotYet("it has a panel")
-        all.filterIsInstance<LayoutItem.Module>().firstOrNull { it.version != it.module.defaultVersion }?.let {
+        all.filterIsInstance<LayoutItem.Module>().firstOrNull { it.version != it.module.defaultVersion && it != MODES_IN_A_ROW }?.let {
             return Result.NotYet("`${it.module.id}` in its version `${it.version.id}` can't be drawn yet")
         }
         return inParts(screens) ?: built(screens)
@@ -178,28 +178,32 @@ object ScreenArrangement {
      * takes two lines, and nothing may squeeze the dial.
      */
     fun neededHeightDp(plan: ScreenPlan): Int {
-        fun drawn(module: LayoutModule): Int = when (module) {
+        fun drawn(item: LayoutItem.Module): Int = when (item.module) {
             LayoutModule.EXERCISE -> 150
-            LayoutModule.MODES -> 312
+            // Both with the experimental modes' row.
+            LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 168 else 312
             LayoutModule.NAVIGATE -> 80
             LayoutModule.REPS -> 70
-            else -> module.defaultVersion.minHeightDp
+            else -> item.minHeightDp
         }
         fun height(row: PlanRow): Int {
             val standing = if (row.foldRank != null) 0 else row.row!!.columns.maxOf { column ->
-                column.sumOf { drawn((it as LayoutItem.Module).module) } + (column.size - 1) * STACK_GAP_DP
+                column.sumOf { drawn(it as LayoutItem.Module) } + (column.size - 1) * STACK_GAP_DP
             } + ScreenLayoutChecker.ROW_PADDING_DP
             val timer = if (row.timer) LayoutModule.REST.defaultVersion.minHeightDp else 0
             val tallest = maxOf(standing, timer)
             return if (tallest == 0) 0 else tallest + ScreenLayoutChecker.ROW_GAP_DP
         }
         return TOP_BAR_DP + QUEUED_BANNER_DP + (plan.upper + plan.below).sumOf { height(it) } +
-            plan.underDial.sumOf { drawn(it) + ScreenLayoutChecker.ROW_GAP_DP } + ScreenLayoutChecker.DIAL_MIN_DP
+            plan.underDial.sumOf { drawn(LayoutItem.Module(it)) + ScreenLayoutChecker.ROW_GAP_DP } + ScreenLayoutChecker.DIAL_MIN_DP
     }
 
     private const val TOP_BAR_DP = 68
     private const val QUEUED_BANNER_DP = 80
     private const val STACK_GAP_DP = 8
+
+    /** The one version besides the usual ones that can be built. */
+    private val MODES_IN_A_ROW = LayoutItem.Module(LayoutModule.MODES, LayoutModule.MODES.version("row")!!)
 
     private val TELEMETRY_MODULES = setOf(LayoutModule.SYMMETRY, LayoutModule.SPEED)
     private val MUSIC = row(LayoutModule.MUSIC)

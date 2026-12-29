@@ -1,6 +1,6 @@
 # Layouts
 
-> **Work in progress.** The app arranges the workout screen from a layout file: rows of modules above and below the dial, in columns, with optional modules left out. It doesn't draw panels, the sides of the dial, a layer behind it, a low dial, other versions of a module or Free Lift differences yet, and there is no way to load your own. Names and details can still change. Tell us what's missing or wrong.
+> **Work in progress.** The app arranges the workout screen from a layout file: rows of modules above and below the dial, in columns, with optional modules left out. It doesn't draw panels, the sides of the dial, a layer behind it, a low dial, other versions of a module (except the `modes` row) or Free Lift differences yet, and there is no way to load your own. Names and details can still change. Tell us what's missing or wrong.
 
 A **layout** decides what is on the workout screen, where it sits, and when it shows. It's a small text file (JSON) with no code in it, so it's safe to share. A **skin** decides how things look: colors, fonts, corners, borders. Any skin works with any layout. Skins build on the [theme packs](https://github.com/brombomb/swonal-ui/blob/main/docs/THEMES.md) swonal already has.
 
@@ -89,7 +89,7 @@ Free Lift can have its own differences too, for example session history where a 
 | `log-set` | Complete & Log Set, and stopping the automatic log | On screen: `set` | `upper`, `lower`, `bottom` | 244 x 52 |
 | `rest` | Rest countdown, +15 s, skip | On screen: `rest` | `upper`, `lower`, `bottom` | 360 x 56 |
 | `weight-steps` | −5, −1, +1, +5 | Reachable: always | `upper`, `lower`, `bottom` | 440 x 54 |
-| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218 |
+| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218, 490 x 114 |
 | `attachment` | Bar, Handles, Rope, Straps | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 280 x 48 |
 | `navigate` | Previous, next, routines and exercises, and today's routine | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 320 x 40 |
 | `finish` | Finish the workout | Reachable: `ready`, `set`, `rest` | `upper`, `left`, `right`, `lower`, `bottom` | 96 x 52 |
@@ -97,6 +97,8 @@ Free Lift can have its own differences too, for example session history where a 
 | `status` | Whether the Tonal is connected | Reachable: `ready`, `set`, `rest` | `top` | 40 x 48 |
 | `menu` | Calendar, phone, friends, history, settings | Reachable: `ready`, `set`, `rest` | `top` | 330 x 48 |
 <!-- /GENERATED:required -->
+
+`modes` comes in two versions: `buttons` (the usual block, two by two) and `row` (all six in one line, with a "+" before the assists).
 
 **Warnings are not modules**, and neither is the dial. The app draws the warnings itself, on top, in every layout (safety cutout, motor not answering, start point moved, and so on). They never cover the dial. The dial has its [own part](#dial-styles) in the file.
 

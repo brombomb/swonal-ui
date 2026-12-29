@@ -213,6 +213,27 @@ class ScreenPlanTest {
     }
 
     @Test
+    fun `the modes fit in one row, with the assists after the plus`() {
+        val row = """{ "module": "modes", "version": "row" }"""
+        val inARow = classic.replace("\"modes\"", row)
+        val plan = plan(inARow)
+        val built = plan.below.single { it.modules == listOf(LayoutModule.MODES) }
+        assertNull(built.today)
+        assertEquals("row", (built.row!!.items.single() as LayoutItem.Module).version.id)
+        assertTrue(ScreenArrangement.neededHeightDp(plan) < ScreenArrangement.neededHeightDp(plan(classic)))
+        // Also as the first row above the dial, and in today's screen with the other rows as they are.
+        assertEquals("modes", ids(plan(file(listOf(row, head), classicLower - "\"modes\"",
+            mapOf("lower" to (classicLower - "\"modes\"").map { if (it == telemetry) "\"rest\"" else it }))).upper).first())
+
+        val source = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenBuilder.kt").readText()
+        val order = source.substringAfter("private fun modeButtonsInARow()").substringAfter("val views = listOf(").substringBefore(")\n")
+        assertEquals(
+            listOf("btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "plus", "btnModeSpotter", "btnModeBurnout"),
+            order.split(",").map { it.trim().removePrefix("binding.") }
+        )
+    }
+
+    @Test
     fun `today's boxes are the views they are named after`() {
         val source = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenBuilder.kt").readText()
         val moved = Regex("""TodayBox\.(\w+) -> binding\.(\w+)""").findAll(source).associate { it.groupValues[1] to it.groupValues[2] }

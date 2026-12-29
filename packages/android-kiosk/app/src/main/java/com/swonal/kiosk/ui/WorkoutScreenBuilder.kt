@@ -136,14 +136,17 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 orientation = LinearLayout.VERTICAL
                 if (i > 0) setPadding(dp(COLUMN_GAP), 0, 0, 0)
             }
-            items.map { (it as LayoutItem.Module).module }.forEachIndexed { j, module ->
-                val unit = unit(module, fullWidth = columns.size == 1)
+            items.map { it as LayoutItem.Module }.forEachIndexed { j, item ->
+                val module = item.module
+                val unit = unit(module, fullWidth = columns.size == 1, version = item.version.id)
                 if (j > 0) unit.setPadding(0, dp(STACK_GAP) + unit.paddingTop, 0, unit.paddingBottom)
                 column.addView(unit, LayoutParams(match, wrap))
                 if (module == LayoutModule.EXERCISE) exerciseAnchor = card
             }
             card.addView(column, LayoutParams(0, wrap, shares[i]))
         }
+        // A narrow navigate keeps room under its buttons: centred on that, its neighbor would sit low.
+        if (columns.size > 1 && LayoutModule.NAVIGATE in row.modules) card.gravity = Gravity.TOP
         card.shares = shares
         card.layoutParams = FrameLayout.LayoutParams(match, wrap).apply { topMargin = dp(ROW_GAP) }
         return card
@@ -168,7 +171,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         if (module == LayoutModule.SYMMETRY) binding.symmetryColumn else binding.velocityColumn
 
     /** One module as one movable box of its own views. */
-    private fun unit(module: LayoutModule, fullWidth: Boolean): LayoutBox {
+    private fun unit(module: LayoutModule, fullWidth: Boolean, version: String = module.defaultVersion.id): LayoutBox {
         val box = LayoutBox(context).apply { orientation = LinearLayout.VERTICAL }
         fun horizontal() {
             box.orientation = LinearLayout.HORIZONTAL
@@ -222,7 +225,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 detach(binding.modifierControlRow)
                 head.addView(binding.modifierControlRow)
                 box.addView(head, LayoutParams(match, dp(MODE_HEAD_HEIGHT)))
-                take(modeGrid, height = dimen(R.dimen.kiosk_setup_height))
+                if (version == "row") box.addView(modeButtonsInARow(), LayoutParams(match, dp(48)).apply { topMargin = dp(6) })
+                else take(modeGrid, height = dimen(R.dimen.kiosk_setup_height))
                 take(binding.experimentalModesRow)
             }
             LayoutModule.REPS -> {
@@ -275,6 +279,29 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 error("${module.id} is not a row module")
         }
         return box
+    }
+
+    /** The six mode buttons side by side, with a "+" before the assists, which add to the mode. */
+    private fun modeButtonsInARow(): View {
+        val plus = binding.tvAssistHeader
+        val views = listOf(
+            binding.btnModeStandard, binding.btnModeEccentric, binding.btnModeChains, binding.btnModeSmartFlex, plus,
+            binding.btnModeSpotter, binding.btnModeBurnout
+        )
+        plus.text = "+"
+        plus.textSize = 16f
+        plus.gravity = Gravity.CENTER
+        plus.contentDescription = "Assist, optional, adds to the mode"
+        // Apart, except at either side of the "+" and after the last one.
+        val spaced = setOf<View>(binding.btnModeStandard, binding.btnModeEccentric, binding.btnModeChains, binding.btnModeSpotter)
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        views.forEach { view ->
+            detach(view)
+            val params = if (view === plus) LayoutParams(dp(26), match) else LayoutParams(0, match, 1f)
+            if (view in spaced) params.marginEnd = dp(8)
+            row.addView(view, params)
+        }
+        return row
     }
 
     private companion object {
