@@ -8,6 +8,18 @@ import org.junit.jupiter.api.Test
 
 class LookLogicTest {
 
+    @Test
+    fun `balance shows for every bar lift and both arms together, not for one arm or alternating`() {
+        fun lift(accessory: String, sides: String) =
+            Exercise(id = "x", name = "X", muscleGroup = "Chest", accessory = accessory, sides = sides, unilateral = sides != "together")
+        assertTrue(showsBalance(null))
+        assertTrue(showsBalance(lift("BAR", "together")))
+        assertTrue(showsBalance(lift("BAR", "alternating")))
+        assertTrue(showsBalance(lift("HANDLES", "together")))
+        assertFalse(showsBalance(lift("HANDLES", "alternating")))
+        assertFalse(showsBalance(lift("HANDLES", "one-side")))
+    }
+
     // --- Which screen shows
 
     @Test

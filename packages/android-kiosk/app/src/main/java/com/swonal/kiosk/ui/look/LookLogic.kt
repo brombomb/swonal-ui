@@ -1,6 +1,8 @@
 package com.swonal.kiosk.ui.look
 
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.SidesLabel
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -8,6 +10,10 @@ import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** Whether left and right should match, so the dial shows the balance: any lift on the bar, or both arms together. */
+internal fun showsBalance(ex: Exercise?): Boolean =
+    ex == null || ex.accessory.equals("BAR", ignoreCase = true) || SidesLabel.sidesOf(ex) == ExerciseFields.SIDES_TOGETHER
 
 /** The new look's screens. [LIFT] is the only one with the load dial. */
 internal enum class LookScreen { WHO, HOME, FREE, SHARE, LIFT }

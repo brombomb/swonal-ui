@@ -22,6 +22,7 @@ import {
   RestOver,
   RingDrag,
   SetTrace,
+  showsBalance,
   shownScreen,
 } from '../utils/newLook';
 import { sidesOf, sidesRepsSuffix } from '../utils/sidesLabel';
@@ -197,7 +198,7 @@ export const KioskLook: React.FC<Props> = (props) => {
   const trace = useRef(new SetTrace());
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const balanceDot = useRef<SVGCircleElement>(null);
-  const evenArms = !ex || sidesOf(ex) === 'together';
+  const evenArms = showsBalance(ex);
   useEffect(() => {
     let wasOn = false;
     let last = 0;
@@ -374,7 +375,7 @@ export const KioskLook: React.FC<Props> = (props) => {
   const found = useMemo(() => pickExercises(exercises, movement, part, query), [exercises, movement, part, query]);
 
   // ---- arm guides: up while an arm moves or has to, faded out once set, gone with the weight on
-  const target = ex && ex.place !== 'off-tonal' ? ex : undefined;
+  const armEx = ex && ex.place !== 'off-tonal' ? ex : undefined;
   const armed = known && !!telemetry.arm_positions?.height;
   const motion = useRef(new ArmMotion());
   const [armsMoving, setArmsMoving] = useState(false);
@@ -386,7 +387,7 @@ export const KioskLook: React.FC<Props> = (props) => {
     const over = setTimeout(() => setArmsMoving(false), left);
     return () => clearTimeout(over);
   }, [telemetry.arm_positions, armsLive]);
-  const guide = !armsLive ? 'hidden-now' : armsMoving || (target && !armsSet(target, telemetry.arm_positions)) ? '' : 'gone';
+  const guide = !armsLive ? 'hidden-now' : armsMoving || (armEx && !armsSet(armEx, telemetry.arm_positions)) ? '' : 'gone';
 
   const timed = !!step?.targetSeconds;
   // Past zero the rest clock counts up until the next lift. A timed step needs its own button as soon as the rest is up.
@@ -695,7 +696,7 @@ export const KioskLook: React.FC<Props> = (props) => {
               <button type="button" className="look-at look-pill" style={{ left: 26, top: 292, height: 34 }} onClick={swonal.interval.toggle}>{time} · start or pause</button>
             )}
 
-            {armed && (['left', 'right'] as const).map((side) => <ArmGuide key={side} ex={target} arms={telemetry.arm_positions} side={side} phase={guide} />)}
+            {armed && (['left', 'right'] as const).map((side) => <ArmGuide key={side} ex={armEx} arms={telemetry.arm_positions} side={side} phase={guide} />)}
 
             <svg
               className="look-at look-dial" style={{ left: 220 - MID, top: 444 - MID }} width={DIAL} height={DIAL} viewBox={`0 0 ${DIAL} ${DIAL}`}

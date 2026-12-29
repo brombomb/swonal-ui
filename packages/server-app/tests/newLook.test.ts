@@ -2,11 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  engages, type LookPlace, lowestLoad, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, shownScreen, smoothLine,
+  engages, type LookPlace, lowestLoad, movePlace, movementOf, offOnTouch, pickExercises, RestOver, RingDrag, SetTrace, showsBalance, shownScreen, smoothLine,
 } from '../src/client/src/utils/newLook';
 
 const at = (p: Partial<LookPlace>): LookPlace => ({ chosen: 'home', weightOn: false, workoutOpen: false, ...p });
 const cable = (position: number, velocity = 0) => ({ position, velocity });
+
+describe('balance on the dial', () => {
+  it('shows for every bar lift and both arms together, not for one arm or alternating', () => {
+    expect(showsBalance(undefined)).toBe(true);
+    expect(showsBalance({ accessory: 'BAR', unilateral: false, sides: 'together' })).toBe(true);
+    expect(showsBalance({ accessory: 'BAR', unilateral: true, sides: 'alternating' })).toBe(true);
+    expect(showsBalance({ accessory: 'HANDLES', unilateral: false, sides: 'together' })).toBe(true);
+    expect(showsBalance({ accessory: 'HANDLES', unilateral: true, sides: 'alternating' })).toBe(false);
+  });
+});
 
 describe('what a free lift starts at', () => {
   const hook = fs.readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8').replace(/\r\n/g, '\n');

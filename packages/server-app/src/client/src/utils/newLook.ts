@@ -1,5 +1,10 @@
 import type { Exercise } from '../types';
 import type { WeightLoad } from './motorCommands';
+import { sidesOf } from './sidesLabel';
+
+/** Whether left and right should match, so the dial shows the balance: any lift on the bar, or both arms together. */
+export const showsBalance = (ex: Pick<Exercise, 'accessory' | 'unilateral' | 'sides'> | null | undefined): boolean =>
+  !ex || ex.accessory?.toUpperCase() === 'BAR' || sidesOf(ex) === 'together';
 
 /** Whether the new look is on in this browser (off until it is turned on). */
 export const newLookOn = (): boolean =>

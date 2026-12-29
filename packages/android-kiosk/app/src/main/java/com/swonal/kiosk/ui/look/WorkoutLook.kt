@@ -20,7 +20,6 @@ import com.swonal.kiosk.model.ArmGuideVisibility
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
-import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.RepAdjustPolicy
@@ -434,9 +433,7 @@ internal class WorkoutLook(
     }
 
     fun onVbt(vbt: VbtMetrics) {
-        val ex = ui.activeExercise
-        val even = ex == null || SidesLabel.sidesOf(ex) == ExerciseFields.SIDES_TOGETHER
-        dial.setBalance(if (even) (vbt.symmetry.puckPercent - 50f) / 44f else Float.NaN)
+        dial.setBalance(if (showsBalance(ui.activeExercise)) (vbt.symmetry.puckPercent - 50f) / 44f else Float.NaN)
     }
 
     fun setMotorUnknown(unknown: Boolean) {
