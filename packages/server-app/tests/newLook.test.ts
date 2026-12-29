@@ -98,6 +98,13 @@ describe('the graphs', () => {
     const last = new SetTrace();
     for (let i = 0; i <= SetTrace.CAP; i++) last.add(cable(i === SetTrace.CAP ? 90 : 0), cable(0));
     expect(last.points.at(-1)?.l).toBe(90);
+    // From then on two frames make a point, with the faster of the two: the newest reps aren't stretched
+    const n = last.points.length;
+    last.add(cable(91, 70), cable(0));
+    expect(last.points.length).toBe(n);
+    last.add(cable(92, 40), cable(0));
+    expect(last.points.length).toBe(n + 1);
+    expect(last.points.at(-1)).toMatchObject({ l: 92, vl: 70 });
   });
 });
 

@@ -139,6 +139,7 @@ export class SetTrace {
   static readonly CAP = 600;
   points: Point[] = [];
   private perPoint = 1; // frames each point stands for
+  private held = { n: 0, vl: 0, vr: 0 }; // the frames of the point being filled
   private base: { l: number; r: number } | null = null;
   private prev = { l: 0, r: 0 };
   private pull = { l: false, r: false };
@@ -149,6 +150,7 @@ export class SetTrace {
   reset() {
     this.points = [];
     this.perPoint = 1;
+    this.held = { n: 0, vl: 0, vr: 0 };
     this.base = null;
     this.pull = { l: false, r: false };
     this.peakRange = 0;
@@ -183,7 +185,13 @@ export class SetTrace {
     this.last = { l, r }; // the way back stops counting at once
     this.peakRange = Math.max(this.peakRange, p.l, p.r);
     this.peakSpeed = Math.max(this.peakSpeed, p.vl, p.vr);
-    this.points.push(p);
+    const held = { n: this.held.n + 1, vl: Math.max(this.held.vl, p.vl), vr: Math.max(this.held.vr, p.vr) };
+    if (held.n < this.perPoint) {
+      this.held = held;
+      return;
+    }
+    this.held = { n: 0, vl: 0, vr: 0 };
+    this.points.push({ ...p, vl: held.vl, vr: held.vr });
     if (this.points.length > SetTrace.CAP) this.halve();
   }
 
