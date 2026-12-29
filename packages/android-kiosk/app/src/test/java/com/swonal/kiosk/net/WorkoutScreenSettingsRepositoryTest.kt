@@ -236,9 +236,10 @@ class WorkoutScreenSettingsRepositoryTest {
                 Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 200L)
 
                 // Relayed frames reading the weight off don't speak for this Tonal: its "on" stands.
-                repeat(6) {
+                awaitTrue("a relayed off frame shown") {
                     server.send(SERVER_OFF)
                     Thread.sleep(50)
+                    !r.telemetryFlow.value.weightEnabled
                 }
                 assertTrue(r.isWeightCurrentlyEngaged(), "a relayed server frame cleared this Tonal's weight on")
                 assertFalse(r.isWeightConfirmedOff() || r.weightOffConfirmedForTest(), "a relayed server frame confirmed off")

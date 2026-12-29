@@ -23,6 +23,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
@@ -222,7 +223,8 @@ class StaleTelemetryGatesTest {
         await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
         daemon.drop()
         await("the local link down") { !repo.localDaemon.connected.value }
-        stream { server.frame(source = "kiosk"); server.frame(source = "daemon") }
+        stream { server.frame(lb = 46.0, source = "kiosk"); server.frame(lb = 46.0, source = "daemon") }
+        awaitRelayedShown(46.0)
         assertTrue(repo.loadBlockedNow(), "a step change went ahead on a relayed frame")
         assertRefusesEngageAndChange("a relayed frame vouched for this motor")
 
@@ -240,7 +242,8 @@ class StaleTelemetryGatesTest {
         startKiosk(localDaemon = true)
         await("local off", tick = { daemon.frame() }) { repo.weightOffConfirmedForTest() }
         Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 200)
-        stream { server.frame(source = "daemon") }
+        stream { server.frame(lb = 46.0, source = "daemon") }
+        awaitRelayedShown(46.0)
         assertTrue(repo.localDaemon.connected.value)
         assertTrue(repo.loadBlockedNow())
         assertRefusesEngageAndChange("a relayed frame vouched for a stalled local stream")
@@ -252,7 +255,8 @@ class StaleTelemetryGatesTest {
         await("local on", tick = { daemon.frame(weightOn = true) }) { repo.isWeightCurrentlyEngaged() }
         daemon.drop()
         await("the local link down") { !repo.localDaemon.connected.value }
-        stream(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300) { server.frame(source = "kiosk") }
+        stream(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300) { server.frame(lb = 46.0, source = "kiosk") }
+        awaitRelayedShown(46.0)
         assertTrue(repo.isWeightCurrentlyEngaged(), "a relayed frame cleared the daemon's weight on")
     }
 
@@ -266,7 +270,7 @@ class StaleTelemetryGatesTest {
         repo.afterFrameArrivedForTest = { frame ->
             if (frame.targetWeightLb == 81.0) {
                 stalled.countDown()
-                Thread.sleep(MotorAccessoryGate.ENGAGE_SETTLE_MS + 600)
+                Thread.sleep(MotorAccessoryGate.ENGAGE_SETTLE_MS + 100)
             }
             if (frame.targetWeightLb == 82.0) handled.countDown()
         }
@@ -274,12 +278,21 @@ class StaleTelemetryGatesTest {
         daemon.frame(lb = 82.0)
         assertTrue(stalled.await(5, TimeUnit.SECONDS))
         await("both received") { repo.localDaemon.lastLocalTelemetry.value?.targetWeightLb == 82.0 }
-        Thread.sleep(50)
+        Thread.sleep(5) // the press is later than frame 82 by the millisecond clock
         // A Smart Handle press: an engage request made after both frames came in.
+        val pressedAt = System.nanoTime()
         repo.handleServerMessageForTest(handlePress())
         assertTrue(handled.await(5, TimeUnit.SECONDS))
-        Thread.sleep(50)
-        assertTrue(repo.loadBlockedNow(), "a frame from before the press resolved it")
+        Thread.sleep(5)
+        val blocked = repo.loadBlockedNow()
+        // The case itself: past the settle window, with the pre-press frame still fresh, so staleness isn't why.
+        // A machine too slow to land between the two skips rather than passes.
+        assumeTrue(
+            (System.nanoTime() - pressedAt) / 1_000_000L > MotorAccessoryGate.ENGAGE_SETTLE_MS &&
+                repo.localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS),
+            "too slow to reach the case"
+        )
+        assertTrue(blocked, "a frame from before the press resolved it")
 
         await("a later frame resolves it", tick = { daemon.frame() }) { !repo.loadBlockedNow() }
     }
@@ -338,6 +351,70 @@ class StaleTelemetryGatesTest {
         assertTrue(handled.await(10, TimeUnit.SECONDS))
         assertEquals(81.0, repo.latestTelemetryFrame().targetWeightLb)
         assertEquals(false, vouched, "a frame that old confirmed the weight off")
+    }
+
+    /** A relayed frame at [lb], sent reading the weight off, reached the screen. */
+    private fun awaitRelayedShown(lb: Double) = await("a relayed frame shown") {
+        repo.latestTelemetryFrame().let { it.targetWeightLb == lb && !it.weightEnabled }
+    }
+
+    private fun relayed(lb: Double, weightOn: Boolean = false, paired: Boolean = false) =
+        com.swonal.kiosk.model.WsInboundMessage.Telemetry(
+            com.swonal.kiosk.model.TelemetryFrame(weightEnabled = weightOn, targetWeightLb = lb), fromPairedKiosk = paired
+        )
+
+    @Test
+    fun `server only, a daemon frame reading on never passes as off while it replaces a paired kiosk's`() {
+        startKiosk(localDaemon = false)
+        repo.handleServerMessageForTest(relayed(45.0))
+        repo.handleServerMessageForTest(relayed(46.0, paired = true))
+        val seen = mutableListOf<Boolean>()
+        // Runs as the daemon's frame is being taken in, before it is published.
+        repo.assistedRepClockForTest = {
+            seen += repo.weightOffConfirmedForTest()
+            seen += repo.isWeightConfirmedOff()
+            seen += repo.workoutScreenMayChange()
+            seen += !repo.loadBlockedNow()
+            1L
+        }
+        repo.handleServerMessageForTest(relayed(47.0, weightOn = true))
+        assertEquals(List(4) { false }, seen)
+        assertTrue(repo.isWeightCurrentlyEngaged())
+    }
+
+    @Test
+    fun `server only, a paired kiosk's time never vouches for a late daemon frame`() {
+        startKiosk(localDaemon = false)
+        repo.handleServerMessageForTest(relayed(45.0))
+        var unblocked: Boolean? = null
+        repo.afterFrameArrivedForTest = { frame ->
+            // The daemon's frame 81 has arrived: then a press, and past its settle window a paired kiosk's frame.
+            if (frame.targetWeightLb == 81.0) {
+                repo.handleServerMessageForTest(handlePress())
+                val settled = System.nanoTime() + (MotorAccessoryGate.ENGAGE_SETTLE_MS + 50) * 1_000_000L
+                while (System.nanoTime() < settled) Thread.onSpinWait()
+                repo.handleServerMessageForTest(relayed(46.0, paired = true))
+            }
+        }
+        repo.assistedRepClockForTest = {
+            if (repo.latestTelemetryFrame().targetWeightLb == 46.0 && unblocked == null) unblocked = !repo.loadBlockedNow()
+            1L
+        }
+        repo.handleServerMessageForTest(relayed(81.0))
+        assertEquals(false, unblocked, "a paired kiosk's frame time resolved the press")
+        assertTrue(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `server only, a paired kiosk's frame landing mid-check doesn't confirm off`() {
+        startKiosk(localDaemon = false)
+        repo.handleServerMessageForTest(relayed(45.0, weightOn = true))
+        repo.midWeightOffCheckForTest = {
+            repo.midWeightOffCheckForTest = null
+            repo.handleServerMessageForTest(relayed(46.0, paired = true))
+        }
+        assertFalse(repo.isWeightConfirmedOff())
+        assertEquals(46.0, repo.latestTelemetryFrame().targetWeightLb, "the paired frame landed mid-check")
     }
 
     private fun handlePress() = com.swonal.kiosk.model.WsInboundMessage.Handle(
