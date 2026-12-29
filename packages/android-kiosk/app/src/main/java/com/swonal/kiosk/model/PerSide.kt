@@ -86,37 +86,70 @@ object PerSide {
 
     fun setCount(rows: Int, side1: Int, side2: Int): Int = rows - minOf(side1, side2)
 
-    /**
-     * Set numbers to show for rows with these [sides], in the order logged: 1, 2, 3..., a Side 2 right
-     * after a Side 1 keeping its number.
-     */
-    fun setNumbers(sides: List<Int?>): List<Int> {
-        var n = 0
-        return sides.mapIndexed { i, side -> if (side == 2 && i > 0 && sides[i - 1] == 1) n else ++n }
-    }
+    /** A logged row as far as pairing sides goes. Only rows of the same [group] pair. */
+    data class SideRow(val side: Int?, val setNumber: Int = 0, val group: Any? = null)
 
     /**
-     * [newestFirst] with the two sides of each set as one: a Side 2 and the Side 1 logged just before it
-     * become one entry with the fewer reps and the lower weight, so a set is only as strong as its weaker side.
+     * For each of [rows], in the order lifted, the index of its set's first row: a side and the last unpaired row
+     * of the other side are one set, with the same set number first. Either side may be lifted first. Same rule as
+     * server-app's setOfRows.
      */
-    fun mergeSides(newestFirst: List<SetLog>): List<SetLog> {
-        val out = ArrayList<SetLog>()
-        var i = 0
-        while (i < newestFirst.size) {
-            val set = newestFirst[i]
-            val before = newestFirst.getOrNull(i + 1)
-            if (set.side == 2 && before?.side == 1 && before.sessionId == set.sessionId) {
-                out += set.copy(
-                    repsCompleted = minOf(set.repsCompleted, before.repsCompleted),
-                    weightLb = minOf(set.weightLb, before.weightLb)
-                )
-                i += 2
+    fun setOfRows(rows: List<SideRow>): IntArray {
+        val setOf = IntArray(rows.size) { it }
+        val waiting = ArrayList<Int>()
+        rows.forEachIndexed { i, row ->
+            if (row.side != 1 && row.side != 2) return@forEachIndexed
+            val others = waiting.filter { rows[it].group == row.group && rows[it].side != row.side }
+            val other = others.lastOrNull { rows[it].setNumber == row.setNumber } ?: others.lastOrNull()
+            if (other != null) {
+                waiting.remove(other)
+                setOf[i] = other
             } else {
-                out += set
-                i++
+                waiting += i
             }
         }
-        return out
+        return setOf
+    }
+
+    /** Set numbers to show for rows with these [sides], in the order logged: 1, 2, 3..., a set's two sides sharing one. */
+    fun setNumbers(sides: List<Int?>): List<Int> {
+        val setOf = setOfRows(sides.map { SideRow(it) })
+        val numbers = IntArray(sides.size)
+        var n = 0
+        for (i in sides.indices) numbers[i] = if (setOf[i] == i) ++n else numbers[setOf[i]]
+        return numbers.toList()
+    }
+
+    /** How many of a lifter's latest rows of an exercise the +5 lb hint reads: its latest workout's, to pair sides. */
+    const val OVERLOAD_RECENT_ROWS = 64
+
+    private fun setsOf(newestFirst: List<SetLog>): IntArray =
+        setOfRows(newestFirst.asReversed().map { SideRow(it.side, it.setNumber, it.sessionId) })
+
+    /**
+     * [newestFirst] with the two sides of each set as one, where its later side was: the fewer reps and the lower
+     * weight of the two, so a set is only as strong as its weaker side.
+     */
+    fun mergeSides(newestFirst: List<SetLog>): List<SetLog> {
+        val setOf = setsOf(newestFirst)
+        val out = LinkedHashMap<Int, SetLog>()
+        newestFirst.forEachIndexed { i, set ->
+            val key = setOf[newestFirst.lastIndex - i]
+            val later = out[key]
+            out[key] = later?.copy(
+                repsCompleted = minOf(later.repsCompleted, set.repsCompleted),
+                weightLb = minOf(later.weightLb, set.weightLb)
+            ) ?: set
+        }
+        return out.values.toList()
+    }
+
+    /** Whether the latest set of [newestFirst] is complete: it has no side, or both of its sides are logged. */
+    fun latestSetFinished(newestFirst: List<SetLog>): Boolean {
+        val side = newestFirst.firstOrNull()?.side
+        if (side != 1 && side != 2) return true
+        val setOf = setsOf(newestFirst)
+        return setOf.last() != newestFirst.lastIndex
     }
 
     /** Rows of `sl` with side 1 (or 2) in a grouped query; [setCount]'s arguments. */

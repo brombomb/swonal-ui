@@ -78,7 +78,15 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
-import { isOneSideMove, oneSideLookup, perSideToStore, routineSetLine, switchSidesHint } from '../utils/perSide';
+import {
+  isOneSideMove,
+  itemIsPerSide,
+  offersSidesPick,
+  oneSideLookup,
+  perSideToStore,
+  routineSetLine,
+  switchSidesHint,
+} from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
@@ -3049,13 +3057,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                               </span>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 {/* One-side moves run each set on both sides (Side 1, then Side 2) unless set to one side. */}
-                                {ex && (isOneSideMove(ex) || typeof item.perSide === 'boolean') && (() => {
-                                  const bothSides = item.perSide ?? isOneSideMove(ex);
+                                {ex && offersSidesPick(item, ex) && (() => {
+                                  const bothSides = itemIsPerSide(item, () => isOneSideMove(ex));
                                   return (
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        updateBlockItem(bIdx, iIdx, { perSide: perSideToStore(!bothSides, ex) })
+                                        updateBlockItem(bIdx, iIdx, { perSide: perSideToStore(!bothSides, ex, item) })
                                       }
                                       className="elevated-pill px-1.5 py-1 rounded-lg text-xs font-bold"
                                       aria-label={`${ex.name}: ${bothSides ? 'both sides, each set as Side 1 then Side 2' : 'one side per set'}. Tap to change.`}

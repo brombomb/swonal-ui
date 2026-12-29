@@ -48,6 +48,29 @@ export function loggedSetCount(rows: ReadonlyArray<{ side?: number | null }>): n
 }
 
 /**
+ * The set each logged row belongs to (row id -> the id of the set's first row), rows in the order lifted: a side
+ * and the last unpaired row of the exercise's other side are one set, with the same set number first.
+ */
+export function setOfRows(
+  rows: ReadonlyArray<{ id: string; exerciseId: string; setNumber: number; side?: number | null }>
+): Map<string, string> {
+  const setOf = new Map<string, string>();
+  const waiting: Array<(typeof rows)[number]> = [];
+  for (const row of rows) {
+    if (row.side !== 1 && row.side !== 2) {
+      setOf.set(row.id, row.id);
+      continue;
+    }
+    const others = waiting.filter((o) => o.exerciseId === row.exerciseId && o.side !== row.side);
+    const other = others.filter((o) => o.setNumber === row.setNumber).at(-1) ?? others.at(-1);
+    if (other) waiting.splice(waiting.indexOf(other), 1);
+    else waiting.push(row);
+    setOf.set(row.id, other?.id ?? row.id);
+  }
+  return setOf;
+}
+
+/**
  * Whether a set logged on `side` keeps the lifter's Work-In turn: Side 1 does, so each partner does both sides of a
  * one-side set before the rotation hands over (after Side 2). Any other set rotates. Same rule as the kiosk
  * (PerSide.keepsWorkInTurn).

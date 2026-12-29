@@ -188,5 +188,23 @@
         { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 10, "restSeconds": 30, "note": "Brace" }
       ]
     }
+  ],
+  "builderPicks": [
+    {"name": "a one-side move follows the exercise", "oneSide": true, "item": {}, "offered": true, "bothSides": true, "afterTap": false},
+    {"name": "a one-side move set to one side", "oneSide": true, "item": {"perSide": false}, "offered": true, "bothSides": false, "afterTap": null},
+    {"name": "a timed one-side move runs one side until picked", "oneSide": true, "item": {"targetSeconds": 30}, "offered": true, "bothSides": false, "afterTap": true},
+    {"name": "a program one-side move picked for both sides", "oneSide": true, "item": {"programLoadPct": 70, "perSide": true}, "offered": true, "bothSides": true, "afterTap": null},
+    {"name": "a program one-side move stored as one side", "oneSide": true, "item": {"programLoadPct": 70, "perSide": false}, "offered": true, "bothSides": false, "afterTap": true},
+    {"name": "a together move offers no pick", "oneSide": false, "item": {}, "offered": false, "bothSides": false, "afterTap": true},
+    {"name": "a together move opted out offers no pick", "oneSide": false, "item": {"perSide": false}, "offered": false, "bothSides": false, "afterTap": true},
+    {"name": "a together move set to both sides", "oneSide": false, "item": {"perSide": true}, "offered": true, "bothSides": true, "afterTap": null}
+  ],
+  "overloadSets": [
+    {"name": "Side 2 first, two sets", "newestFirst": [{"side": 1, "reps": 12}, {"side": 2, "reps": 12}, {"side": 1, "reps": 12}, {"side": 2, "reps": 12}], "lastReps": 12, "ready": true},
+    {"name": "Side 2 first, second set half done", "newestFirst": [{"side": 2, "reps": 8}, {"side": 1, "reps": 8}, {"side": 2, "reps": 8}], "lastReps": 8, "ready": false},
+    {"name": "Side 2 first, the weaker side decides", "newestFirst": [{"side": 1, "reps": 6}, {"side": 2, "reps": 12}], "lastReps": 6, "ready": false},
+    {"name": "Side 1 alone", "newestFirst": [{"side": 1, "reps": 12}], "lastReps": 12, "ready": false},
+    {"name": "Side 2 alone", "newestFirst": [{"side": 2, "reps": 12}], "lastReps": 12, "ready": false},
+    {"name": "no sides", "newestFirst": [{"side": null, "reps": 8}, {"side": null, "reps": 8}], "lastReps": 8, "ready": true}
   ]
 }

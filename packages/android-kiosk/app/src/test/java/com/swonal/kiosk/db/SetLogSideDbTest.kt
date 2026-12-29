@@ -288,4 +288,55 @@ class SetLogSideDbTest {
             db.close()
         }
     }
+
+    @Test
+    fun `last time pairs sides lifted Side 2 first, and a 0-rep side never pairs across sets`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            val sess = engine.createSession("u-1")
+            suspend fun log(n: Int, reps: Int, side: Int) {
+                engine.logSet(sess.id, "u-1", "ex-pallof", n, "standard", 0, 20.0, reps, restSeconds = 0, plan = SetPlan(side = side))
+                delay(5)
+            }
+            // Side 2 first for two sets, then a set whose Side 1 got no reps and one whose Side 2 got none.
+            log(1, 8, 2)
+            log(1, 10, 1)
+            log(1, 7, 2)
+            log(1, 9, 1)
+            log(1, 0, 1)
+            log(1, 6, 2)
+            log(1, 5, 1)
+            log(1, 0, 2)
+            engine.completeSession(sess.id)
+            val last = LastTimeQueries.lastTime(db, "u-1", "ex-pallof", excludeSessionId = null)!!
+            assertEquals(
+                listOf(LastTimeSet(20.0, 10, 8), LastTimeSet(20.0, 9, 7), LastTimeSet(20.0, 6), LastTimeSet(20.0, 5)),
+                last.sets
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `the overload hint reads enough sets to pair sides lifted Side 2 first`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            val sess = engine.createSession("u-1")
+            // Two weak sets (Side 2, then Side 1), then a strong Side 2 whose Side 1 is still to come.
+            for ((side, reps) in listOf(2 to 5, 1 to 5, 2 to 5, 1 to 5, 2 to 12)) {
+                engine.logSet(sess.id, "u-1", "ex-pallof", 1, "standard", 0, 20.0, reps, restSeconds = 0, plan = SetPlan(side = side))
+                delay(5)
+            }
+            val hint = engine.getOverloadSuggestion("u-1", "ex-pallof")!!
+            assertEquals(12, hint.lastReps)
+            assertEquals(false, hint.ready)
+        } finally {
+            db.close()
+        }
+    }
 }

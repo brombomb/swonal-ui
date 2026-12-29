@@ -25,6 +25,7 @@ import {
   isSideSwitch,
   itemIsPerSide,
   loggedSetCount as webLoggedSetCount,
+  offersSidesPick,
   oneSideLookup,
   otherSide,
   perSideToStore,
@@ -54,6 +55,22 @@ interface Fixture {
       targetReps: number;
       restSeconds: number;
     }>;
+  }>;
+  /** The routine builder's per-side pick, shared with the kiosk. */
+  builderPicks: Array<{
+    name: string;
+    oneSide: boolean;
+    item: { perSide?: boolean; targetSeconds?: number; programLoadPct?: number };
+    offered: boolean;
+    bothSides: boolean;
+    afterTap: boolean | null;
+  }>;
+  /** A lifter's latest sets of one exercise and what the +5 lb rule reads from them, shared with the kiosk. */
+  overloadSets: Array<{
+    name: string;
+    newestFirst: Array<{ side: number | null; reps: number }>;
+    lastReps: number;
+    ready: boolean;
   }>;
 }
 
@@ -143,6 +160,20 @@ describe('per-side web helpers', () => {
     expect(perSideToStore(true, row)).toBe(true);
     expect(perSideToStore(false, row)).toBeNull();
   });
+
+  for (const c of fixture.builderPicks) {
+    it(`builder pick: ${c.name}`, () => {
+      const ex = c.oneSide ? pallof : row;
+      const item = { exerciseId: 'x', ...c.item };
+      expect(offersSidesPick(item, ex)).toBe(c.offered);
+      const both = itemIsPerSide(item, () => c.oneSide);
+      expect(both).toBe(c.bothSides);
+      const stored = perSideToStore(!both, ex, item);
+      expect(stored).toBe(c.afterTap);
+      // What is stored is what the pill then shows.
+      expect(itemIsPerSide({ ...item, perSide: stored }, () => c.oneSide)).toBe(!both);
+    });
+  }
 
   it('labels the set line and Up next with the side', () => {
     const step = { setNumber: 1, totalSetsInItem: 2, targetReps: 10 };
@@ -486,6 +517,34 @@ describe('per-side sets through the API, sync, history and MCP', () => {
     expect(ready([set(1, 12)])).toMatchObject({ ready: false, recommendedWeightLb: 30 });
     // Sets without a side as before.
     expect(ready([set(null, 8), set(null, 8)]).ready).toBe(true);
+  });
+
+  for (const c of fixture.overloadSets) {
+    it(`+5 lb rule: ${c.name}`, () => {
+      const sets = c.newestFirst.map((s) => ({ side: s.side, repsCompleted: s.reps, weightLb: 30, sessionId: 's' }));
+      expect(computeOverloadSuggestion(sets, null)).toMatchObject({ lastReps: c.lastReps, ready: c.ready });
+    });
+  }
+
+  it('GET /api/overload reads enough sets to pair sides lifted Side 2 first', async () => {
+    const sid = await newSession();
+    // Two weak sets (Side 2, then Side 1), then a strong Side 2 whose Side 1 is still to come.
+    for (const [side, repsCompleted] of [[2, 5], [1, 5], [2, 5], [1, 5], [2, 12]]) {
+      await logSet(sid, { side, repsCompleted, weightLb: 30 });
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const res = await fetch(`${baseUrl}/api/overload/${userId}/${pallofId}`);
+    expect(await res.json()).toMatchObject({ lastReps: 12, ready: false });
+  });
+
+  it('get_workout_history counts a lone side of two moves as two sets, as their rows do', async () => {
+    const sid = await newSession();
+    await logSet(sid, { side: 1 });
+    await logSet(sid, { side: 2, exerciseId: rowId });
+    const h = await getWorkoutHistory({ userId, limit: 50 });
+    const session = h.sessions.find((s) => s.id === sid)!;
+    expect(session.exercises.map((e) => e.setsDone)).toEqual([1, 1]);
+    expect(session.effort.setsDone).toBe(2);
   });
 
   it('exports give the side: a last CSV column, and a JSON field on per-side sets only', async () => {

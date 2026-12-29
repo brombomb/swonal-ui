@@ -62,11 +62,24 @@ export function itemIsPerSide(
 }
 
 /**
- * The perSide value to store when the builder's toggle is set to [bothSides]: null when that is
- * what the exercise does anyway (so the item keeps following it), else the explicit choice.
+ * Whether the routine builder offers the per-side pick for an item: on one-side moves, and on any item already set
+ * to per side (so it can be turned off again). Same as the kiosk's PerSide.offersPick.
  */
-export function perSideToStore(bothSides: boolean, ex: SidesFields | null | undefined): boolean | null {
-  return bothSides === isOneSideMove(ex) ? null : bothSides;
+export function offersSidesPick(item: { perSide?: boolean | null }, ex: SidesFields | null | undefined): boolean {
+  return isOneSideMove(ex) || item.perSide === true;
+}
+
+/**
+ * The perSide value to store when the builder's toggle is set to [bothSides]: null when that is what [item] does
+ * anyway (so it keeps following the exercise; a program's prescription runs one side), else the explicit choice.
+ */
+export function perSideToStore(
+  bothSides: boolean,
+  ex: SidesFields | null | undefined,
+  item: PrescriptionFields = {}
+): boolean | null {
+  const byDefault = isOneSideMove(ex) && !isProgramPrescription(item);
+  return bothSides === byDefault ? null : bothSides;
 }
 
 /**

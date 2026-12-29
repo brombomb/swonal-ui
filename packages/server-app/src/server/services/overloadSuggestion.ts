@@ -1,3 +1,4 @@
+import { setOfRows } from '../setPlan';
 import { MAX_WEIGHT_LB, MIN_WEIGHT_LB } from '../utils/units';
 
 /**
@@ -5,8 +6,11 @@ import { MAX_WEIGHT_LB, MIN_WEIGHT_LB } from '../utils/units';
  * and the MCP workout history. It looks only at the lifter's most recent sets of one exercise.
  */
 
-/** How many recent sets GET /api/overload reads (newest first). The rule itself uses the first two. */
-export const OVERLOAD_RECENT_SET_COUNT = 4;
+/**
+ * How many recent rows GET /api/overload reads (newest first). The rule itself uses the first two sets; pairing a
+ * set's two sides needs the latest workout's rows from its start.
+ */
+export const OVERLOAD_RECENT_SET_COUNT = 64;
 export const OVERLOAD_BUMP_LB = 5;
 
 export const OVERLOAD_RULE_TEXT =
@@ -19,30 +23,43 @@ export interface OverloadSetInput {
   repsCompleted: number;
   /** 1 or 2 for one side of a one-side move's set. */
   side?: number | null;
+  setNumber?: number;
   sessionId?: string;
 }
 
 /**
- * The sets with the two sides of each one-side set as one: a side 2 and the side 1 logged just before it become
- * one entry with the fewer reps and the lower weight (a set is only as strong as its weaker side). Same as the
- * kiosk's PerSide.mergeSides.
+ * The sets with the two sides of each one-side set as one, where its later side was: the fewer reps and the lower
+ * weight of the two (a set is only as strong as its weaker side). `finished`: the latest set has no side, or both
+ * of its sides. Either side may be lifted first. Same as the kiosk's PerSide.mergeSides / latestSetFinished.
  */
-function mergeSides(newestFirst: readonly OverloadSetInput[]): OverloadSetInput[] {
-  const out: OverloadSetInput[] = [];
-  for (let i = 0; i < newestFirst.length; i += 1) {
-    const set = newestFirst[i];
-    const before = newestFirst[i + 1];
-    if (set.side === 2 && before?.side === 1 && before.sessionId === set.sessionId) {
-      out.push({
-        weightLb: Math.min(set.weightLb, before.weightLb),
-        repsCompleted: Math.min(set.repsCompleted, before.repsCompleted),
-      });
-      i += 1;
-    } else {
-      out.push(set);
-    }
-  }
-  return out;
+function mergeSides(newestFirst: readonly OverloadSetInput[]): { sets: OverloadSetInput[]; finished: boolean } {
+  // setOfRows pairs rows of one exercise: here all are, so the workout stands in for it
+  const rows = newestFirst.map((s, i) => ({
+    id: String(i),
+    exerciseId: String(s.sessionId),
+    setNumber: s.setNumber ?? 0,
+    side: s.side,
+  }));
+  const setOf = setOfRows(rows.reverse());
+  const sets = new Map<string, OverloadSetInput>();
+  const rowsOf = new Map<string, number>();
+  newestFirst.forEach((set, i) => {
+    const key = setOf.get(String(i))!;
+    const later = sets.get(key);
+    rowsOf.set(key, (rowsOf.get(key) ?? 0) + 1);
+    sets.set(
+      key,
+      later
+        ? {
+            weightLb: Math.min(later.weightLb, set.weightLb),
+            repsCompleted: Math.min(later.repsCompleted, set.repsCompleted),
+          }
+        : set
+    );
+  });
+  const latest = newestFirst[0];
+  const finished = (latest?.side !== 1 && latest?.side !== 2) || rowsOf.get(setOf.get('0')!) === 2;
+  return { sets: [...sets.values()], finished };
 }
 
 export interface OverloadSuggestion {
@@ -62,9 +79,8 @@ export function computeOverloadSuggestion(
   recentSetsNewestFirst: readonly OverloadSetInput[],
   pr: { maxWeightLb: number } | null
 ): OverloadSuggestion {
-  const recentSets = mergeSides(recentSetsNewestFirst);
-  // A side 1 whose side 2 is still to come gives the last weight, but no bump yet.
-  const finished = recentSetsNewestFirst[0]?.side !== 1;
+  // A side whose other side is still to come gives the last weight, but no bump yet.
+  const { sets: recentSets, finished } = mergeSides(recentSetsNewestFirst);
   const latest = recentSets[0];
   const twoStrongSets =
     recentSets.length >= 2 &&

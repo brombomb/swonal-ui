@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { prisma } from '../db';
 import { effectiveSides, isBarMove } from '../utils/exerciseFields';
 import { PER_ARM_READ_NOTE } from '../mcp/resistanceModes';
-import { loggedSetCount } from '../setPlan';
+import {
+  loggedSetCount,
+  setOfRows,
+} from '../setPlan';
+export { setOfRows };
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
@@ -410,28 +414,6 @@ const median = (xs: number[]): number | null => {
   const m = Math.floor(s.length / 2);
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-/**
- * The set each logged row belongs to (row id -> the id of the set's first row), rows in the order lifted: a side
- * and the last unpaired row of the exercise's other side are one set, with the same set number first.
- */
-export function setOfRows(
-  rows: ReadonlyArray<{ id: string; exerciseId: string; setNumber: number; side?: number | null }>
-): Map<string, string> {
-  const setOf = new Map<string, string>();
-  const waiting: Array<(typeof rows)[number]> = [];
-  for (const row of rows) {
-    if (row.side !== 1 && row.side !== 2) {
-      setOf.set(row.id, row.id);
-      continue;
-    }
-    const others = waiting.filter((o) => o.exerciseId === row.exerciseId && o.side !== row.side);
-    const other = others.filter((o) => o.setNumber === row.setNumber).at(-1) ?? others.at(-1);
-    if (other) waiting.splice(waiting.indexOf(other), 1);
-    else waiting.push(row);
-    setOf.set(row.id, other?.id ?? row.id);
-  }
-  return setOf;
-}
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 function weightText(lb: number, unit: WeightUnit): string {
@@ -899,7 +881,8 @@ export async function getWorkoutHistory(params: {
       newRecords,
       effort: {
         planSource,
-        setsDone: loggedSetCount(sets),
+        // As its exercises count them: a lone side of one move and one of another are two sets
+        setsDone: setsIn(perSet),
         setsPlanned: loggedSetCount(steps) || null,
         unplannedSets: unplanned,
         repsVsTarget: compared.length

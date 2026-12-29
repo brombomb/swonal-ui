@@ -2,6 +2,7 @@ package com.swonal.kiosk.model
 
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.int
@@ -186,6 +187,57 @@ class PerSideStepsTest {
         assertTrue(PerSide.offersPick(true, oneSideMove = false))
         assertEquals("Both sides", PerSide.pickLabel(true, byDefault = false))
         assertNull(PerSide.togglePick(true, byDefault = false))
+    }
+
+    @Test
+    fun `the builder pick matches the shared cases`() {
+        for (c in fixture.getValue("builderPicks").jsonArray) {
+            val case = c.jsonObject
+            val name = case.getValue("name").jsonPrimitive.content
+            val oneSide = case.getValue("oneSide").jsonPrimitive.content == "true"
+            val item = SwonalJson.decodeFromJsonElement(
+                WorkoutBlockItem.serializer(),
+                JsonObject(
+                    case.getValue("item").jsonObject + mapOf(
+                        "exerciseId" to JsonPrimitive("x"), "sets" to JsonPrimitive(1), "targetReps" to JsonPrimitive(10)
+                    )
+                )
+            )
+            val byDefault = Units.perSideByDefault(item, oneSide)
+            assertEquals(case.getValue("offered").jsonPrimitive.content == "true", PerSide.offersPick(item.perSide, oneSide), name)
+            assertEquals(
+                if (case.getValue("bothSides").jsonPrimitive.content == "true") "Both sides" else "One side",
+                PerSide.pickLabel(item.perSide, byDefault), name
+            )
+            val after = case.getValue("afterTap").jsonPrimitive.content.toBooleanStrictOrNull()
+            assertEquals(after, PerSide.togglePick(item.perSide, byDefault), name)
+        }
+    }
+
+    @Test
+    fun `merging the latest sets matches the shared cases, whichever side was lifted first`() {
+        for (c in fixture.getValue("overloadSets").jsonArray) {
+            val case = c.jsonObject
+            val name = case.getValue("name").jsonPrimitive.content
+            val rows = case.getValue("newestFirst").jsonArray.mapIndexed { i, r ->
+                val o = r.jsonObject
+                SetLog(
+                    id = "$i", sessionId = "s", userId = "u", exerciseId = "ex", weightLb = 30.0,
+                    repsCompleted = o.getValue("reps").jsonPrimitive.int, side = o.getValue("side").jsonPrimitive.content.toIntOrNull()
+                )
+            }
+            val merged = PerSide.mergeSides(rows)
+            assertEquals(case.getValue("lastReps").jsonPrimitive.int, merged.first().repsCompleted, name)
+            // "Ready" needs the latest set finished; the reps and count rule is the engine's.
+            val strong = merged.first().repsCompleted >= 10 ||
+                (merged.size >= 2 && merged.take(2).all { it.repsCompleted >= 8 })
+            assertEquals(case.getValue("ready").jsonPrimitive.content == "true", strong && PerSide.latestSetFinished(rows), name)
+        }
+    }
+
+    @Test
+    fun `sets started on Side 2 are numbered as sets`() {
+        assertEquals(listOf(1, 1, 2, 2), PerSide.setNumbers(listOf(2, 1, 2, 1)))
     }
 
     @Test

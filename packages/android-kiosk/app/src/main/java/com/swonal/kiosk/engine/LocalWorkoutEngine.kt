@@ -1299,11 +1299,11 @@ class LocalWorkoutEngine(
         exerciseId: String,
         limits: WeightLimits = WeightLimits.DEFAULT
     ): OverloadSuggestion {
-        // Both sides of a one-side set are one set, at its weaker side; a Side 1 whose Side 2 is still to come
+        // Both sides of a one-side set are one set, at its weaker side; a side whose other side is still to come
         // gives the last weight but no bump yet. Same rule as server-app's overloadSuggestion.
-        val rows = db.getRecentSetLogsForExercise(userId, exerciseId, limit = 4)
+        val rows = db.getRecentSetLogsForExercise(userId, exerciseId, limit = PerSide.OVERLOAD_RECENT_ROWS)
         val recentSets = PerSide.mergeSides(rows)
-        val finished = rows.firstOrNull()?.side != 1
+        val finished = PerSide.latestSetFinished(rows)
         val pr = db.getPrForExercise(userId, exerciseId)
         val latest = recentSets.firstOrNull()
         val twoStrongSets = recentSets.size >= 2 &&
