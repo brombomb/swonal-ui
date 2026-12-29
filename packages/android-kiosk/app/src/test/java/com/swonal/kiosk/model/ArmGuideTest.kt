@@ -282,6 +282,8 @@ class ArmGuideTest {
         assertEquals(Phase.SHOWN, v.update(null, true, true, arms(height = 5), 20))
         v.toggle()
         assertEquals(Phase.HIDDEN, v.update(null, true, true, arms(height = 5), 30))
+        // The move is over: still hidden, until the next one
+        assertEquals(Phase.HIDDEN, v.update(null, true, true, arms(height = 5), 30 + 2 * hold))
         assertEquals(Phase.SHOWN, v.update(null, true, true, arms(height = 6), 40 + 2 * hold))
     }
 
