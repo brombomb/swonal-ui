@@ -163,8 +163,10 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
      */
     private fun keepHeight(unit: LayoutBox, item: LayoutItem.Module, fullWidth: Boolean, folds: Boolean) {
         if (folds && item.module in LIKE_TODAY) return
-        unit.minimumHeight = dp(ScreenArrangement.keptDp(item, fullWidth))
-        if (!folds) unit.present = { true }
+        val kept = ScreenArrangement.keptDp(item, fullWidth)
+        unit.minimumHeight = dp(kept)
+        // A record can pop up mid-set, also for a lifter who hides the record line.
+        if (kept > 0 && (!folds || item.module == LayoutModule.RECORDS)) unit.present = { true }
     }
 
     private fun isTelemetry(row: LayoutRow) =

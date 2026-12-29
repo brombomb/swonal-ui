@@ -191,6 +191,9 @@ class ScreenPlanTest {
         val low = """[["exercise", "up-next"]]"""
         val modesRow = """{ "module": "modes", "version": "row" }"""
         assertNotYet(reason, file(listOf(low, modesRow, "\"reps\""), rest + """["log-set", "finish"]""" + "\"rest\""))
+        // A lifter can hide Up Next, so it holds nothing down either: with its 32 dp and gap this would just reach 340.
+        val hidden = """[["exercise", "up-next", "attachment"]]"""
+        assertNotYet(reason, file(listOf(hidden, modesRow, "\"reps\""), listOf("\"weight-steps\"", "\"navigate\"", """["log-set", "finish"]""", "\"rest\"")))
         // The rows of the two layouts this step is for.
         plan(classic)
         val modesOnTop = classicLower - "\"modes\""

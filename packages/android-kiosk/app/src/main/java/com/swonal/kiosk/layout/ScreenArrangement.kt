@@ -230,10 +230,9 @@ object ScreenArrangement {
         else -> tallestDp(item, fullWidth)
     }
 
-    /** As low as a module is drawn in a row that never folds: a name of one line, no target, no details. */
+    /** As low as a module is drawn in a row that never folds: a name of one line without a target, Up Next hidden by the lifter. */
     fun lowestDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
         LayoutModule.EXERCISE -> 70
-        LayoutModule.UP_NEXT -> 32
         else -> keptDp(item, fullWidth)
     }
 
@@ -247,7 +246,8 @@ object ScreenArrangement {
         if (row.foldRank != null) return 0
         val columns = row.row!!.columns
         return columns.maxOf { column ->
-            column.sumOf { height(it as LayoutItem.Module, columns.size == 1) } + (column.size - 1) * STACK_GAP_DP
+            val drawn = column.map { height(it as LayoutItem.Module, columns.size == 1) }.filter { it > 0 }
+            drawn.sum() + (drawn.size - 1).coerceAtLeast(0) * STACK_GAP_DP
         } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
     }
 
