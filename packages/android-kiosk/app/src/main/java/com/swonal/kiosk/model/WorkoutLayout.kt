@@ -46,6 +46,7 @@ enum class WorkoutCard(
     /** Takes the Symmetry/Velocity row's place while shown ([TelemetryRow]); hidden unless the lifter picks it. */
     REP_BARS("repBars", "Rep bars", listOf(CardMode.HIDDEN, CardMode.SHOWN), setOf("repBarsView")),
     UP_NEXT("upNext", "Up Next", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("upNextCard")),
+    PROGRESS("routineProgress", "Routine progress", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("routineProgressStrip")),
     COACH("coach", "AI coach bar", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("inlineCoachRow")),
     AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow"));
 

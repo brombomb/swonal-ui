@@ -1349,6 +1349,15 @@
             </LinearLayout>
         </FrameLayout>
 
+        <!-- 3B2. ROUTINE PROGRESS (optional card, routines only: block, round, moves; the first row to fold for the dial) -->
+        <com.swonal.kiosk.ui.views.RoutineProgressStripView
+            android:id="@+id/routineProgressStrip"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:importantForAccessibility="yes"
+            android:visibility="gone" />
+
         <!-- 3C. SET CONTROL DECK: Completed Reps + Complete & Log Set + Finish -->
         <LinearLayout
             android:id="@+id/setControlDeck"
