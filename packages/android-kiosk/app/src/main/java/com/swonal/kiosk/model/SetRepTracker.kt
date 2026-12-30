@@ -17,7 +17,8 @@ package com.swonal.kiosk.model
  * - The board counts nothing for an engagement's first rep until the top of the second, so a rep seen
  *   in the cables ([FirstRepDetector], [onFrame]'s `firstRep`) stands in as 1 until the board counts.
  *   The board's count then replaces it, never adds to it. It never replaces a held count: that waits
- *   for the board.
+ *   for the board. A −1 that reaches that rep, with no +1 on top of it, takes the rep itself back
+ *   ([adjust]): no correction is left to come off the board's count.
  * - A later engagement that counts reps again replaces it: the latest engagement wins. Counts are
  *   not added up across a re-grip, and the highest count is not kept.
  * - Except a paused set: in Free Lift until it is logged, on a routine step while the held count is
@@ -149,6 +150,19 @@ class SetRepTracker {
     /** The set ended with that rep in it and the weight still on: the board's count, when it comes, includes it. */
     private var boardOwesRep = false
 
+    /** What the set held before the rep seen in the cables came in, to take that rep back ([adjust]). */
+    private class BeforeProvisional(
+        val countedReps: Int,
+        val adjustment: Int,
+        val heldAcrossRelease: Boolean,
+        val carriedReps: Int,
+        val pausedReps: Int,
+        val loggedInPart: Boolean,
+        val countId: Long
+    )
+
+    private var beforeProvisional: BeforeProvisional? = null
+
     /** The held count was logged but its set didn't end ([noteLogged]): a later engagement never adds to it. */
     private var loggedInPart = false
 
@@ -206,7 +220,12 @@ class SetRepTracker {
         // Never in place of a held count this engagement doesn't go on from
         provisionalJustCounted = firstRep && weightOn && reps == 0 &&
             (!heldAcrossRelease || setReps == 0 || continuesHeld(continueBelow, targetLb, mode, modifierPct))
-        if (provisionalJustCounted) provisionalRep = true
+        if (provisionalJustCounted) {
+            provisionalRep = true
+            beforeProvisional = BeforeProvisional(
+                countedReps, adjustment, heldAcrossRelease, carriedReps, pausedReps, loggedInPart, countId
+            )
+        }
         boardConfirmedProvisional = provisionalRep && reps > 0 && fromBoard <= 1
         val counted = if (provisionalRep) maxOf(fromBoard, 1) else fromBoard
         if (reps > 0) provisionalRep = false
@@ -279,9 +298,28 @@ class SetRepTracker {
         if (delta == 0) return false
         val next = setReps + delta
         if (next < 0 || next > maxReps) return false
+        if (delta < 0 && provisionalRep) takeBackProvisional()
         adjustment = next - countedReps
         tapped = true
         return true
+    }
+
+    /**
+     * A −1 reaching the rep seen in the cables (no +1 on top of it): the set goes back to what it held
+     * before it, so the board's count, which may include that rep, comes in with nothing taken off.
+     */
+    private fun takeBackProvisional() {
+        val before = beforeProvisional ?: return
+        // A paused set keeps the correction it went on with; a new count starts with none
+        if (adjustment > if (carriedReps > 0) before.adjustment else 0) return
+        countedReps = before.countedReps
+        heldAcrossRelease = before.heldAcrossRelease
+        carriedReps = before.carriedReps
+        pausedReps = before.pausedReps
+        loggedInPart = before.loggedInPart
+        countId = before.countId
+        provisionalRep = false
+        lastCounted = 0
     }
 
     /**

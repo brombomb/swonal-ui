@@ -462,4 +462,56 @@ class SetRepTrackerTest {
         t.onFrame(0, "k", false)
         assertEquals(2, t.onFrame(2, "k"))
     }
+
+    @Test
+    fun `a minus one on the rep seen in the cables takes that rep back, not one of the board's`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertTrue(t.adjust(-1))
+        assertEquals(0, t.onFrame(0, "k"))
+        assertEquals(0, t.adjustment)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `the buttons keep working after it is taken back`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.adjust(-1)
+        assertFalse(t.adjust(-1))
+        assertTrue(t.adjust(1))
+        assertEquals(1, t.onFrame(0, "k"))
+        assertTrue(t.adjust(-1))
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `a plus one on top of it comes off first`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.adjust(1)
+        t.adjust(-1)
+        assertEquals(1, t.setReps)
+        assertTrue(t.provisionalRep)
+        t.adjust(-1)
+        assertEquals(0, t.setReps)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `a paused set goes on from its held count after it is taken back`() {
+        for (correction in listOf(0, -1, 1)) {
+            val t = SetRepTracker()
+            fun frame(board: Int, on: Boolean = true, firstRep: Boolean = false) =
+                t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, firstRep = firstRep)
+            frame(3)
+            frame(0, on = false)
+            if (correction != 0) t.adjust(correction)
+            val held = 3 + correction
+            assertEquals(held + 1, frame(0, firstRep = true))
+            t.adjust(-1)
+            assertEquals(held, frame(0))
+            assertEquals(held + 2, frame(2), "correction $correction")
+        }
+    }
 }

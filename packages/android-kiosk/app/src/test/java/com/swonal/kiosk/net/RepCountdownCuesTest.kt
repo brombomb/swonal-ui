@@ -254,6 +254,20 @@ class RepCountdownCuesTest {
     }
 
     @Test
+    fun `a minus one on the rep seen in the cables leaves nothing off the board's count`() = withRepo { repo, _ ->
+        freeLiftBench(repo)
+        val cables = Cables(repo)
+        cables.rep()
+        assertTrue(repo.adjustSetReps(-1))
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.rep()
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.frame(board = 2)
+        assertEquals(2, repo.setRepCountFlow.value)
+        assertEquals(0, repo.setRepAdjustmentFlow.value)
+    }
+
+    @Test
     fun `a log with the weight on after rep 1 leaves only the later rep to the next set`() = withRepo { repo, _ ->
         freeLiftBench(repo)
         val cables = Cables(repo)
