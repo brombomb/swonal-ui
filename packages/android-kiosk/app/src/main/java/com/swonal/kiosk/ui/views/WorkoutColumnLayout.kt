@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.views
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.os.SystemClock
@@ -90,6 +91,8 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         requestLayout()
     }
 
+    /** [onMeasure] for a built screen. Lint goes by this function's name, but only [onMeasure] calls it. */
+    @SuppressLint("WrongCall")
     private fun measureBuilt(rows: List<LayoutRowBox>, widthMeasureSpec: Int, heightMeasureSpec: Int) {
         builtFolded = LayoutBoxMath.fold(
             rows,
