@@ -277,6 +277,8 @@ class MainActivity : AppCompatActivity() {
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
+    /** The panels of a screen a layout built; null when it has none. */
+    private var panelHost: PanelHost? = null
 
     // Auto-Complete Set countdown on the Complete & Log Set button
     private var completeSetIdleBg: Drawable? = null
@@ -352,6 +354,27 @@ class MainActivity : AppCompatActivity() {
                 binding.centerLoadStage
             )
         )
+        if (screen.panels.isNotEmpty()) {
+            panelHost = PanelHost(
+                root = binding.rootContainer,
+                panels = screen.panels,
+                keepClear = listOf(
+                    binding.queuedWorkoutBanner,
+                    binding.safetyCutoutBanner,
+                    binding.motorUnreachableBanner,
+                    binding.bootMotorNoticeBanner,
+                    binding.startPointBanner,
+                    binding.centerLoadStage,
+                    binding.loadDialView,
+                    // These take the whole screen, so an open panel closes.
+                    binding.mediaStageOverlay,
+                    binding.authLockScrim
+                ),
+                below = binding.authLockScrim,
+                beforeOpen = { audioPopup?.dismiss() },
+                onNoRoom = { Toast.makeText(this, "No room to open this while a banner is showing", Toast.LENGTH_SHORT).show() }
+            )
+        }
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
@@ -377,6 +400,7 @@ class MainActivity : AppCompatActivity() {
             this,
             object : androidx.activity.OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (panelHost?.close() == true) return
                     val media = app.mediaStageController.stateFlow.value
                     if (media.isActive && media.isExpanded) {
                         app.mediaStageController.minimize()
@@ -535,6 +559,8 @@ class MainActivity : AppCompatActivity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && prCelebration?.visibility == View.VISIBLE) {
             runCatching { stepCelebrationAside() }
         }
+        // Closes an open panel; the touch goes on unchanged.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) panelHost?.onTouchDown(ev.rawX, ev.rawY)
         return super.dispatchTouchEvent(ev)
     }
 
@@ -576,6 +602,7 @@ class MainActivity : AppCompatActivity() {
         quickPrefsMenu?.dismiss()
         super.onStop()
         audioPopup?.dismiss()
+        panelHost?.close()
         app.repository.markUiHeartbeat(false)
         app.repository.trainerCamera.stop()
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -702,7 +729,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveFullscreen()
+        // A dialog or a menu took over (a panel's own button may have opened it).
+        if (hasFocus) applyImmersiveFullscreen() else panelHost?.close()
     }
 
     private fun toggleInlineVoiceControl() {
@@ -893,7 +921,8 @@ class MainActivity : AppCompatActivity() {
             autoCompleteRunning = ui.autoCompleteCountdown != null,
             screenCovered = !hasWindowFocus() || supportFragmentManager.isStateSaved ||
                 supportFragmentManager.fragments.any { it is androidx.fragment.app.DialogFragment } ||
-                audioPopup?.isShowing == true || profileMenu?.isShowing == true ||
+                audioPopup?.isShowing == true || panelHost?.isOpen == true ||
+                profileMenu?.isShowing == true ||
                 prCelebration?.visibility == View.VISIBLE || screenSleepController.isSleepingOrWarning ||
                 app.mediaStageController.stateFlow.value.let { it.isActive && it.isExpanded },
             motorWorkRunning = stockHandoffInProgress || startupLockReleaseJob?.isActive == true ||
@@ -1124,6 +1153,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnModeBurnout,
             binding.btnModeSmartFlex
         ).forEach { it.typeface = sansExtraBold }
+        panelHost?.buttons?.forEach { it.typeface = sansExtraBold }
         binding.tvModeHeader.typeface = sansBold
         binding.tvAssistHeader.typeface = sansBold
     }
@@ -2563,6 +2593,7 @@ class MainActivity : AppCompatActivity() {
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
             audioPopup?.dismiss()
+            panelHost?.close()
             hideWorkoutSummaryForLock()
         } else {
             maybeShowPendingWorkoutSummary()
@@ -3140,6 +3171,7 @@ class MainActivity : AppCompatActivity() {
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"
         if (cacheKey == lastAccessory) return
         lastAccessory = cacheKey
+        panelHost?.showAccessory(norm)
 
         val p = currentPalette
         val d = resources.displayMetrics.density
@@ -3196,6 +3228,7 @@ class MainActivity : AppCompatActivity() {
         val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled|$barTotal"
         if (key == lastModeKey) return
         lastModeKey = key
+        panelHost?.showMode(norm)
 
         val p = currentPalette
         val d = resources.displayMetrics.density
@@ -3470,6 +3503,7 @@ class MainActivity : AppCompatActivity() {
             it.background = p.surfaceCardDrawable(d, 18f)
             ViewCompat.setElevation(it, 0f)
         }
+        panelHost?.applyPalette(p)
         binding.telemetryStrip.background = p.recessedStripDrawable(d, 18f)
         binding.restTimerOverlay.background = p.surfaceCardDrawable(d, 18f, p.accentPrimary, 2f)
 
@@ -4359,6 +4393,7 @@ class MainActivity : AppCompatActivity() {
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
         if (supportFragmentManager.isStateSaved) return
         if (supportFragmentManager.findFragmentByTag(tag) != null) return
+        panelHost?.close()
         factory().show(supportFragmentManager, tag)
     }
 

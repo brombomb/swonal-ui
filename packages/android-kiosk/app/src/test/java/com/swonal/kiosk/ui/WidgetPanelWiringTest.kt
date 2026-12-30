@@ -1,0 +1,66 @@
+package com.swonal.kiosk.ui
+
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+
+/** Unit tests can't construct an Activity, so this guards the source for how panels are wired into it. */
+class WidgetPanelWiringTest {
+
+    private fun source(path: String) = File("src/main/java/com/swonal/kiosk/$path").readText()
+    private val activity = source("ui/MainActivity.kt")
+    private val host = source("ui/WidgetPanel.kt")
+
+    private fun function(text: String, signature: String) = text.substringAfter(signature, "").substringBefore("\n    }")
+
+    @Test
+    fun `SAFETY panels keep clear of the weight control and every warning, and of what takes the whole screen`() {
+        val keepClear = activity.substringAfter("panelHost = PanelHost(").substringAfter("keepClear = listOf(").substringBefore("),")
+        listOf(
+            "queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner",
+            "centerLoadStage", "loadDialView", "mediaStageOverlay", "authLockScrim"
+        ).forEach { assertTrue("binding.$it" in keepClear, "a panel may cover $it") }
+        // Looked at before every frame, so a warning that appears moves or closes an open panel.
+        assertTrue("root.viewTreeObserver.addOnPreDrawListener(watcher)" in host)
+        assertTrue("keepClear = keepClear.filter { it.isShown && it.height > 0 }" in host)
+    }
+
+    @Test
+    fun `SAFETY a touch outside an open panel reaches the screen unchanged`() {
+        val touch = function(activity, "override fun dispatchTouchEvent(")
+        assertTrue("if (ev.actionMasked == MotionEvent.ACTION_DOWN) panelHost?.onTouchDown(ev.rawX, ev.rawY)" in touch)
+        assertTrue(touch.trimEnd().endsWith("return super.dispatchTouchEvent(ev)"))
+        assertFalse("return true" in touch)
+        // In the activity's own window, so that every touch goes through the function above.
+        assertFalse("PopupWindow(" in host)
+    }
+
+    @Test
+    fun `Back, a dialog, the lock and leaving the kiosk close a panel, and only one of it and the volume popup is open`() {
+        assertTrue("if (panelHost?.close() == true) return" in activity)
+        assertTrue("else panelHost?.close()" in function(activity, "override fun onWindowFocusChanged("))
+        assertTrue("panelHost?.close()" in function(activity, "private fun showDialogOnce("))
+        assertTrue("panelHost?.close()" in function(activity, "override fun onStop()"))
+        assertTrue("panelHost?.close()" in activity.substringAfter("if (ui.authRequired) {\n            profileMenu?.dismiss()").substringBefore("} else {"))
+        assertTrue("beforeOpen = { audioPopup?.dismiss() }" in activity)
+        assertTrue("panelHost?.isOpen == true" in function(activity, "private fun rebuildForScreenLayout()"))
+    }
+
+    @Test
+    fun `the buttons follow the mode and attachment the screen shows, and the theme`() {
+        assertTrue("panelHost?.showMode(norm)" in function(activity, "private fun renderDynamicModeButtonsIfChanged("))
+        assertTrue("panelHost?.showAccessory(norm)" in function(activity, "private fun renderAccessoryButtonsIfChanged("))
+        assertTrue("panelHost?.applyPalette(p)" in function(activity, "private fun applyPaletteToAllViews("))
+    }
+
+    @Test
+    fun `a panel moves the views the rows would, and sends nothing to the motor`() {
+        val builder = function(source("ui/WorkoutScreenBuilder.kt"), "private fun panel(")
+        assertTrue("unit(item.widget, fullWidth = true, version = item.version.id)" in builder)
+        listOf("repo", "setOnClickListener").forEach {
+            assertFalse(it in builder)
+        }
+        assertFalse("repo" in host.lowercase().replace("report", ""))
+    }
+}

@@ -53,7 +53,7 @@ class WorkoutScreenStyleWiringTest {
             "autoCompleteRunning = ui.autoCompleteCountdown != null,",
             "screenCovered = !hasWindowFocus() || supportFragmentManager.isStateSaved || " +
                 "supportFragmentManager.fragments.any { it is androidx.fragment.app.DialogFragment } || " +
-                "audioPopup?.isShowing == true || profileMenu?.isShowing == true || " +
+                "audioPopup?.isShowing == true || panelHost?.isOpen == true || profileMenu?.isShowing == true || " +
                 "prCelebration?.visibility == View.VISIBLE || screenSleepController.isSleepingOrWarning || " +
                 "app.mediaStageController.stateFlow.value.let { it.isActive && it.isExpanded },",
             "motorWorkRunning = stockHandoffInProgress || startupLockReleaseJob?.isActive == true || " +
