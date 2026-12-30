@@ -85,6 +85,9 @@ class LayoutRowBox(
 ) : FrameLayout(context) {
     var folded = false
 
+    /** What folding leaves of this row: the rest timer's spot when that shows here, else nothing. */
+    val foldedHeight: Int get() = LayoutBoxMath.foldedRowHeight(restTimer != null, gapPx, timerPx)
+
     /** What this row shows in the timer's spot; the box's own, so hiding it can't undo what the app set. */
     private val holder = FrameLayout(context)
     private val ownTimer = restTimer?.takeIf { moveTimer }
@@ -116,7 +119,7 @@ class LayoutRowBox(
         val contentHidden = if (folded) ownTimer != null || !timerRunning else ownTimer != null && timerRunning
         holder.visibility = if (contentHidden) View.INVISIBLE else View.VISIBLE
         if (folded) {
-            val height = LayoutBoxMath.foldedRowHeight(restTimer != null, gapPx, timerPx)
+            val height = foldedHeight
             if (height > 0) {
                 super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
             } else {

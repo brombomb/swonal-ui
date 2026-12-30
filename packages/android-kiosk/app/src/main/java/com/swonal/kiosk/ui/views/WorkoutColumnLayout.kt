@@ -100,7 +100,7 @@ class WorkoutColumnLayout @JvmOverloads constructor(
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                 dial.let { it == null || it.measuredHeight >= minDialPx }
             },
-            takesRoom = { it.measuredHeight > 0 }
+            takesRoom = { LayoutBoxMath.takesRoom(it.measuredHeight, it.foldedHeight) }
         )
     }
 

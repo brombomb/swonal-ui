@@ -166,8 +166,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         if (folds && item.widget in LIKE_TODAY) return
         val kept = ScreenArrangement.keptDp(item, fullWidth)
         unit.minimumHeight = dp(kept)
-        // A record can pop up mid-set, also for a lifter who hides the record line.
-        if (kept > 0 && (!folds || item.widget == LayoutWidget.RECORDS)) unit.present = { true }
+        // A record can pop up mid-set, also for a lifter who hides the record line, and a demo can arrive from the phone.
+        if (kept > 0 && (!folds || item.widget == LayoutWidget.RECORDS || item.widget == LayoutWidget.DEMO)) unit.present = { true }
     }
 
     private fun isTelemetry(row: LayoutRow) =
@@ -232,7 +232,13 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                     box.addView(slot, LayoutParams(match, dp(40)))
                 }
             }
-            LayoutWidget.DEMO -> take(demoSlot, width = demoSlot.layoutParams.width) { gravity = Gravity.CENTER_HORIZONTAL }
+            LayoutWidget.DEMO -> {
+                take(demoSlot, width = demoSlot.layoutParams.width) { gravity = Gravity.CENTER_HORIZONTAL }
+                // The slot itself never hides; what is in it does.
+                box.seen = {
+                    listOf(binding.formDemoCard, binding.tvCenteredStepStatus, binding.btnRestoreFormDemo).any { it.visibility != View.GONE }
+                }
+            }
             LayoutWidget.ARM_SETUP -> take(binding.btnArmSync, height = dp(ARM_DIAGRAM_HEIGHT))
             LayoutWidget.ATTACHMENT -> take(attachmentRow, margins = noMargins())
             LayoutWidget.MODES -> {

@@ -87,7 +87,19 @@ class ScreenPlanTest {
     @Test
     fun `a record line with no pill showing doesn't count as something to see`() {
         val builder = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenBuilder.kt").readText()
-        assertTrue("box.seen = {" in builder.substringAfter("LayoutWidget.RECORDS -> {", "").substringBefore("LayoutWidget.SYMMETRY"))
+        val branch = builder.substringAfter("LayoutWidget.RECORDS -> {", "").substringBefore("LayoutWidget.SYMMETRY")
+        assertTrue("box.seen = {" in branch)
+        assertTrue("listOf(binding.prBadgePill, binding.prCelebrationPill, binding.overloadReadyPill).any { it.visibility != View.GONE }" in branch)
+    }
+
+    @Test
+    fun `a demo slot with nothing in it draws no card, and keeps its room`() {
+        val builder = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenBuilder.kt").readText()
+        val branch = builder.substringAfter("LayoutWidget.DEMO -> {", "").substringBefore("LayoutWidget.ARM_SETUP ->")
+        assertTrue("box.seen = {" in branch)
+        assertTrue("listOf(binding.formDemoCard, binding.tvCenteredStepStatus, binding.btnRestoreFormDemo).any { it.visibility != View.GONE }" in branch)
+        // A demo can arrive from the phone mid-set: its room is there all along, as on today's screen.
+        assertTrue("(!folds || item.widget == LayoutWidget.RECORDS || item.widget == LayoutWidget.DEMO)" in builder)
     }
 
     @Test
@@ -209,6 +221,12 @@ class ScreenPlanTest {
             // Under the modes' 342 dp it starts below the warnings.
             plan(file(listOf("\"exercise\"", "\"modes\"", "\"$widget\""), below))
         }
+        // The timer too, as a row of its own or in another row's place while resting.
+        val below = rest + """["reps", "log-set", "finish"]""" + "\"modes\""
+        assertNotYet(reason, file(listOf("\"exercise\"", "\"rest\""), below))
+        assertNotYet(reason, file(listOf("\"exercise\"", "\"up-next\""), below, mapOf("upper" to listOf("\"exercise\"", "\"rest\""))))
+        plan(file(listOf("\"exercise\"", "\"modes\"", "\"up-next\""), rest + """["reps", "log-set", "finish"]""",
+            mapOf("upper" to listOf("\"exercise\"", "\"modes\"", "\"rest\""))))
         // A row that folds counts for nothing above them, however tall it is.
         assertNotYet(
             reason,
@@ -274,8 +292,9 @@ class ScreenPlanTest {
             it.dpOf("layout_marginBottom") + 2 * it.dpOf("paddingVertical") + view("btnDismissMusicError").dpOf("layout_height")
         }
         assertEquals(error + view("albumArtFrame").dpOf("layout_height"), tallest(LayoutWidget.MUSIC))
-        val padding = number(builder, """box\.setPadding\(0, dp\((\d+)\), 0""")
-        assertEquals(view("btnNativeMedia").dpOf("layout_height") + 2 * padding, tallest(LayoutWidget.AUDIO))
+        val audio = builder.substringAfter("LayoutWidget.AUDIO -> {").substringBefore("box.present")
+        val (top, bottom) = Regex("""box\.setPadding\(0, dp\((\d+)\), 0, dp\((\d+)\)\)""").find(audio)!!.destructured
+        assertEquals(view("btnNativeMedia").dpOf("layout_height") + top.toInt() + bottom.toInt(), tallest(LayoutWidget.AUDIO))
         assertTrue(tallest(LayoutWidget.HEART_RATE) >= view("btnHeartRatePill").dpOf("minHeight"))
         val coach = view("inlineCoachRow").let { 2 * it.dpOf("paddingVertical") + view("btnOpenCoachModal").dpOf("layout_height") }
         assertEquals(coach, tallest(LayoutWidget.COACH))
@@ -309,6 +328,20 @@ class ScreenPlanTest {
             val heights = listOf(ScreenArrangement.lowestDp(item(widget), true), ScreenArrangement.keptDp(item(widget), true), tallest(widget))
             assertTrue(heights[0] <= heights[2] && heights[1] <= heights[2], "${widget.id}: $heights")
         }
+        // Every version, alone in a row and beside others. In a narrow row Today is under the arrows.
+        val never = setOf(LayoutWidget.EXERCISE, LayoutWidget.UP_NEXT, LayoutWidget.PROGRESS)
+        val experimentalRow = view("experimentalModesRow").let { it.dpOf("layout_height") + it.dpOf("layout_marginTop") }
+        for (widget in LayoutWidget.values()) for (version in widget.versions) for (full in listOf(true, false)) {
+            val entry = LayoutItem.Widget(widget, version)
+            val most = ScreenArrangement.tallestDp(entry, full)
+            val expected = when (widget) {
+                in never -> 0
+                LayoutWidget.MODES -> most - experimentalRow
+                else -> most
+            }
+            assertEquals(expected, ScreenArrangement.keptDp(entry, full), "${widget.id} ${version.id}, full width $full")
+        }
+        assertTrue(ScreenArrangement.keptDp(item(LayoutWidget.NAVIGATE), false) > ScreenArrangement.keptDp(item(LayoutWidget.NAVIGATE), true))
         val experimental = view("experimentalModesRow").let { it.dpOf("layout_height") + it.dpOf("layout_marginTop") }
         assertEquals(tallest(LayoutWidget.MODES) - experimental, ScreenArrangement.keptDp(item(LayoutWidget.MODES), true))
         // Logging by itself can bring up Finish or its countdown, and a record or the Today button can come at any time.

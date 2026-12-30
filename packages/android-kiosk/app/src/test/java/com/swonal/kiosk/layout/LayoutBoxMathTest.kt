@@ -3,6 +3,7 @@ package com.swonal.kiosk.layout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 /** A built screen's gaps and folding, and when the rest timer shows. */
 class LayoutBoxMathTest {
@@ -89,6 +90,18 @@ class LayoutBoxMathTest {
         assertEquals(setOf("telemetry", "footer"), fold(rows, keep = setOf("telemetry"), min = 340))
         // With the weight off the same screen unfolds.
         assertEquals(emptySet<String>(), fold(rows, min = 100))
+    }
+
+    @Test
+    fun `a row no taller than it would be folded takes no room to give`() {
+        val folded = LayoutBoxMath.foldedRowHeight(holdsTimer = true, gap = 10, timer = 56)
+        // The telemetry slot with nothing showing is only its margin, and folding it would make it taller.
+        assertEquals(false, LayoutBoxMath.takesRoom(10, folded))
+        assertEquals(false, LayoutBoxMath.takesRoom(folded, folded))
+        assertEquals(true, LayoutBoxMath.takesRoom(folded + 1, folded))
+        assertEquals(false, LayoutBoxMath.takesRoom(0, 0))
+        val column = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
+        assertTrue("takesRoom = { LayoutBoxMath.takesRoom(it.measuredHeight, it.foldedHeight) }" in column)
     }
 
     @Test
