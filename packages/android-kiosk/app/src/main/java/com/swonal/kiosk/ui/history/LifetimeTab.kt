@@ -187,7 +187,7 @@ private class LifetimePanel(
         yearControls.addView(TextView(ctx).apply {
             text = year.toString()
             textSize = 17f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             gravity = Gravity.CENTER
             minWidth = host.dp(120)
@@ -255,11 +255,11 @@ private class LifetimePanel(
         orientation = LinearLayout.VERTICAL
         background = p.surfaceCardDrawable(density, 16f)
         setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(14))
-        addView(mutedText(t.label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.interBold(ctx) })
+        addView(mutedText(t.label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.sansBold(ctx) })
         addView(TextView(ctx).apply {
             text = t.value
             textSize = 26f
-            typeface = SwonalFonts.interBlack(ctx)
+            typeface = SwonalFonts.sansBlack(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(4), 0, 0)
         })
@@ -274,12 +274,12 @@ private class LifetimePanel(
         setPadding(host.dp(16), host.dp(10), host.dp(16), host.dp(10))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { bottomMargin = host.dp(10) }
-        addView(mutedText(label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.interBold(ctx) },
+        addView(mutedText(label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.sansBold(ctx) },
             LinearLayout.LayoutParams(host.dp(170), ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(TextView(ctx).apply {
             text = value
             textSize = 16f
-            typeface = SwonalFonts.interSemiBold(ctx)
+            typeface = SwonalFonts.sansSemiBold(ctx)
             setTextColor(p.textPrimary)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (onClick != null) {
@@ -296,7 +296,7 @@ private class LifetimePanel(
         textSize = 16f
         gravity = Gravity.CENTER
         includeFontPadding = false
-        typeface = SwonalFonts.interBold(ctx)
+        typeface = SwonalFonts.sansBold(ctx)
         setTextColor(p.textPrimary)
         background = p.elevatedPillDrawable(density, 10f)
         contentDescription = description
@@ -311,7 +311,7 @@ private class LifetimePanel(
     private fun sectionTitle(value: String): TextView = TextView(ctx).apply {
         text = value
         textSize = 20f
-        typeface = SwonalFonts.interBlack(ctx)
+        typeface = SwonalFonts.sansBlack(ctx)
         setTextColor(p.textPrimary)
         setPadding(0, host.dp(8), 0, host.dp(10))
     }

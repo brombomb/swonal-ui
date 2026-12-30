@@ -1430,6 +1430,16 @@ class LocalWorkoutEngine(
         return authStatus(settings, isLoopbackClient, hasCredentials) to hasCredentials
     }
 
+    internal fun authenticateCachedRequest(
+        isLoopbackClient: Boolean,
+        hasValidCookie: Boolean,
+        bearerToken: String?
+    ): Boolean {
+        val settings = db.cachedLocalAuthSettings() ?: return false
+        val hasCredentials = hasValidCookie || verifyApiToken(bearerToken, settings)
+        return authStatus(settings, isLoopbackClient, hasCredentials).authenticated
+    }
+
     private fun authStatus(
         settings: Map<String, String?>,
         isLoopbackClient: Boolean,

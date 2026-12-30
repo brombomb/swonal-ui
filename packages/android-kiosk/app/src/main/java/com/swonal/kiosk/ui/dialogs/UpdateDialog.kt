@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 class UpdateDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 520
+    override val dismissOnWeightEngaged: Boolean = false
 
     private var installing = false
     private var installJob: Job? = null
@@ -160,7 +161,7 @@ class UpdateDialog : BaseSwonalDialog() {
             line.addView(TextView(requireContext()).apply {
                 text = "•"
                 textSize = 13f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.accentInk)
                 layoutParams = LinearLayout.LayoutParams(dp(16), ViewGroup.LayoutParams.WRAP_CONTENT)
             })

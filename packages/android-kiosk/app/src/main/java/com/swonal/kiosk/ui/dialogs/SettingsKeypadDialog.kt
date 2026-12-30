@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
  */
 abstract class SettingsKeypadDialog : NumericKeypadDialog() {
 
+    override val dismissOnWeightEngaged: Boolean = false
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {

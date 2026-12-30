@@ -1,5 +1,5 @@
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   Archive,
@@ -17,6 +17,7 @@ import {
   Key,
   Lock,
   Music,
+  Palette,
   Play,
   Plus,
   QrCode,
@@ -31,7 +32,9 @@ import {
   Users,
   Wrench,
 } from 'lucide-react';
+import { HealthBanner } from './HealthBanner';
 import { useSwonalState } from '../hooks/useSwonalState';
+import { ExerciseVideoImport } from './ExerciseVideoImport';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
@@ -41,9 +44,13 @@ import {
   HomeAssistantMediaPlayer,
   MusicProviderConfigs,
 } from '../types';
+import { remoteMcpConfig } from '../utils/remoteMcpConfig';
 import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
 import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
+
+// The theme library (Profiles → Themes, with the theme codec, fonts and built-ins it brings) loads only when it's opened.
+const ThemesPanel = lazy(() => import('./ThemesPanel').then((m) => ({ default: m.ThemesPanel })));
 
 interface SettingsViewProps {
   swonal: ReturnType<typeof useSwonalState>;
@@ -76,7 +83,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
     const params = new URLSearchParams(window.location.search);
     const raw = params.get('tab');
-    if (raw === 'users' || raw === 'profiles') return 'profiles';
+    // Themes live under Profiles, as the kiosk's theme picker does (?tab=themes opens them there).
+    if (raw === 'users' || raw === 'profiles' || raw === 'themes') return 'profiles';
     if (raw === 'security' || raw === 'admin') return 'admin';
     if (raw && ['ai', 'network', 'exercises', 'friends'].includes(raw)) return raw as SettingsTab;
     return 'profiles';
@@ -93,6 +101,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     url.searchParams.set('tab', tab);
     window.history.replaceState(null, '', url.toString());
   };
+
+  // The theme library (Profiles → Themes) mounts, and its chunk loads, only once it's opened.
+  const [themesOpen, setThemesOpen] = useState(
+    () => new URLSearchParams(window.location.search).get('tab') === 'themes'
+  );
+  const openThemes = () => {
+    setThemesOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'themes');
+    window.history.replaceState(null, '', url.toString());
+  };
+  useEffect(() => {
+    if (themesOpen && activeTab === 'profiles' && new URLSearchParams(window.location.search).get('tab') === 'themes') {
+      document.getElementById('themes')?.scrollIntoView({ block: 'start' });
+    }
+  }, [themesOpen, activeTab]);
 
   // Spotify status & Redirect URI
   const [spotifyStatus, setSpotifyStatus] = useState<{
@@ -161,7 +185,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [trustLocalhost, setTrustLocalhost] = useState(true);
   const [envLocked, setEnvLocked] = useState(false);
   const [passcodeDraft, setPasscodeDraft] = useState('');
-  const [apiToken, setApiToken] = useState<string | null>(null);
+  const [storedToken, setApiToken] = useState<string | null>(null);
+  const [environmentToken, setEnvironmentToken] = useState(false);
+  const apiToken = authEnabled || environmentToken ? storedToken : null;
   const [authMsg, setAuthMsg] = useState<string | null>(null);
 
   // Network & Base URL Override
@@ -177,6 +203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     if (typeof window === 'undefined') return '';
     return window.localStorage.getItem('swonal_base_url_override') ?? '';
   });
+  const [confirmedTunnel, setConfirmedTunnel] = useState<string | null>(null);
   const [baseUrlDraft, setBaseUrlDraft] = useState<string>(baseUrlOverride);
   const [baseUrlSavedMsg, setBaseUrlSavedMsg] = useState<string | null>(null);
 
@@ -311,8 +338,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
     void fetch('/api/auth/token')
       .then((r) => (r.ok ? r.json() : null))
-      .then((tk: { apiToken?: string } | null) => {
-        if (tk?.apiToken) setApiToken(tk.apiToken);
+      .then((tk: { apiToken?: string; environmentToken?: boolean } | null) => {
+        if (tk?.apiToken) {
+          setEnvironmentToken(Boolean(tk.environmentToken));
+          setApiToken(tk.apiToken);
+        }
       })
       .catch(() => {});
 
@@ -855,24 +885,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
   const isEmbeddedKioskServer = networkInfo !== null && !networkInfo.mcpStdioPath;
   const mcpHttpUrl = `${effectiveMcpBaseUrl}/mcp`;
-  const mcpHttpJson = JSON.stringify(
-    {
-      mcpServers: {
-        'swonal-ui': {
-          url: mcpHttpUrl,
-          ...(authEnabled
-            ? {
-                headers: {
-                  Authorization: `Bearer ${apiToken || '<YOUR_SWONAL_API_TOKEN>'}`,
-                },
-              }
-            : {}),
-        },
-      },
-    },
-    null,
-    2
+  const { config, canConfirmTunnel } = remoteMcpConfig(
+    mcpHttpUrl, apiToken, authEnabled, Boolean(baseUrlOverride || networkInfo?.publicUrl), confirmedTunnel
   );
+  const mcpHttpJson = JSON.stringify(config, null, 2);
   const mcpStdioJson = JSON.stringify(
     {
       mcpServers: {
@@ -910,11 +926,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
       >
         <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!isSyncHub ? (
               <>
                 <a
-                  href="/"
+                  href="/kiosk"
                   className="elevated-pill px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:opacity-90"
                 >
                   <ArrowLeft size={15} />
@@ -1006,6 +1022,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
       </nav>
 
       <main className="relative z-10 max-w-3xl mx-auto px-4 pt-6 space-y-6">
+        <HealthBanner />
         {/* PROFILES TAB */}
         {activeTab === 'profiles' && (
           <div className="space-y-6">
@@ -1410,21 +1427,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1 min-w-[200px] flex-1">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-base font-black tracking-tight">{tmpl.name}</h3>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="min-w-0 break-words text-base font-black tracking-tight">{tmpl.name}</h3>
                               {owner && (
                                 <span
-                                  className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
+                                  className="min-w-0 max-w-full px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
                                   style={{
                                     backgroundColor: `${owner.accentColor || '#00F0FF'}25`,
                                     color: owner.accentColor || '#00F0FF',
                                   }}
                                 >
                                   <span
-                                    className="w-1.5 h-1.5 rounded-full"
+                                    className="w-1.5 h-1.5 shrink-0 rounded-full"
                                     style={{ backgroundColor: owner.accentColor || '#00F0FF' }}
                                   />
-                                  {owner.name}
+                                  <span className="min-w-0 break-words">{owner.name}</span>
                                 </span>
                               )}
                             </div>
@@ -1465,12 +1482,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                           </div>
 
                           {/* Actions */}
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => void handleQueueProgram(tmpl.id, tmpl.name, tmpl.userId)}
                               disabled={queueingProgramId !== null}
-                              className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
+                              className="min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
                               style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
                               title="Queue workout directly on Tonal Kiosk screen"
                             >
@@ -1482,7 +1499,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleShareProgramToSwocial(tmpl.id, tmpl.name, tmpl.userId)}
                               disabled={isSharing}
-                              className="surface-card px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
+                              className="surface-card min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title="Share routine template with friends on Swocial"
                             >
@@ -1493,7 +1510,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                             <button
                               type="button"
                               onClick={() => setExpandedProgramId(isExpanded ? null : tmpl.id)}
-                              className="surface-card px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors"
+                              className="surface-card min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title={isExpanded ? 'Hide routine details' : 'View exercise list'}
                             >
@@ -1505,7 +1522,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleToggleArchiveProgram(tmpl.id, tmpl.name, !archived)}
                               disabled={isArchiving}
-                              className="surface-card px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
+                              className="surface-card min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title={
                                 archived
@@ -1521,7 +1538,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleDeleteProgram(tmpl.id, tmpl.name)}
                               disabled={isDeleting}
-                              className="p-1.5 rounded-xl text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
                               title="Delete routine template"
                             >
                               <Trash2 size={15} />
@@ -1592,6 +1609,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               );
             })()}
           </section>
+
+          {/* THEMES: the household theme library, under Profiles like the kiosk's theme picker */}
+          <div id="themes" className="scroll-mt-32">
+            {themesOpen ? (
+              <Suspense fallback={<p className="text-xs opacity-70" role="status">Loading themes…</p>}>
+                <ThemesPanel
+                  themesRevision={swonal.themesRevision}
+                  accentColor={activeUser?.accentColor}
+                  themeMode={activeUser?.themeMode}
+                  accentTextColor={accentTextColor}
+                />
+              </Suspense>
+            ) : (
+              <section className="surface-card rounded-3xl p-6 flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-2.5">
+                  <Palette size={22} style={{ color: 'var(--accent-primary)' }} />
+                  <div>
+                    <h2 className="text-xl font-black">Themes</h2>
+                    <p className="text-xs opacity-70">
+                      Make, check, preview and share theme packs for the household. Each lifter picks one on the Tonal.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={openThemes}
+                  className="elevated-pill px-4 py-2 rounded-xl text-xs font-bold min-h-[44px]"
+                >
+                  Open themes
+                </button>
+              </section>
+            )}
+          </div>
         </div>
         )}
 
@@ -2014,10 +2064,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                   </div>
                 </div>
                 <p className="font-mono text-xs break-all">{mcpHttpUrl}</p>
-                {authEnabled && (
+                {!(authEnabled || apiToken) && (
+                  <p className="text-[11px] opacity-70">Set a passcode or configure SWONAL_API_TOKEN to enable remote MCP access.</p>
+                )}
+                {(authEnabled || apiToken) && (config.mcpServers['swonal-ui'].headers ? (
+                  <p className="text-[11px] opacity-70">The JSON config includes the Authorization header.</p>
+                ) : (
                   <p className="text-[11px] opacity-70">
-                    Pass your API token via the <span className="font-mono">Authorization: Bearer &lt;token&gt;</span> HTTP header (included in the JSON config below).
+                    Token omitted. Set an HTTPS public URL or Base URL Override in Network settings for remote MCP access.
                   </p>
+                ))}
+                {canConfirmTunnel && (
+                  <label className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={confirmedTunnel === mcpHttpUrl}
+                      onChange={e => setConfirmedTunnel(e.target.checked ? mcpHttpUrl : null)}
+                    />
+                    This endpoint uses an encrypted tunnel from my MCP client. Include the bearer header.
+                  </label>
                 )}
               </div>
 
@@ -2477,6 +2542,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       setAuthEnabled(false);
                       setAuthMsg('Passcode lock disabled.');
                       setTimeout(() => setAuthMsg(null), 3000);
+                    } else {
+                      const data = await resp.json().catch(() => null);
+                      setAuthMsg(data?.error || 'Could not disable the passcode lock.');
                     }
                   }}
                   className="elevated-pill px-4 py-2.5 rounded-xl text-xs font-bold text-red-400"
@@ -2493,12 +2561,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               checked={trustLocalhost}
               onChange={async (e) => {
                 const next = e.target.checked;
-                setTrustLocalhost(next);
-                await fetch('/api/auth/configure', {
+                const resp = await fetch('/api/auth/configure', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ trustLocalhost: next }),
-                });
+                }).catch(() => null);
+                if (resp?.ok) {
+                  setTrustLocalhost(next);
+                  setAuthMsg(null);
+                } else {
+                  const data = await resp?.json().catch(() => null);
+                  setAuthMsg(data?.error || 'Could not change localhost access.');
+                }
               }}
               className="w-4 h-4 accent-current"
               style={{ color: 'var(--accent-primary)' }}
@@ -2508,7 +2582,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
             </span>
           </label>
 
-          {authEnabled && apiToken && (
+          {apiToken && (
             <div className="elevated-pill rounded-2xl p-4 space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold uppercase opacity-70">MCP / API Bearer Token</span>
@@ -2521,7 +2595,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     {copiedKey === 'api-token' ? <Check size={12} /> : <Copy size={12} />}
                     <span>{copiedKey === 'api-token' ? 'Copied' : 'Copy Token'}</span>
                   </button>
-                  <button
+                  {authEnabled && <button
                     type="button"
                     onClick={async () => {
                       await fetch('/api/auth/logout', { method: 'POST' });
@@ -2530,7 +2604,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     className="surface-card px-2.5 py-1 rounded-lg font-bold text-amber-300"
                   >
                     Lock Now
-                  </button>
+                  </button>}
                 </div>
               </div>
               <p className="font-mono text-[11px] opacity-80 break-all">{apiToken}</p>
@@ -2584,6 +2658,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
               </select>
             </div>
 
+            <ExerciseVideoImport onImported={() => { void refreshBootstrap(); }} />
+
             {mediaSaveMsg && <p className="text-xs font-bold text-emerald-400">{mediaSaveMsg}</p>}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[60vh] overflow-y-auto pr-1">
@@ -2626,6 +2702,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                             });
                             if (resp.ok) {
                               setMediaSaveMsg(`Updated media for ${ex.name}`);
+                              // Keep a draft typed while this save was in flight. Saved drafts can
+                              // follow the refreshed value on subsequent imports.
+                              setMediaDraftById(prev => {
+                                if (prev[ex.id] !== draft) return prev;
+                                const next = { ...prev };
+                                delete next[ex.id];
+                                return next;
+                              });
                               void refreshBootstrap();
                               setTimeout(() => setMediaSaveMsg(null), 3000);
                             }

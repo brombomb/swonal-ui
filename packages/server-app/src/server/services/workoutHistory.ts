@@ -147,6 +147,7 @@ export interface PlanStep {
 interface RawItem {
   exerciseId?: unknown;
   sets?: unknown;
+  setTargets?: unknown;
   targetReps?: unknown;
   targetWeightLb?: unknown;
   autoWeight?: unknown;
@@ -190,16 +191,20 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
     if (items.length === 0) return;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
     const restSeconds = num(rawBlock.restSeconds);
-    const step = (item: RawItem, setNumber: number): PlanStep => ({
-      stepIndex: steps.length,
-      blockIndex,
-      blockType,
-      exerciseId: String(item.exerciseId),
-      setNumber,
-      targetReps: num(item.targetReps),
-      targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
-      restSeconds,
-    });
+    const step = (item: RawItem, setNumber: number): PlanStep => {
+      const target = Array.isArray(item.setTargets) && item.setTargets.length === setsOf(item)
+        ? item.setTargets[setNumber - 1] : undefined;
+      return {
+        stepIndex: steps.length,
+        blockIndex,
+        blockType,
+        exerciseId: String(item.exerciseId),
+        setNumber,
+        targetReps: num(target?.reps) ?? (num(target?.seconds) ? 1 : num(item.targetReps)),
+        targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
+        restSeconds: num(target?.restSeconds) ?? restSeconds,
+      };
+    };
     // Items with no sets add no steps; leaving them out keeps the work within the set count
     // (rounds x items stays small even if a stored block lists thousands of empty items).
     const counted = items.map((item) => ({ item, sets: setsOf(item) })).filter((c) => c.sets > 0);

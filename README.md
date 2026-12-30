@@ -51,6 +51,8 @@
 | <img src="docs/screenshots/kiosk_arm_guide.png" alt="Arm Alignment Guide" width="420" /> | <img src="docs/screenshots/kiosk_form_demo.png" alt="Form Demo Preview" width="420" /> |
 | *Live arm height, rotation, and angle position indicators matching the target exercise configuration.* | *Picture-in-Picture (PiP) animated form loop demonstrating proper lifting technique and primary muscle activation.* |
 
+Optional [exercise video packs](docs/EXERCISE_VIDEO_IMPORT.md) can be imported from Settings → Exercises for offline demonstrations.
+
 | **AI Voice Coach & MCP Agent** *(Solar Amber)* | **Swocial Network & Feed** *(Emerald)* |
 |:---:|:---:|
 | <img src="docs/screenshots/kiosk_ai_coach.png" alt="AI Voice Coach & MCP Dialog" width="420" /> | <img src="docs/screenshots/kiosk_friends_feed.png" alt="Swocial Feed" width="420" /> |
@@ -88,14 +90,15 @@ Run `server-app` optionally on your home server, NAS, or VPS if you want **24/7 
 > 📖 **Full Server-Only Docker Guide:** See [`docs/SERVER_DOCKER_SETUP.md`](docs/SERVER_DOCKER_SETUP.md) for [`docker-compose.server.yml`](docker-compose.server.yml), Tonal Kiosk pairing, and MCP client setup (Claude Desktop / Cursor).
 
 ```bash
-# Recommended: server-only Docker Compose (zero daemon/hardware dependencies)
+# Set SWONAL_AUTH_PASSCODE and SWONAL_API_TOKEN in .env first.
 docker compose -f docker-compose.server.yml up -d
 ```
 
-Or run directly with `docker run`:
+Or export `SWONAL_AUTH_PASSCODE` and `SWONAL_API_TOKEN` in your shell and run directly with `docker run`:
 
 ```bash
 docker run -d \
+  -e SWONAL_AUTH_PASSCODE -e SWONAL_API_TOKEN \
   --name swonal-server \
   --restart unless-stopped \
   -p 3000:3000 \
@@ -103,7 +106,7 @@ docker run -d \
   ghcr.io/brombomb/swonal-ui:latest
 ```
 
-Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Fresh Docker Sync Hub containers boot with only the built-in exercise catalog (no default demo profiles that could overwrite your Tonal's real users), serve a responsive Desktop and Mobile web workspace, and show live Tonal connection status in the header **Sync Hub** indicator. Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
+Before pairing, put the server behind an HTTPS reverse proxy that supports WebSocket upgrades and forwards the client IP, or use an encrypted tunnel. Enter the protected URL (for example, `https://swonal.example.com`) and the matching API token under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Fresh Docker Sync Hub containers boot with only the built-in exercise catalog (no default demo profiles that could overwrite your Tonal's real users), serve a responsive Desktop and Mobile web workspace, and show live Tonal connection status in the header **Sync Hub** indicator. Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
 
 ### Standalone (Serverless) vs. Optional Sync Server
 
@@ -114,6 +117,7 @@ Once running, enter `http://<SERVER_IP>:3000` under **Settings → Application S
 | **Motor Control & Safety** | Direct local loopback (`127.0.0.1:8765`, `<5ms` `WEIGHT OFF` & dead-man's switch) | Identical local `<5ms` safety on Tonal (server never sits in the safety loop) |
 | **Wearable Heart Rate & Wear OS** | Native BLE `0x180D` (chest straps, Pixel Watch, Apple Watch broadcasters) + dedicated **Pixel Watch 5 Wear OS Companion & Google Health Connect bridge** (`packages/wear-companion`, LAN `_swonal._tcp.` auto-discovery, live BPM/5-zone HUD, workout tracking, emergency `WEIGHT OFF` — [docs/HEART_RATE_WEARABLES.md](docs/HEART_RATE_WEARABLES.md)) | Synced per-session HR summaries + live Companion BPM/zone display & `POST /api/heart-rate` ingest |
 | **Phone Companion & Web UI** | Served directly from Tonal's embedded `:53013` LAN server (`http://<TONAL_IP>:53013/companion`, `/history`, `/settings`) while Tonal is awake | Always-on web dashboard (`http://<SERVER_IP>:3000`) accessible even when Tonal is asleep, plus live telemetry relay |
+| **Themes** | Per-profile theme packs (four built-ins plus your own: colors, a bundled font and a corner style), checked, previewed and loaded through the Companion's Settings → Profiles → Themes; an AI chat can make one for you ([docs/THEMES.md](docs/THEMES.md)) | A household theme library on the server, synced to every kiosk |
 | **Routine Builder** | Native Kiosk dialog + embedded `/settings` web UI | Native Kiosk + always-on web UI + remote creation via MCP |
 | **AI Voice Coach** | Offline local heuristic coach + direct BYOK (OpenAI, Anthropic, Gemini, Ollama) from the tablet | Same on-device coach + server-side coach endpoint |
 | **MCP (Claude / ChatGPT)** | Not always-on (tablet sleeps between workouts) | **24/7 always-on MCP server** (SSE & stdio) — LLMs inspect history/PRs and queue workouts anytime; routines auto-deliver when Tonal wakes |
@@ -144,7 +148,12 @@ When running the optional `server-app` sync server, the built-in MCP server expo
   - `swonal://users/{userId}/profile-and-prs`: Lifter strength profiles, estimated 1RMs, and weight unit preferences.
   - `swonal://session/active`: Live in-progress workout session telemetry.
 - **Tools**:
-  - `create_workout_template`: Build personalized multi-block workout routines.
+  - `create_custom_workout` builds a personalized multi-block routine.
+  - `browse_program_library` searches the optional offline Tonal catalog and returns days or sets with matched Swonal exercise IDs.
+  - `enroll_library_program` prepares a V1 program for a lifter and returns their next position without starting a session.
+  - `create_library_program` [publishes a shared V1 program](docs/SERVER_PROGRAMS.md#create-a-shared-library-program) with new or existing workouts without enrolling a lifter.
+  - `create_training_program` [saves ordered weeks](docs/SERVER_PROGRAMS.md) of routine IDs. `list_training_programs` returns the lifter’s plans and progress.
+  - `manage_training_program` lets you pause, resume, leave or repeat a run, change training days, skip or add workouts, replace exercises and toggle reminders or favorites.
   - `queue_workout_for_session`: Queue an AI-programmed routine directly onto the Tonal screen (even offline, synced via `/ws/sync` & `/api/sync/pull`).
   - `list_workout_templates`, `archive_workout`, `unarchive_workout`: List saved routines (archived ones hidden unless asked; sort newest, recently done or A-Z) and archive one-off routines once done. Archived routines keep their history, can still be started or queued, and can be restored; the kiosk and web lists have the same Archive/Unarchive buttons and sort choices (REST: `GET /api/templates?archived=exclude|only|include&sort=newest|recent|name`, `POST /api/templates/:id/archive` and `/unarchive`).
   - Routine weights: `list_workout_templates` (with `includeBlocks`), `queue_workout_for_session` and `swonal://users/{userId}/workouts` return every routine block's `targetWeightLb` in pounds, marked `"unit": "LB"`. `get_user_strength_history`'s `unit` is the unit of its `display*` fields only; its `*Lb` fields are pounds. The workout tools read weights in their `unit` argument, and a left-out `unit` means the lifter's own setting (KG for a KG lifter), so send `"unit": "LB"` with blocks you read back.
@@ -195,7 +204,7 @@ Swonal Kiosk runs **100% standalone** directly on the Tonal tablet with zero sep
   --allow-debug
 ```
 
-*(Optionally pass `--server-url http://<SERVER_IP>:3000` if you also run the optional Home Sync Server below, or pair it anytime from the Kiosk UI under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync**.)*
+*(Optionally pass `--server-url https://swonal.example.com` if you also run the optional Home Sync Server below, or pair it anytime from the Kiosk UI under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync**.)*
 
 #### What the Automated Installer Configures:
 - **Native Fullscreen Kiosk (`:53013` Embedded LAN Server)**: Deploys Swonal Kiosk with on-device SQLite persistence, built-in Web SPA (`http://<TONAL_IP>:53013/companion`), Nostr Swocial, QR-code Spotify Keymaster PKCE pairing, and 100% native Android screens for Workout, History, Settings, Admin, and Routine Builder (zero embedded browser overhead).
@@ -221,8 +230,9 @@ Only needed if you want **24/7 always-on MCP agent access**, centralized Home As
 git clone https://github.com/brombomb/swonal-ui.git
 cd swonal-ui
 
-# Optional: customize passcode, API token, or Home Assistant MQTT settings
-cp .env.example .env
+# Keep an existing .env. Set SWONAL_AUTH_PASSCODE for the dashboard and
+# SWONAL_API_TOKEN for remote kiosk sync and MCP before starting.
+test -e .env || cp .env.example .env
 
 # Pull pre-built image and launch server-app only (no mock daemon) with persistent /data volume
 docker compose -f docker-compose.server.yml up -d
@@ -235,14 +245,15 @@ To build locally from source instead of pulling `ghcr.io/brombomb/swonal-ui:late
 ```bash
 cd packages/server-app
 npm install
-cp ../../.env.example .env
+test -e .env || cp ../../.env.example .env
+# Set SWONAL_AUTH_PASSCODE and SWONAL_API_TOKEN in .env before starting.
 npx prisma db push
 npx tsx prisma/seed.ts
 npm run build
 npm start
 ```
 
-Verify that the dashboard opens cleanly at `http://<SERVER_IP>:3000`, then enter `http://<SERVER_IP>:3000` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal. Once paired, `server-app` automatically syncs sessions, PRs, routines, and MCP queued workouts (`/api/sync/*` and `/ws/sync`), while Tonal seamlessly continues offline if your server reboots.
+Use an HTTPS reverse proxy with WebSocket support and client IP forwarding, or an encrypted tunnel, before sending credentials. Verify the dashboard at the protected URL (for example, `https://swonal.example.com`), then enter that URL and the server’s `SWONAL_API_TOKEN` under **Settings → Application Settings → Admin & System → Cloud & Home Server Sync** on your Tonal. Once paired, `server-app` automatically syncs sessions, PRs, routines, and MCP queued workouts (`/api/sync/*` and `/ws/sync`), while Tonal seamlessly continues offline if your server reboots.
 
 ---
 
@@ -261,7 +272,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
   ```
 - **Application Settings**: Tap the gear icon to manage lifters and their saved workout programs, customize AI voice coach settings (BYOK & MCP server), check for in-app OTA updates (which update both the Kiosk APK and the local `tonal-daemon` motor service together; nothing from a release runs unless its APK first passes three checks: the same package name as the installed kiosk, the same signing certificates, and a versionCode no lower than the installed one (`pm install` can still refuse it; the kiosk then puts the previous daemon back when it can, and otherwise stops, keeps every tree, and refuses further updates until it restarts: see [Recovering tonal-daemon after a failed update](#recovering-tonal-daemon-after-a-failed-update)). If the install's result is lost, `pm install` doesn't answer within 10 minutes, it ends with anything but its own failure report (exit 1 with `Failure [...]`; e.g. its client was killed, while Android may still be installing), or it fails while Android can't say which APK is installed, the kiosk keeps checking for about 3 more minutes. A new APK showing up means it went in. The previous daemon is put back only after 60 s of checks that all find `pm install` and `dex2oat` gone and the old APK still in place (a check that can't read the installed APK starts the 60 s over). If neither happens, the kiosk keeps the new daemon, keeps the motor locked until the Tonal restarts, and asks for a restart. If the old APK is still there after that restart and you install the update again, that retry's swap replaces the kept backup with the first attempt's daemon. To keep the original as a rollback point, copy `/data/swonal/packages/tonal-daemon.bak` and `/data/adb/98-swonal-daemon.sh.bak` aside before that restart (or, if you already restarted, before retrying). If there is `/data/adb/98-swonal-daemon.sh.created` and no `.sh.bak`, the Tonal had no boot script before that first attempt, so the original state is no boot script. The kiosk records the install before it swaps anything, so a kiosk that comes back from the new APK keeps the motor locked until the new daemon runs. Locked here means the kiosk refuses Weight On throughout and keeps taking the daemon's maintenance lock again: during the update's daemon handoff, at once whenever the daemon (re)connects; while the motor is locked until the Tonal restarts, 1 s after a request that wasn't acknowledged, or 5 s after one that was. A daemon that restarts reloads that lock from `/data/local/swonal-maintenance-lock.json`, where it holds for up to 15 minutes after the kiosk last took it, and not past a reboot unless the daemon can't read the boot ID or the file (then up to 15 minutes after it starts) (a daemon from before that file keeps the lock in memory only, and runs without it after a restart until the kiosk takes it again). The kiosk takes it again at once (restarting the daemon if the install's own relaunch didn't; if it isn't running within 2 minutes, the motor stays locked until the Tonal restarts; if the daemon doesn't acknowledge the lock's release, the kiosk locks the motor again and keeps it locked until the Tonal restarts, but the daemon may already have applied the release, so until the kiosk's lock lands another authorized client could engage; if the new APK only went in after the kiosk had already locked the motor until the Tonal restarts, because it couldn't settle the install, the returning kiosk keeps that lock and doesn't restart the daemon, so restart the Tonal), and one whose update was cut short keeps it locked until the Tonal restarts; a release with a daemon bundle must list the bundle's SHA-256 (`daemonSha256`) in its checksum manifest (`swonal-kiosk-checksums.json`), otherwise the update is refused before the bundle is downloaded (retrying helps only if the manifest's download failed). A self-built or fork release must ship that manifest, as `release.yml` does; a new `tonal-daemon` must pass its start check (`packages/tonal-daemon/check-daemon.sh`: its scripts parse and its Python code imports with the Tonal's Termux Python; the kiosk runs it in a session of its own under one 60 s deadline and stops that whole session before it touches the staged copy again) before it replaces the running one, otherwise the whole update is refused and the running versions are kept (the kiosk already on the Tonal runs the update, so the three APK checks, the required `daemonSha256` and the start check apply to updates started from a kiosk that has them: the first update to a release with them is run by the older kiosk, which has no APK checks or start check, checks `daemonSha256` only if it is listed, and keeps none of the backups below); after an update the previous daemon stays in `/data/swonal/packages/tonal-daemon.bak` and, if the update replaced the boot script, the previous one in `/data/adb/98-swonal-daemon.sh.bak`, for a manual rollback; on a Tonal whose daemon the kiosk's boot deploy installed, the next boot that can deploy after an update whose APK went in deploys the APK's daemon again (each release changes its hash) and replaces `tonal-daemon.bak` with the update's tree (the boot script's backup stays): see the start of [Recovering tonal-daemon after a failed update](#recovering-tonal-daemon-after-a-failed-update)), and configure network preferences.
 - **Silent Mode (per lifter)**: **Application Settings → Profiles → Personal Preferences → Silent Mode** keeps the Tonal silent while that lifter is active: the device volume stays at 0 and the volume controls are locked, so beeps, music and the coach's voice make no sound. The safety-cutout alarm still sounds. In Work-In, the Tonal stays silent if any partner has it on. Kiosk-only (not synced); Off by default.
-- **Workout Screen (per lifter)**: **Application Settings → Profiles → Workout Screen** shows, shrinks or hides the optional cards for the active lifter: form demo video, the "Last time" line, the PR line, form symmetry, velocity (VBT), Up Next (Shown / Compact / Hidden), the AI coach bar, and the audio bar (Shown / Speaker button / Hidden; "Speaker button" puts the DEVICE volume, Voice and Call Agent in a small popup under the top bar, opened while the weight is off). Defaults are the standard screen. WEIGHT OFF, the cable bars, the ±weight buttons, the rest timer (its On/Off is in Personal Preferences), safety banners, Complete & Log Set and the mode buttons have no setting here, the screen never scrolls, and a change made while the weight is on waits until it is off. Saved on the kiosk only (not synced yet).
+- **Workout Screen (per lifter)**: **Application Settings → Profiles → Workout Screen** shows, shrinks or hides the optional cards for the active lifter: form demo video, the "Last time" line, the PR line, form symmetry, velocity (VBT), Up Next (Shown / Compact / Hidden), routine progress (Shown / Compact / Hidden: the block, round, each move's sets and the step while a routine runs; Compact is one line with the whole-workout bar; it is the first thing to give up its space when the screen is full), the AI coach bar, and the audio bar (Shown / Speaker button / Hidden; "Speaker button" puts the DEVICE volume, Voice and Call Agent in a small popup under the top bar, opened while the weight is off). Defaults are the standard screen. WEIGHT OFF, the cable bars, the ±weight buttons, the rest timer (its On/Off is in Personal Preferences), safety banners, Complete & Log Set and the mode buttons have no setting here, the screen never scrolls, and a change made while the weight is on waits until it is off. Saved on the kiosk only (not synced yet).
 
 #### Recovering tonal-daemon after a failed update
 

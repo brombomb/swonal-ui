@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1060" viewBox="0 0 1000 1060" font-family="Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+<title>Which theme pack key paints which part of the swonal workout screen</title>
+<desc>A schematic of the kiosk workout screen in the Classic dark colors. Each label names the theme pack color key that paints that part. The accent, the warning banner and the WEIGHT OFF pill have no key: no theme can change them.</desc>
+<defs>
+<radialGradient id="glow" cx="50%" cy="22%" r="75%"><stop offset="0" stop-color="#0A101D"/><stop offset="1" stop-color="#06090E"/></radialGradient>
+<pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M12 9v6M9 12h6" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/></pattern>
+<linearGradient id="card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#101726" stop-opacity="0.878"/><stop offset="1" stop-color="#0A0F1A" stop-opacity="0.922"/></linearGradient>
+<radialGradient id="disk" cx="50%" cy="32%" r="64%"><stop offset="0" stop-color="#1C273C" stop-opacity="0.949"/><stop offset="0.68" stop-color="#0C121E" stop-opacity="0.98"/><stop offset="1" stop-color="#070A12"/></radialGradient>
+<clipPath id="mock"><rect x="40" y="50" width="430" height="960" rx="26"/></clipPath>
+</defs>
+<rect width="1000" height="1060" fill="#F4F6F9"/>
+<text x="40" y="32" font-size="18" font-weight="700" fill="#0F172A">The workout screen: which key paints what</text>
+<text x="530" y="32" font-size="12" fill="#475569">Classic dark colors. Schematic, not to scale.</text>
+<g clip-path="url(#mock)">
+<rect x="40" y="50" width="430" height="960" fill="url(#glow)"/>
+<rect x="40" y="50" width="430" height="960" fill="url(#grid)"/>
+<rect x="56" y="70" width="398" height="56" rx="16" fill="url(#card)"  stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.071"/>
+<path d="M72 70.75H438" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<path d="M72 125.25H438" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.031"/>
+<rect x="68" y="82" width="96" height="32" rx="10" fill="#00F0FF" fill-opacity="0.15" stroke="#00F0FF" stroke-width="1.5"/>
+<circle cx="86" cy="98" r="10" fill="#00F0FF"/><text x="86" y="102" font-size="11" font-weight="900" text-anchor="middle" fill="#07090E">A</text>
+<text x="104" y="102" font-size="12" font-weight="700" fill="#F8FAFC">Alex</text>
+<rect x="408" y="81" width="34" height="34" rx="10" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<circle cx="425" cy="98" r="5" fill="none" stroke="#00F0FF" stroke-width="2"/>
+<rect x="366" y="81" width="34" height="34" rx="10" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<circle cx="383" cy="98" r="5" fill="none" stroke="#00F0FF" stroke-width="2"/>
+<rect x="324" y="81" width="34" height="34" rx="10" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<circle cx="341" cy="98" r="5" fill="none" stroke="#00F0FF" stroke-width="2"/>
+<rect x="56" y="140" width="398" height="50" rx="12" fill="#F59E0B" fill-opacity="0.15" stroke="#F59E0B" stroke-opacity="0.4"/>
+<text x="70" y="161" font-size="11" font-weight="800" fill="#FBBF24">MOTOR STATUS UNKNOWN</text>
+<text x="70" y="178" font-size="10.5" fill="#F8FAFC">Keep the weight off until you have checked.</text>
+<rect x="56" y="204" width="398" height="132" rx="18" fill="url(#card)"  stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.071"/>
+<path d="M74 204.75H436" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<path d="M74 335.25H436" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.031"/>
+<rect x="72" y="220" width="76" height="20" rx="10" fill="#00F0FF"/><text x="110" y="234" font-size="9.5" font-weight="800" text-anchor="middle" fill="#07090E">FREE LIFT</text>
+<text x="72" y="270" font-size="24" font-weight="800" fill="#F8FAFC">Bench Press</text>
+<text x="72" y="292" font-size="12" fill="#94A3B8">Last time: 3×10 @ 40 lb</text>
+<rect x="72" y="302" width="98" height="24" rx="8" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/><text x="121" y="318" font-size="10.5" font-weight="700" text-anchor="middle" fill="#F8FAFC">Routines</text>
+<rect x="304" y="222" width="138" height="70" rx="12" fill="#0C121E" fill-opacity="0.941" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<text x="318" y="243" font-size="11" font-weight="700" fill="#F8FAFC">Quick preferences</text>
+<text x="318" y="261" font-size="10" fill="#94A3B8">Sounds · Units</text>
+<text x="318" y="279" font-size="10" fill="#94A3B8">Screen sleep</text>
+<circle cx="255.0" cy="500" r="118" fill="none" stroke="#1A2438" stroke-width="16" stroke-opacity="0.722"/>
+<path d="M255.0 398.3L255.0 393.1" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M305.9 411.9L308.5 407.4" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M343.1 449.1L347.6 446.5" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M356.7 500.0L361.9 500.0" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M343.1 550.9L347.6 553.5" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M305.9 588.1L308.5 592.6" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M255.0 601.7L255.0 606.9" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M204.1 588.1L201.5 592.6" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M166.9 550.9L162.4 553.5" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M153.3 500.0L148.1 500.0" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M166.9 449.1L162.4 446.5" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M204.1 411.9L201.5 407.4" stroke="#94A3B8" stroke-opacity="0.34" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M255.0 382A118 118 0 0 1 367.2 463.5" fill="none" stroke="#94A3B8" stroke-opacity="0.38" stroke-width="16" stroke-linecap="round"/>
+<circle cx="255.0" cy="500" r="90.6" fill="url(#disk)" stroke="#FFFFFF" stroke-width="2" stroke-opacity="0.071"/>
+<text x="255.0" y="508" font-size="56" font-weight="800" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">40</text>
+<text x="255.0" y="530" font-size="10" font-weight="800" text-anchor="middle" fill="#F8FAFC" fill-opacity="0.8" letter-spacing="2">TARGET LB</text>
+<rect x="205.0" y="542" width="100" height="26" rx="13" fill="#1A2438" fill-opacity="0.72" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+<text x="255.0" y="559" font-size="10" font-weight="900" text-anchor="middle" fill="#F8FAFC" letter-spacing="1.4">WEIGHT OFF</text>
+<rect x="76" y="640" width="62" height="40" rx="12" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<text x="107" y="666" font-size="16" font-weight="700" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">−5</text>
+<rect x="168" y="640" width="62" height="40" rx="12" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<text x="199" y="666" font-size="16" font-weight="700" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">−1</text>
+<rect x="300" y="640" width="62" height="40" rx="12" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<text x="331" y="666" font-size="16" font-weight="700" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">+1</text>
+<rect x="392" y="640" width="62" height="40" rx="12" fill="#1A2438" fill-opacity="0.722" stroke="#FFFFFF" stroke-width="1" stroke-opacity="0.071"/>
+<text x="423" y="666" font-size="16" font-weight="700" text-anchor="middle" fill="#F8FAFC" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">+5</text>
+<rect x="56" y="700" width="398" height="62" rx="16" fill="url(#card)"  stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.071"/>
+<path d="M72 700.75H438" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<path d="M72 761.25H438" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.031"/>
+<text x="72" y="722" font-size="10.5" font-weight="800" fill="#F8FAFC">FORM SYMMETRY</text>
+<rect x="72" y="736" width="366" height="10" rx="5" fill="#1A2438" fill-opacity="0.722"/>
+<rect x="254.0" y="730" width="2" height="22" fill="#FFFFFF" fill-opacity="0.251"/>
+<rect x="259.0" y="737" width="22" height="8" rx="4" fill="#00F0FF"/>
+<rect x="66" y="780" width="378" height="112" rx="16" fill="#0A0F19" fill-opacity="0.961" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.071"/>
+<path d="M82 780.75H428" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<path d="M82 891.25H428" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.031"/>
+<text x="84" y="808" font-size="14" font-weight="800" fill="#F8FAFC">Workout summary</text>
+<text x="84" y="828" font-size="11" fill="#94A3B8">4 sets · 38 reps · 1,520 lb moved</text>
+<rect x="350" y="850" width="74" height="28" rx="10" fill="#00F0FF"/><text x="387" y="868" font-size="11" font-weight="800" text-anchor="middle" fill="#07090E">Done</text>
+<rect x="56" y="912" width="398" height="58" rx="18" fill="#121A2A" fill-opacity="0.78" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.071"/>
+<path d="M74 912.75H436" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.141"/>
+<path d="M74 969.25H436" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.031"/>
+<rect x="68" y="923" width="36" height="36" rx="8" fill="#1A2438" fill-opacity="0.722"/>
+<text x="116" y="938" font-size="12" font-weight="700" fill="#F8FAFC">Now playing</text>
+<text x="116" y="955" font-size="10.5" fill="#94A3B8">Workout mix</text>
+<circle cx="424" cy="941" r="16" fill="#00F0FF"/>
+</g>
+<rect x="40" y="50" width="430" height="960" rx="26" fill="none" stroke="#0F172A" stroke-opacity="0.35" stroke-width="2"/>
+<rect x="52" y="136" width="406" height="58" rx="14" fill="none" stroke="#B45309" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="200.0" y="537" width="110" height="36" rx="18" fill="none" stroke="#B45309" stroke-width="2" stroke-dasharray="6 4"/>
+<path d="M552 62.0H514L494 57.0H255.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="255.0" cy="57.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="66.0" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">canvasCenter</text>
+<text x="560" y="81.0" font-size="11.5" fill="#475569">the glow at the top center</text>
+<path d="M552 106.2H514L494 70.8H356.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="356.0" cy="70.8" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="110.2" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">borderTopHighlight</text>
+<text x="560" y="125.2" font-size="11.5" fill="#475569">lit top edge of cards and dialogs</text>
+<path d="M552 150.4H514L494 165.0H458.0" fill="none" stroke="#B45309" stroke-opacity="0.6" stroke-width="1" stroke-dasharray="4 3"/>
+<circle cx="458.0" cy="165.0" r="3.2" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="154.4" font-size="13" font-weight="700" fill="#B45309">No key (fixed): the warning banner</text>
+<text x="560" y="169.4" font-size="11.5" fill="#475569">safety colors and corners, every theme</text>
+<path d="M552 194.6H514L494 212.0H256.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="256.0" cy="212.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="198.6" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">surfaceTop</text>
+<text x="560" y="213.6" font-size="11.5" fill="#475569">top of the cards’ gradient</text>
+<path d="M552 238.8H514L494 230.0H110.0" fill="none" stroke="#B45309" stroke-opacity="0.6" stroke-width="1" stroke-dasharray="4 3"/>
+<circle cx="110.0" cy="230.0" r="3.2" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="242.8" font-size="13" font-weight="700" fill="#B45309">No key: the accent</text>
+<text x="560" y="257.8" font-size="11.5" fill="#475569">each lifter’s own color, on top of any theme</text>
+<path d="M552 283.0H514L494 236.0H440.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="440.0" cy="236.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="287.0" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">surfaceSolid</text>
+<text x="560" y="302.0" font-size="11.5" fill="#475569">popups and solid panels</text>
+<path d="M552 327.2H514L494 262.0H206.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="206.0" cy="262.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="331.2" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">textPrimary</text>
+<text x="560" y="346.2" font-size="11.5" fill="#475569">titles, labels, the weight number</text>
+<path d="M552 371.4H514L494 288.0H226.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="226.0" cy="288.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="375.4" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">textMuted</text>
+<text x="560" y="390.4" font-size="11.5" fill="#475569">hints, captions, the tick ring</text>
+<path d="M552 415.6H514L494 310.0H454.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="454.0" cy="310.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="419.6" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">borderSubtle</text>
+<text x="560" y="434.6" font-size="11.5" fill="#475569">outlines of cards, buttons, the disk</text>
+<path d="M552 459.8H514L494 326.0H206.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="206.0" cy="326.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="463.8" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">surfaceBottom</text>
+<text x="560" y="478.8" font-size="11.5" fill="#475569">bottom of the cards’ gradient</text>
+<path d="M552 504.0H514L494 335.2H286.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="286.0" cy="335.2" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="508.0" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">borderBottomFade</text>
+<text x="560" y="523.0" font-size="11.5" fill="#475569">shaded bottom edge</text>
+<path d="M552 548.2H514L494 396.0H54.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="54.0" cy="396.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="552.2" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">gridLine</text>
+<text x="560" y="567.2" font-size="11.5" fill="#475569">the faint background grid</text>
+<path d="M552 592.4H514L494 448.0H255.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="255.0" cy="448.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="596.4" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">dialIdleCenter</text>
+<text x="560" y="611.4" font-size="11.5" fill="#475569">the idle dial disk: center</text>
+<path d="M552 636.6H514L494 514.0H307.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="307.0" cy="514.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="640.6" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">dialIdleMid</text>
+<text x="560" y="655.6" font-size="11.5" fill="#475569">middle of the disk’s gradient</text>
+<path d="M552 680.8H514L494 530.0H341.6" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="341.6" cy="530.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="684.8" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">dialIdleEdge</text>
+<text x="560" y="699.8" font-size="11.5" fill="#475569">edge of the disk’s gradient</text>
+<path d="M552 725.0H514L494 555.0H310.0" fill="none" stroke="#B45309" stroke-opacity="0.6" stroke-width="1" stroke-dasharray="4 3"/>
+<circle cx="310.0" cy="555.0" r="3.2" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="729.0" font-size="13" font-weight="700" fill="#B45309">No key (fixed): the WEIGHT OFF pill</text>
+<text x="560" y="744.0" font-size="11.5" fill="#475569">Classic’s colors and the dial’s fonts</text>
+<path d="M552 769.2H514L494 600.0H50.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="50.0" cy="600.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="773.2" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">canvas</text>
+<text x="560" y="788.2" font-size="11.5" fill="#475569">the background</text>
+<path d="M552 813.4H514L494 650.0H424.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="424.0" cy="650.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="817.4" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">elevated</text>
+<text x="560" y="832.4" font-size="11.5" fill="#475569">raised buttons, steppers, the dial’s ring</text>
+<path d="M552 857.6H514L494 742.0H255.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="255.0" cy="742.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="861.6" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">notchTick</text>
+<text x="560" y="876.6" font-size="11.5" fill="#475569">center marks on sliders</text>
+<path d="M552 901.8H514L494 800.0H434.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="434.0" cy="800.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="905.8" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">dialog</text>
+<text x="560" y="920.8" font-size="11.5" fill="#475569">dialogs and sheets</text>
+<path d="M552 946.0H514L494 930.0H454.0" fill="none" stroke="#334155" stroke-opacity="0.6" stroke-width="1"/>
+<circle cx="454.0" cy="930.0" r="3.2" fill="#334155" stroke="#FFFFFF" stroke-width="1"/>
+<text x="560" y="950.0" font-size="14" font-weight="700" fill="#0F172A" font-family="JetBrains Mono, ui-monospace, Menlo, monospace">secondaryBar</text>
+<text x="560" y="965.0" font-size="11.5" fill="#475569">the music dock and other bars</text>
+<text x="560" y="1004" font-size="11.5" fill="#475569">Fonts and corners: typography.family and shape.corners</text>
+<text x="560" y="1020" font-size="11.5" fill="#475569">(both variants; they change only while the weight is off).</text>
+</svg>

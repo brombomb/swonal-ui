@@ -31,6 +31,8 @@ from src.start_point import (
     CLEARED as START_POINT_CLEARED,
     JUMPED as START_POINT_JUMPED,
     MOVED as START_POINT_MOVED,
+    SPRING_BAND,
+    SPRING_SEC,
     StartPointWatch,
 )
 
@@ -2241,6 +2243,9 @@ class MotorBridge:
         self._latch_off_since: Optional[float] = None
         self._latch_off_samples = 0
         self._latch_off_sample: Any = None
+        # When the check last sent its disengage to a board that has sent nothing since the enable:
+        # the weight counts as on until a sample shows it off (_check_silent_engage_stop).
+        self._engage_silent_stop_at: Optional[float] = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
         # The board's profile echo (0x1023) against the latest profile write: report only.
@@ -2260,6 +2265,10 @@ class MotorBridge:
         self._start_point: Optional[StartPointWatch] = StartPointWatch()
         # What a start-point jump added to _smoothed_cable_vel, fading with it.
         self._start_point_spike: tuple[float, float] = (0.0, 0.0)
+        # Whether this frame's velocity was smoothed: not across a telemetry gap.
+        self._velocity_smoothed = False
+        # Until when the hands springing out after a jump is no activity to the inactivity cutoff.
+        self._start_point_spring_until = 0.0
         # Whether the last frame's velocities are the board's own speeds, not derived from positions.
         self._board_speeds: tuple[bool, bool] = (False, False)
         # The board sample the last frame was built from (the reader thread replaces the newest one
@@ -2296,8 +2305,10 @@ class MotorBridge:
                 )
             self._raw_column_rotation_bytes = raw_bytes
 
-        # Record non-periodic/auxiliary protocol frames (BLE, device announcements, etc.) for diagnostics
-        if msg_type not in (0x1024, 0x102E, 0x1020, 0x1021, 0x1025, 0x1001, 0x1018, 0x1019, 0x1010):
+        # Record non-periodic/auxiliary protocol frames (BLE, device announcements, etc.) for diagnostics.
+        # Exclude high-frequency and periodic housekeeping frames (0x1022 hardware inventory with serials,
+        # 0x1023 60 s resistance profile echo, 0x2004 5 min status) so daemon.log isn't flooded.
+        if msg_type not in (0x1024, 0x102E, 0x1020, 0x1021, 0x1025, 0x1001, 0x1018, 0x1019, 0x1010, 0x1022, 0x1023, 0x2004):
             entry = {
                 "msg_type": hex(int(msg_type)) if msg_type is not None else "none",
                 "source": source,
@@ -4668,6 +4679,7 @@ class MotorBridge:
             self._engage_mark = _rx_mark(self._controller)
             self._engage_report_due = sent_at + ENGAGE_CONFIRM_GRACE_SEC
             self._forget_latch()  # this enable has to be confirmed by the latch again
+            self._engage_silent_stop_at = None  # this enable gets a check of its own
         self.weight_enabled = True
         self.state = "ACTIVE_WEIGHT_ON"
         self._last_cable_activity_ts = time.monotonic()
@@ -6593,6 +6605,11 @@ class MotorBridge:
             self._last_cable_activity_ts = now
             return False
 
+        if self._start_point_springing(now, left_pos, right_pos):
+            # The reference follows the new zero; the clock keeps running, and can still fire below.
+            self._last_activity_cable_pos = (left_pos, right_pos)
+            left_vel = right_vel = 0.0
+
         moved = (
             abs(left_pos - self._last_activity_cable_pos[0]) >= 2.0
             or abs(right_pos - self._last_activity_cable_pos[1]) >= 2.0
@@ -7130,6 +7147,27 @@ class MotorBridge:
         self._engage_mark = None
         self._engage_report_due = None
 
+    def _check_silent_engage_stop(self) -> bool:
+        """After _check_engage_confirmed() turned off an engage no telemetry was seen for: report
+        the weight off only once a sample sent after the disengage reads the latch off. Until
+        then it is sent again every ENGAGE_CONFIRM_GRACE_SEC. Returns True when it sent one."""
+        if self._engage_silent_stop_at is None:
+            return False
+        if not self.weight_enabled or self.state != "ACTIVE_WEIGHT_ON":
+            self._engage_silent_stop_at = None  # turned off, or FAULT / STOCK_MODE
+            return False
+        now = time.monotonic()
+        if self._loop_stop_busy(now):
+            return False  # also until the last one's write is on record
+        confirmed = self._latest_disengage_write_confirmed()
+        if not confirmed and now - self._engage_silent_stop_at < ENGAGE_CONFIRM_GRACE_SEC:
+            return False
+        self._engage_silent_stop_at = None if confirmed else now
+        self._dispatch_loop_stop(
+            "Engage-confirm check", now, report_off=confirmed, escalates=False
+        )
+        return True
+
     def _engage_sample_summary(self, sample: Any, fresh: bool) -> str:
         """The board's latch and applied weight in ``sample``, for the engage log lines.
 
@@ -7166,6 +7204,9 @@ class MotorBridge:
         and the next engage starts from off). It does not retry the enable. Returns True when it
         fired.
 
+        With no sample at all since the enable, nothing shows the weight off either: the disengage
+        goes out, but the weight counts as on until a sample does (_check_silent_engage_stop()).
+
         The disengage is a telemetry-loop stop like the uncommanded-engage guard's
         (_dispatch_loop_stop(), not awaited): the loop keeps polling the reader and the heartbeat
         while it waits for _cmd_lock or the write, and a stuck write is supervised
@@ -7181,6 +7222,8 @@ class MotorBridge:
         field is the board's own weight value, and nothing shows it reads ~0 when the board
         latched but holds no force. After that, nothing more is watched for this enable.
         """
+        if self._check_silent_engage_stop():
+            return True
         pending = self._engage_pending_since
         if pending is None and self._engage_report_due is None:
             return False
@@ -7226,12 +7269,14 @@ class MotorBridge:
         self._clear_engage_check()
         logger.critical(
             "Motor board did not engage after enable: no telemetry since the enable showed "
-            "its latch on within %.1f s (%s; target %.1f lb %s). Reporting the weight as "
-            "off; engage again to retry.",
+            "its latch on within %.1f s (%s; target %.1f lb %s). %s",
             now - pending,
             self._engage_sample_summary(sample, fresh),
             self.target_weight_lb,
             self.profile_mode,
+            "Reporting the weight as off; engage again to retry."
+            if fresh
+            else "Turning it off, but counting it as on until the board says it is off.",
         )
         self._emit_event(
             {
@@ -7242,7 +7287,10 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
-        self._dispatch_loop_stop("Engage-confirm check", now, escalates=False)
+        if not fresh:
+            # The board has said nothing since the enable: a returned write doesn't show it off.
+            self._engage_silent_stop_at = now
+        self._dispatch_loop_stop("Engage-confirm check", now, report_off=fresh, escalates=False)
         return True
 
     def _forget_latch(self) -> None:
@@ -7789,10 +7837,11 @@ class MotorBridge:
 
     def _note_start_point(self, frame: TelemetryFrame) -> None:
         """Report a start point the board moved by itself (see start_point.py): sets the frame's
-        start_point_moved and emits a motor_notice when that changes. Runs after the safety checks,
-        which saw the frame as measured, and only changes what clients are told: it never sends
-        anything to the motor or touches the load, the latch or the state. An error in it ends the
-        notice, not the telemetry tick (failing ticks end in FAULT)."""
+        start_point_moved and emits a motor_notice when that changes. It never sends anything to the
+        motor or touches the load, the latch or the state. Runs just before the inactivity cutoff,
+        which must not take the jump for movement (see _start_point_springing()). An error in here
+        ends the notice, not the telemetry tick (failing ticks end in FAULT); the cutoff then counts
+        a jump as movement again."""
         watch = self._start_point
         if watch is None:
             return
@@ -7809,6 +7858,8 @@ class MotorBridge:
                 frame.rep_count,
             )
             self._remove_start_point_spike(frame, jumped=change == START_POINT_JUMPED)
+            if change == START_POINT_JUMPED:
+                self._start_point_spring_until = time.monotonic() + SPRING_SEC
             frame.start_point_moved = watch.moved
             if change not in (START_POINT_MOVED, START_POINT_CLEARED):
                 return
@@ -7822,6 +7873,7 @@ class MotorBridge:
             self._emit_start_point_notice(watch.moved)
         except Exception:
             self._start_point = None
+            self._start_point_spring_until = 0.0
             logger.exception("Start point notice failed: off until the daemon restarts")
 
     def _emit_start_point_notice(self, active: bool) -> None:
@@ -7838,16 +7890,33 @@ class MotorBridge:
     def _forget_start_point(self) -> None:
         """No live telemetry (the link is lost, or the loop starts): nothing seen before counts."""
         self._start_point_spike = (0.0, 0.0)
+        self._start_point_spring_until = 0.0
         if self._start_point is not None and self._start_point.reset() == START_POINT_CLEARED:
             self._emit_start_point_notice(False)
 
+    def _start_point_springing(self, now: float, left_pos: float, right_pos: float) -> bool:
+        """The jump itself, or the hands springing out as the pull goes: no movement to the
+        inactivity cutoff. Anything further than SPRING_BAND from the new zero ends it at once, and
+        is movement however slowly it got there (the cutoff's reference followed it this far)."""
+        if now >= self._start_point_spring_until:
+            return False
+        board = (
+            left_pos + self.cable_zero_offsets["left"],
+            right_pos + self.cable_zero_offsets["right"],
+        )
+        if any(abs(p) > SPRING_BAND for p in board):
+            self._start_point_spring_until = 0.0
+            self._last_cable_activity_ts = now
+            return False
+        return True
+
     def _remove_start_point_spike(self, frame: TelemetryFrame, jumped: bool) -> None:
-        """Take a start-point jump out of the velocity clients see. The cables didn't move, but
+        """Take a start-point jump out of the frame's velocity. The cables didn't move, but
         _build_frame_from_swolectl() derives velocity from the position change, so the jump reads
-        as ~420, fading over ~1.3 s, and would stand as the set's peak velocity. Its smoothing is
-        linear, so what the jump added can be subtracted, and real movement meanwhile stays. A speed
-        the board measured itself has no jump in it and is left alone. The inactivity cutoff still
-        sees the velocity it always did (it runs before this).
+        as ~420, fading over ~1.3 s: it would stand as the set's peak velocity and restart the
+        inactivity cutoff. Its smoothing is linear, so what the jump added can be subtracted, and
+        real movement meanwhile stays. A speed the board measured itself has no jump in it and is
+        left alone.
 
         Still reads as 0.1 meanwhile, not 0: at 0 the kiosk's VbtTracker derives a velocity of its
         own from the same position jump."""
@@ -7855,8 +7924,9 @@ class MotorBridge:
             self._start_point_spike = self._smoothed_cable_vel
             frame.left_cable.velocity = frame.right_cable.velocity = 0.1
             return
-        left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
-        self._start_point_spike = (left, right)
+        if self._velocity_smoothed:  # fades with _smoothed_cable_vel, so only when that did
+            left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
+            self._start_point_spike = (left, right)
         for cable, spike, board_speed in zip(
             (frame.left_cable, frame.right_cable), self._start_point_spike, self._board_speeds
         ):
@@ -7899,13 +7969,13 @@ class MotorBridge:
                 await self._check_bar_tilt_safety(
                     frame.left_cable.position, frame.right_cable.position
                 )
+                self._note_start_point(frame)
                 await self._check_inactivity_safety(
                     frame.left_cable.position,
                     frame.right_cable.position,
                     frame.left_cable.velocity,
                     frame.right_cable.velocity,
                 )
-                self._note_start_point(frame)
                 self._emit_event(frame.model_dump())
                 # A good frame ends the frame-error streak only; failed loop stops are counted
                 # apart (_loop_stop_failures).
@@ -7928,6 +7998,7 @@ class MotorBridge:
         arm_positions = self._read_swolectl_arm_positions()
         motor_t = getattr(ctrl, "telemetry", None) if ctrl is not None else None
         self._frame_sample = motor_t
+        self._velocity_smoothed = False
         if motor_t is not None:
             left_pos = round(
                 float(getattr(motor_t, "left_cable_position", 0.0))
@@ -7958,6 +8029,7 @@ class MotorBridge:
                     if sm_r < 1.0:
                         sm_r = 0.0
                     self._smoothed_cable_vel = (sm_l, sm_r)
+                    self._velocity_smoothed = True
                     if abs(left_vel) < 0.1 and sm_l >= 1.5:
                         left_vel = round(sm_l, 1)
                     if abs(right_vel) < 0.1 and sm_r >= 1.5:

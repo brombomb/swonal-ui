@@ -186,7 +186,7 @@ internal object ExerciseUi {
         return TextView(ctx).apply {
             text = label
             textSize = 14f
-            typeface = SwonalFonts.interBold(ctx)
+            typeface = SwonalFonts.sansBold(ctx)
             gravity = Gravity.CENTER
             minHeight = host.dp(48)
             setPadding(host.dp(18), host.dp(9), host.dp(18), host.dp(9))
@@ -231,7 +231,7 @@ internal object ExerciseUi {
                 addView(TextView(ctx).apply {
                     text = title
                     textSize = 17f
-                    typeface = SwonalFonts.interBold(ctx)
+                    typeface = SwonalFonts.sansBold(ctx)
                     setTextColor(p.textPrimary)
                 })
                 addView(TextView(ctx).apply {
@@ -245,7 +245,7 @@ internal object ExerciseUi {
                 addView(TextView(ctx).apply {
                     text = badge
                     textSize = 12f
-                    typeface = SwonalFonts.interExtraBold(ctx)
+                    typeface = SwonalFonts.sansExtraBold(ctx)
                     setTextColor(p.accentTextColor)
                     background = p.accentPillDrawable(d, 999f, interactive = false)
                     setPadding(host.dp(10), host.dp(4), host.dp(10), host.dp(4))

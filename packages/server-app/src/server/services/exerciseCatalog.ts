@@ -86,7 +86,7 @@ export const SWONAL_CATALOG_NAMESPACE = 'c0a421c4-d8b1-4b97-865f-0030209e4b18';
 
 export const CATALOG_EXERCISES: readonly CatalogExercise[] = catalogFile.exercises as CatalogExercise[];
 const programOnlyKeys = new Set(programRules.programKeys);
-export const CORE_CATALOG_EXERCISES = CATALOG_EXERCISES.filter((entry) => !programOnlyKeys.has(entry.key));
+export const CORE_CATALOG_EXERCISES = CATALOG_EXERCISES.filter(entry => !programOnlyKeys.has(entry.key));
 export const LEGACY_SEED: readonly LegacyEntry[] = legacyFile.entries;
 
 export const CATALOG_KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -422,6 +422,11 @@ export interface ReconcileResult {
 }
 
 export interface ReconcileOptions {
+  insertOnly?: boolean;
+  animation?: (key: string, protectedUrl?: string) => string | undefined;
+  /** Abort the movement transaction if the staged library cannot be published. */
+  beforeWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+  beforeCommit?: (tx: Prisma.TransactionClient) => void | Promise<void>;
   entries?: readonly CatalogExercise[];
   legacy?: readonly LegacyEntry[];
   now?: Date;
@@ -471,6 +476,7 @@ export async function reconcileExerciseCatalog(
 
   await client.$transaction(
     async (tx) => {
+      await options.beforeWrite?.(tx);
       const rows = await tx.exercise.findMany();
       const byId = new Map(rows.map((r) => [r.id, r]));
       const byName = new Map(rows.map((r) => [r.name, r]));
@@ -509,6 +515,9 @@ export async function reconcileExerciseCatalog(
       // Rows whose (key-linking) rename is set aside: already that entry's for the lookups below.
       const pendingKey = new Map<string, string>();
       for (const entry of entries) {
+        // Match only the bundled category diagram for this key, never a custom SVG.
+        const canUseDemo = (url: string | null) => !url?.trim() ||
+          (url === entry.mediaUrl && url.startsWith('/media/') && url.endsWith('.svg'));
         const target = managedFieldsFromEntry(entry);
         const targetHash = managedHash(target);
         const old = legacyByKey.get(entry.key);
@@ -520,7 +529,8 @@ export async function reconcileExerciseCatalog(
             data: {
               id: entry.id,
               ...contentData(target),
-              mediaUrl: entry.mediaUrl,
+              mediaUrl: options.insertOnly && canUseDemo(entry.mediaUrl)
+                ? (options.animation?.(entry.key) ?? entry.mediaUrl) : entry.mediaUrl,
               ...bookkeeping,
               updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
               catalogAppliedAt: now,
@@ -531,6 +541,27 @@ export async function reconcileExerciseCatalog(
           byName.set(created.name, created);
           result.inserted += 1;
         };
+
+        if (options.insertOnly) {
+          let existing = byKey(entry.key);
+          // Older sync stripped keys longer than 120 characters. Only repair an exact
+          // deterministic match. Never adopt a name collision or revive a tombstone.
+          const stripped = byId.get(entry.id);
+          if (!existing && entry.key.length > 120 && stripped && !stripped.deletedAt &&
+              stripped.catalogKey === null && stripped.name === entry.name && stripped.accessory === entry.accessory) {
+            await write(stripped, { catalogKey: entry.key, ...stamp(stripped) });
+            result.linked++;
+            existing = stripped;
+          }
+          if (!existing) {
+            if (!byId.has(entry.id) && !rows.some((row) => row.name.toLowerCase() === entry.name.toLowerCase())) await insert();
+          } else if (!existing.deletedAt) {
+            const protectedUrl = canUseDemo(existing.mediaUrl) ? undefined : existing.mediaUrl ?? undefined;
+            const mediaUrl = options.animation?.(entry.key, protectedUrl);
+            if (mediaUrl && mediaUrl !== existing.mediaUrl) await write(existing, { mediaUrl, ...stamp(existing) });
+          }
+          continue;
+        }
 
         // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.
         let row: ExerciseRow | undefined =
@@ -698,6 +729,7 @@ export async function reconcileExerciseCatalog(
               : `${b.key}: name already taken by ${holder}`
         );
       }
+      await options.beforeCommit?.(tx);
     },
     { timeout: 60_000 }
   );

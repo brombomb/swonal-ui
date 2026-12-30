@@ -74,7 +74,7 @@ internal class MuscleRecoveryFigures(
     private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = palette.textMuted
         textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, context.resources.displayMetrics)
-        typeface = SwonalFonts.interBold(context)
+        typeface = SwonalFonts.sansBold(context)
         textAlign = Paint.Align.CENTER
     }
     private val captionHeight = caption.fontMetrics.let { it.descent - it.ascent }

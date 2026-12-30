@@ -83,6 +83,8 @@ class SwonalDatabase(
     @Volatile
     private var localAuthSettings: Map<String, String?>? = null
 
+    internal fun cachedLocalAuthSettings(): Map<String, String?>? = localAuthSettings
+
     internal suspend fun getLocalAuthSettings(): Map<String, String?> =
         localAuthSettings ?: withDb { checkNotNull(localAuthSettings) }
 
@@ -241,6 +243,7 @@ class SwonalDatabase(
                 unilateral INTEGER NOT NULL DEFAULT 0,
                 notes TEXT,
                 media_url TEXT,
+                video_pack_media_url TEXT,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
                 dirty_sync INTEGER NOT NULL DEFAULT 0,
@@ -257,6 +260,8 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Local exercise-video selection is separate from the shared exercise media URL.
+        ensureColumnUnlocked(c, "exercises", "video_pack_media_url", "TEXT")
         // Existing installs: add arm-position set columns (comma lists, '' = recommended value only).
         ensureColumnUnlocked(c, "exercises", "allowed_heights", "TEXT NOT NULL DEFAULT ''")
         ensureColumnUnlocked(c, "exercises", "allowed_rotations", "TEXT NOT NULL DEFAULT ''")
@@ -313,6 +318,7 @@ class SwonalDatabase(
         // Existing installs: 1 = a prepared start not yet admitted (see createSession).
         ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         ensureColumnUnlocked(c, "workout_sessions", "heart_rate_summary_json", "TEXT")
+        ensureColumnUnlocked(c, "workout_sessions", "program_clocks", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -435,6 +441,22 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "nostr_deletions", "relay_status_json", "TEXT NOT NULL DEFAULT '{}'")
         ensureColumnUnlocked(c, "nostr_deletions", "attempts", "INTEGER NOT NULL DEFAULT 0")
         ensureColumnUnlocked(c, "nostr_deletions", "last_attempt_ms", "INTEGER NOT NULL DEFAULT 0")
+        // The household theme library (theme/ThemeLibrary.kt): the home server's copy in server sync
+        // mode, this kiosk's own in standalone. json is null for a deleted theme (a tombstone).
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS theme_library (
+                id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                json TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                revision INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -1002,7 +1024,7 @@ class SwonalDatabase(
         unilateral: Boolean? = null,
         searchQuery: String? = null
     ): List<Exercise> = withDb { c ->
-        val sb = StringBuilder("SELECT $EXERCISE_COLUMNS FROM exercises WHERE deleted_at_ms IS NULL")
+        val sb = StringBuilder("SELECT $EXERCISE_DISPLAY_COLUMNS FROM exercises WHERE deleted_at_ms IS NULL")
         val args = mutableListOf<Any>()
         if (!muscleGroup.isNullOrBlank()) {
             sb.append(" AND muscle_group = ?")
@@ -1043,7 +1065,7 @@ class SwonalDatabase(
 
     internal fun liveExerciseUnlocked(c: SQLiteConnection, exerciseId: String): Exercise? =
         c.prepare(
-            "SELECT $EXERCISE_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT $EXERCISE_DISPLAY_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, exerciseId)
             if (s.step()) readExerciseFromRow(s) else null
@@ -1146,12 +1168,13 @@ class SwonalDatabase(
         sides: String? = null,
         tracking: String? = null
     ): Exercise? = withTx { c ->
-        val (existing, stored) = c.prepare(
-            "SELECT $EXERCISE_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
+        val (existing, stored, localVideo) = c.prepare(
+            "SELECT $EXERCISE_COLUMNS, video_pack_media_url FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, exerciseId)
-            if (s.step()) readExerciseFromRow(s) to readStoredExerciseFields(s, 15) else null
+            if (s.step()) Triple(readExerciseFromRow(s), readStoredExerciseFields(s, 15), getNullableText(s, EXERCISE_COLUMN_COUNT)) else null
         } ?: return@withTx null
+        val changeSharedMedia = (updateMediaUrl || mediaUrl != null) && (mediaUrl != localVideo || localVideo == null)
 
         // The given fields win, keeping muscle_group = muscle_groups[0] and unilateral = sides != together.
         // A field the request leaves out keeps its stored value, also when that is unset: an unset field
@@ -1177,7 +1200,7 @@ class SwonalDatabase(
             recommendedAngle = recommendedAngle ?: existing.recommendedAngle,
             unilateral = nextSides != ExerciseFields.SIDES_TOGETHER,
             notes = if (updateNotes) notes else (notes ?: existing.notes),
-            mediaUrl = if (updateMediaUrl) mediaUrl else (mediaUrl ?: existing.mediaUrl),
+            mediaUrl = if (changeSharedMedia) mediaUrl else existing.mediaUrl,
             allowedHeights = allowedHeights ?: existing.allowedHeights,
             allowedRotations = allowedRotations ?: existing.allowedRotations,
             allowedAngles = allowedAngles ?: existing.allowedAngles,
@@ -1186,6 +1209,10 @@ class SwonalDatabase(
             sides = nextSides,
             tracking = ExerciseFields.trackingOrNull(tracking) ?: existing.tracking
         ))
+        // Saving the already installed local video must not create a shared exercise revision.
+        if (localVideo != null && mediaUrl == localVideo && next == existing && nextStored == stored) {
+            return@withTx existing.copy(mediaUrl = localVideo)
+        }
         val nowMs = System.currentTimeMillis()
         c.prepare(
             """
@@ -1193,7 +1220,7 @@ class SwonalDatabase(
                 name = ?, muscle_group = ?, accessory = ?, recommended_height = ?, recommended_rotation = ?,
                 recommended_angle = ?, unilateral = ?, notes = ?, media_url = ?, updated_at_ms = ?, dirty_sync = 1,
                 allowed_heights = ?, allowed_rotations = ?, allowed_angles = ?,
-                muscle_groups = ?, place = ?, sides = ?, tracking = ?
+                muscle_groups = ?, place = ?, sides = ?, tracking = ?, video_pack_media_url = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
@@ -1212,10 +1239,11 @@ class SwonalDatabase(
             bindNullableText(s, 15, nextStored.place)
             bindNullableText(s, 16, nextStored.sides)
             bindNullableText(s, 17, nextStored.tracking)
-            s.bindText(18, exerciseId)
+            bindNullableText(s, 18, if (changeSharedMedia) null else localVideo)
+            s.bindText(19, exerciseId)
             s.step()
         }
-        next
+        next.copy(mediaUrl = if (changeSharedMedia) next.mediaUrl else localVideo ?: next.mediaUrl)
     }
 
     /**
@@ -1601,8 +1629,8 @@ class SwonalDatabase(
         val tplName = resolvedTemplateId.second
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, prepared)
-            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?, ?)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, prepared, program_clocks)
+            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1612,6 +1640,7 @@ class SwonalDatabase(
             s.bindLong(5, nowMs)
             s.bindLong(6, if (dirty) 1L else 0L)
             s.bindLong(7, if (dirty) 0L else 1L)
+            bindNullableText(s, 8, if (effectiveTemplateId == null) null else programClock(c))
             s.step()
         }
         WorkoutSession(
@@ -2300,13 +2329,32 @@ class SwonalDatabase(
         out
     }
 
-    /** Creates an atomic SQLite snapshot backup via VACUUM INTO. */
+    /** Creates an atomic SQLite snapshot backup via VACUUM INTO, stripping device auth secrets. */
     suspend fun exportBackupToFile(destFile: File): File = withDb { c ->
         destFile.parentFile?.mkdirs()
         if (destFile.exists()) destFile.delete()
         c.prepare("VACUUM INTO ?").useStmt { s ->
             s.bindText(1, destFile.absolutePath)
             s.step()
+        }
+        // Strip local API token and session secret so exported backups never expose auth secrets.
+        // Fail closed: if redaction fails, delete the incomplete snapshot and propagate the error.
+        try {
+            val backupConn = BundledSQLiteDriver().open(destFile.absolutePath)
+            try {
+                backupConn.prepare(
+                    "DELETE FROM app_settings WHERE key IN (?, ?)"
+                ).useStmt { s ->
+                    s.bindText(1, LOCAL_AUTH_API_TOKEN_SETTING)
+                    s.bindText(2, com.swonal.kiosk.engine.LocalWorkoutEngine.SETTING_SESSION_SECRET)
+                    s.step()
+                }
+            } finally {
+                backupConn.close()
+            }
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
         }
         destFile
     }
@@ -2342,9 +2390,9 @@ class SwonalDatabase(
     internal fun queryLongUnlocked(c: SQLiteConnection, sql: String): Long =
         c.prepare(sql).useStmt { s -> if (s.step()) s.getLong(0) else 0L }
 
-    private fun nativeTemplateBlocks(blocksJson: String, validate: Boolean = false): String? {
+    private fun nativeTemplateBlocks(blocksJson: String, validate: Boolean = false, legacySync: Boolean = false): String? {
         val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrNull()
-        if (validate && blocks != null) require(Units.validProgramTargets(blocks)) { "Invalid native workout targets." }
+        if (validate && blocks != null) require(Units.validProgramTargets(blocks, allowLegacyFixedPercent = legacySync)) { "Invalid native workout targets." }
         return blocksJson.takeIf {
             blocks?.any { block -> block.items.any { item ->
                 item.setTargets != null || item.targetSeconds != null || item.programLoadPct != null ||
@@ -2354,8 +2402,11 @@ class SwonalDatabase(
     }
 
     // Older installations see an empty routine, which cannot be started on the trainer.
-    internal fun bindTemplateBlocks(s: SQLiteStatement, legacyIndex: Int, nativeIndex: Int, blocksJson: String, validate: Boolean = true) {
-        val native = nativeTemplateBlocks(blocksJson, validate = validate)
+    internal fun bindTemplateBlocks(
+        s: SQLiteStatement, legacyIndex: Int, nativeIndex: Int, blocksJson: String,
+        validate: Boolean = true, legacySync: Boolean = false
+    ) {
+        val native = nativeTemplateBlocks(blocksJson, validate = validate, legacySync = legacySync)
         s.bindText(legacyIndex, if (native == null) blocksJson else "[]")
         bindNullableText(s, nativeIndex, native)
     }
@@ -2502,6 +2553,8 @@ class SwonalDatabase(
             "id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, " +
                 "unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles, " +
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
+        /** Public playback uses the local video when one is installed. Sync and catalog reconciliation read raw media. */
+        val EXERCISE_DISPLAY_COLUMNS = EXERCISE_COLUMNS.replace("notes, media_url,", "notes, COALESCE(video_pack_media_url, media_url),")
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
         /** The workout_templates columns [readTemplateFromRow] reads, table aliased `wt`. */

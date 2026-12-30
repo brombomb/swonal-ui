@@ -2,6 +2,7 @@ package com.swonal.kiosk
 
 import android.app.Application
 import android.util.Log
+import com.swonal.kiosk.db.recoverExerciseVideoImports
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.server.LocalHttpsListener
 import com.swonal.kiosk.server.LocalTlsCertManager
@@ -110,12 +111,16 @@ class SwonalApp : Application(), ImageLoaderFactory {
             prefs = prefs,
             tlsConfig = tlsConfig,
             localDbPath = localDbFile.absolutePath,
+            mediaRootDir = filesDir,
             // Built-in exercises come from ExerciseCatalog; do not auto-seed demo profiles or routines.
             seedCatalogJson = null,
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
         repository.localDb.programLibrary.mediaDir = java.io.File(filesDir, "media")
+        // UI text follows the theme pack font the screens show: the active lifter's, once the weight
+        // is confirmed off (ThemeStyleGate). The safety spine uses fixed Inter.
+        com.swonal.kiosk.theme.SwonalFonts.activeFamily = { com.swonal.kiosk.theme.ThemeStyleGate.shown.fontFamily }
         // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
         // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
         appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }
@@ -221,6 +226,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
 
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { repository.localDb.recoverExerciseVideoImports(mediaDir, deleteOrphans = true) }
+                .onFailure { Log.w("SwonalApp", "Could not recover exercise video imports", it) }
+        }
         fun createServer(
             port: Int,
             caProvider: () -> String?,

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { createCustomWorkoutTemplate } from '../src/server/mcp/mcpServer';
+import { createCustomWorkoutTemplate, WorkoutItemSchema } from '../src/server/mcp/mcpServer';
 import { UnknownExerciseError } from '../src/server/services/exerciseValidation';
 
 function block(exerciseId: string) {
@@ -15,6 +15,15 @@ function block(exerciseId: string) {
     ],
   };
 }
+
+it('preserves aggregated rests when editing an enrolled set', () => {
+  const item = block(randomUUID()).items[0];
+  const parse = (restSeconds: number) => WorkoutItemSchema.safeParse({
+    ...item, setTargets: [{ restSeconds }, {}, {}],
+  });
+  expect(parse(900).data?.setTargets?.[0].restSeconds).toBe(900);
+  expect(parse(3600001).success).toBe(false);
+});
 
 describe('Workout templates reject unknown exercise ids', () => {
   let srv: SwonalServerHandle;

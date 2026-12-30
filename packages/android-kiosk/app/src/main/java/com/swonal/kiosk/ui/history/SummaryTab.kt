@@ -65,7 +65,7 @@ class SummaryTab : HistoryPage {
         fun button(label: String) = TextView(context).apply {
             text = label
             textSize = 14f
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             gravity = Gravity.CENTER
             isFocusable = true
         }.also { PressFeedback.attachSingle(it) }

@@ -160,7 +160,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             text = "WORKOUT BLOCKS (${unit})"
             textSize = 11f
             letterSpacing = 0.08f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(palette.textMuted)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
@@ -296,7 +296,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             topRow.addView(TextView(requireContext()).apply {
                 text = blockName
                 textSize = 12.5f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })

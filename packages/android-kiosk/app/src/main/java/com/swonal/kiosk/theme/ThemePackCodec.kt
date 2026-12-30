@@ -6,13 +6,24 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.util.Locale
 
 sealed class ThemePackParseResult {
-    data class Ok(val pack: ThemePack) : ThemePackParseResult()
-    data class Rejected(val reason: String) : ThemePackParseResult()
+    /**
+     * An accepted pack. [warnings] name optional values this app doesn't know (a font or corner style
+     * from a newer app, say): each such field fell back to its default and the pack still applies.
+     */
+    data class Ok(val pack: ThemePack, val warnings: List<String> = emptyList()) : ThemePackParseResult()
+    /**
+     * A rejected pack: [reason] is one line saying why. When the contrast check failed, [failures] lists
+     * every failed check ([reason] names the first three); otherwise it is empty.
+     */
+    data class Rejected(val reason: String, val failures: List<String> = emptyList()) : ThemePackParseResult() {
+        /** Every reason, one per line: the failed contrast checks, else [reason]. */
+        val reasons: List<String>
+            get() = failures.ifEmpty { listOf(reason) }
+    }
 }
 
 /**
@@ -20,11 +31,26 @@ sealed class ThemePackParseResult {
  *
  * ```
  * {"format":"swonal-theme","schemaVersion":1,"id":"graphite","name":"Graphite","version":1,
- *  "author":"swonal","dark":{"canvas":"#0F0E0C",…},"light":{…}}
+ *  "author":"swonal","dark":{"canvas":"#0F0E0C",…},"light":{…},
+ *  "typography":{"family":"inter"},"shape":{"corners":"round"}}
  * ```
+ *
+ * The text must be strict JSON ([StrictJson]: what any JSON parser reads, the same way), and
+ * `schemaVersion` and `version` plain integers (`1`, not `1.0` or `1e0`), with no lone surrogate in any
+ * key or text ([LONE_SURROGATE]), so the home server's port of
+ * this codec (server-app `themePackCodec.ts`) accepts exactly the same files.
  *
  * Colors are `#RRGGBB` or `#AARRGGBB` (alpha first, as Android writes them). `dark` is required and
  * `light` optional; each sets any of the [ThemeColorKey] colors. Unknown keys are ignored anywhere.
+ *
+ * `typography` and `shape` are optional and apply to both variants. `typography.family` is a
+ * [ThemeFontFamily] id and `shape.corners` a [ThemeCorners] id; absent (or null) means Inter and
+ * standard corners. A text value this app doesn't know (exact, lowercase ids) doesn't reject the pack:
+ * that field uses its default and the result carries a warning, so a pack made for a newer app still
+ * applies here. A value of the wrong type (`"shape": 5`, `"corners": true`) rejects it like any other
+ * malformed field. [serialize] writes each section only when it isn't the default, or when it holds
+ * such an unknown value (kept in [ThemePack.unknownFontFamilyId] / [ThemePack.unknownCornersId]).
+ *
  * A pack fails as a whole: over [MAX_BYTES], a missing or malformed field, an id a built-in pack uses,
  * control or bidi characters in the name or author, any invalid color, or any failed
  * [ThemePackValidator] check rejects it. The name and author are trimmed of surrounding spaces when
@@ -38,6 +64,13 @@ object ThemePackCodec {
     const val MAX_BYTES = 64 * 1024
     const val MAX_NAME_LENGTH = 40
     const val MAX_AUTHOR_LENGTH = 60
+
+    /** The warnings [parse] can return (the value isn't echoed: it may be long or hold hidden characters). */
+    const val UNKNOWN_FONT_WARNING = "typography.family is not a font this app has, so Inter is used"
+    /** Any key or text in the file holding half of a UTF-16 surrogate pair (e.g. an unpaired escape). */
+    const val LONE_SURROGATE = "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)"
+
+    const val UNKNOWN_CORNERS_WARNING = "shape.corners is not a corner style this app has, so standard corners are used"
 
     private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9-]{0,39}$")
     private val HEX_PATTERN = Regex("^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
@@ -64,8 +97,11 @@ object ThemePackCodec {
         if (text.length > MAX_BYTES || text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
             return rejected("larger than 64 KiB")
         }
+        if (!StrictJson.isValid(text)) return rejected("not a JSON object")
         val root = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject
             ?: return rejected("not a JSON object")
+        // Half of a surrogate pair (a broken escape, say) can't be stored or shown as text.
+        if (StrictJson.hasLoneSurrogate(text) || StrictJson.hasLoneSurrogate(root)) return rejected(LONE_SURROGATE)
 
         if (root.string("format") != FORMAT) return rejected("format must be \"$FORMAT\"")
         if (root.int("schemaVersion") != SCHEMA_VERSION) return rejected("schemaVersion must be $SCHEMA_VERSION")
@@ -99,13 +135,39 @@ object ThemePackCodec {
             is VariantResult.Bad -> return rejected(v.reason)
         }
 
-        val pack = ThemePack(id = id, name = name, version = version, author = author, dark = dark, light = light)
+        val warnings = mutableListOf<String>()
+        val familyValue = when (val v = parseChoice(root, "typography", "family")) {
+            is ChoiceResult.Bad -> return rejected(v.reason)
+            is ChoiceResult.Ok -> v.value
+        }
+        val fontFamily = familyValue?.let { ThemeFontFamily.fromId(it) }
+        if (familyValue != null && fontFamily == null) warnings += UNKNOWN_FONT_WARNING
+        val cornersValue = when (val v = parseChoice(root, "shape", "corners")) {
+            is ChoiceResult.Bad -> return rejected(v.reason)
+            is ChoiceResult.Ok -> v.value
+        }
+        val corners = cornersValue?.let { ThemeCorners.fromId(it) }
+        if (cornersValue != null && corners == null) warnings += UNKNOWN_CORNERS_WARNING
+
+        val pack = ThemePack(
+            id = id,
+            name = name,
+            version = version,
+            author = author,
+            dark = dark,
+            light = light,
+            fontFamily = fontFamily ?: ThemeFontFamily.DEFAULT,
+            corners = corners ?: ThemeCorners.DEFAULT
+        ).apply {
+            unknownFontFamilyId = familyValue?.takeIf { fontFamily == null }
+            unknownCornersId = cornersValue?.takeIf { corners == null }
+        }
         val failures = ThemePackValidator.failures(pack)
         if (failures.isNotEmpty()) {
             val more = if (failures.size > 3) " (and ${failures.size - 3} more)" else ""
-            return rejected("contrast check failed: " + failures.take(3).joinToString("; ") + more)
+            return ThemePackParseResult.Rejected("contrast check failed: " + failures.take(3).joinToString("; ") + more, failures)
         }
-        return ThemePackParseResult.Ok(pack)
+        return ThemePackParseResult.Ok(pack, warnings)
     }
 
     /** [pack] as pretty-printed JSON, or null when that would be over [MAX_BYTES]. */
@@ -119,6 +181,12 @@ object ThemePackCodec {
             put("author", pack.author)
             put("dark", variantJson(pack.dark))
             pack.light?.let { put("light", variantJson(it)) }
+            // An unknown value read from the file is written back (only a parsed, unedited pack has
+            // one: copy() drops it), so a pack from a newer app round-trips unchanged.
+            val family = if (pack.fontFamily != ThemeFontFamily.DEFAULT) pack.fontFamily.id else pack.unknownFontFamilyId
+            family?.let { put("typography", buildJsonObject { put("family", it) }) }
+            val corners = if (pack.corners != ThemeCorners.DEFAULT) pack.corners.id else pack.unknownCornersId
+            corners?.let { put("shape", buildJsonObject { put("corners", it) }) }
         }
         val text = json.encodeToString(JsonObject.serializer(), obj)
         return text.takeIf { it.toByteArray(Charsets.UTF_8).size <= MAX_BYTES }
@@ -148,6 +216,24 @@ object ThemePackCodec {
             colors[key] = color
         }
         return VariantResult.Ok(colors)
+    }
+
+    private sealed class ChoiceResult {
+        /** [value] is null when the section or the field is absent (or null). */
+        class Ok(val value: String?) : ChoiceResult()
+        class Bad(val reason: String) : ChoiceResult()
+    }
+
+    /** `root[section][field]` as text: absent or null is Ok(null); a section that isn't an object or a field that isn't text is Bad. */
+    private fun parseChoice(root: JsonObject, section: String, field: String): ChoiceResult {
+        val element = root[section]
+        if (element == null || element == JsonNull) return ChoiceResult.Ok(null)
+        val obj = element as? JsonObject ?: return ChoiceResult.Bad("$section must be an object")
+        val value = obj[field]
+        if (value == null || value == JsonNull) return ChoiceResult.Ok(null)
+        val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: return ChoiceResult.Bad("$section.$field must be text")
+        return ChoiceResult.Ok(text)
     }
 
     /**
@@ -185,8 +271,9 @@ object ThemePackCodec {
     private fun JsonObject.string(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
+    /** A plain integer literal (`3`, not `3.0`, `3e0` or `"3"`) in Int range, else null. */
     private fun JsonObject.int(key: String): Int? =
-        (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+        (this[key] as? JsonPrimitive)?.takeIf { !it.isString && it !is JsonNull }?.let { StrictJson.plainInt(it.content) }
 
     private fun rejected(reason: String) = ThemePackParseResult.Rejected(reason)
 }

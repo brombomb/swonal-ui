@@ -2,7 +2,10 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.ExerciseSettingsPolicy
 import com.swonal.kiosk.model.Units
@@ -10,6 +13,7 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -132,6 +136,98 @@ class TrainingProgramsTest {
     }
 
     @Test
+    fun staleInvalidRunDoesNotRollBackOtherRestoredRecords() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val template = db.createTemplate(user.id, "Workout", null, emptyList())
+            val plan = TrainingProgram(user.id, "Plan", listOf(listOf(template.id)),
+                id = java.util.UUID.randomUUID().toString(), createdAtMs = 10, run = ProgramRun("root", 30))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(plan)))
+            val stale = plan.copy(run = ProgramRun("root", 10, since = 20))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(stale),
+                programShelves = listOf(ProgramShelf(user.id, stars = listOf("saved"), updatedAtMs = 40))))
+            val restored = db.exportRestoreBundle()
+            assertEquals(30L, restored.programs.single().run?.revision)
+            assertEquals(listOf("saved"), restored.programShelves.single().stars)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun replayIncludesCleanPlanReferencedByWorkoutClock() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val template = db.createTemplate(user.id, "Workout", null, emptyList())
+            val plan = db.createProgram(TrainingProgram(user.id, "Plan", listOf(listOf(template.id))))
+            val session = db.createSession(user.id, template.id)
+            db.markPushedClean(db.collectSyncPushRequest())
+            assertTrue(db.collectSyncPushRequest().programs.isEmpty())
+            assertTrue(db.queueProgramClockReplay("restored"))
+            val retry = db.collectSyncPushRequest()
+            assertEquals(plan.id, retry.programs.single().id)
+            assertEquals(session.id, retry.sessions.single().id)
+            assertTrue(retry.sessions.single().programClocks!!.containsKey(plan.id))
+        } finally { db.close() }
+    }
+
+    @Test
+    fun restoredServerReceivesAcknowledgedReplacementBeforePendingClosure() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val template = db.createTemplate(user.id, "Workout", null, emptyList())
+            val plan = TrainingProgram(user.id, "Before", listOf(listOf(template.id)))
+            val old = db.createProgram(plan)
+            db.markPushedClean(db.collectSyncPushRequest())
+            val next = db.createProgram(plan.copy(name = "After"))
+            val switch = db.collectSyncPushRequest()
+            db.markPushedClean(switch.copy(programs = switch.programs.filter { it.id == next.id }))
+            assertEquals(old.id, db.collectSyncPushRequest().programs.single().id)
+            assertTrue(db.queueProgramClockReplay("restored"))
+            val retry = db.collectSyncPushRequest()
+            assertEquals(setOf(old.id, next.id), retry.programs.map { it.id }.toSet())
+            assertEquals(template.id, retry.templates.single().id)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun automaticPullPreservesUnacknowledgedProgramUntilReconciled() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val template = db.createTemplate(user.id, "Workout", null, emptyList())
+            db.createProgram(TrainingProgram(user.id, "Plan", listOf(listOf(template.id))))
+            val pending = db.collectSyncPushRequest()
+            val plan = pending.programs.single()
+            val remote = plan.state.copy(revision = plan.state.revision + 1, moves = mapOf(0 to 42L))
+            val pull = SyncPullResponse(programs = listOf(plan.copy(run = remote)))
+            repeat(2) { db.applyPulledSync(pull, preservePendingPrograms = true) }
+            // A rejection for an earlier snapshot cannot release a newer local edit.
+            db.applyPulledSync(pull, preservePendingPrograms = true,
+                conflictingRevisions = mapOf(plan.id to plan.state.revision - 1))
+            val tied = plan.copy(run = remote.copy(revision = plan.state.revision))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(tied)), preservePendingPrograms = true,
+                conflictingRevisions = mapOf(plan.id to plan.state.revision))
+            assertEquals(plan, db.collectSyncPushRequest().programs.single())
+            db.markPushedClean(pending)
+            db.applyPulledSync(pull, preservePendingPrograms = true)
+            assertEquals(remote, db.exportRestoreBundle().programs.single().run)
+            assertTrue(db.collectSyncPushRequest().programs.isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test
+    fun sparseExtrasAndFutureTimestampsCannotDestroyRunState() {
+        val run = ProgramRun("p", 10, extras = mapOf(1 to 22L), extraTemplates = mapOf(1 to "workout"))
+        assertEquals(0, run.nextExtraIndex())
+        val future = run.copy(since = 20)
+        assertTrue(runCatching { future.validate() }.isFailure)
+        assertTrue(future.closedWindows(11, emptySet()).isEmpty())
+        assertTrue(runCatching { run.copy(revision = Long.MAX_VALUE).nextRevision(11) }.isFailure)
+    }
+
+    @Test
     fun invalidNativeSetTargetsCannotFallBackToLegacyResistance() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
@@ -142,10 +238,52 @@ class TrainingProgramsTest {
             val blocks = listOf(com.swonal.kiosk.model.WorkoutBlock(items = listOf(item)))
             assertTrue(Units.flattenTemplateBlocks(blocks).isEmpty())
             assertTrue(runCatching { db.createTemplate(user.id, "Invalid", null, blocks) }.isFailure)
+            val fixed = item.copy(sets = 1, setTargets = null, autoWeight = false)
+            for (unsafe in listOf(fixed.copy(programLoadPct = 50.0),
+                fixed.copy(setTargets = listOf(com.swonal.kiosk.model.SetTarget(programLoadPct = 50.0))))) {
+                assertTrue(Units.flattenTemplateBlocks(listOf(blocks.single().copy(items = listOf(unsafe)))).isEmpty())
+            }
             val invalidLoad = item.copy(setTargets = listOf(com.swonal.kiosk.model.SetTarget(programLoadPct = 200.0),
                 com.swonal.kiosk.model.SetTarget(reps = 6)))
             assertTrue(Units.flattenTemplateBlocks(listOf(com.swonal.kiosk.model.WorkoutBlock(items = listOf(invalidLoad)))).isEmpty())
             assertTrue(db.listTemplates(user.id).isEmpty())
+        } finally { db.close() }
+    }
+
+    @Test
+    fun fixedPercentageSyncRetainsInertPrescriptionsAndUnrelatedHistory() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val fixed = com.swonal.kiosk.model.WorkoutBlockItem(exercise.id, sets = 1, targetReps = 10,
+                targetWeightLb = 45.0, autoWeight = false)
+            val templates = listOf(fixed.copy(programLoadPct = 60.0),
+                fixed.copy(setTargets = listOf(com.swonal.kiosk.model.SetTarget(programLoadPct = 60.0))))
+                .mapIndexed { index, item ->
+                    val blocks = listOf(com.swonal.kiosk.model.WorkoutBlock(items = listOf(item)))
+                    assertTrue(runCatching { db.createTemplate(user.id, "Invalid", null, blocks) }.isFailure)
+                    StoredTemplateSyncRecord("legacy-$index", user.id, "Legacy", blocksJson = SwonalJson.encodeToString(blocks),
+                        updatedAtMs = 10)
+                }
+            val started = com.swonal.kiosk.util.IsoTime.nowIso()
+            val history = StoredSessionSyncRecord("history", user.id, startedAt = started, completedAt = started)
+            val pull = SyncPullResponse(templates = templates, sessions = listOf(history))
+            repeat(2) { db.applyPulledSync(pull) }
+            val backup = db.exportRestoreBundle()
+            assertTrue(backup.sessions.any { it.id == history.id })
+            for (template in templates) {
+                val saved = backup.templates.single { it.id == template.id }
+                assertEquals("[]", saved.blocksJson)
+                assertEquals(template.blocksJson, saved.nativeBlocksJson)
+                val blocks = db.getTemplateById(template.id)!!.blocks
+                assertTrue(blocks.isNotEmpty())
+                assertTrue(Units.flattenTemplateBlocks(blocks).isEmpty())
+            }
+            val corrected = templates.first().copy(blocksJson = "[]", updatedAtMs = 11)
+            db.applyPulledSync(SyncPullResponse(templates = listOf(corrected)))
+            db.applyPulledSync(pull)
+            assertEquals("[]", db.getTemplateById(corrected.id)!!.blocksJson)
         } finally { db.close() }
     }
 
@@ -291,6 +429,233 @@ class TrainingProgramsTest {
             assertEquals(5, db.listSessions(user.id).size)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun offlineSwitchPreservesFastPeerCreditAndStopsAtPause() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val template = db.createTemplate(user.id, "Upper", null, emptyList())
+            val input = TrainingProgram(user.id, "Plan", listOf(listOf(template.id, template.id)))
+            val future = System.currentTimeMillis() + 3_600_000
+            val id = java.util.UUID.randomUUID().toString()
+            val peer = input.copy(id = id, createdAtMs = future, run = ProgramRun(id, future))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(peer)))
+            suspend fun finish(start: Long) {
+                val session = db.createSession(user.id, template.id)
+                checkNotNull(db.insertSetAndEvaluatePr(
+                    session.id, user.id, exercise.id, setNumber = 1, mode = "STANDARD", modifierPct = 0,
+                    weightLb = 20.0, repsCompleted = 10, volumeLb = 200.0, rpe = null, oneRepMaxEst = 26.0
+                ))
+                db.markSessionCompleted(session.id)
+                db.withTx { c ->
+                    c.prepare("UPDATE workout_sessions SET started_at=?, completed_at=? WHERE id=?").useStmt {
+                        it.bindText(1, com.swonal.kiosk.util.IsoTime.formatUtc(start))
+                        it.bindText(2, com.swonal.kiosk.util.IsoTime.formatUtc(start + 100))
+                        it.bindText(3, session.id)
+                        it.step()
+                    }
+                }
+            }
+            finish(future + 1000)
+            assertEquals(1, db.listPrograms(user.id).single().completed)
+            val local = db.createProgram(input)
+            assertTrue(local.state.revision > future)
+            assertTrue(local.state.activeAt(System.currentTimeMillis()))
+            finish(System.currentTimeMillis())
+            val paused = db.changeProgram(ProgramChange(user.id, local.id, "pause", local.state.revision))
+            assertEquals(1, paused.completed)
+            finish(System.currentTimeMillis() + 60_000)
+            assertEquals(listOf(1, 1), db.listPrograms(user.id).map { it.completed })
+            db.applyPulledSync(SyncPullResponse(programs = listOf(peer)))
+            assertEquals(listOf(1, 1), db.listPrograms(user.id).map { it.completed })
+            val resumed = db.changeProgram(ProgramChange(user.id, id, "resume"))
+            assertEquals(resumed.state.revision, db.withDb { c -> SwonalJson.decodeFromString<Map<String, Long>>(programClock(c))[id] })
+            assertEquals(1, resumed.completed)
+            val repeated = db.changeProgram(ProgramChange(user.id, id, "repeat"))
+            assertTrue(repeated.state.activeAt(System.currentTimeMillis()))
+            assertEquals(0, repeated.completed)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun latePeerHistorySurvivesResumeAndClosingTheWinnerDoesNotReactivateAnOlderPeer() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val template = db.createTemplate(user.id, "Slot", null, emptyList())
+            val at = System.currentTimeMillis()
+            val id = java.util.UUID.randomUUID().toString()
+            val plan = TrainingProgram(user.id, "History", listOf(listOf(template.id, template.id)),
+                id = id, createdAtMs = at - 1000, run = ProgramRun(id, at + 60000, since = at - 1000))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(plan)))
+            db.changeProgram(ProgramChange(user.id, id, "pause"))
+            val started = com.swonal.kiosk.util.IsoTime.formatUtc(at + 10000)
+            val session = StoredSessionSyncRecord("late", user.id, template.id, started, started,
+                updatedAtMs = at + 10000, programClocks = mapOf(id to plan.state.revision))
+            val log = StoredSetLogSyncRecord("log", session.id, exercise.id, timestamp = started, updatedAtMs = at + 10000)
+            db.applyPulledSync(SyncPullResponse(sessions = listOf(session)))
+            repeat(2) { db.applyPulledSync(SyncPullResponse(sessions = listOf(session), setLogs = listOf(log))) }
+            assertEquals(1, db.listPrograms(user.id).single().completed)
+            val saved = db.exportRestoreBundle().sessions.single()
+            assertEquals(session.programClocks, saved.programClocks)
+            val paused = plan.copy(run = plan.state.copy(revision = at + 70000, status = "paused",
+                windows = listOf(listOf(at - 1000, at + 60000))))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(paused)))
+            assertEquals(1, db.changeProgram(ProgramChange(user.id, id, "resume")).completed)
+            val winner = java.util.UUID.randomUUID().toString()
+            val future = plan.copy(id = winner, createdAtMs = at + 90000, run = ProgramRun(winner, at + 90000))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(future)))
+            db.changeProgram(ProgramChange(user.id, winner, "leave"))
+            assertTrue(db.listPrograms(user.id).none { it.state.status == "active" })
+        } finally { db.close() }
+    }
+
+    @Test
+    fun restartIgnoresInterruptedSessionFromEarlierRunAndStandaloneHistory() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val template = db.createTemplate(user.id, "Slot", null, emptyList())
+            val now = System.currentTimeMillis()
+            val id = java.util.UUID.randomUUID().toString()
+            val plan = TrainingProgram(user.id, "Plan", listOf(listOf(template.id, template.id)),
+                id = id, createdAtMs = now - 1000, run = ProgramRun(id, now + 60000, since = now - 1000))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(plan)))
+            val restarted = db.changeProgram(ProgramChange(user.id, id, "repeat"))
+            val started = com.swonal.kiosk.util.IsoTime.formatUtc(now + 120000)
+            val session = StoredSessionSyncRecord("old", user.id, template.id, started,
+                updatedAtMs = now + 120000, programClocks = mapOf(id to plan.state.revision))
+            val log = StoredSetLogSyncRecord("log", session.id, exercise.id, timestamp = started, updatedAtMs = now + 120000)
+            db.applyPulledSync(SyncPullResponse(sessions = listOf(session), setLogs = listOf(log)))
+            assertEquals(null, db.interruptedSession(restarted))
+            val current = db.createSession(user.id, template.id)
+            db.insertSetAndEvaluatePr(current.id, user.id, exercise.id, 1, "standard", 0, 20.0, 8, 160.0, null, 25.0)
+            assertEquals(current.id, db.interruptedSession(restarted))
+            db.applyPulledSync(SyncPullResponse(sessions = listOf(session.copy(completedAt = started),
+                session.copy(id = "free", completedAt = started, programClocks = emptyMap())),
+                setLogs = listOf(log.copy(id = "free-log", sessionId = "free"))))
+            val plans = db.listPrograms(user.id)
+            assertEquals(1, plans.single { it.id == id }.completed)
+            assertEquals(0, plans.single { it.id == restarted.id }.completed)
+            assertEquals(current.id, db.interruptedSession(restarted))
+        } finally { db.close() }
+    }
+
+    @Test
+    fun migratedSessionRetainsCreditAfterDeletePauseUndoAndLegacyMetadataEdit() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val template = db.createTemplate(user.id, "Slot", null, emptyList())
+            val now = System.currentTimeMillis()
+            val id = java.util.UUID.randomUUID().toString()
+            val plan = TrainingProgram(user.id, "Plan", listOf(listOf(template.id, template.id)),
+                id = id, createdAtMs = now - 1000, run = ProgramRun(id, now + 60000, since = now - 1000))
+            val started = com.swonal.kiosk.util.IsoTime.formatUtc(now + 10000)
+            val session = StoredSessionSyncRecord("old", user.id, template.id, started, started, updatedAtMs = now + 10000)
+            val log = StoredSetLogSyncRecord("log", session.id, exercise.id, timestamp = started, updatedAtMs = now + 10000)
+            db.applyPulledSync(SyncPullResponse(programs = listOf(plan), sessions = listOf(session), setLogs = listOf(log)))
+            db.withTx { it.execSQL("UPDATE workout_sessions SET program_clocks=NULL") }
+            assertEquals(1, db.listPrograms(user.id).single().completed)
+            val undo = checkNotNull(db.deleteHistoryWorkout(session.id, activeSessionId = null).undo)
+            val paused = db.changeProgram(ProgramChange(user.id, id, "pause"))
+            assertEquals(0, paused.completed)
+            db.undoHistoryEdit(undo, activeSessionId = null)
+            assertEquals(1, db.listPrograms(user.id).single().completed)
+            val legacy = paused.copy(run = paused.state.copy(revision = paused.state.revision + 1, favorite = true, prior = emptyList()))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(legacy)))
+            val updated = db.listPrograms(user.id).single()
+            assertTrue(updated.state.favorite)
+            assertEquals(paused.state.prior, updated.state.prior)
+            assertEquals(1, updated.completed)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun recoveredWorkoutPredatingTheOnlyPeerProgramCountsAfterCompletion() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val exercise = db.createExercise("Press", "Chest")
+            val template = db.createTemplate(user.id, "Slot", null, emptyList())
+            val id = java.util.UUID.randomUUID().toString()
+            val future = System.currentTimeMillis() + 60000
+            val plan = TrainingProgram(user.id, "Fast peer", listOf(listOf(template.id)),
+                id = id, createdAtMs = future, run = ProgramRun(id, future))
+            db.applyPulledSync(SyncPullResponse(programs = listOf(plan)))
+            val session = db.createSession(user.id, template.id)
+            db.insertSetAndEvaluatePr(session.id, user.id, exercise.id, 1, "standard", 0, 20.0, 8, 160.0, null, 25.0)
+            assertEquals(session.id, db.interruptedSession(plan))
+            db.markSessionCompleted(session.id)
+            assertEquals(1, db.listPrograms(user.id).single().completed)
+        } finally { db.close() }
+    }
+
+    @Test
+    fun emptyWindowDoesNotInterruptActiveProgram() {
+        val active = TrainingProgram("user", "Active", listOf(listOf("template")),
+            id = "a", createdAtMs = 30, run = ProgramRun("a", 30))
+        val paused = active.copy(id = "b", createdAtMs = 10, run = ProgramRun("b", 40,
+            status = "paused", windows = listOf(listOf(10L, 20L), listOf(40L, 40L))))
+        val runs = resolveRunWindows(listOf(active, paused))
+        assertEquals("active", runs[0].status)
+        assertEquals(listOf(listOf(10L, 20L)), runs[1].windows)
+    }
+
+    @Test
+    fun legacyResumeKeepsEarlierOwnerOrStandaloneGap() = runBlocking {
+        for ((offset, pause) in listOf(null to false, -1000L to false, 120000L to false, 120000L to true)) {
+            val previous = offset != null
+            val db = SwonalDatabase(":memory:")
+            try {
+                val user = db.createUser("Lifter")
+                val exercise = db.createExercise("Press", "Chest")
+                val template = db.createTemplate(user.id, "Slot", null, emptyList())
+                val now = System.currentTimeMillis()
+                val a = java.util.UUID.randomUUID().toString()
+                val b = java.util.UUID.randomUUID().toString()
+                val old = TrainingProgram(user.id, "Previous", listOf(listOf(template.id)),
+                    id = a, createdAtMs = now - 1000, run = ProgramRun(a, now + (offset ?: -1000L), since = now - 1000))
+                val next = old.copy(id = b, createdAtMs = now - 3000, run = ProgramRun(b, now + 60000,
+                    since = now - 3000, status = "paused", windows = listOf(listOf(now - 3000, now - 2000))))
+                db.applyPulledSync(SyncPullResponse(programs = if (previous) listOf(old, next) else listOf(next)))
+                if (pause) db.changeProgram(ProgramChange(user.id, a, "pause"))
+                db.changeProgram(ProgramChange(user.id, b, "resume"))
+                val started = com.swonal.kiosk.util.IsoTime.formatUtc(now + 30000)
+                val session = StoredSessionSyncRecord("late", user.id, template.id, started, started, updatedAtMs = now + 30000)
+                val log = StoredSetLogSyncRecord("log", session.id, exercise.id, timestamp = started, updatedAtMs = now + 30000)
+                db.applyPulledSync(SyncPullResponse(sessions = listOf(session), setLogs = listOf(log)))
+                val plans = db.listPrograms(user.id)
+                if (previous) assertEquals(1, plans.single { it.id == a }.completed)
+                assertEquals(0, plans.single { it.id == b }.completed)
+
+                val boundary = now + 60001
+                val timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(boundary)
+                val delayed = SyncPullResponse(
+                    sessions = listOf(session.copy(id = "new", startedAt = timestamp, completedAt = timestamp, updatedAtMs = boundary)),
+                    setLogs = listOf(log.copy(id = "new-log", sessionId = "new", timestamp = timestamp, updatedAtMs = boundary))
+                )
+                repeat(2) { db.applyPulledSync(delayed) }
+                assertEquals(1, db.listPrograms(user.id).single { it.id == b }.completed)
+                if (previous) {
+                    for (wire in listOf(db.collectSyncPushRequest().programs, db.exportRestoreBundle().programs)) {
+                        // Model the target kiosk, which discards prior before resolving activations.
+                        val legacy = wire.map { it.copy(run = it.state.copy(prior = emptyList())) }
+                        val runs = resolveRunWindows(legacy)
+                        fun owner(at: Long) = legacy.indices.single { runs[it].activeAt(at) }.let { legacy[it].id }
+                        assertEquals(a, owner(now + 30000))
+                        assertEquals(a, owner(boundary - 1))
+                        assertEquals(b, owner(boundary))
+                    }
+                }
+            } finally { db.close() }
         }
     }
 

@@ -104,7 +104,7 @@ class AppDrawerDialog : BaseSwonalDialog() {
             addView(TextView(requireContext()).apply {
                 text = title
                 textSize = 14f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
             })
             addView(TextView(requireContext()).apply {

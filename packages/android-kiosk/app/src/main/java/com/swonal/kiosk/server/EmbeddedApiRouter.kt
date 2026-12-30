@@ -18,6 +18,8 @@ import com.swonal.kiosk.db.RestoreBundleDto
 import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
+import com.swonal.kiosk.db.importExerciseVideos
+import com.swonal.kiosk.db.MAX_VIDEO_PACK_BYTES
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.history.toJson
@@ -45,13 +47,18 @@ import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.sync.CloudSyncManager
+import com.swonal.kiosk.theme.ThemeApiResponse
+import com.swonal.kiosk.theme.ThemeLibraryApi
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Method
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
@@ -69,10 +76,14 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.net.URLDecoder
 import java.util.Locale
+
+/** A refused /api/themes body up to this size is read and dropped to keep the connection; larger ones close it. */
+private const val REFUSED_BODY_DRAIN_MAX_BYTES = 8L * 1024 * 1024
 
 /**
  * Modular REST dispatcher for [EmbeddedSwonalServer], providing 100% endpoint parity
@@ -83,6 +94,7 @@ class EmbeddedApiRouter(
     private val repo: SwonalRepository
 ) {
     private val engine: LocalWorkoutEngine get() = repo.localEngine
+    private val videoImportMutex = Mutex()
 
     fun dispatch(
         session: IHTTPSession,
@@ -179,6 +191,7 @@ class EmbeddedApiRouter(
             "music" -> handleMusic(session, m, segs)
             "agent-call" -> handleAgentCall(session, m, segs)
             "tls" -> handleTls(m, segs)
+            "themes" -> handleThemes(session, m, segs)
             else -> server.jsonError(Status.NOT_FOUND, "Unknown API route: $path")
         }
     }
@@ -231,6 +244,84 @@ class EmbeddedApiRouter(
         session.parameters[key]?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     private fun jsonOk(json: String, status: Status = Status.OK): Response = server.jsonResponse(status, json)
+
+    /**
+     * The household theme library, answered like server-app's /api/themes ([ThemeLibraryApi]): the same
+     * paths, bodies, status codes and messages. In server sync mode this kiosk only mirrors the home
+     * server's library, so PUT and DELETE answer 409 `server_managed`; reads and validate still work.
+     */
+    private suspend fun handleThemes(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        val store = repo.themeLibraryStore
+        // As server-app's express.json(): a body counts only when sent as application/json.
+        // (Read either way, so a keep-alive connection's next request starts where it should.)
+        fun body(): String {
+            val raw = server.readRequestBody(session) // PayloadTooLargeException -> 413 below
+            val type = session.headers["content-type"]?.substringBefore(';')?.trim()?.lowercase(Locale.US)
+            return if (type == "application/json") raw else ""
+        }
+        val serverManaged = repo.prefs.syncMode == com.swonal.kiosk.net.SyncMode.SERVER_SYNC
+        val id = segs.getOrNull(2)
+        var closeAfter = false
+        val r: ThemeApiResponse = try { when {
+            segs.size == 2 && m == Method.GET -> {
+                val list = ThemeLibraryApi.list(store)
+                val etag = "\"themes-${list.body["revision"]}\""
+                if (session.headers["if-none-match"]?.split(',')?.any { it.trim() == etag } == true) {
+                    return fi.iki.elonen.NanoHTTPD.newFixedLengthResponse(Status.NOT_MODIFIED, "application/json", "")
+                        .apply { addHeader("ETag", etag) }
+                }
+                return server.jsonResponse(Status.OK, SwonalJson.encodeToString(JsonObject.serializer(), list.body))
+                    .apply { addHeader("ETag", etag) }
+            }
+            segs.size == 3 && id == "validate" && m == Method.POST ->
+                ThemeLibraryApi.validate(body())
+            segs.size == 3 && id != null && m == Method.GET -> ThemeLibraryApi.get(store, id)
+            segs.size == 3 && id != null && m == Method.PUT ->
+                ThemeLibraryApi.put(store, id, body(), serverManaged, IsoTime.nowIso())
+            segs.size == 3 && id != null && m == Method.DELETE -> ThemeLibraryApi.delete(store, id, serverManaged)
+            else -> return server.jsonError(Status.NOT_FOUND, "Unknown API route: /${segs.joinToString("/")}")
+        } } catch (tooBig: PayloadTooLargeException) {
+            // The refused body is still on the connection: read it (as express does) so a
+            // keep-alive connection's next request starts where it should, or close the connection.
+            closeAfter = !discardRefusedBody(session)
+            // The same body as server-app's for /api/themes.
+            ThemeLibraryApi.error(413, "too_large", "Body exceeds max limit")
+        }
+        val changed = (r.body["changed"] as? JsonPrimitive)?.booleanOrNull == true
+        if (changed) {
+            val revision = (r.body["theme"] as? JsonObject)?.get("revision")?.jsonPrimitive?.longOrNull ?: 0L
+            repo.onThemeLibraryChanged(revision)
+        }
+        val status = Status.values().firstOrNull { it.requestStatus == r.status } ?: Status.INTERNAL_ERROR
+        return server.jsonResponse(status, SwonalJson.encodeToString(JsonObject.serializer(), r.body))
+            .apply { if (closeAfter) closeConnection(true) }
+    }
+
+    /**
+     * Reads and drops a body [EmbeddedSwonalServer.readRequestBody] refused as too large. It refuses a
+     * declared Content-Length over the limit before reading any of it, so the whole body is still
+     * unread; left there, the server would parse it as the connection's next request and answer that
+     * in plain text, which the client could take as its next reply. False (close the connection)
+     * for a body framed any other way than by Content-Length (its rest is unknown), one too large to
+     * be worth reading, or a client waiting on `Expect: 100-continue` (NanoHTTPD never sends the 100,
+     * so it would sit out its expect timer before sending a body that is only dropped).
+     */
+    private fun discardRefusedBody(session: IHTTPSession): Boolean {
+        if (!session.headers["transfer-encoding"].isNullOrBlank()) return false
+        if (session.headers["expect"]?.contains("100-continue", ignoreCase = true) == true) return false
+        val declared = session.headers["content-length"]?.trim()?.toLongOrNull() ?: return false
+        if (declared < 0 || declared > REFUSED_BODY_DRAIN_MAX_BYTES) return false
+        val buf = ByteArray(8192)
+        var left = declared
+        return runCatching {
+            while (left > 0) {
+                val n = session.inputStream.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
+                if (n <= 0) return@runCatching false
+                left -= n
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     private fun handleTls(m: Method, segs: List<String>): Response {
         if (m == Method.GET && segs.size == 3 && segs[2] == "ca.crt") {
@@ -287,7 +378,6 @@ class EmbeddedApiRouter(
             put("standalone", true)
             put("syncProtocolVersion", CloudSyncManager.SYNC_PROTOCOL_VERSION)
             put("daemonConnected", ui.daemonConnected)
-            put("sessionState", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.SharedSessionState.serializer(), engine.getSessionState()))
             put("timestamp", IsoTime.nowIso())
         }
         return jsonOk(SwonalJson.encodeToString(payload))
@@ -498,8 +588,13 @@ class EmbeddedApiRouter(
             } else if (m == Method.PATCH || m == Method.POST) {
                 val b = parseJsonBody(session)
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (repo.uiStateFlow.value.authRequired) {
+                    return server.jsonError(Status.FORBIDDEN, "Kiosk is locked.")
+                }
+                // The lifter in the URL, not the active one.
+                engine.findUser(uid) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
                 engine.setDemoPip(uid, enabled)
-                repo.setShowDemoPip(enabled)
+                repo.publishDemoPip(uid, enabled)
                 repo.notifyDirtySync()
                 jsonOk("""{"enabled":$enabled}""")
             } else {
@@ -545,6 +640,50 @@ class EmbeddedApiRouter(
     // --- Exercises ---
 
     private suspend fun handleExercises(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        if (segs == listOf("api", "exercises", "videos", "import") && m == Method.POST) {
+            fun error(status: Status, message: String) = server.jsonError(status, message).apply { closeConnection(true) }
+            val size = session.headers["content-length"]?.toLongOrNull() ?: 0
+            if (session.headers["content-type"] != "application/octet-stream" || size <= 0 ||
+                session.headers.containsKey("transfer-encoding") || session.headers.containsKey("content-encoding"))
+                return error(Status.BAD_REQUEST, "Choose an exercise video ZIP.")
+            if (size > MAX_VIDEO_PACK_BYTES) return error(Status.PAYLOAD_TOO_LARGE, "Video pack exceeds 128 MiB.")
+            if (repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+                return error(Status.FORBIDDEN, "Kiosk is locked.")
+            }
+            if (!videoImportMutex.tryLock()) return error(Status.CONFLICT, "Another video pack is importing.")
+            var committed = false
+            try {
+                val result = engine.db.importExerciseVideos(
+                    session.inputStream, size, server.mediaDir, repo.builtInExerciseCatalog(),
+                    unlocked = {
+                        repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                            server.isRequestStillAuthenticated(session)
+                    },
+                    overwriteExistingMedia = queryParam(session, "overwrite") == "true",
+                    onCommitted = { committed = true }
+                ) {
+                    repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                        server.checkRequestAuth(session).authenticated
+                }
+                return jsonOk(SwonalJson.encodeToString(result))
+            } catch (_: IllegalArgumentException) {
+                return error(Status.BAD_REQUEST, "Invalid video pack or import unavailable.")
+            } catch (_: java.util.zip.ZipException) {
+                return error(Status.BAD_REQUEST, "Invalid video ZIP.")
+            } catch (_: Exception) {
+                return error(Status.INTERNAL_ERROR, "Video pack import failed.")
+            } finally {
+                try {
+                    // Publication is durable even if the request is cancelled after COMMIT.
+                    if (committed) withContext(NonCancellable) {
+                        repo.refreshExerciseMedia()
+                        server.broadcastWsEvent("exercises_updated")
+                    }
+                } finally {
+                    videoImportMutex.unlock()
+                }
+            }
+        }
         if (segs.size == 2 && m == Method.GET) {
             val list = engine.listExercises(
                 muscleGroup = queryParam(session, "muscleGroup"),
@@ -883,6 +1022,9 @@ class EmbeddedApiRouter(
         // as from an older client (the set's history and the memory never disagree on the rep goal).
         val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
             ?.takeIf { it.targetReps == plan.targetReps }
+        // How many of its reps came before a pause (missing or malformed = none, as from an older client)
+        val autoPausedReps = ((b["autoStep"] as? JsonObject)?.get("pausedReps") as? JsonPrimitive)
+            ?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 } ?: 0
         // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
         val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
@@ -891,7 +1033,7 @@ class EmbeddedApiRouter(
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(
-            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep, autoPausedReps
         ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
@@ -1041,7 +1183,7 @@ class EmbeddedApiRouter(
                     friends = bundle.friends
                 )
                 try {
-                    repo.localDb.applyPulledSync(pull, fromBackup = true, authorized = {
+                    repo.localDb.applyPulledSync(pull, restoreLocalVideoPacks = true, fromBackup = true, authorized = {
                         !repo.uiStateFlow.value.authRequired && !repo.uiStateFlow.value.authChecking
                     }) { engine.inProgressSessionIds() }
                 } catch (e: IllegalStateException) {
@@ -1089,6 +1231,9 @@ class EmbeddedApiRouter(
 
     private suspend fun handleDaemon(session: IHTTPSession, m: Method, segs: List<String>): Response {
         val route = segs.drop(2).joinToString("/")
+        if (m != Method.GET && repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked").apply { closeConnection(true) }
+        }
         return when {
             m == Method.GET && route == "health" -> {
                 val h = repo.localDaemon.fetchDirectHealth()
@@ -1107,7 +1252,17 @@ class EmbeddedApiRouter(
                     return server.jsonError(Status.CONFLICT, refusal)
                 }
                 try {
-                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    if (repo.isWeightCurrentlyEngaged()) {
+                        val confirm = repo.disableWeightAndConfirmOff()
+                        if (confirm != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
+                            repo.isWeightCurrentlyEngaged()
+                        ) {
+                            return server.jsonError(
+                                Status.CONFLICT,
+                                "Could not confirm weight disengage — aborting Stock Tonal switch"
+                            )
+                        }
+                    }
                     val ok = repo.localDaemon.switchToStockModeDirect()
                     jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
                 } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {

@@ -177,6 +177,103 @@ class BugReportSenderTest {
     }
 
     @Test
+    fun `oversized logcat and daemon log never truncate diagnostic header or system snapshot`() {
+        val ctx = BugReportContext(
+            userNote = "Stock mode issue",
+            includeLogs = true,
+            syncModeLabel = "Standalone (On-Device)",
+            daemonConnected = true,
+            daemonState = "IDLE_WEIGHT_OFF",
+            pendingSyncCount = 0,
+            redactNames = emptyList()
+        )
+        val snapshot = BugReportDiagnosticsSnapshot(
+            rootStatusLabel = "Granted (uid=0)",
+            daemonHealthLabel = "HTTP 200 OK (state=IDLE_WEIGHT_OFF, mode=CUSTOM, weight=false)",
+            lastBootLabel = "taken_over (daemon=installed) · takeOver=true",
+            rootSystemSnapshot = "uid=0\nadbd_script=clean\nmcb_service=disabled",
+            daemonLogTail = (1..800).joinToString("\n") { "2026-12-27 21:00:00 [INFO] daemon line $it " + "x".repeat(60) }
+        )
+        val hugeLogcat = (1..800).joinToString("\n") { "12-27 21:34:51.002 I/SwonalRepo( 2020): logcat line $it " + "y".repeat(60) }
+        val raw = BugReportSender.collectDiagnosticsText(
+            versionDisplay = "v2.55.0 (code 25500)",
+            deviceDisplay = "Tonal Trainer · Android 6.0 (API 23)",
+            ctx = ctx,
+            snapshot = snapshot,
+            logcatTail = hugeLogcat
+        )
+        val sanitized = BugReportSanitizer.sanitize(raw, maxChars = 55_000)
+
+        assertTrue(sanitized.startsWith("=== Swonal Diagnostic Report ==="), sanitized.take(120))
+        assertTrue(sanitized.contains("adbd_script=clean"))
+        assertTrue(sanitized.contains("logcat line 800"))
+        assertTrue(sanitized.contains("daemon line 800"))
+        assertTrue(sanitized.length <= 55_000)
+    }
+
+    @Test
+    fun `filterLogcatNoise removes MediaTek SurfaceView and CDS socket spam while keeping app logs`() {
+        val noisy = """
+            12-27 21:34:51.002 I/SurfaceView( 2020): updateWindow -- OnPreDrawListener, mHaveFrame = false
+            12-27 21:34:51.010 I/System.out( 2020): [CDS][DNS] getAllByNameImpl netId = 0
+            12-27 21:34:51.011 I/System.out( 2020): [socket][38] connection /127.0.0.1:8765
+            12-27 21:34:51.012 D/AudioTrack( 2020): start(): 0x7f808d4b80
+            12-27 21:34:51.015 W/SwonalRepo( 2020): Stock mode handoff refused
+            12-27 21:34:51.020 E/AndroidRuntime( 2020): FATAL EXCEPTION: main
+        """.trimIndent()
+
+        val filtered = BugReportSender.filterLogcatNoise(noisy)
+
+        assertFalse(filtered.contains("SurfaceView"))
+        assertFalse(filtered.contains("[CDS]"))
+        assertFalse(filtered.contains("[socket]"))
+        assertFalse(filtered.contains("AudioTrack"))
+        assertTrue(filtered.contains("Stock mode handoff refused"))
+        assertTrue(filtered.contains("FATAL EXCEPTION: main"))
+    }
+
+    @Test
+    fun `summarizeHealthJson extracts state mode weight and firmware verification`() {
+        val json = """{"status":"ok","state":"FAULT","mode":"CUSTOM","weight_enabled":false,"firmware_verified_by":"none","mock_mode":false}"""
+        assertEquals(
+            "state=FAULT, mode=CUSTOM, weight=false, fw=none",
+            BugReportSender.summarizeHealthJson(json)
+        )
+    }
+
+    @Test
+    fun `oversized logcat scrubs PII at truncation boundary`() {
+        val ctx = BugReportContext(
+            userNote = "Truncation PII check",
+            includeLogs = true,
+            syncModeLabel = "Standalone (On-Device)",
+            daemonConnected = true,
+            daemonState = "IDLE_WEIGHT_OFF",
+            pendingSyncCount = 0,
+            redactNames = emptyList()
+        )
+        val snapshot = BugReportDiagnosticsSnapshot(
+            rootStatusLabel = "Granted (uid=0)",
+            daemonHealthLabel = "HTTP 200 OK",
+            lastBootLabel = "taken_over",
+            rootSystemSnapshot = "uid=0",
+            daemonLogTail = "ok"
+        )
+        val prefix = "12-27 21:34:51.000 I/SpotifyAuth: user=secretuser@example.com\n"
+        val filler = (1..700).joinToString("\n") { "12-27 21:34:51.002 I/SwonalRepo( 2020): line $it " + "z".repeat(60) }
+        val raw = BugReportSender.collectDiagnosticsText(
+            versionDisplay = "v2.55.0 (code 25500)",
+            deviceDisplay = "Tonal Trainer · Android 6.0 (API 23)",
+            ctx = ctx,
+            snapshot = snapshot,
+            logcatTail = prefix + filler
+        )
+        val sanitized = BugReportSanitizer.sanitize(raw, maxChars = 55_000)
+
+        assertFalse(sanitized.contains("secretuser@example.com"))
+    }
+
+    @Test
     fun `daemon log tail reads the rotated backup before the new log`(@TempDir dir: File) {
         val log = File(dir, "daemon.log").apply { writeText("new 1\nnew 2\nnew 3\n") }
         val backup = File(dir, "daemon.log.1").apply {
@@ -251,7 +348,8 @@ class BugReportSenderTest {
         )
         val sanitized = BugReportSanitizer.sanitize(raw, redactNames = listOf("Jordan"))
 
-        assertTrue(raw.contains("ERROR lifter Jordan"), "the backup's lines are in the report")
+        assertTrue(raw.contains("ERROR lifter "), "the backup's lines are in the report")
+        assertFalse(raw.contains("Jordan"), "raw report is already scrubbed before capping")
         assertTrue(sanitized.contains("new 1"))
         assertFalse(sanitized.contains("Jordan"))
         assertFalse(sanitized.contains("jordan@example.com"))

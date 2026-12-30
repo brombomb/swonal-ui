@@ -83,12 +83,12 @@ internal class ProgramGoalRows(
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, 0, dp(18), 0)
             }
-            header.addView(label(34f, SwonalFonts.interBlack(context), colors.textPrimary).apply {
+            header.addView(label(34f, SwonalFonts.sansBlack(context), colors.textPrimary).apply {
                 text = goal
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            header.addView(label(24f, SwonalFonts.interExtraBold(context), colors.accentInk).apply {
+            header.addView(label(24f, SwonalFonts.sansExtraBold(context), colors.accentInk).apply {
                 text = "View all"
                 contentDescription = "View all ${plans.size} $goal programs"
                 gravity = Gravity.CENTER
@@ -117,9 +117,9 @@ internal class ProgramGoalRows(
     }
 
     private inner class Card : RecyclerView.ViewHolder(LinearLayout(context)) {
-        private val title = label(25f, SwonalFonts.interExtraBold(context), colors.textPrimary)
-        private val schedule = label(17f, SwonalFonts.interRegular(context), colors.textMuted)
-        private val details = label(17f, SwonalFonts.interRegular(context), colors.textMuted)
+        private val title = label(25f, SwonalFonts.sansExtraBold(context), colors.textPrimary)
+        private val schedule = label(17f, SwonalFonts.sansRegular(context), colors.textMuted)
+        private val details = label(17f, SwonalFonts.sansRegular(context), colors.textMuted)
 
         init {
             (itemView as LinearLayout).apply {

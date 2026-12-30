@@ -235,6 +235,23 @@ export function parseEnteredReps(text: string): number | null {
   return n >= 1 && n <= MAX_LOGGED_REPS ? n : null;
 }
 
+/** The load a frame reports, as far as a paused set must keep it to go on (`SetRepTracker`). */
+export interface SetLoad {
+  target_weight_lb?: number;
+  profile_mode?: string;
+  modifier_pct?: number;
+}
+
+const NO_LOAD: SetLoad = {};
+
+function sameLoad(a: SetLoad, b: SetLoad): boolean {
+  return (
+    a.target_weight_lb === b.target_weight_lb &&
+    a.profile_mode === b.profile_mode &&
+    a.modifier_pct === b.modifier_pct
+  );
+}
+
 /**
  * Holds the current set's rep count across the motor board's own counter resets.
  * Mirrors the kiosk's `SetRepTracker.kt`.
@@ -247,12 +264,23 @@ export function parseEnteredReps(text: string): number | null {
  *   the set is logged or a new set starts.
  * - A later engagement that counts reps replaces it (latest engagement wins): no adding up across
  *   a re-grip, no keeping the highest, so a second set done without logging is logged as itself.
+ * - Except a set paused before its target: on a routine step with the held count below the step's
+ *   target (`continueBelow`), an engagement at the load the set was released at (weight, mode,
+ *   modifier) goes on counting from the held count. Not in Free Lift, not once the target is
+ *   reached, not at another load, and not when the board restarted without the weight going off.
  * - `reset()` (set logged, reps reset, workout started or ended) and a change of `setKey` (user,
  *   routine step or exercise, see `setKeyOf`) start a new set at 0. What the board still shows at that moment belongs to the
  *   previous set and is subtracted until the board count drops again, so it is never counted twice.
  */
 export class SetRepTracker {
   private held = 0;
+  /** The held reps from before the weight was last turned back on, when the set counts on from them. */
+  private carried = 0;
+  /** What this engagement counted on the previous frame: 0 between engagements. */
+  private lastCounted = 0;
+  private lastWeightOn = false;
+  /** The load the held count was released at; null while nothing held has been released. */
+  private released: SetLoad | null = null;
   private baseline = 0;
   private lastBoardReps = 0;
   private key: string | null = null;
@@ -271,16 +299,54 @@ export class SetRepTracker {
     return this.gen;
   }
 
-  /** Feed one telemetry frame; returns the current set's reps after it. */
-  onFrame(boardReps: number, setKey: string): number {
+  /** The reps of `setReps` from before a pause; 0 for a set counted in one go. */
+  get pausedReps(): number {
+    return this.carried;
+  }
+
+  /**
+   * Feed one telemetry frame; returns the current set's reps after it. `continueBelow` is the routine
+   * step's target, null in Free Lift or once the step's set is logged.
+   */
+  onFrame(
+    boardReps: number,
+    setKey: string,
+    weightOn = true,
+    continueBelow: number | null = null,
+    load: SetLoad = NO_LOAD
+  ): number {
     const reps = Number.isFinite(boardReps) ? Math.max(0, Math.trunc(boardReps)) : 0;
     const previousKey = this.key;
     this.key = setKey;
     if (previousKey !== null && previousKey !== setKey) this.reset();
     if (reps < this.baseline) this.baseline = 0; // the board restarted its count
     this.lastBoardReps = reps;
-    const counted = reps - this.baseline;
-    if (counted > 0) this.held = counted;
+    // Off on the frame before too, with a released count held: a late frame's reps are no new engagement's.
+    const late = !weightOn && !this.lastWeightOn && this.released !== null && this.lastCounted <= 0;
+    this.lastWeightOn = weightOn;
+    const counted = late ? 0 : reps - this.baseline;
+    if (counted > 0) {
+      // A board that keeps its count at weight off may start the next one without a 0 between them.
+      if (this.lastCounted <= 0 || (this.released !== null && weightOn && counted < this.lastCounted)) {
+        // This engagement's first counted rep: it goes on from a set paused before its target, else replaces it.
+        const continues =
+          this.released !== null &&
+          continueBelow !== null &&
+          this.held < continueBelow &&
+          sameLoad(this.released, load);
+        this.carried = continues ? this.held : 0;
+        this.released = null;
+      }
+      this.held = this.carried + counted;
+    }
+    this.lastCounted = Math.max(counted, 0);
+    if (!weightOn && this.held > 0 && this.released === null) {
+      this.released = {
+        target_weight_lb: load.target_weight_lb,
+        profile_mode: load.profile_mode,
+        modifier_pct: load.modifier_pct,
+      };
+    }
     return this.held;
   }
 
@@ -288,6 +354,9 @@ export class SetRepTracker {
   reset(): void {
     this.baseline = this.lastBoardReps;
     this.held = 0;
+    this.carried = 0;
+    this.lastCounted = 0;
+    this.released = null;
     this.gen += 1;
   }
 }
@@ -299,10 +368,13 @@ export class SetRepTracker {
  */
 export function trackSetReps(
   tracker: SetRepTracker,
-  frame: { rep_count: number; snapshot?: boolean },
-  setKey: string
+  frame: { rep_count: number; snapshot?: boolean; weight_enabled?: boolean } & SetLoad,
+  setKey: string,
+  continueBelow: number | null = null
 ): number {
-  return frame.snapshot ? tracker.setReps : tracker.onFrame(frame.rep_count, setKey);
+  return frame.snapshot
+    ? tracker.setReps
+    : tracker.onFrame(frame.rep_count, setKey, frame.weight_enabled ?? true, continueBelow, frame);
 }
 
 /**

@@ -253,7 +253,7 @@ class SwocialDialog : BaseSwonalDialog() {
                 emptyBox.addView(TextView(requireContext()).apply {
                     text = "No friend activity yet"
                     textSize = 14f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                 })
                 emptyBox.addView(TextView(requireContext()).apply {
@@ -304,7 +304,7 @@ class SwocialDialog : BaseSwonalDialog() {
                 card.addView(TextView(requireContext()).apply {
                     text = titleStr
                     textSize = 13.5f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                 })
 
@@ -458,7 +458,7 @@ class SwocialDialog : BaseSwonalDialog() {
                     codeCol.addView(TextView(requireContext()).apply {
                         text = "Unable to generate Swocial code"
                         textSize = 13f
-                        typeface = SwonalFonts.interBold(requireContext())
+                        typeface = SwonalFonts.sansBold(requireContext())
                         setTextColor(p.criticalText)
                         layoutParams = LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -562,7 +562,7 @@ class SwocialDialog : BaseSwonalDialog() {
                         addView(TextView(requireContext()).apply {
                             text = nick
                             textSize = 13f
-                            typeface = SwonalFonts.interBold(requireContext())
+                            typeface = SwonalFonts.sansBold(requireContext())
                             setTextColor(p.textPrimary)
                         })
                         if (fNpub.isNotBlank()) {

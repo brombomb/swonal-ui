@@ -67,7 +67,7 @@ describe('Partner Work-In rotation only for the active set', () => {
     return id;
   }
 
-  async function logSet(sessionId: string, userId: string) {
+  async function logSet(sessionId: string, userId: string, nextStep?: Record<string, unknown>) {
     const resp = await fetch(`${baseUrl}/api/sessions/${sessionId}/sets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -79,6 +79,7 @@ describe('Partner Work-In rotation only for the active set', () => {
         weightLb: 55,
         repsCompleted: 10,
         restSeconds: 0,
+        nextStep,
       }),
     });
     expect(resp.status).toBe(201);
@@ -109,6 +110,31 @@ describe('Partner Work-In rotation only for the active set', () => {
     expect(broadcasts.some((m) => m.type === 'partner_rotated')).toBe(false);
     expect(broadcasts.some((m) => m.type === 'set_logged')).toBe(true);
   }
+
+  it.each([[15, 65], [undefined, 5]] as const)(
+    'sizes an imported Work In step for the incoming partner with rep goal %s',
+    async (targetReps, expected) => {
+      const partner = await prisma.user.create({ data: { name: 'Program partner' } });
+      try {
+        await prisma.personalRecord.create({
+          data: { userId: partner.id, exerciseId: benchId, maxWeightLb: 100, oneRepMaxEst: 110 },
+        });
+        const sessionId = await startSession();
+        sessionCoordinator.setPartnerMode(true, [DEFAULT_USERS.USER_ONE_ID, partner.id]);
+        sent.length = 0;
+        await logSet(sessionId, DEFAULT_USERS.USER_ONE_ID, {
+          exerciseId: benchId, mode: 'standard', modifierPct: 0, targetWeightLb: 5,
+          autoWeight: true, targetReps, programLoadPct: 100,
+        });
+        expect(sent.filter((m) => m.type === 'set_weight')).toEqual([
+          expect.objectContaining({ weight_lb: expected, require_disengaged: true }),
+        ]);
+      } finally {
+        sessionCoordinator.setPartnerMode(false);
+        await prisma.user.delete({ where: { id: partner.id } });
+      }
+    },
+  );
 
   it('does not rotate for a set logged to a session that is not the active one', async () => {
     const older = await startSession();

@@ -1,0 +1,24 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "sunrise",
+  "name": "Sunrise",
+  "version": 1,
+  "author": "Alex",
+  "dark": {
+    "canvas": "#06090E",
+    "glow": 5,
+    "accentPrimary": "#FF0000"
+  },
+  "motion": {
+    "speed": 2
+  },
+  "typography": {
+    "family": "barlow",
+    "size": 3
+  },
+  "shape": {
+    "corners": "round",
+    "density": "compact"
+  }
+}
