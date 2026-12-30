@@ -286,9 +286,9 @@ def _rename_into_place(path: str, new_path: str) -> None:
         os.replace(new_path, path)
     except OSError:
         _remove_quietly(link_tmp)
-        if moved:
-            _replace_quietly(backup, path)
-        if kept_previous:
+        if moved and not _replace_quietly(backup, path):
+            pass  # LOG.1 is the log in use: LOG.1.prev must not replace it
+        elif kept_previous:
             _replace_quietly(previous, backup)  # over the link, if it was made
         elif linked:
             _remove_quietly(backup)
@@ -296,11 +296,12 @@ def _rename_into_place(path: str, new_path: str) -> None:
         raise
 
 
-def _replace_quietly(src: str, dst: str) -> None:
+def _replace_quietly(src: str, dst: str) -> bool:
     try:
         os.replace(src, dst)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def _remove_quietly(path: str) -> None:
