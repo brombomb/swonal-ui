@@ -11,10 +11,12 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -646,6 +648,235 @@ class RepAdjustRepositoryTest {
         assertEquals(2, repo.setRepCountFlow.value)
         engage(lb = 45.0, mode = "chains", pct = 25)
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    // --- Reps held when the lifter goes on at another load ---
+
+    private fun Harness.load(on: Boolean, reps: Int, lb: Double, mode: String = "standard", pct: Int = 0) =
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode, modifierPct = pct)
+        )
+
+    /** Weight on at this load, [reps] reps counted; released unless [release] is false. */
+    private fun Harness.set(reps: Int, lb: Double, mode: String = "standard", pct: Int = 0, release: Boolean = true) {
+        (0..reps).forEach { load(true, it, lb, mode, pct) }
+        if (release) load(false, 0, lb, mode, pct)
+    }
+
+    private suspend fun Harness.sets() = repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }
+
+    private fun Harness.logMutex() = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+        .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+
+    /** Holds the log lock, once a log still finishing has let it go. */
+    private suspend fun kotlinx.coroutines.sync.Mutex.take() = withTimeout(5_000) { lock() }
+
+    private fun Harness.messages(scope: CoroutineScope): CopyOnWriteArrayList<String> {
+        val seen = CopyOnWriteArrayList<String>()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) seen += it.message }
+        }
+        return seen
+    }
+
+    @Test
+    fun `reps held at 15 lb are saved as their own set when the first rep at 16 lb replaces them`() = withRepo {
+        freeLift(calfId)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val messages = messages(scope)
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        set(3, lb = 15.0)
+        delay(200)
+        clearCommands()
+        set(1, lb = 16.0, release = false)
+        withTimeout(5_000) { while ("Saved 3 reps at 15 lb" !in messages) delay(20) }
+        assertEquals(listOf(3 to 15.0), sets().map { it.repsCompleted to it.weightLb })
+        assertEquals(1, repo.setRepCountFlow.value, "the new count runs on")
+        assertNull(repo.localEngine.getSessionState().restTimerEndsAt, "no rest under load")
+        assertEquals(emptyList<String>(), motorTraffic(), "nothing goes to the motor")
+        load(true, 2, 16.0)
+        assertEquals(2, repo.setRepCountFlow.value, "the save did not reset the board's baseline")
+        load(false, 0, 16.0)
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (sets().size < 2 || repo.setRepCountFlow.value != 0) delay(20) }
+        assertEquals(listOf(3 to 15.0, 2 to 16.0), sets().map { it.repsCompleted to it.weightLb })
+        assertEquals(1, repo.localEngine.listSessions("u-alex").size, "one Free Lift session")
+        scope.cancel()
+    }
+
+    @Test
+    fun `a mode or modifier change saves the held reps in the mode they were done in`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 40.0, mode = "eccentric", pct = 20)
+        set(2, lb = 40.0, mode = "chains", pct = 20)
+        withTimeout(5_000) { while (sets().size < 1) delay(20) }
+        set(1, lb = 40.0, mode = "chains", pct = 25)
+        withTimeout(5_000) { while (sets().size < 2) delay(20) }
+        assertEquals(
+            listOf(listOf(3, "eccentric", 20), listOf(2, "chains", 20)),
+            sets().map { listOf(it.repsCompleted, it.mode, it.modifierPct) }
+        )
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `another weight with no new rep saves nothing, and the held reps still log at 15 lb`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        set(0, lb = 16.0)
+        delay(400)
+        assertTrue(sets().isEmpty())
+        assertEquals(3, repo.setRepCountFlow.value)
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        delay(200)
+        assertEquals(listOf(3 to 15.0), sets().map { it.repsCompleted to it.weightLb })
+    }
+
+    @Test
+    fun `the held reps are saved with their correction, and not at all when corrected to 0`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        repo.adjustSetReps(+1)
+        set(2, lb = 16.0)
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        repeat(2) { repo.adjustSetReps(-1) }
+        set(1, lb = 17.0, release = false)
+        delay(400)
+        assertEquals(listOf(4), sets().map { it.repsCompleted })
+    }
+
+    @Test
+    fun `a one-side move saves the held reps only at another load`() = withRepo {
+        repo.localEngine.updateExercise("ex-row", sides = "one-side")
+        repo.refreshAppState()
+        freeLift("ex-row")
+        set(3, lb = 15.0)
+        set(2, lb = 15.0)
+        delay(400)
+        assertTrue(sets().isEmpty())
+        set(1, lb = 16.0)
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        assertEquals(listOf(2 to 15.0), sets().map { it.repsCompleted to it.weightLb })
+    }
+
+    @Test
+    fun `reps a phone already logged are not saved again at another load`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0, release = false)
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (sets().isEmpty() || repo.setRepCountFlow.value != 0) delay(20) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        load(true, 5, 15.0)
+        val appliedChange = SwonalRepository::class.java.getDeclaredField("appliedExerciseChangeSeq").apply { isAccessible = true }
+        repo.logRemoteSet(sessionId, calfId, "u-alex", setNumber = 1) { lifterId ->
+            // A change applied while it saves: the phone's log doesn't end the set shown.
+            appliedChange.setLong(repo, appliedChange.getLong(repo) + 1)
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = calfId, setNumber = 1,
+                weightLb = 15.0, repsCompleted = 2, remote = true
+            )
+        }.getOrThrow()
+        load(false, 0, 15.0)
+        set(1, lb = 16.0)
+        delay(400)
+        assertEquals(listOf(3, 2), sets().map { it.repsCompleted })
+    }
+
+    @Test
+    fun `a log still saving when the reps are replaced is the only one to save them`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        val saving = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val go = kotlinx.coroutines.CompletableDeferred<Unit>()
+        repo.beforeSetSaveForTest = { saving.complete(Unit); go.await() }
+        repo.logCompletedSet()
+        withTimeout(5_000) { saving.await() }
+        set(1, lb = 16.0, release = false)
+        repo.beforeSetSaveForTest = null
+        go.complete(Unit)
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        delay(400)
+        assertEquals(listOf(3 to 15.0), sets().map { it.repsCompleted to it.weightLb })
+    }
+
+    @Test
+    fun `a lifter switch before the save keeps the held reps with who lifted them`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0)
+        repo.switchUser("u-sam")
+        awaitLifter("u-sam")
+        mutex.unlock()
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        delay(200)
+        assertEquals(listOf(3), sets().map { it.repsCompleted })
+        assertTrue(repo.localEngine.listSessions("u-sam").flatMap { it.setLogs }.isEmpty())
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `a workout finished before the save gets the held reps once`() = withRepo {
+        freeLift(calfId)
+        repo.logCompletedSet(6)
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0)
+        repo.finishWorkout()
+        withTimeout(5_000) { while (repo.localEngine.getSessionState().activeSessionId != null) delay(20) }
+        mutex.unlock()
+        withTimeout(5_000) { while (sets().size < 2) delay(20) }
+        delay(200)
+        assertEquals(listOf(sessionId to 6, sessionId to 3), sets().map { it.sessionId to it.repsCompleted })
+        assertNull(repo.localEngine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a routine started before a first held set is saved never takes it`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0)
+        startRoutine(targetReps = 10)
+        val routineSession = repo.uiStateFlow.value.sessionState.activeSessionId
+        mutex.unlock()
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        delay(200)
+        assertEquals(listOf(3), sets().map { it.repsCompleted })
+        assertFalse(sets().single().sessionId == routineSession)
+        assertEquals(routineSession, repo.localEngine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a held set that can't be saved is said so`() = withRepo {
+        freeLift(calfId)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val messages = messages(scope)
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0, release = false)
+        assertTrue(repo.localEngine.deleteUser("u-alex"))
+        mutex.unlock()
+        withTimeout(5_000) { while ("Couldn't save 3 reps at 15 lb" !in messages) delay(20) }
+        assertEquals(1, repo.setRepCountFlow.value)
+        scope.cancel()
+    }
+
+    @Test
+    fun `a routine step replaced at another weight saves nothing`() = withRepo {
+        startRoutine(targetReps = 10)
+        set(3, lb = 20.0)
+        set(1, lb = 25.0)
+        delay(400)
+        assertTrue(loggedReps().isEmpty())
+        assertEquals(1, repo.setRepCountFlow.value)
     }
 
     @Test

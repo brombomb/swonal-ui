@@ -185,6 +185,19 @@ class AssistedRepsRepositoryTest {
     private fun JsonObject.double(key: String): Double? = this[key]?.jsonPrimitive?.doubleOrNull
 
     @Test
+    fun `reps held when the weight changes keep their lighter reps apart`() {
+        lift(full = 3, lighter = 2)
+        lift(full = 2, lighter = 0, lb = 25.0, release = false)
+        awaitTrue("held set saved") { loggedSets.isNotEmpty() }
+        val set = loggedSets.single()
+        assertEquals(3, set.int("repsCompleted"))
+        assertEquals(2, set.int("assistedReps"))
+        assertEquals(28.0, set.double("assistedVolumeLb"))
+        assertEquals(20.0, set.double("weightLb"))
+        assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
     fun `goal 8, then 8 full and 20 Burnout reps save 8 reps + 20 lighter and keep the weight`() {
         startBench(targetReps = 8)
         val saved = recordSaves()
