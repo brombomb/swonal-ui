@@ -74,13 +74,23 @@ internal fun readVideoPack(archive: File, staging: File): Map<String, File> = Zi
     clips
 }
 
-private fun recoverVideoImports(db: SQLiteConnection, mediaDir: File, active: File? = null) {
+private fun recoverVideoImports(
+    db: SQLiteConnection,
+    mediaDir: File,
+    active: File? = null,
+    deleteOrphans: Boolean = false
+) {
     val stagingDirs = mediaDir.parentFile?.listFiles().orEmpty().filter {
         it != active && it.isDirectory && it.name.startsWith("video-import-") && it.name.endsWith(".tmp")
     }
     for (staging in stagingDirs) {
         val journal = File(staging, "published")
-        if (!journal.isFile) continue
+        if (!journal.isFile) {
+            // Only remove unjournaled staging dirs during startup recovery before imports are
+            // accepted; another concurrent HTTP/HTTPS import may still be staging its archive.
+            if (deleteOrphans) staging.deleteRecursively()
+            continue
+        }
         for (name in journal.readLines()) {
             if (!isVideoPackMedia("/media/$name")) continue
             val sql = "SELECT 1 FROM exercises WHERE video_pack_media_url = ? OR media_url = ? LIMIT 1"
@@ -95,8 +105,11 @@ private fun recoverVideoImports(db: SQLiteConnection, mediaDir: File, active: Fi
     }
 }
 
-internal suspend fun SwonalDatabase.recoverExerciseVideoImports(mediaDir: File) = withTx { db ->
-    recoverVideoImports(db, mediaDir)
+internal suspend fun SwonalDatabase.recoverExerciseVideoImports(
+    mediaDir: File,
+    deleteOrphans: Boolean = false
+) = withTx { db ->
+    recoverVideoImports(db, mediaDir, deleteOrphans = deleteOrphans)
 }
 
 private suspend fun stageVideoArchive(input: InputStream, size: Long, archive: File) {
@@ -114,6 +127,7 @@ private suspend fun stageVideoArchive(input: InputStream, size: Long, archive: F
 }
 
 private fun publishVideoClip(clip: File, dest: File, staging: File) {
+    dest.parentFile?.mkdirs()
     if (!dest.exists()) {
         FileOutputStream(File(staging, "published"), true).use { journal ->
             journal.write((dest.name + "\n").toByteArray())

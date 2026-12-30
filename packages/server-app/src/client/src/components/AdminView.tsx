@@ -247,7 +247,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   return (
     <div className="swonal-canvas min-h-screen pb-16 overflow-x-hidden">
       <header className="sticky top-0 z-30 surface-card border-b px-4 sm:px-6 py-4 backdrop-blur-md">
-        <div className="max-w-4xl mx-auto flex items-center justify-between gap-4">
+        <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <a
               href="/settings"
@@ -276,7 +276,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
               </a>
             ) : (
               <>
-                <a href="/" className="elevated-pill px-3 py-1.5 rounded-xl">
+                <a href="/kiosk" className="elevated-pill px-3 py-1.5 rounded-xl">
                   Kiosk
                 </a>
                 <a href="/companion" className="elevated-pill px-3 py-1.5 rounded-xl">

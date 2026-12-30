@@ -2329,13 +2329,32 @@ class SwonalDatabase(
         out
     }
 
-    /** Creates an atomic SQLite snapshot backup via VACUUM INTO. */
+    /** Creates an atomic SQLite snapshot backup via VACUUM INTO, stripping device auth secrets. */
     suspend fun exportBackupToFile(destFile: File): File = withDb { c ->
         destFile.parentFile?.mkdirs()
         if (destFile.exists()) destFile.delete()
         c.prepare("VACUUM INTO ?").useStmt { s ->
             s.bindText(1, destFile.absolutePath)
             s.step()
+        }
+        // Strip local API token and session secret so exported backups never expose auth secrets.
+        // Fail closed: if redaction fails, delete the incomplete snapshot and propagate the error.
+        try {
+            val backupConn = BundledSQLiteDriver().open(destFile.absolutePath)
+            try {
+                backupConn.prepare(
+                    "DELETE FROM app_settings WHERE key IN (?, ?)"
+                ).useStmt { s ->
+                    s.bindText(1, LOCAL_AUTH_API_TOKEN_SETTING)
+                    s.bindText(2, com.swonal.kiosk.engine.LocalWorkoutEngine.SETTING_SESSION_SECRET)
+                    s.step()
+                }
+            } finally {
+                backupConn.close()
+            }
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
         }
         destFile
     }
