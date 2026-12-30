@@ -112,7 +112,8 @@
             </FrameLayout>
 
             <!-- Heart rate: only with the lifter's heart rate layout on "Top-bar button". Same 48dp target
-                 and footprint as the speaker button; fixed width, so a new reading moves nothing. -->
+                 and footprint as the speaker button; fixed width, so a new reading moves nothing. Text in dp:
+                 a larger system font must not push a line out of the fixed box. -->
             <TextView
                 android:id="@+id/btnHeartRateTop"
                 android:layout_width="48dp"
@@ -127,13 +128,14 @@
                 android:gravity="center"
                 android:includeFontPadding="false"
                 android:maxLines="2"
-                android:textSize="11sp"
+                android:textSize="15dp"
                 android:textStyle="bold"
                 android:visibility="gone" />
 
             <!-- Companion Phone QR Trigger -->
             <LinearLayout
                 android:id="@+id/btnCompanionQr"
+                android:contentDescription="Phone"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
                 android:layout_marginStart="8dp"

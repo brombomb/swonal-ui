@@ -3,6 +3,7 @@ package com.swonal.kiosk.heartrate
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 class HeartRateButtonContentTest {
 
@@ -15,19 +16,40 @@ class HeartRateButtonContentTest {
             zones = HeartRateZones.fromMaxHr(190)
         )
         val content = HeartRateButtonContent.of(live, idle(failed = true))
-        assertEquals("♥ 188\nZ5", content.text)
+        assertEquals("188\n♥Z5", content.text)
         assertEquals("Heart rate 188 BPM, zone 5 Max", content.description)
         assertTrue(!content.alert)
     }
 
     @Test
     fun `every state without a reading is told apart`() {
-        val all = HeartRateConnection.values().map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it)) } +
+        val states = HeartRateConnection.values().map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it)) } +
             HeartRateButtonContent.of(null, idle(failed = true))
-        assertEquals(all.size, all.map { it.text }.toSet().size)
+        assertEquals(states.size, states.map { it.text }.toSet().size)
         assertEquals("♥\n--", HeartRateButtonContent.of(null, idle()).text)
-        // Two lines of at most five characters fit the fixed width
-        all.forEach { c -> assertTrue(c.text.split("\n").all { it.length <= 5 }, c.text) }
+    }
+
+    @Test
+    fun `no state can wrap, three-digit readings included`() {
+        val readings = listOf(66, 188, 250).map { bpm ->
+            HeartRateButtonContent.of(
+                HeartRateLiveSnapshot(bpm = bpm, zone = 5, zoneName = "Max", updatedAt = ""), idle()
+            )
+        }
+        val states = HeartRateConnection.values().map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it)) }
+        (readings + states + HeartRateButtonContent.of(null, idle(failed = true))).forEach { c ->
+            val lines = c.text.split("\n")
+            assertEquals(2, lines.size, c.text)
+            assertTrue(lines.all { line -> line.length <= 4 && line.none { it.isWhitespace() } }, c.text)
+        }
+    }
+
+    @Test
+    fun `only a failure flags the monitor, never a plain disconnect`() {
+        val monitor = File("src/main/java/com/swonal/kiosk/heartrate/BleHeartRateMonitor.kt").readText()
+        assertTrue("fun disconnect() = release(IDLE_HEART_RATE_MESSAGE, failed = false)" in monitor)
+        assertTrue("private fun fail(message: String) = release(message, failed = true)" in monitor)
+        assertTrue("disconnect(\"" !in monitor, "an error path uses disconnect() instead of fail()")
     }
 
     @Test

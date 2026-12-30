@@ -237,6 +237,8 @@ class WorkoutScreenLayoutXmlTest {
         assertEquals(48, dp("layout_width"))
         assertEquals(48, dp("layout_height"))
         assertTrue(dp("layout_height") + dp("layout_marginTop") + dp("layout_marginBottom") <= 40)
+        // dp, not sp: the box is fixed, so a larger system font must not grow the text
+        assertTrue(btn.getAttribute("android:textSize").endsWith("dp"))
         assertEquals("200dp", byId("tvPartnerLabel")!!.getAttribute("android:maxWidth"))
     }
 
@@ -250,6 +252,9 @@ class WorkoutScreenLayoutXmlTest {
         val apply = activity.substringAfter("private fun applyWorkoutLayout(").substringBefore("\n    }")
         assertTrue("btnHeartRatePill.visibility = if (heartRate == CardMode.SHOWN)" in apply)
         assertTrue("btnHeartRateTop.visibility = if (heartRate == CardMode.BUTTON)" in apply)
+        // Room for it: Phone goes icon-only (and keeps a spoken name)
+        assertTrue("tvCompanionQr.visibility = if (heartButton) View.GONE else View.VISIBLE" in apply)
+        assertEquals("Phone", byId("btnCompanionQr")!!.getAttribute("android:contentDescription"))
     }
 
     @Test

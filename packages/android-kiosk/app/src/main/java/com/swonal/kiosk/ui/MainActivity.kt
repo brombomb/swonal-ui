@@ -15,6 +15,9 @@ import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -2735,6 +2738,11 @@ class MainActivity : AppCompatActivity() {
         binding.inlineCoachRow.layoutParams = (binding.inlineCoachRow.layoutParams as ViewGroup.MarginLayoutParams).apply {
             marginStart = if (heartRate == CardMode.SHOWN) (8 * resources.displayMetrics.density).toInt() else 0
         }
+        // The extra button takes its room from the two widest neighbours, so the lifter chips aren't clipped.
+        val heartButton = heartRate == CardMode.BUTTON
+        binding.tvCompanionQr.visibility = if (heartButton) View.GONE else View.VISIBLE
+        val calendarPadding = ((if (heartButton) 4 else 12) * resources.displayMetrics.density).toInt()
+        binding.btnCalendar.setPadding(calendarPadding, 0, calendarPadding, 0)
         renderLastTime()
     }
 
@@ -4152,7 +4160,12 @@ class MainActivity : AppCompatActivity() {
     private fun renderHeartRateButton(content: HeartRateButtonContent, accentHex: String?, p: SwonalPalette) {
         val button = binding.btnHeartRateTop
         val d = resources.displayMetrics.density
-        if (button.text?.toString() != content.text) button.text = content.text
+        if (button.text?.toString() != content.text) {
+            // The second line is smaller, so the BPM reads from a few steps away.
+            button.text = SpannableString(content.text).apply {
+                setSpan(RelativeSizeSpan(0.73f), content.text.indexOf('\n'), length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         if (button.contentDescription?.toString() != content.description) button.contentDescription = content.description
         val tagKey = "${accentHex}_${content.alert}_${p.bgElevated}_${p.textPrimary}_${p.warningText}_${p.corners}"
         if (button.tag == tagKey) return

@@ -1,12 +1,15 @@
 package com.swonal.kiosk.heartrate
 
-/** What the top-bar heart rate button says: two short lines, so its width never changes. */
+/**
+ * What the top-bar heart rate button says: two lines of at most four characters with no space to
+ * wrap at, so a line can't break and push the other off the fixed-size button.
+ */
 data class HeartRateButtonContent(val text: String, val description: String, val alert: Boolean = false) {
     companion object {
         fun of(live: HeartRateLiveSnapshot?, ble: HeartRateStatus): HeartRateButtonContent {
             if (live != null) {
                 return HeartRateButtonContent(
-                    "♥ ${live.bpm}\nZ${live.zone}",
+                    "${live.bpm}\n♥Z${live.zone}",
                     "Heart rate ${live.bpm} BPM, zone ${live.zone} ${live.zoneName}"
                 )
             }
