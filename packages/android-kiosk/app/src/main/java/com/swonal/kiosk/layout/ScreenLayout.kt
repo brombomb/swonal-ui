@@ -1,17 +1,17 @@
 package com.swonal.kiosk.layout
 
-/** Something a layout puts in an area: a module, or a panel's button. */
+/** Something a layout puts in an area: a widget, or a panel's button. */
 sealed class LayoutItem {
     abstract val minWidthDp: Int
     abstract val minHeightDp: Int
 
-    data class Module(val module: LayoutModule, val version: ModuleVersion = module.defaultVersion) : LayoutItem() {
+    data class Widget(val widget: LayoutWidget, val version: WidgetVersion = widget.defaultVersion) : LayoutItem() {
         override val minWidthDp: Int get() = version.minWidthDp
         override val minHeightDp: Int get() = version.minHeightDp
     }
 
     /** A button named [label] that opens [opens]; those are one tap away, not on the screen. */
-    data class Panel(val label: String, val opens: List<Module>) : LayoutItem() {
+    data class Panel(val label: String, val opens: List<Widget>) : LayoutItem() {
         override val minWidthDp: Int get() = BUTTON_WIDTH_DP
         override val minHeightDp: Int get() = BUTTON_HEIGHT_DP
     }
@@ -27,7 +27,7 @@ data class LayoutRow(val columns: List<List<LayoutItem>>) {
     val items: List<LayoutItem> get() = columns.flatten()
 }
 
-/** What is behind everything: the skin's own background or the exercise demo, dimmed by [dim] percent. */
+/** What is behind everything: the theme's own background or the exercise demo, dimmed by [dim] percent. */
 data class BackLayer(val show: Show, val dim: Int = 0) {
     enum class Show(val id: String) {
         BACKGROUND("background"),
@@ -55,13 +55,13 @@ data class AreaSet(val rows: Map<LayoutArea, List<LayoutRow>> = emptyMap(), val 
 
     val items: List<LayoutItem> get() = rows.values.flatMap { list -> list.flatMap { it.items } }
 
-    /** Modules on the screen itself, the demo behind it included. */
-    val onScreen: List<LayoutModule>
-        get() = items.filterIsInstance<LayoutItem.Module>().map { it.module } +
-            (if (back?.show == BackLayer.Show.DEMO) listOf(LayoutModule.DEMO) else emptyList())
+    /** Widgets on the screen itself, the demo behind it included. */
+    val onScreen: List<LayoutWidget>
+        get() = items.filterIsInstance<LayoutItem.Widget>().map { it.widget } +
+            (if (back?.show == BackLayer.Show.DEMO) listOf(LayoutWidget.DEMO) else emptyList())
 
-    val inPanels: List<LayoutModule>
-        get() = items.filterIsInstance<LayoutItem.Panel>().flatMap { panel -> panel.opens.map { it.module } }
+    val inPanels: List<LayoutWidget>
+        get() = items.filterIsInstance<LayoutItem.Panel>().flatMap { panel -> panel.opens.map { it.widget } }
 }
 
 /** A layout's areas, and what is different at a moment. */
@@ -82,7 +82,7 @@ data class LayoutScreens(val areas: AreaSet, val moments: Map<LayoutMoment, Area
 }
 
 /**
- * A workout-screen layout: which modules are on the screen, where, and at which moment. It is data only:
+ * A workout-screen layout: which widgets are on the screen, where, and at which moment. It is data only:
  * it can't hold code, talk to the motor, or change how a set is run or saved. Read one with
  * [ScreenLayoutCodec]. A lifter's own show/hide settings ([com.swonal.kiosk.model.WorkoutLayout]) go on top.
  */
