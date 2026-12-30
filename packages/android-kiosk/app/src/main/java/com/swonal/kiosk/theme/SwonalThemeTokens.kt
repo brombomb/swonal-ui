@@ -353,9 +353,12 @@ data class SwonalPalette(
         return wrapRipple(base, cornerRadiusPx(radiusDp, dp), interactive)
     }
 
+    /** [recessedStripDrawable]'s translucent fill, over the canvas. */
+    val recessedStripFill: Int get() = if (isDark) 0x07FFFFFF else 0x0A0F172A
+
     fun recessedStripDrawable(dp: Float, radiusDp: Float = 18f): Drawable {
         return GradientDrawable().apply {
-            setColor(if (isDark) 0x07FFFFFF else 0x0A0F172A)
+            setColor(recessedStripFill)
             cornerRadius = cornerRadiusPx(radiusDp, dp)
             setStroke((1f * dp).toInt().coerceAtLeast(1), borderSubtle)
         }

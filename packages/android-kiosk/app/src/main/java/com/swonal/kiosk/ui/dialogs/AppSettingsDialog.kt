@@ -923,6 +923,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 }.also { it.sync(ui.coachConfigured) }
             }
             val note = when (card) {
+                WorkoutCard.REP_BARS ->
+                    "One bar per rep, in watts. Takes the Symmetry/Velocity row's place; their settings come back when hidden."
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO ->
