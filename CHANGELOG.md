@@ -2,6 +2,20 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.57.0](https://github.com/brombomb/swonal-ui/compare/v2.56.0...v2.57.0) (2026-12-30)
+
+
+### New Features
+
+* **kiosk:** routine progress card on the workout screen ([#463](https://github.com/brombomb/swonal-ui/issues/463)) ([698a49f](https://github.com/brombomb/swonal-ui/commit/698a49f9a01dba9ff7ea8b6a370fc7ca53db2d75))
+* **server-app:** delete a training program from the Companion ([#452](https://github.com/brombomb/swonal-ui/issues/452)) ([3d9b7c7](https://github.com/brombomb/swonal-ui/commit/3d9b7c7fbb9fbd626ffbc48df0e8a9e232e8abdc))
+* **server-app:** warn when kiosk sync or backups have stopped ([#462](https://github.com/brombomb/swonal-ui/issues/462)) ([b4e6f1f](https://github.com/brombomb/swonal-ui/commit/b4e6f1f2d732339f593bca66e0defc189627d260))
+
+
+### Bug Fixes
+
+* demo video changes from the phone reach the kiosk, for the right lifter ([#459](https://github.com/brombomb/swonal-ui/issues/459)) ([80a67ee](https://github.com/brombomb/swonal-ui/commit/80a67eed7b417227bf2d1eff9291b7953aaac9e7))
+
 ## [2.56.0](https://github.com/brombomb/swonal-ui/compare/v2.55.1...v2.56.0) (2026-12-30)
 
 
