@@ -60,6 +60,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -178,6 +180,8 @@ data class KioskUiState(
     val calibrationStatus: CalibrationStatus? = null,
     val haStatus: HomeAssistantStatus? = null,
     val recentSessions: List<WorkoutSession> = emptyList(),
+    /** The active session's set logs, for the routine progress card; see [activeSessionSets]. */
+    val sessionSets: SessionSets? = null,
     val statusToast: String? = null,
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
@@ -185,7 +189,11 @@ data class KioskUiState(
     val autoCompleteCountdown: AutoCompleteCountdown? = null,
     /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
     val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap(),
-    /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
+    /**
+     * Each lifter's workout-screen layout, keyed by user id; absent = today's layout. Stored with the
+     * profile (`users.screen_prefs_json`) and synced; whatever sets it (Settings, the Companion, a
+     * sync pull) only changes the screen through MainActivity's WorkoutLayoutGate, with the weight off.
+     */
     val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap(),
     /** Per-profile theme pack ids as stored on this kiosk, keyed by user id (missing = Classic). */
     val themePackByUser: Map<String, String> = emptyMap(),
@@ -215,6 +223,10 @@ data class KioskUiState(
 
     val activeUnit: String
         get() = activeUser?.weightUnit ?: "LB"
+
+    /** The active session's set logs (every lifter's), or null while they haven't been read. */
+    val activeSessionSets: List<SetLog>?
+        get() = sessionSets?.takeIf { it.sessionId == sessionState.activeSessionId }?.logs
 
     /** The active lifter's workout-screen layout (today's layout unless they changed it). */
     val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
@@ -1107,6 +1119,20 @@ class SwonalRepository(
         _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
     }
 
+    /**
+     * Adds a set just saved to [KioskUiState.sessionSets] at once, so the routine moving on never
+     * finds the step it left without its set while the database is read again.
+     */
+    private fun noteSessionSet(setLog: SetLog) {
+        // Counted first: a read begun before this save can't then publish over the set it adds
+        _sessionSetsNoted.update { it + 1 }
+        _uiStateFlow.update { st ->
+            val sets = st.sessionSets
+            if (sets == null || sets.sessionId != setLog.sessionId || sets.logs.any { it.id == setLog.id }) st
+            else st.copy(sessionSets = sets.copy(logs = sets.logs + setLog))
+        }
+    }
+
     internal fun canEditProgramForActiveLifter(userId: String): Boolean {
         val state = uiStateFlow.value
         return !state.authRequired && !state.authChecking && state.activeUser?.id == userId && !isWeightCurrentlyEngaged()
@@ -1348,7 +1374,6 @@ class SwonalRepository(
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
             experimentalModesEnabled = prefs.experimentalModesEnabled,
-            workoutLayoutByUser = loadWorkoutLayouts(prefs),
             themePackByUser = prefs.themePackIdsByUser(),
             users = initialCachedUsers,
             // With the cached users, so a Silent Mode lifter shown before the first refresh (or when it fails)
@@ -1369,6 +1394,9 @@ class SwonalRepository(
      */
     private val _setsLoggedFlow = MutableStateFlow(0L)
     val setsLoggedFlow: StateFlow<Long> = _setsLoggedFlow.asStateFlow()
+
+    /** Counts [noteSessionSet]: a read of the session's sets that one overtakes is dropped and made again. */
+    private val _sessionSetsNoted = MutableStateFlow(0L)
 
     private val _effectsFlow = MutableSharedFlow<KioskEffect>(extraBufferCapacity = 32)
     val effectsFlow: SharedFlow<KioskEffect> = _effectsFlow.asSharedFlow()
@@ -1490,6 +1518,17 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    /**
+     * Workout Screen layout saves, as for the Auto-Complete timer above: per-user edit counts and
+     * saves in flight (so a refresh never shows an older stored layout over a newer choice), and the
+     * latest choice per user as a function of the stored value, which serialized saves always write.
+     * Guarded by [screenPrefsEdits].
+     */
+    private val screenPrefsEdits = HashMap<String, Long>()
+    private val screenPrefsPendingSaves = HashMap<String, Int>()
+    private val screenPrefsLatestChoice = HashMap<String, (String?) -> String>()
+    private val screenPrefsSaveMutex = Mutex()
 
     /**
      * Rest-timer setting saves, as for the Auto-Complete timer above (edits, saves in flight, latest
@@ -2089,6 +2128,10 @@ class SwonalRepository(
     @Volatile
     internal var sessionMirrorForTest: ((apply: () -> Unit) -> Unit)? = null
 
+    /** Tests only: runs after each read of the active session's sets, before it is published. */
+    @Volatile
+    internal var afterSessionSetsReadForTest: (suspend () -> Unit)? = null
+
     fun start() {
         if (!started.compareAndSet(false, true)) return
         motorStatusSinceMs = monotonicNowMs()
@@ -2247,6 +2290,27 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 localDaemon.localErrors.collect { errMsg ->
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(errMsg))
+                }
+            }
+
+            managedJobs += scope.launch {
+                // The active session's sets, read as soon as it is active (recentSessions only gets a
+                // new session at its first logged set or a full refresh) and again as sets change.
+                combine(
+                    _uiStateFlow.map { it.sessionState.activeSessionId }.distinctUntilChanged(),
+                    _setsLoggedFlow,
+                    _sessionSetsNoted
+                ) { sessionId, _, noted -> sessionId to noted }.collectLatest { (sessionId, noted) ->
+                    if (sessionId == null) return@collectLatest
+                    val session = runCatchingCancellable { localDb.getSessionWithLogs(sessionId) }.getOrNull()
+                        ?: return@collectLatest
+                    afterSessionSetsReadForTest?.invoke()
+                    _uiStateFlow.update {
+                        // Checked inside the update, against the state it replaces: cancelling this read can
+                        // come after it has returned
+                        if (_sessionSetsNoted.value != noted) it
+                        else it.copy(sessionSets = SessionSets(sessionId, session.setLogs))
+                    }
                 }
             }
 
@@ -2438,7 +2502,25 @@ class SwonalRepository(
                 }
             }
         }
+        importLegacyScreenPrefs()
         localDbInitialized = true
+    }
+
+    /**
+     * Moves Workout Screen layouts saved by older builds in SharedPreferences into the profiles
+     * ([SwonalDatabase.importLegacyScreenPrefs]), then removes the moved entries. An entry is only
+     * removed once the database has it (or a newer value), so a failed move is tried again next start.
+     * Runs as the database is first made ready, before sync starts.
+     */
+    private suspend fun importLegacyScreenPrefs() {
+        runCatching {
+            val legacy = prefs.workoutLayoutJsonByUser()
+            if (legacy.isEmpty()) return
+            val done = localDb.importLegacyScreenPrefs(legacy)
+            done.forEach { prefs.setWorkoutLayoutJson(it, null) }
+        }.onFailure { t ->
+            runCatching { android.util.Log.w("SwonalRepo", "Workout Screen layouts not moved yet: ${t.message}") }
+        }
     }
 
     suspend fun bootstrapAndConnect() {
@@ -2581,6 +2663,7 @@ class SwonalRepository(
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             refreshRestTimerSettings(state.users)
+            refreshScreenPrefs()
             refreshThemeLibrary()
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
@@ -3256,6 +3339,9 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(showDemoPip = msg.enabled) }
                 }
             }
+            // The server stored it with a new profile revision: a sync pull brings it in, last writer wins,
+            // and the screen applies it once the weight is off.
+            is WsInboundMessage.ScreenPrefsUpdated -> cloudSyncManager.requestDebouncedSync()
             is WsInboundMessage.MotorSleep -> Unit // this Tonal's own daemon says it, on its own socket
             is WsInboundMessage.Unknown -> Unit
         }
@@ -11073,25 +11159,139 @@ class SwonalRepository(
     }
 
     /**
-     * Saves [userId]'s workout-screen layout on this kiosk. The screen only re-lays itself out with
-     * the weight off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
+     * After the demo video setting of [userId] was stored (the embedded PATCH /users/:id/demo-pip):
+     * shown on screen if that lifter is active, and broadcast as [setShowDemoPip] does.
      */
-    fun setWorkoutLayout(userId: String?, layout: com.swonal.kiosk.model.WorkoutLayout) {
+    internal fun publishDemoPip(userId: String, enabled: Boolean) {
+        _uiStateFlow.update { if (it.activeUser?.id == userId) it.copy(showDemoPip = enabled) else it }
+        emitLocalBroadcast("demo_pip_updated") {
+            put("userId", userId)
+            put("enabled", enabled)
+        }
+    }
+
+    /**
+     * Saves [userId]'s workout-screen layout with their profile (synced, last writer wins). Cards and
+     * modes this version can't show, set by a newer kiosk or Companion, are kept ([WorkoutLayoutCodec.encode]),
+     * also when [layout] is the default; only [resetWorkoutLayout] clears them. The screen only re-lays itself out with the weight
+     * off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
+     */
+    fun setWorkoutLayout(userId: String?, layout: WorkoutLayout) {
         if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
-        prefs.setWorkoutLayoutJson(
-            userId,
-            if (layout.isDefault) null else com.swonal.kiosk.model.WorkoutLayoutCodec.encode(layout)
-        )
+        saveScreenPrefs(userId, layout) { stored -> WorkoutLayoutCodec.encode(layout, stored) }
+    }
+
+    /** The Reset button: today's screen, clearing cards and modes this version can't show too. */
+    fun resetWorkoutLayout(userId: String?) {
+        if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
+        saveScreenPrefs(userId, WorkoutLayout.DEFAULT) { WorkoutLayoutCodec.encode(WorkoutLayout.DEFAULT) }
+    }
+
+    /**
+     * Stores a Workout Screen value from the Companion (the embedded API) for [userId] as it is, cards
+     * this version doesn't know included. Returns once the save is done: false if it isn't a Workout
+     * Screen value within [WorkoutLayoutCodec.MAX_CHARS] (as the server) or wasn't stored. The request
+     * itself was authenticated by the API.
+     */
+    suspend fun setScreenPrefsFromApi(userId: String, raw: String): Boolean {
+        val value = WorkoutLayoutCodec.normalizeWire(raw, WorkoutLayoutCodec.MAX_CHARS) ?: return false
+        return saveScreenPrefs(userId, WorkoutLayoutCodec.decode(value)) { value }.await()
+    }
+
+    /**
+     * Shows [layout] for [userId] at once (Settings reads it back straight away) and saves [choice] of the
+     * stored value; serialized saves each write the latest choice, so the last edit wins. Then tells this
+     * kiosk's Companion clients and pushes the profile.
+     */
+    private fun saveScreenPrefs(userId: String, layout: WorkoutLayout, choice: (String?) -> String): kotlinx.coroutines.Deferred<Boolean> {
+        val thisEdit = synchronized(screenPrefsEdits) {
+            val edit = (screenPrefsEdits[userId] ?: 0L) + 1L
+            screenPrefsEdits[userId] = edit
+            screenPrefsPendingSaves[userId] = (screenPrefsPendingSaves[userId] ?: 0) + 1
+            screenPrefsLatestChoice[userId] = choice
+            publishWorkoutLayout(userId, layout)
+            edit
+        }
+        return scope.async {
+            try {
+                val stored = screenPrefsSaveMutex.withLock {
+                    val latest = synchronized(screenPrefsEdits) { screenPrefsLatestChoice[userId] } ?: choice
+                    val saved = runCatchingCancellable { localEngine.updateScreenPrefsJson(userId, latest) }.getOrNull()
+                    if (saved == null) {
+                        // Not stored (no such profile, or the database failed): show what is stored, unless a newer
+                        // choice was made since, whose own save comes after this one.
+                        val stored = runCatchingCancellable { localEngine.getScreenPrefsJson(userId) }.getOrNull()
+                        synchronized(screenPrefsEdits) {
+                            if (screenPrefsEdits[userId] == thisEdit) publishWorkoutLayout(userId, WorkoutLayoutCodec.decode(stored))
+                        }
+                        return@withLock false
+                    }
+                    emitLocalBroadcast("screen_prefs_updated") {
+                        put("userId", userId)
+                        WorkoutLayoutCodec.wireObjectOrNull(saved)?.let { put("screenPrefs", it) }
+                    }
+                    afterScreenPrefsWriteForTest?.invoke()
+                    notifyDirtySync()
+                    true
+                }
+                stored
+            } finally {
+                val lastSave = synchronized(screenPrefsEdits) {
+                    val stillSaving = (screenPrefsPendingSaves[userId] ?: 1) - 1
+                    if (stillSaving > 0) screenPrefsPendingSaves[userId] = stillSaving else screenPrefsPendingSaves.remove(userId)
+                    stillSaving <= 0
+                }
+                // A refresh during the save kept the choice shown, though a sync pull may have stored a newer
+                // layout by then: read what is stored once no save is left.
+                if (lastSave) refreshScreenPrefs()
+            }
+        }
+    }
+
+    private fun publishWorkoutLayout(userId: String, layout: WorkoutLayout) {
         _uiStateFlow.update { st ->
             st.copy(
-                workoutLayoutByUser = if (layout.isDefault) {
-                    st.workoutLayoutByUser - userId
-                } else {
-                    st.workoutLayoutByUser + (userId to layout)
-                }
+                workoutLayoutByUser = if (layout.isDefault) st.workoutLayoutByUser - userId else st.workoutLayoutByUser + (userId to layout)
             )
         }
     }
+
+    /**
+     * Reads every lifter's stored layout into [KioskUiState.workoutLayoutByUser] (after a start, a sync
+     * pull, a restore). A choice still being saved when the read began, or made during it, stays shown
+     * over the (possibly older) stored value, as in [refreshAutoCompleteSettings].
+     */
+    internal suspend fun refreshScreenPrefs() {
+        val (editsBefore, savingBefore) = synchronized(screenPrefsEdits) {
+            HashMap(screenPrefsEdits) to HashSet(screenPrefsPendingSaves.keys)
+        }
+        val stored = runCatchingCancellable { localEngine.screenPrefsJsonByUser() }.getOrNull() ?: return
+        afterScreenPrefsReadForTest?.invoke()
+        synchronized(screenPrefsEdits) {
+            _uiStateFlow.update { state ->
+                val merged = HashMap<String, WorkoutLayout>()
+                for ((uid, raw) in stored) {
+                    val layout = WorkoutLayoutCodec.decode(raw)
+                    if (!layout.isDefault) merged[uid] = layout
+                }
+                for (uid in screenPrefsEdits.keys) {
+                    if (uid in savingBefore || editsBefore[uid] != screenPrefsEdits[uid]) {
+                        val shown = state.workoutLayoutByUser[uid]
+                        if (shown == null) merged.remove(uid) else merged[uid] = shown
+                    }
+                }
+                state.copy(workoutLayoutByUser = merged)
+            }
+        }
+    }
+
+    /** Unit tests only: runs in a layout save once it is stored, before the save counts as done. */
+    @Volatile
+    internal var afterScreenPrefsWriteForTest: (suspend () -> Unit)? = null
+
+    /** Unit tests only: runs in [refreshScreenPrefs] after its read, before it publishes. */
+    @Volatile
+    internal var afterScreenPrefsReadForTest: (suspend () -> Unit)? = null
 
     fun cycleTelemetryDisplayMode() {
         val next = _uiStateFlow.value.telemetryDisplayMode.next()
@@ -11567,7 +11767,7 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has no exercise steps"))
             return false
         }
-        val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return false
+        if (preferredUserId == null && _uiStateFlow.value.activeUser == null) return false
         // A remote start can't take the weight shown as off while a motor is expected and its frames
         // went stale (a stalled stream, or none yet this run), or report the board link down. The
         // kiosk's own start is unchanged.
@@ -11598,6 +11798,11 @@ class SwonalRepository(
                 if (disengage) _effectsFlow.tryEmit(KioskEffect.ShowMessage(changeRefusedMessage(null)))
                 return@launch
             }
+            // A removed lifter's routine or queued workout runs for the active lifter: no session is
+            // logged to a deleted profile. Asked of the database, as the listed lifters can lag a sync.
+            val uid = preferredUserId?.takeIf { id ->
+                runCatchingCancellable { localEngine.findUser(id) != null }.getOrDefault(true)
+            } ?: _uiStateFlow.value.activeUser?.id ?: return@launch
             // Saved, but neither it nor its lifter is made active (or listed, or queued for sync)
             // until the start applies: applyExerciseChange activates them in its locked step, just
             // before the routine is shown. Until then the screen, the session mirror and a set
@@ -12660,6 +12865,7 @@ class SwonalRepository(
             loggedSetKey = setKeyOf(ui)
             var savedOutcome: SwonalDatabase.DbLoggedSetOutcome? = null
             fun publishSavedSet(setLog: SetLog, newPr: Boolean, totalVolume: Double) {
+                noteSessionSet(setLog)
                 emitLocalBroadcast("set_logged") {
                     put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), setLog.copy(userId = user.id)))
                     put("newPr", newPr)
@@ -13325,6 +13531,7 @@ class SwonalRepository(
             } finally {
                 _setsLoggedFlow.update { it + 1 }
             }
+            noteSessionSet(saved.setLog)
             lifterId = saved.setLog.userId
             // Newest from its save on: a kiosk set saved before its celebration ([noteSetLoggedElsewhere]) is newer.
             awardCelebrations.noteSetSaved(saved.setLog.id)
@@ -14991,11 +15198,6 @@ class SwonalRepository(
         /** No count ([SetRepTracker.countId], which starts at 0): no released lift is recorded for one. */
         private const val NO_COUNT_ID = -1L
 
-        /** Stored layouts by user id; one that can't be read is today's layout (and so left out). */
-        private fun loadWorkoutLayouts(prefs: SwonalPreferences): Map<String, com.swonal.kiosk.model.WorkoutLayout> =
-            runCatching { prefs.workoutLayoutJsonByUser() }.getOrDefault(emptyMap())
-                .mapValues { (_, json) -> com.swonal.kiosk.model.WorkoutLayoutCodec.decode(json) }
-                .filterValues { !it.isDefault }
         /**
          * The coach's reply when the lifter tells it to turn the weight off ([askCoach]). It says the
          * weight off was asked for, not that the motor let go: only telemetry from the motor shows that

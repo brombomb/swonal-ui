@@ -65,6 +65,7 @@ import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.RoutineProgress
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
@@ -2509,6 +2510,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             "FREE LIFT MODE"
         }
+        renderRoutineProgress(ui)
         val exerciseMissing = ex == null && ui.missingExerciseId != null
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
         val sides = SidesLabel.sidesOf(ex)
@@ -3196,6 +3198,26 @@ class MainActivity : AppCompatActivity() {
         popup.showAsDropDown(anchor)
     }
 
+    /** The routine progress card: block, round and moves while a routine runs, as the lifter's layout shows it. */
+    private fun renderRoutineProgress(ui: KioskUiState) {
+        val strip = binding.routineProgressStrip
+        val mode = shownLayout.modeOf(WorkoutCard.PROGRESS)
+        val steps = ui.routineSteps
+        val progress = if (mode != CardMode.HIDDEN && ui.activeTemplateName != null) {
+            val logged = ui.activeSessionSets?.let { RoutineProgress.loggedStepIndices(steps, it) }
+            RoutineProgress.from(steps, ui.currentStepIdx, logged)
+        } else {
+            null
+        }
+        if (progress == null) {
+            strip.visibility = View.GONE
+            return
+        }
+        val names = progress.moves.map { m -> ui.exercises.firstOrNull { it.id == m.exerciseId }?.name ?: "Unknown move" }
+        strip.update(progress, names, newCompact = mode == CardMode.COMPACT)
+        strip.visibility = View.VISIBLE
+    }
+
     /** The start-point banner's icon and texts, found by place (they have no ids, see activity_kiosk.xml). Colors only. */
     private fun tintStartPointBanner(p: SwonalPalette) {
         (binding.startPointBanner.getChildAt(0) as? android.widget.ImageView)?.setColorFilter(p.accentInk)
@@ -3216,6 +3238,7 @@ class MainActivity : AppCompatActivity() {
         binding.symmetrySliderView.applyPalette(p)
         binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
+        binding.routineProgressStrip.applyPalette(p)
 
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)
         // Zero elevation on translucent cards prevents Android 6.0 (API 23) Mali-T860 sharp rectangular

@@ -9,7 +9,7 @@ import { importCatalog, programWorkouts } from '../services/programImport';
 import { enrollLibraryProgram, standaloneWorkout } from '../services/libraryEnrollment';
 import { editSchema, programShelf } from '../services/programShelf';
 import { readProgramLibrary } from '../services/programLibrary';
-import { changeProgram, createProgram, InvalidProgram, listPrograms, programInput, programClock } from '../services/programs';
+import { changeProgram, createProgram, deleteProgram, InvalidProgram, listPrograms, programInput, programClock } from '../services/programs';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,6 +17,8 @@ import { z } from 'zod';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
+import { isRequestAuthenticated } from '../services/authService';
+import { buildHealthSummary } from '../services/healthService';
 import { getServerMode } from '../config';
 import {
   createCustomWorkoutTemplate,
@@ -55,6 +57,7 @@ import {
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
+import { nextScreenPrefsRevision, readStoredScreenPrefs, ScreenPrefsSchema } from '../utils/screenPrefs';
 import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
@@ -346,15 +349,27 @@ export function createApiRouter(
   const router = Router();
   const liveHeartRate = liveHeartRateStore ?? new LiveHeartRateStore();
 
-  router.get('/health', (_req, res) => {
-    res.json({
+  // Public, for liveness checks and the kiosk's version check. Sync and backup details are added only
+  // for callers the rest of /api would accept: they show when someone trains and what has failed.
+  router.get('/health', async (req, res) => {
+    const base = {
       status: 'ok',
       syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       programTargetsSync: true,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       timestamp: new Date().toISOString(),
-    });
+    };
+    if (!isRequestAuthenticated(req)) {
+      res.json(base);
+      return;
+    }
+    try {
+      res.json({ ...base, ...(await buildHealthSummary()) });
+    } catch (err) {
+      console.warn('[Health] Could not build the health summary:', err);
+      res.json(base);
+    }
   });
 
 const PUBLIC_USER_SELECT = {
@@ -557,17 +572,98 @@ const PUBLIC_USER_SELECT = {
     res.json({ enabled: getDemoPipEnabled(req.params.id) });
   });
 
-  router.patch('/users/:id/demo-pip', (req, res, next) => {
+  router.patch('/users/:id/demo-pip', async (req, res, next) => {
     try {
       const schema = z.object({ enabled: z.boolean() });
       const { enabled } = schema.parse(req.body ?? {});
+      const existing = await prisma.user.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        select: { updatedAt: true },
+      });
+      if (!existing) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
       const saved = setDemoPipEnabled(req.params.id, enabled);
+      // The setting syncs with the profile: moving its revision (after the write, so a pull never
+      // reads the new revision with the old value) puts it in kiosks' delta pulls and makes it win
+      // last-write-wins over an older kiosk push. Strictly forward, also within the same millisecond
+      // or after the server's clock steps back.
+      const { count } = await prisma.user.updateMany({
+        where: { id: req.params.id, deletedAt: null },
+        data: { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) },
+      });
+      if (count === 0) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
       bridge.broadcastToClients({
         type: 'demo_pip_updated',
         userId: req.params.id,
-        enabled: saved,
+        // Read again: another change may have been stored while the revision was being written.
+        enabled: getDemoPipEnabled(req.params.id),
       });
       res.json({ enabled: saved });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Workout Screen layout (per profile), with its own revision: sync merges it by that, newer wins, and a
+  // change sets screenPrefsChangedAt so kiosks pull it; the kiosk applies it once the weight is off.
+  // Unknown cards and modes pass through untouched. Mirrored by the kiosk's embedded API for standalone mode.
+  router.get('/users/:id/screen-prefs', async (req, res, next) => {
+    try {
+      const user = await prisma.user.findFirst({
+        where: { id: req.params.id, deletedAt: null },
+        select: { screenPrefsJson: true },
+      });
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      // null = never set (the Companion shows today's screen); a reset is stored as {"v":1,"cards":{}}.
+      res.json({ screenPrefs: readStoredScreenPrefs(user.screenPrefsJson) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch('/users/:id/screen-prefs', async (req, res, next) => {
+    try {
+      const { screenPrefs } = z.object({ screenPrefs: ScreenPrefsSchema }).parse(req.body ?? {});
+      // Compare-and-set on the layout revision and the profile's updatedAt, so two requests at once each get
+      // their own, later revision, and a profile edit landing between the read and the write isn't wound back
+      // (updatedAt is written back as read): either makes this retry on a fresh read.
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const existing = await prisma.user.findFirst({
+          where: { id: req.params.id, deletedAt: null },
+          select: { screenPrefsUpdatedAtMs: true, updatedAt: true },
+        });
+        if (!existing) {
+          res.status(404).json({ error: 'User not found' });
+          return;
+        }
+        const previous = existing.screenPrefsUpdatedAtMs;
+        // The profile's updatedAt is kept: a layout write must not win profile last-writer-wins over a kiosk's
+        // later, still unsent edit of the profile's other fields. screenPrefsChangedAt brings it into the next
+        // delta pull instead.
+        const { count } = await prisma.user.updateMany({
+          where: { id: req.params.id, deletedAt: null, screenPrefsUpdatedAtMs: previous, updatedAt: existing.updatedAt },
+          data: {
+            screenPrefsJson: JSON.stringify(screenPrefs),
+            screenPrefsUpdatedAtMs: nextScreenPrefsRevision(previous),
+            screenPrefsChangedAt: new Date(),
+            updatedAt: existing.updatedAt,
+          },
+        });
+        if (count === 1) {
+          bridge.broadcastToClients({ type: 'screen_prefs_updated', userId: req.params.id, screenPrefs });
+          res.json({ screenPrefs });
+          return;
+        }
+      }
+      res.status(409).json({ error: 'Workout Screen settings changed at the same time; try again' });
     } catch (err) {
       next(err);
     }
@@ -802,6 +898,31 @@ const PUBLIC_USER_SELECT = {
       const program = req.body?.action ? await changeProgram(req.body) : req.body?.libraryId != null ? await enrollLibraryProgram(req.body) : await createProgram(req.body);
       bridge.broadcastToClients({ type: 'templates_updated' });
       res.status(201).json(program);
+    } catch (err) {
+      if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  });
+
+  router.delete('/programs/:id', async (req, res, next) => {
+    try {
+      // A revision that is empty or not a number is refused, never read as "none given".
+      const raw = req.query.revision;
+      // Checked before converting: Number() throws on some objects the query parser can make.
+      const revision = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : undefined;
+      if (raw !== undefined && !Number.isSafeInteger(revision)) {
+        res.status(400).json({ error: 'Invalid revision' });
+        return;
+      }
+      const deleted = await deleteProgram({
+        userId: req.query.userId, programId: req.params.id, revision,
+      });
+      if (!deleted) {
+        res.status(404).json({ error: 'Program not found' });
+        return;
+      }
+      bridge.broadcastToClients({ type: 'templates_updated' });
+      res.json({ deleted: true });
     } catch (err) {
       if (err instanceof InvalidProgram) res.status(400).json({ error: err.message });
       else next(err);
