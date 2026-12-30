@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoLogReps,
+  continueBelowOf,
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
@@ -466,6 +467,33 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
         engagement(t, 5, target);
         expect(engagement(t, 2, target)).toBe(2);
       }
+    });
+
+    it('goes on in Free Lift until it is logged, one pause or two, at the same load', () => {
+      const t = new SetRepTracker();
+      expect(engagement(t, 12, Infinity)).toBe(12);
+      expect(engagement(t, 3, Infinity)).toBe(15);
+      expect(engagement(t, 2, Infinity)).toBe(17);
+      expect(engagement(t, 2, Infinity, { ...LOAD, target_weight_lb: 45 })).toBe(2);
+      expect(engagement(t, 1, Infinity, { ...LOAD, target_weight_lb: 45, profile_mode: 'chains' })).toBe(1);
+      t.reset();
+      expect(engagement(t, 2, Infinity, { ...LOAD, target_weight_lb: 45, profile_mode: 'chains' })).toBe(2);
+      t.reset();
+      expect(engagement(t, 2, Infinity)).toBe(2);
+      expect(engagement(t, 2, Infinity, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(2);
+    });
+
+    it('goes on by the exercise: not off the Tonal, not on a one-side move in Free Lift', () => {
+      const ex = (over: object) => ({ unilateral: false, ...over });
+      expect(continueBelowOf(ex({ sides: 'together' }), false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'alternating', unilateral: true }), false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'one-side', unilateral: true }), false, null)).toBeNull();
+      expect(continueBelowOf(ex({ unilateral: true }), false, null)).toBeNull();
+      expect(continueBelowOf(null, false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'one-side', unilateral: true }), true, 8)).toBe(8);
+      expect(continueBelowOf(ex({}), true, null)).toBeNull();
+      expect(continueBelowOf(ex({ place: 'off-tonal' }), false, null)).toBeNull();
+      expect(continueBelowOf(ex({ place: 'off-tonal' }), true, 8)).toBeNull();
     });
 
     it('is replaced at another weight, mode or modifier', () => {

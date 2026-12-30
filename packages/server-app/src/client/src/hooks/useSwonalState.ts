@@ -155,6 +155,7 @@ import {
   takeSessionPrs,
   totalRepsOf,
   trackSetReps,
+  continueBelowOf,
 } from '../utils/setReps';
 
 interface SpotifySdkPlayer {
@@ -845,6 +846,9 @@ export function useSwonalState() {
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
   repCueTargetRef.current = activeTemplateName && currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null;
+  // Whether a paused set goes on (continueBelowOf). In a routine: one is installed, not just shown.
+  const pausedSetRef = useRef<{ exercise: typeof activeExercise; inRoutine: boolean }>({ exercise: activeExercise, inRoutine: false });
+  pausedSetRef.current = { exercise: activeExercise, inRoutine: installedSteps.length > 0 };
   // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
   // reps counted on it get no countdown cues (repCueTarget).
   const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
@@ -1699,12 +1703,11 @@ export function useSwonalState() {
             // of date (the kiosk treats it the same way).
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
-            // A routine set paused before its target goes on from its held count (SetRepTracker).
-            const continueBelow = repCueTarget(
-              repCueTargetRef.current,
-              loggedSetMarkRef.current,
-              setKeyRef.current,
-              generationBefore
+            // A paused set goes on from its held count (SetRepTracker).
+            const continueBelow = continueBelowOf(
+              pausedSetRef.current.exercise,
+              pausedSetRef.current.inRoutine,
+              repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore)
             );
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);

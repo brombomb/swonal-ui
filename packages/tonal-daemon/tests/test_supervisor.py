@@ -4,8 +4,12 @@ The motor board keeps the last resistance it was given when the daemon process d
 daemon start turns resistance off, so the supervisor is what bounds a crash to a few seconds.
 
 These run the real script under the POSIX shells found on this machine (sh, dash, bash in POSIX
-mode, BusyBox ash) with a fake daemon, short delays and temporary paths. On the Tonal it runs under
+mode, BusyBox ash, mksh) with a fake daemon, short delays and temporary paths. On the Tonal it runs under
 mksh / Magisk BusyBox / Termux dash.
+
+The dead-man tests give the supervisor a pseudo-terminal as its "motor port" (FakeBoard below holds
+the other end and decodes what arrives with swolectl's own frame parser), so the bytes the script
+writes are checked exactly as the board would see them.
 """
 
 import inspect
@@ -14,10 +18,14 @@ import re
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 import pytest
+
+from swolectl.frame import Frame, FrameStream
+from swolectl.messages import MessageType, ResistanceState, encode_resistance_toggle
 
 # The supervisor and its fake daemons are POSIX shell processes. Under Windows (Git's sh) they are Cygwin processes whose
 # pids (the fake daemon's $$) are not Windows pids, and there is no SIGKILL, so a test can't clean them up: runs there
@@ -64,14 +72,27 @@ case "$mode" in
         echo "child $!" >> "$FAKE_STARTS"
         while :; do sleep 0.05; done
         ;;
+    hold-port|hold-port-ignore-term)
+        # Like the real daemon: open the motor port and keep it open. HELLO marks each start on the "board".
+        exec 3<>"$FAKE_PORT"
+        printf HELLO >&3
+        if [ "$mode" = hold-port ]; then
+            trap 'echo "term $$" >> "$FAKE_STARTS"; exit 0' TERM
+        else
+            trap '' TERM
+        fi
+        # sleep must not inherit the port: pyserial's fd is close-on-exec, so the real daemon's children don't.
+        while :; do sleep 0.05 3>&-; done
+        ;;
 esac
 """
 
 
 # Stands in for Android's `pm list packages -e`: prints $FAKE_PM_OUT, or fails if $FAKE_PM_FAIL exists.
-# Each call is recorded in $FAKE_PM_CALLS.
+# Each call is recorded in $FAKE_PM_CALLS. $FAKE_PM_SLEEP (seconds), if set, makes it as slow as on the Tonal.
 FAKE_PM = """\
 echo call >> "$FAKE_PM_CALLS"
+[ -n "$FAKE_PM_SLEEP" ] && sleep "$FAKE_PM_SLEEP"
 [ -e "$FAKE_PM_FAIL" ] && exit 1
 cat "$FAKE_PM_OUT" 2>/dev/null
 exit 0
@@ -85,6 +106,7 @@ def _shells():
         ("dash", ["dash"]),
         ("bash-posix", ["bash", "--posix"]),
         ("busybox-ash", ["busybox", "sh"]),
+        ("mksh", ["mksh"]),
     ):
         if shutil.which(argv[0]):
             found.append(pytest.param(argv, id=name))
@@ -150,13 +172,82 @@ def _no_supervisor_test_process_survives():
     assert not left, f"processes of supervisor tests outlived them (process groups {left}); killed now"
 
 
-def _wait_for(cond, timeout=10.0, what="condition"):
+def _wait_for(cond, timeout=10.0, what="condition", step=0.05):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if cond():
             return
-        time.sleep(0.05)
+        time.sleep(step)
     raise AssertionError("timed out waiting for " + what)
+
+
+def _script_constant(name):
+    match = re.search(r"^%s=['\"]([^'\"]*)['\"]$" % name, SUPERVISOR.read_text(), re.M)
+    assert match, name
+    return match.group(1)
+
+
+def _octal_escapes_to_bytes(fmt):
+    assert re.fullmatch(r"(?:\\[0-7]{3})+", fmt), "only \\ooo escapes, which every printf reads alike"
+    return bytes(int(o, 8) for o in re.findall(r"\\([0-7]{3})", fmt))
+
+
+# What swolectl sends to turn resistance off, as a fresh controller's first frame (sequence 0, timestamp 0).
+RESISTANCE_OFF = Frame(
+    MessageType.RESISTANCE_TOGGLE,
+    encode_resistance_toggle(ResistanceState.DISABLED, 2),
+    sequence=0,
+    timestamp_ms=0,
+).encode()
+
+
+class FakeBoard:
+    """The board end of a pseudo-terminal. The supervisor and the fake daemon open the other end
+    (the "motor port"); everything they write is collected here and decoded with swolectl's parser.
+
+    The test process keeps only the master side open, so it doesn't count as a process holding the port.
+    """
+
+    def __init__(self):
+        self.master, slave = os.openpty()
+        self.port = os.ttyname(slave)
+        os.close(slave)
+        os.set_blocking(self.master, False)
+        self.raw = bytearray()
+        self.frames = []  # (monotonic time, Frame)
+        self.stream = FrameStream()
+        self._stop = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self):
+        while not self._stop:
+            try:
+                data = os.read(self.master, 4096)
+            except OSError:  # no process has the port open right now
+                data = b""
+            if data:
+                now = time.monotonic()
+                with self._lock:
+                    self.raw.extend(data)
+                    for frame in self.stream.feed(data):
+                        self.frames.append((now, frame))
+            else:
+                time.sleep(0.001)
+
+    def received(self):
+        with self._lock:
+            return bytes(self.raw)
+
+    def frames_after(self, t):
+        with self._lock:
+            return [(ft, f) for ft, f in self.frames if ft >= t]
+
+    def close(self):
+        self._stop = True
+        self._thread.join(timeout=2)
+        os.close(self.master)
 
 
 class Rig:
@@ -200,8 +291,23 @@ class Rig:
             # Stand-ins: only root may lower its own oom_score_adj. One test uses the real /proc files.
             SWONAL_OOM_SCORE_ADJ_FILE=str(self.oom_score_adj),
             SWONAL_DAEMON_OOM_SCORE_ADJ_FILE=str(self.daemon_oom_score_adj),
+            # Never the host's real /dev/ttyACM* (a developer's Arduino, say): no motor port unless a test
+            # gives one, and no BusyBox (stty comes from PATH).
+            SWONAL_DEADMAN_PORTS=str(tmp_path / "no-motor-port"),
+            SWONAL_BUSYBOX=str(tmp_path / "no-busybox"),
         )
         self.procs = []
+        self.board = None
+        self.extra_pids = []
+
+    def use_board(self):
+        self.board = FakeBoard()
+        self.env["SWONAL_DEADMAN_PORTS"] = self.board.port
+        self.env["FAKE_PORT"] = self.board.port
+        return self.board
+
+    def pm_call_count(self):
+        return len(self.pm_calls.read_text().splitlines()) if self.pm_calls.exists() else 0
 
     def set_mode(self, mode):
         self.mode.write_text(mode)
@@ -269,7 +375,7 @@ class Rig:
             except OSError:
                 pass
             p.wait()
-        for pid in self.daemon_pids():
+        for pid in self.daemon_pids() + self.extra_pids:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
@@ -278,6 +384,8 @@ class Rig:
         _wait_for(lambda: not any(_group_alive(g) for g in groups), timeout=5,
                   what=f"every process of the supervisor groups {groups} to end")
         _RIG_GROUPS.difference_update(groups)
+        if self.board is not None:
+            self.board.close()
 
 
 @pytest.fixture(params=SHELLS)
@@ -743,19 +851,26 @@ def test_a_second_supervisor_replaces_the_first(rig):
 
 
 def test_no_restart_while_stock_tonal_owns_the_motor(rig):
+    board = rig.use_board()
     rig.set_mode("hang")
     sup = rig.start()
     rig.wait_starts(1)
     _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
-    # The kiosk switched to Stock Tonal (or Take over motor on boot is off): the stock service is enabled.
+    # The kiosk switched to Stock Tonal: the daemon let go of the port, the stock service is enabled and has it.
     rig.pm_out.write_text("package:com.swonal.kiosk\npackage:com.riptlabs.mcb.service\n")
+    stock_service = subprocess.Popen(["sh", "-c", 'exec 3<>"$0"; exec sleep 30', board.port])
+    rig.extra_pids.append(stock_service.pid)
+    time.sleep(0.3)
 
     os.kill(rig.daemon_pids()[0], signal.SIGKILL)
 
     assert sup.wait(timeout=5) == 0
     time.sleep(0.5)
     assert len(rig.daemon_pids()) == 1
-    assert "not restarting it: com.riptlabs.mcb.service is enabled, so Stock Tonal owns the motor" in rig.log_text()
+    log = rig.log_text()
+    assert "not restarting it: com.riptlabs.mcb.service is enabled, so Stock Tonal owns the motor" in log
+    assert "dead-man: not writing to %s: it is open in pid %d" % (board.port, stock_service.pid) in log
+    assert board.frames == [], "nothing written into the stock service's session"
     assert not rig.pidfile.exists()
 
 
@@ -1042,3 +1157,578 @@ def test_the_daemon_is_told_its_supervisor_restarts_it(shell, tmp_path):
     supervised, supervisor, parent = (tmp_path / "seen").read_text().split()
     assert supervised == "1"
     assert supervisor == parent == str(sup.pid)  # the daemon's parent is the supervisor
+
+
+# ---- Dead-man write -------------------------------------------------------------------------------
+
+
+def test_deadman_frame_is_swolectls_resistance_off_with_sequence_0():
+    """The bytes the script writes are exactly swolectl's RESISTANCE_TOGGLE(DISABLED, mode 2) frame."""
+    frame = _octal_escapes_to_bytes(_script_constant("DEADMAN_FRAME"))
+    assert frame == RESISTANCE_OFF
+    assert frame.hex() == _script_constant("DEADMAN_FRAME_HEX")
+    decoded = Frame.decode(frame)  # checks the CRC
+    assert decoded.message_type == MessageType.RESISTANCE_TOGGLE == 0x1028
+    assert decoded.payload == b"\x01\x00\x02\x00"
+    assert (decoded.sequence, decoded.source, decoded.destination, decoded.timestamp_ms) == (0, 7, 1, 0)
+    assert len(frame) == 20 and not set(frame) & {0x09, 0x0A, 0x0D}, "no bytes a cooked tty would rewrite"
+
+
+def test_disengage_writes_three_resistance_off_frames(rig):
+    board = rig.use_board()
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 0, result.stderr
+    _wait_for(lambda: len(board.received()) >= 60, timeout=2, what="60 bytes", step=0.005)
+    time.sleep(0.1)
+    assert board.received() == RESISTANCE_OFF * 3
+    assert [f for _, f in board.frames] == [Frame.decode(RESISTANCE_OFF)] * 3
+    assert board.stream.invalid_frames == 0 and board.stream.discarded_bytes == 0
+    assert "dead-man: resistance-off frame x3 written to %s" % board.port in rig.log_text()
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_during_disengage_lets_the_write_finish_first(rig, sig):
+    """Ending at once would leave the write running in the background, for the next daemon to meet."""
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\n: > "%s.started"\nexec sleep 0.8\n' % slow)
+    slow.chmod(0o755)
+    rig.env["SWONAL_DEADMAN_STTY"] = str(slow)
+    proc = rig.popen(rig.shell + [str(SUPERVISOR), "disengage"], rig.env)
+    _wait_for(Path(str(slow) + ".started").exists, what="the write to start")
+
+    proc.send_signal(sig)
+
+    assert proc.wait(timeout=5) == 0
+    _wait_for(lambda: len(board.received()) >= 60, timeout=0.2, what="60 bytes", step=0.005)
+    assert board.received() == RESISTANCE_OFF * 3
+
+
+def test_disengage_without_a_motor_port(rig):
+    result = rig.command("disengage", timeout=10)
+    assert result.returncode == 2
+    assert "dead-man: no motor port" in result.stderr
+
+
+def test_kill_9_sends_resistance_off_at_once_before_the_slow_steps_and_the_next_daemon_starts(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    # A package manager as slow as the Tonal's (~1 s) and a 1 s restart delay: the frame must not wait
+    # for either.
+    sup = rig.start(SWONAL_RESTART_DELAY=1, FAKE_PM_SLEEP=1)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+    first = rig.daemon_pids()[0]
+
+    t_kill = time.monotonic()
+    os.kill(first, signal.SIGKILL)
+
+    _wait_for(lambda: len(board.frames_after(t_kill)) >= 3, timeout=3, what="3 frames", step=0.002)
+    arrived = board.frames_after(t_kill)
+    latency = arrived[0][0] - t_kill
+    assert latency < 0.5, "kill -> resistance off took %.3f s" % latency
+    assert [f for _, f in arrived] == [Frame.decode(RESISTANCE_OFF)] * 3, "valid CRC, resistance off, x3"
+    # Frames first, then the next daemon: nothing else on the wire, nothing garbled.
+    expected = b"HELLO" + RESISTANCE_OFF * 3 + b"HELLO"
+    _wait_for(lambda: len(board.received()) >= len(expected), timeout=6, what="second daemon on the port")
+    assert board.received() == expected
+    assert board.stream.invalid_frames == 0
+    assert _alive(rig.daemon_pids()[1]) and sup.poll() is None
+    log = rig.log_text()
+    assert log.index("dead-man: resistance-off frame x3 written to %s" % board.port) < log.index("restarting in 1 s")
+
+
+def test_deadman_skips_a_port_another_process_has_open(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    sup = rig.start()
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+    holder = subprocess.Popen(["sh", "-c", 'exec 3<>"$0"; exec sleep 30', board.port])
+    rig.extra_pids.append(holder.pid)
+    time.sleep(0.3)
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    # Still restarted: the package manager says Swonal mode, so the holder is not the stock service.
+    rig.wait_starts(2, timeout=5)
+    _wait_for(lambda: board.received() == b"HELLOHELLO", timeout=3, what="second daemon on the port")
+    assert board.frames == []
+    assert "dead-man: not writing to %s: it is open in pid %d" % (board.port, holder.pid) in rig.log_text()
+    assert rig.pm_call_count() == 1, "the package manager is still asked before the restart"
+    assert sup.poll() is None
+
+
+def test_deadman_writes_without_raw_mode_when_there_is_no_stty(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    rig.start(SWONAL_DEADMAN_STTY="")
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    _wait_for(lambda: len(board.frames) >= 3, timeout=3, what="3 frames")
+    assert [f for _, f in board.frames] == [Frame.decode(RESISTANCE_OFF)] * 3
+    rig.wait_starts(2, timeout=5)
+    log = rig.log_text()
+    assert "[ERROR] tonal-daemon.supervisor: dead-man: no stty" in log
+    assert "written to %s without raw mode (no stty)" % board.port in log
+
+
+def test_a_stuck_deadman_write_does_not_hold_up_the_restart(rig):
+    board = rig.use_board()
+    stuck = rig.dir / "stuck-stty"
+    stuck.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 30\n' % stuck)
+    stuck.chmod(0o755)
+    rig.set_mode("hold-port")
+    rig.start(SWONAL_DEADMAN_STTY=str(stuck), SWONAL_DEADMAN_TIMEOUT=0.5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+    t_kill = time.monotonic()
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+    _wait_for(lambda: Path(str(stuck) + ".pid").exists(), what="stuck stty pid")
+    pid = int(Path(str(stuck) + ".pid").read_text())
+    rig.extra_pids.append(pid)
+    assert time.monotonic() - t_kill < 2.5
+    assert "dead-man: stopped after 0.5 s (status 143, signal 15); going on without it" in rig.log_text()
+    assert board.frames == []
+    # Gone before the next daemon starts: nothing is left holding the port.
+    assert not _alive(pid)
+
+
+def test_a_stuck_deadman_printf_is_stopped_before_the_next_daemon(rig):
+    board = rig.use_board()
+    pidfile = rig.dir / "stuck-printf.pid"
+    # The shell's own printf fails the frame check, so BusyBox's is used. It hangs on the real write
+    # (three frames), as on a port that takes no more bytes.
+    busybox = rig.dir / "busybox"
+    busybox.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = printf ] && [ ${#2} -gt 200 ]; then echo $$ > "%s"; exec sleep 30; fi\n'
+        'if [ "$1" = printf ]; then shift; exec %s "$@"; fi\n'
+        'exec "$@"\n' % (pidfile, shutil.which("printf")))
+    busybox.chmod(0o755)
+    rig.env["SWONAL_BUSYBOX"] = str(busybox)
+    rig.env["SWONAL_DEADMAN_TIMEOUT"] = "0.5"
+    rig.set_mode("hold-port")
+    shim = 'printf() { command printf "%%s" BAD; }; set -- run; . %s' % SUPERVISOR
+    rig.popen(rig.shell + ["-c", shim], rig.env)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    _wait_for(pidfile.exists, what="the write to start")
+    rig.wait_starts(2, timeout=5)
+    pid = int(pidfile.read_text())
+    rig.extra_pids.append(pid)
+    assert not _alive(pid)
+    assert "going on without it" in rig.log_text()
+
+
+def test_a_slow_deadman_write_never_reaches_the_next_daemons_session(rig):
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text("#!/bin/sh\nexec sleep 1.5\n")
+    slow.chmod(0o755)
+    rig.set_mode("hold-port")
+    rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=0.5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+    _wait_for(lambda: board.received() == b"HELLOHELLO", timeout=3, what="second daemon on the port")
+    time.sleep(2)  # past the slow stty's end
+    assert board.received() == b"HELLOHELLO"
+    assert board.frames == []
+
+
+def test_stop_during_a_deadman_write_waits_for_it(rig):
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 1\n' % slow)
+    slow.chmod(0o755)
+    rig.set_mode("hold-port")
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    _wait_for(lambda: Path(str(slow) + ".pid").exists(), what="the dead-man write to start")
+    assert board.frames == []
+    sup.send_signal(signal.SIGTERM)
+    sup.wait(timeout=5)
+
+    # Written before the supervisor was gone, not after.
+    _wait_for(lambda: len(board.frames) == 3, timeout=0.5, what="three frames")
+
+
+def test_stop_during_a_stuck_deadman_write_ends_it_first(rig):
+    board = rig.use_board()
+    stuck = rig.dir / "stuck-stty"
+    stuck.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 30\n' % stuck)
+    stuck.chmod(0o755)
+    rig.set_mode("hold-port")
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(stuck), SWONAL_DEADMAN_TIMEOUT=1)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    pidfile = Path(str(stuck) + ".pid")
+    _wait_for(lambda: pidfile.exists() and pidfile.read_text().strip(), what="the dead-man write to start")
+    pid = int(pidfile.read_text())
+    rig.extra_pids.append(pid)
+    sup.send_signal(signal.SIGTERM)
+    sup.wait(timeout=5)
+
+    assert not _alive(pid)
+    assert board.frames == []
+
+
+def test_a_port_that_vanishes_before_the_deadman_write_leaves_no_plain_file(rig):
+    port = rig.dir / "ttyACM0"
+    os.symlink("/dev/null", port)
+    # The check for other holders is the last step before the port is opened: unplug it there.
+    shim = 'port_holders() { rm -f "$1"; }'
+    text = Path(SUPERVISOR).read_text().replace('\nchild=""\n', "\n%s\nchild=\"\"\n" % shim, 1)
+    assert shim in text
+    script = rig.dir / "supervise-vanish.sh"
+    script.write_text(text)
+    env = dict(rig.env, SWONAL_DEADMAN_PORTS=str(port))
+    out = subprocess.run(rig.shell + [str(script), "disengage"], env=env, capture_output=True, text=True, timeout=10)
+    assert out.returncode == 1, out.stderr
+    assert "could not open or write" in out.stderr
+    assert not port.exists()
+
+
+def test_a_printf_that_gets_the_bytes_wrong_disables_the_deadman_but_not_the_restart(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    # A printf that drops NUL bytes, say. Shim it, then run the real script.
+    shim = 'printf() { command printf "%%s" BAD; }; set -- run; . %s' % SUPERVISOR
+    rig.popen(rig.shell + ["-c", shim], rig.env)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+    _wait_for(lambda: board.received() == b"HELLOHELLO", timeout=3, what="second daemon on the port")
+    log = rig.log_text()
+    assert "dead-man: DISABLED, printf gave '424144' instead of the resistance-off frame" in log
+    assert board.frames == []
+
+
+def test_stop_writes_resistance_off_after_a_daemon_that_needed_sigkill(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port-ignore-term")
+    sup = rig.start(SWONAL_STOP_TIMEOUT=1)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    rig.env["SWONAL_STOP_TIMEOUT"] = "1"
+
+    assert rig.command("stop").returncode == 0
+
+    sup.wait(timeout=5)
+    _wait_for(lambda: len(board.frames) >= 3, timeout=3, what="3 frames")
+    assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
+    assert len(rig.daemon_pids()) == 1
+
+
+def _stop_and_check(rig, sup, board):
+    """TERM to the supervisor: the dead-man frames arrive after the daemon is gone, and the log says so."""
+    t_stop = time.monotonic()
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=10) == 0
+    _wait_for(lambda: len(board.frames_after(t_stop)) >= 3, timeout=2, what="3 frames")
+    assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
+    assert board.stream.invalid_frames == 0
+    log = rig.log_text()
+    assert "could not open or write" not in log
+    assert "dead-man: resistance-off frame x3 written to %s" % board.port in log
+    assert log.index("stopped (status 0)") < log.index("written to %s" % board.port) < log.index("will not be restarted")
+    assert len(rig.daemon_pids()) == 1
+    assert not rig.pidfile.exists()
+
+
+def test_term_writes_resistance_off_and_logs_that_it_did(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    sup = rig.start()
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    _stop_and_check(rig, sup, board)
+
+
+def test_term_writes_nothing_from_inside_the_trap(rig):
+    """In Termux's dash 0.5.10.2 a builtin run in the background inside a trap ends with the interrupted `wait`'s
+    status (143), so the dead-man's printf looked like a failure on every stop of a Tonal V1.
+
+    The shells on a test host may not do that, so emulate it: while the trap runs (and in whatever it starts),
+    `wait` reports failure.
+    """
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    trap = "trap on_signal TERM INT"
+    text = SUPERVISOR.read_text()
+    assert text.count(trap) == 1
+    text = text.replace(trap, "trap 'IN_TRAP=1; on_signal; IN_TRAP=' TERM INT")
+    shim = 'wait() { command wait "$@"; set -- $?; [ -z "$IN_TRAP" ] || return 1; return "$1"; }'
+    text = text.replace('\nchild=""\n', '\n%s\nchild=""\n' % shim, 1)
+    assert shim in text
+    script = rig.dir / "supervise-trapwait.sh"
+    script.write_text(text)
+    sup = rig.popen(rig.shell + [str(script), "run"], rig.env)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    _stop_and_check(rig, sup, board)
+
+
+def test_term_during_the_stop_still_stops_once_and_writes_once(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 1\n' % slow)
+    slow.chmod(0o755)
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(slow), SWONAL_DEADMAN_TIMEOUT=5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    sup.send_signal(signal.SIGTERM)
+    _wait_for(lambda: Path(str(slow) + ".pid").exists(), what="the dead-man write to start")
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=5) == 0
+
+    _wait_for(lambda: len(board.frames) >= 3, timeout=1, what="3 frames")
+    assert board.received() == b"HELLO" + RESISTANCE_OFF * 3
+    log = rig.log_text()
+    assert "written to %s" % board.port in log
+    assert "going on without it" not in log
+    assert log.count("sending SIGTERM to daemon") == 1
+
+
+def test_term_with_a_stuck_write_reports_it_and_leaves_nothing_running(rig):
+    board = rig.use_board()
+    rig.set_mode("hold-port")
+    stuck = rig.dir / "stuck-stty"
+    stuck.write_text('#!/bin/sh\necho $$ > "%s.pid"\nexec sleep 30\n' % stuck)
+    stuck.chmod(0o755)
+    sup = rig.start(SWONAL_DEADMAN_STTY=str(stuck), SWONAL_DEADMAN_TIMEOUT=0.5)
+    _wait_for(lambda: board.received() == b"HELLO", what="daemon on the port")
+
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=6) == 0
+
+    pid = int(Path(str(stuck) + ".pid").read_text())
+    rig.extra_pids.append(pid)
+    assert not _alive(pid)
+    assert board.frames == []
+    log = rig.log_text()
+    assert "dead-man: stopped after 0.5 s (status 143, signal 15); going on without it" in log
+    assert "written to" not in log
+
+
+KILLER = '(sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &'
+
+
+def _start_with(rig, *edits, **env):
+    """Run a copy of the supervisor with each (old, new) edit made once: signals land at an exact line."""
+    text = SUPERVISOR.read_text()
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    script = rig.dir / "supervise-daemon-edited.sh"
+    script.write_text(text)
+    return rig.popen(rig.shell + [str(script), "run"], dict(rig.env, **{k: str(v) for k, v in env.items()}))
+
+
+def _killer_that_tells(rig):
+    """The SIGKILL fallback, leaving a file if it was not called off in time."""
+    fired = rig.dir / "killer-fired"
+    return fired, (KILLER, KILLER.replace(") &", '; echo x > "%s") &' % fired))
+
+
+def test_a_stop_just_before_a_start_starts_no_daemon(rig):
+    line = '        inode_before=$(file_inode "$LOG")\n'
+    sup = _start_with(rig, (line, line + "        kill -TERM $$\n"))
+
+    assert sup.wait(timeout=5) == 0
+
+    assert rig.daemon_pids() == []
+    assert "will not be restarted" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_a_stop_during_the_checks_after_an_exit_does_not_wait_out_the_restart_delay(rig):
+    rig.set_mode("hang")
+    line = '        backoff "$delay"\n'
+    # $sleeper must stay empty: no restart delay is started at all
+    begun = rig.dir / "delay-begun"
+    sup = _start_with(rig, (line, "        kill -TERM $$\n" + line),
+                      ('    sleep "$1" &\n', '    echo x > "%s"\n    sleep "$1" &\n' % begun), SWONAL_RESTART_DELAY=30)
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+
+    assert not begun.exists()
+    assert len(rig.daemon_pids()) == 1
+
+
+def test_a_second_signal_while_the_first_is_handled_stops_the_daemon_once(rig):
+    rig.set_mode("hang")
+    fired, tell = _killer_that_tells(rig)
+    line = '    log INFO "stop requested; sending SIGTERM to daemon pid $child"\n'
+    sup = _start_with(rig, tell, (line, '    [ -n "$again" ] || { again=1; kill -INT $$; }\n' + line), SWONAL_STOP_TIMEOUT=1)
+    rig.wait_starts(1)
+    rig.wait_log("daemon started")
+
+    sup.send_signal(signal.SIGTERM)
+    assert sup.wait(timeout=5) == 0
+
+    assert rig.log_text().count("sending SIGTERM to daemon") == 1
+    time.sleep(1.5)
+    assert not fired.exists()
+
+
+def test_a_stop_right_after_the_daemon_ended_leaves_no_kill_for_its_old_pid(rig):
+    rig.set_mode("hang")
+    fired, tell = _killer_that_tells(rig)
+    line = '        status=$?\n        child=""\n'
+    sup = _start_with(rig, tell, (line, '        status=$?\n        kill -TERM $$\n        child=""\n'), SWONAL_STOP_TIMEOUT=1)
+    rig.wait_starts(1)
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+
+    assert len(rig.daemon_pids()) == 1
+    time.sleep(1.5)
+    assert not fired.exists()
+
+
+def _fake_proc(root, links):
+    """A /proc tree like Android's: <pid>/fd/<n> symlinks. links: {pid: {fd: target}}."""
+    (root / "self" / "fd").mkdir(parents=True)
+    for pid, fds in links.items():
+        (root / str(pid) / "fd").mkdir(parents=True)
+        for fd, target in fds.items():
+            os.symlink(target, str(root / str(pid) / "fd" / str(fd)))
+    return root
+
+
+def test_port_holders_are_read_from_proc_fd_links(rig):
+    """The /proc scan used on the Tonal (and on Linux), run against a fake /proc tree here."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {
+        101: {0: "/dev/null", 1: "/dev/null"},
+        4242: {0: "/dev/null", 7: board.port, 9: board.port},
+        555: {3: board.port + "9"},  # another port whose name starts the same
+        999: {3: board.port},
+    })
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 3, result.stderr
+    assert "not writing to %s: it is open in pid 4242 999" % board.port in result.stderr
+    assert board.frames == []
+
+
+def test_port_free_in_proc_fd_links_is_written(rig):
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}, 555: {3: board.port + "9"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+
+    assert rig.command("disengage", timeout=10).returncode == 0
+    _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+# Android 6's toolbox `ls -l`, as seen on the Tonal (12-12): only the base name, never the path given.
+TOOLBOX_LS = r"""#!/bin/sh
+[ "$1" = "-l" ] && shift
+for f in "$@"; do
+    [ -L "$f" ] || continue
+    printf 'lrwx------ root     root              2026-12-12 17:14 %s -> %s\n' "${f##*/}" "$(readlink "$f")"
+done
+"""
+
+
+def _use_ls(rig, script):
+    """Put a fake `ls` first on the supervisor's PATH. Skips where the shell never looks there: some
+    BusyBox builds (Ubuntu's busybox-static) run their own ls."""
+    bin_dir = rig.dir / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    ls = bin_dir / "ls"
+    ls.write_text("#!/bin/sh\necho fake-ls\n")
+    ls.chmod(0o755)
+    rig.env["PATH"] = str(bin_dir) + os.pathsep + rig.env.get("PATH", "")
+    probe = subprocess.run(
+        rig.shell + ["-c", "ls /"], env=rig.env, stdout=subprocess.PIPE, universal_newlines=True, timeout=10)
+    if probe.stdout.strip() != "fake-ls":
+        pytest.skip("this shell runs its own ls, not the one on PATH")
+    ls.write_text(script)
+
+
+def test_port_holders_with_android_toolbox_ls_name_the_pids(rig):
+    """On the Tonal (Android 6) `disengage` with the daemon up logged "open in pid lrwx------ root
+    root 2026-12-12 17:14 6": toolbox ls prints no path, so the pid was cut from the wrong column.
+    The pids now come from the /proc paths themselves."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {
+        101: {0: "/dev/null", 1: "/dev/null"},
+        4242: {0: "/dev/null", 6: board.port, 9: board.port},
+        555: {3: board.port + "9"},
+        999: {3: board.port},
+    })
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, TOOLBOX_LS)
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 3, result.stderr
+    assert "not writing to %s: it is open in pid 4242 999 (" % board.port in result.stderr
+    assert "lrwx" not in result.stderr
+    assert board.frames == []
+
+
+def test_toolbox_ls_with_the_port_free_still_writes(rig):
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}, 555: {3: board.port + "9"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, TOOLBOX_LS)
+
+    assert rig.command("disengage", timeout=10).returncode == 0
+    _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_failing_ls_is_not_taken_for_a_free_port(rig, held):
+    """ls fails without a word: the /proc links are checked one by one instead."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}, 4242: {6: board.port if held else board.port + "9"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, "#!/bin/sh\nexit 1\n")
+
+    result = rig.command("disengage", timeout=10)
+
+    assert "ls could not list the open files" in result.stderr
+    if held:
+        assert result.returncode == 3, result.stderr
+        assert "not writing to %s: it is open in pid 4242 (" % board.port in result.stderr
+        assert board.frames == []
+    else:
+        assert result.returncode == 0, result.stderr
+        _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+def test_a_holder_whose_pid_cannot_be_found_still_keeps_the_port_unwritten(rig):
+    """ls saw the port open, but the holder is gone (or unreadable) by the time the pids are looked
+    up: still not written, as before, and the log says the pid is unknown."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, "#!/bin/sh\necho 'lrwx------ root     root              2026-12-12 17:14 6 -> %s'\n" % board.port)
+
+    result = rig.command("disengage", timeout=10)
+
+    assert result.returncode == 3, result.stderr
+    assert "not writing to %s: it is open in pid unknown (" % board.port in result.stderr
+    assert board.frames == []
