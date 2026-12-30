@@ -2276,8 +2276,10 @@ class MotorBridge:
                 )
             self._raw_column_rotation_bytes = raw_bytes
 
-        # Record non-periodic/auxiliary protocol frames (BLE, device announcements, etc.) for diagnostics
-        if msg_type not in (0x1024, 0x102E, 0x1020, 0x1021, 0x1025, 0x1001, 0x1018, 0x1019, 0x1010):
+        # Record non-periodic/auxiliary protocol frames (BLE, device announcements, etc.) for diagnostics.
+        # Exclude high-frequency and periodic housekeeping frames (0x1022 hardware inventory with serials,
+        # 0x1023 60 s resistance profile echo, 0x2004 5 min status) so daemon.log isn't flooded.
+        if msg_type not in (0x1024, 0x102E, 0x1020, 0x1021, 0x1025, 0x1001, 0x1018, 0x1019, 0x1010, 0x1022, 0x1023, 0x2004):
             entry = {
                 "msg_type": hex(int(msg_type)) if msg_type is not None else "none",
                 "source": source,

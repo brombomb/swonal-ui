@@ -111,6 +111,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
             prefs = prefs,
             tlsConfig = tlsConfig,
             localDbPath = localDbFile.absolutePath,
+            mediaRootDir = filesDir,
             // Built-in exercises come from ExerciseCatalog; do not auto-seed demo profiles or routines.
             seedCatalogJson = null,
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
@@ -226,7 +227,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
     private fun startEmbeddedCompanionServer() {
         val mediaDir = java.io.File(filesDir, "media").apply { mkdirs() }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            runCatching { repository.localDb.recoverExerciseVideoImports(mediaDir) }
+            runCatching { repository.localDb.recoverExerciseVideoImports(mediaDir, deleteOrphans = true) }
                 .onFailure { Log.w("SwonalApp", "Could not recover exercise video imports", it) }
         }
         fun createServer(

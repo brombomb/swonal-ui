@@ -146,7 +146,7 @@ suspend fun SwonalDatabase.deleteProgram(q: ProgramChange, authorized: () -> Boo
  */
 internal fun applyProgramDeletions(c: SQLiteConnection, rows: List<ProgramDeletion>, dirty: Boolean) {
     for (row in rows) {
-        val valid = row.userId.isNotBlank() && row.deletedAtMs > 0 &&
+        val valid = row.userId.isNotBlank() && row.deletedAtMs in 1L until 8640000000000000L &&
             runCatching { UUID.fromString(row.id).toString() == row.id }.getOrDefault(false)
         if (valid) deleteProgramUnlocked(c, row, dirty)
     }

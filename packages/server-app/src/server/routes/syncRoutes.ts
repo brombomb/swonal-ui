@@ -637,7 +637,7 @@ export async function applySyncBundle(
           tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
         const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
         const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
-        if (isRestore && wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
+        if (wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
           rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
           continue;
         }
@@ -686,6 +686,10 @@ export async function applySyncBundle(
       if (await applyProgramDeletions(tx, bundle.programDeletions)) programsChanged = true;
       acceptedCounts.programDeletions = bundle.programDeletions.length;
       for (const shelf of bundle.programShelves) {
+        if (isRestore) {
+          const ownerExists = await tx.user.findUnique({ where: { id: shelf.userId }, select: { id: true } });
+          if (!ownerExists) continue;
+        }
         await syncShelf(tx, shelf);
         acceptedCounts.programShelves++;
       }
@@ -976,9 +980,10 @@ export async function applySyncBundle(
             ]);
             if (!ownerExists || !exExists) continue;
           }
+          const idTaken = await tx.personalRecord.findUnique({ where: { id: pr.id }, select: { id: true } });
           await tx.personalRecord.create({
             data: {
-              id: pr.id,
+              id: idTaken ? randomUUID() : pr.id,
               userId: pr.userId,
               exerciseId: mappedExId,
               oneRepMaxEst: pr.oneRepMaxEst,
@@ -1019,10 +1024,11 @@ export async function applySyncBundle(
             const ownerExists = await tx.user.findUnique({ where: { id: fr.userId }, select: { id: true } });
             if (!ownerExists) continue;
           }
+          const idTaken = await tx.friend.findUnique({ where: { id: fr.id }, select: { id: true } });
           await tx.friend.create({
             data: {
               ...restoreUpdatedAt(fr.updatedAtMs),
-              id: fr.id,
+              id: idTaken ? randomUUID() : fr.id,
               userId: fr.userId,
               npub: fr.npub,
               pubkeyHex: fr.pubkeyHex,

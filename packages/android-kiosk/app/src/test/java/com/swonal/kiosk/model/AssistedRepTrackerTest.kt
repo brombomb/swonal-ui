@@ -19,13 +19,15 @@ class AssistedRepTrackerTest {
         var nowMs = 1_000L
         var boardReps = 0
         var weightOn = false
+        /** The routine step's target; null in Free Lift. */
+        var stepTarget: Int? = null
 
         fun frame(base: Double? = null, spotted: Double? = null, linkLost: Boolean = false) {
             nowMs += FRAME_MS
-            reps.onFrame(boardReps, KEY, weightOn)
+            reps.onFrame(boardReps, KEY, weightOn, stepTarget, target, mode)
             assisted.onFrame(
                 weightOn, linkLost, target, mode, if (weightOn) base else null, if (weightOn) spotted else null,
-                reps.countedReps, reps.generation, reps.countId, nowMs
+                reps.countedReps, reps.generation, reps.countId, nowMs, reps.carriedReps
             )
         }
 
@@ -357,6 +359,47 @@ class AssistedRepTrackerTest {
         assertEquals(1, s.reps.setReps)
         assertEquals(0, s.lighter)
         assertEquals(0.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `a paused set that goes on keeps its lighter reps and adds the new ones`() {
+        val s = Sim()
+        s.stepTarget = 10
+        s.engage()
+        s.fullReps(3)
+        s.lighterReps(2, base = 70.0)
+        s.release()
+        s.engage()
+        s.rep(base = 100.0)
+        assertEquals(6, s.reps.setReps)
+        assertEquals(2, s.lighter)
+        assertEquals(140.0, s.volume, 1e-9)
+        assertEquals("burnout", s.assisted.lighterAssist)
+        s.rep(base = 60.0)
+        assertEquals(7, s.reps.setReps)
+        assertEquals(3, s.lighter)
+        assertEquals(200.0, s.volume, 1e-9)
+        assertEquals(5 to 2, s.reps.pausedReps to s.assisted.pausedLighterReps)
+        // The next set has none from before a pause.
+        s.reps.reset()
+        s.rep(base = 100.0)
+        assertEquals(0 to 0, s.reps.pausedReps to s.assisted.pausedLighterReps)
+    }
+
+    @Test
+    fun `a paused set's first new rep that is lighter is credited once, also when the board reports two at once`() {
+        val s = Sim()
+        s.stepTarget = 10
+        s.engage()
+        s.fullReps(3)
+        s.release()
+        s.engage()
+        repeat(4) { s.frame(base = 70.0) }
+        s.boardReps = 2
+        s.frame(base = 100.0)
+        assertEquals(5, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        assertEquals(70.0, s.volume, 1e-9)
     }
 
     @Test

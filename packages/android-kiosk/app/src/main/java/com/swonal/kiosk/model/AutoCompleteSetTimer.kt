@@ -62,7 +62,9 @@ data class AutoCompleteCountdown(
  * What restarts it from the beginning:
  * - a new rep, the weight being turned back on, or any settings change (routine step, weight,
  *   mode) — the caller encodes those in `contextKey`. The set's cable ranges are kept, so the
- *   rest-zone rule still applies after e.g. a +5 lb tap;
+ *   rest-zone rule still applies after e.g. a +5 lb tap; turning the weight back on
+ *   for a set paused before its target (`paused`) forgets them (the lifter may have moved), so the
+ *   weight-on countdown then waits for new reps;
  * - a different lifter or exercise (`setKey`): the cable ranges are forgotten and only reps
  *   counted after the change arm the timer, so one lifter's reps never complete another's set;
  * - with the weight on: a used cable leaving its rest zone or being pulled out more than
@@ -313,6 +315,8 @@ class AutoCompleteSetTimer {
      * @param setGeneration the caller's set ([SetRepTracker.generation]): a change (a log, a reset,
      *   a lifter, step or exercise change) is a fresh set, as a drop of [repCount] is, so a set
      *   counted only by hand ends too (a ✕ or a fire no longer holds the next one off).
+     * @param paused the set is short of its routine step's target, so turning the weight back on goes on
+     *   with it ([SetRepTracker.onFrame]'s `continueBelow`).
      * @return `true` exactly once, when the countdown runs out.
      */
     fun onFrame(
@@ -323,7 +327,8 @@ class AutoCompleteSetTimer {
         durationSec: Int,
         repCount: Int = frame.repCount,
         heldReps: Int = repCount,
-        setGeneration: Long = 0L
+        setGeneration: Long = 0L,
+        paused: Boolean = false
     ): Boolean {
         val reps = repCount
         val duration = normalizeSeconds(durationSec)
@@ -393,6 +398,12 @@ class AutoCompleteSetTimer {
         val l = frame.leftCable
         val r = frame.rightCable
         val weightOn = frame.weightEnabled
+        // Turned back on to go on with a paused set: the lifter may stand differently now, so the bottom learned
+        // before says nothing about rest. No countdown under load until new reps show it.
+        if (paused && weightOn && !prevWeightEnabled) {
+            left.reset()
+            right.reset()
+        }
         // With the weight off the handles go slack (or retract to the arm): not part of the set.
         if (weightOn) {
             left.track(l.position)

@@ -29,6 +29,8 @@ import kotlinx.coroutines.withContext
 class DiagnosticsDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 540
+    override val dismissOnWeightEngaged: Boolean
+        get() = !repo.uiStateFlow.value.isMockMode
     private var devTapCount = 0
 
     override fun onCreateView(
@@ -128,9 +130,19 @@ class DiagnosticsDialog : BaseSwonalDialog() {
             tonalModeRow.addView(makePillButton("Switch to Stock Mode") {
                 viewLifecycleOwner.lifecycleScope.launch {
                     if (repo.stockHandoffBlockedByBoot()) return@launch
-                    val safe = repo.disableWeightAndAwait()
-                    if (!safe) {
-                        Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_SHORT).show()
+                    val confirmResult = repo.disableWeightAndConfirmOff()
+                    val daemon = if (confirmResult == com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE) {
+                        repo.probeDaemonInstall()
+                    } else {
+                        null
+                    }
+                    if (!com.swonal.kiosk.net.StockHandoffFallback.weightCheckAllowsHandoff(
+                            confirmResult,
+                            repo.isWeightCurrentlyEngaged(),
+                            daemon
+                        )
+                    ) {
+                        Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_LONG).show()
                         return@launch
                     }
                     // Only once the hand-off went through (it can be refused, e.g. during a Restart).
