@@ -185,21 +185,23 @@ class RepBarsView @JvmOverloads constructor(
             canvas.drawPath(bestPath, bestPaint)
         }
 
-        val slots = max(state.goal ?: DEFAULT_SLOTS, state.reps.size)
+        val slots = state.slots(DEFAULT_SLOTS)
         val slotW = (right - left) / slots
         val barsW = slotW * if (slots > 1) BAR_FILL else 0.5f
         val between = min(dp(2f), barsW * 0.1f)
         val w = (barsW - between) / 2f
         val radius = dp(3f)
-        for (i in 0 until slots) {
+        val slotOf = state.slotOf
+        val lastSlot = slotOf.maxOrNull() ?: -1
+        for (i in lastSlot + 1 until slots) {
             val x = left + slotW * i + (slotW - barsW) / 2f
-            val rep = state.reps.getOrNull(i)
-            if (rep == null) {
-                barPaint.color = ColorMath.withAlpha(palette.textMuted, 0.3f)
-                rect.set(x, bottom - dp(4f), x + barsW, bottom)
-                canvas.drawRoundRect(rect, dp(2f), dp(2f), barPaint)
-                continue
-            }
+            barPaint.color = ColorMath.withAlpha(palette.textMuted, 0.3f)
+            rect.set(x, bottom - dp(4f), x + barsW, bottom)
+            canvas.drawRoundRect(rect, dp(2f), dp(2f), barPaint)
+        }
+        for (i in state.reps.indices) {
+            val rep = state.reps[i]
+            val x = left + slotW * slotOf[i] + (slotW - barsW) / 2f
             val growth = if (i == state.reps.lastIndex) grow else 1f
             if (state.half(rep, true) != RepHalf.EMPTY) {
                 drawBar(canvas, rep, rep.leftWatts, leftColor, x, x + w, top, bottom, scale, growth, radius)

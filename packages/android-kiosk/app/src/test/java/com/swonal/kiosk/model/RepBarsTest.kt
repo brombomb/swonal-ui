@@ -431,6 +431,34 @@ class RepBarsTest {
         val r = RepHalf.EMPTY to RepHalf.BAR
         assertEquals(listOf(l, r, l, r), halves(g), "${g.reps}")
         assertTrue(rig.state.dropPct!! < 15, "${rig.state.dropPct} ${g.reps}")
+        assertEquals(listOf(0, 0, 1, 1), g.slotOf)
+    }
+
+    @Test
+    fun `a slot holds the same rep number of both arms`() {
+        val l = 20.0 to null
+        val r = null to 20.0
+        val both = 20.0 to 20.0
+        assertEquals(listOf(0, 0, 1, 1, 2, 3), state(l, r, l, r, l, l).slotOf)
+        assertEquals(listOf(0, 1, 0), state(r, r, l).slotOf)
+        assertEquals(listOf(0, 1, 2), state(both, both, both).slotOf)
+        // A rep of both arms after more of one: never on top of an earlier bar
+        assertEquals(listOf(0, 1, 2, 3, 3), state(l, l, both, l, r).slotOf)
+        // Most reps used both arms: a missing reading is still a rep of both
+        assertEquals(listOf(0, 1, 2), state(both, both, l).slotOf)
+    }
+
+    @Test
+    fun `an alternating goal is split over the arms`() {
+        val reps = List(6) { if (it % 2 == 0) RepBar(20.0, null, false) else RepBar(null, 20.0, false) }
+        fun slots(goal: Int?, alternating: Boolean, count: Int = 0) =
+            RepBarsState(reps.take(count), goal, alternating = alternating).slots(10)
+        assertEquals(6, slots(12, true))
+        assertEquals(6, slots(12, true, 6))
+        assertEquals(6, slots(11, true))
+        assertEquals(12, slots(12, false))
+        assertEquals(10, slots(null, true))
+        assertEquals(3, slots(4, true, 6)) // more reps than planned: room for all of them
     }
 
     /** Triangles of 50 units up and down, each a second long each way, starting at these frames. */

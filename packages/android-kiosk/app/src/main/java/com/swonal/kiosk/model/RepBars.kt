@@ -20,7 +20,9 @@ data class RepBarsState(
     val reps: List<RepBar>,
     val goal: Int?,
     val lighterReps: Int = 0,
-    val assist: String? = null
+    val assist: String? = null,
+    /** The arms take turns, so the goal is both arms' reps together. */
+    val alternating: Boolean = false
 ) {
     /** Most reps with data used both cables, so one without a reading is missing, not the other arm's turn. */
     private val bothArms = reps.count { it.leftWatts != null && it.rightWatts != null } >
@@ -38,6 +40,31 @@ data class RepBarsState(
         half(rep, true) == RepHalf.EMPTY -> "right"
         half(rep, false) == RepHalf.EMPTY -> "left"
         else -> null
+    }
+
+    /**
+     * Which slot each of [reps] is drawn in: its number on its own arm, so a slot holds the same rep of the left
+     * and the right arm. A rep of both arms takes the next slot free on both.
+     */
+    val slotOf: List<Int> = run {
+        var left = 0
+        var right = 0
+        reps.map { rep ->
+            when (soloArm(rep)) {
+                "left" -> left++
+                "right" -> right++
+                else -> maxOf(left, right).also {
+                    left = it + 1
+                    right = it + 1
+                }
+            }
+        }
+    }
+
+    /** Slots for the reps so far, and for the whole [goal]: an [alternating] move's counts both arms' reps. */
+    fun slots(default: Int): Int {
+        val planned = goal?.let { if (alternating) (it + 1) / 2 else it } ?: default
+        return maxOf(planned, (slotOf.maxOrNull() ?: -1) + 1)
     }
 
     val lastRep: RepBar? get() = reps.lastOrNull()
@@ -316,6 +343,7 @@ class RepBarsModel {
     /** No rep counted since the weight came on or the set changed: the pull to the start may be among the strokes. */
     private var leadingIn = true
     private var assist: String? = null
+    private var takingTurns = false
     private var dirty = true
     private var cached = RepBarsState.EMPTY
 
@@ -343,11 +371,11 @@ class RepBarsModel {
 
     /**
      * The rep counter after it took a frame or a tap (SetRepTracker's and AssistedRepTracker's values), and the
-     * routine step ([step], null in Free Lift).
+     * routine step ([step], null in Free Lift). [alternating]: the arms take turns, one handle each.
      */
     fun sync(
         setReps: Int, countedReps: Int, setGeneration: Long, setCountId: Long, lighterReps: Int, lighterAssist: String?,
-        step: RoutineStep?, carriedReps: Int, pausedReps: Int
+        step: RoutineStep?, carriedReps: Int, pausedReps: Int, alternating: Boolean = false
     ) {
         val stepGoal = step?.targetReps?.takeIf { step.targetSeconds == null || it > 1 }?.takeIf { it > 0 }
 
@@ -372,8 +400,9 @@ class RepBarsModel {
             leadingIn = true
             dirty = true
         }
-        if (stepGoal != goal) {
+        if (stepGoal != goal || alternating != takingTurns) {
             goal = stepGoal
+            takingTurns = alternating
             dirty = true
         }
 
@@ -408,7 +437,7 @@ class RepBarsModel {
         // The counter's lighter count is what gets logged: after a −1 took the lighter rep's bar, the newest show it
         var unmarked = minOf(lighterSeen, reps.size) - reps.count { it.lighter }
         val bars = reps.asReversed().map { RepBar(watts(it.left), watts(it.right), it.lighter || unmarked-- > 0) }.asReversed()
-        cached = RepBarsState(bars, goal, minOf(lighterSeen, bars.size), assist)
+        cached = RepBarsState(bars, goal, minOf(lighterSeen, bars.size), assist, takingTurns)
         return cached
     }
 

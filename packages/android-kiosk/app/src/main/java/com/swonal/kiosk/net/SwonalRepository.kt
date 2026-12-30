@@ -4390,9 +4390,12 @@ class SwonalRepository(
         if (shown.fullReps != full || shown.lighterReps != lighter || shown.assist != assist || shown.slot != slot) {
             _lighterRepsFlow.value = AssistedRepTracker.Shown(full, lighter, assist, slot)
         }
+        val ui = _uiStateFlow.value
         repBars.sync(
             setRepTracker.setReps, setRepTracker.countedReps, setRepTracker.generation, setRepTracker.countId,
-            lighter, assist, _uiStateFlow.value.currentStep, setRepTracker.carriedReps, setRepTracker.pausedReps
+            lighter, assist, ui.currentStep, setRepTracker.carriedReps, setRepTracker.pausedReps,
+            SidesLabel.sidesOf(ui.activeExercise) == ExerciseFields.SIDES_ALTERNATING &&
+                ui.activeAccessory.equals(Accessories.HANDLES, ignoreCase = true)
         )
         _repBarsFlow.value = repBars.state()
     }
