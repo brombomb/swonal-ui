@@ -1,5 +1,6 @@
 import type { AccessoryType, DynamicMode, Exercise, RoutineStep, StepLoadStatus } from '../types';
 import { effectiveModifierPct, setWeightCommand } from './units';
+import { MOTOR_SLEEPING, MOTOR_SLEEPING_NOTICE } from './accessoryDeclaration';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
 // kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on (the client then
@@ -364,6 +365,10 @@ export function refusalNotice(
   if (msg.type !== 'error' || msg.origin !== undefined) return null;
   if (msg.command === undefined && msg.code === undefined) {
     return typeof msg.message === 'string' && msg.message ? msg.message : null;
+  }
+  // Weight On refused in deep sleep: say so, or the tap does nothing and the lifter can't tell why.
+  if (msg.code === MOTOR_SLEEPING && (msg.command === 'enable_weight' || msg.command === 'toggle_weight')) {
+    return MOTOR_SLEEPING_NOTICE;
   }
   if (msg.command !== 'set_weight' && msg.command !== 'set_accessory') return null;
   const appLoad = typeof lastLoadWasApp === 'boolean' ? lastLoadWasApp : lastLoadWasApp[msg.command];

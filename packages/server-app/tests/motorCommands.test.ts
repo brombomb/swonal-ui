@@ -19,6 +19,7 @@ import {
   stepLoadStatusNotice,
   WEIGHT_REFUSED_WEIGHT_ON,
 } from '../src/client/src/utils/motorCommands';
+import { MOTOR_SLEEPING_NOTICE } from '../src/client/src/utils/accessoryDeclaration';
 
 describe('setWeightMessage', () => {
 
@@ -109,6 +110,16 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'NOT_CURRENT' }, true)).toBe(
       STEP_LOAD_REFUSED_NOT_CURRENT
     );
+  });
+
+  it('says Tonal is asleep when Weight On is refused for it, and nothing for other commands', () => {
+    for (const command of ['enable_weight', 'toggle_weight']) {
+      expect(refusalNotice({ type: 'error', command, code: 'SLEEPING' })).toBe(MOTOR_SLEEPING_NOTICE);
+      expect(refusalNotice({ type: 'error', command, code: 'SLEEPING', origin: 'other-client' })).toBeNull();
+      expect(refusalNotice({ type: 'error', command, code: 'MODE_SWITCH_IN_PROGRESS' })).toBeNull();
+    }
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'SLEEPING' })).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'disable_weight', code: 'SLEEPING' })).toBeNull();
   });
 
   it("says a step's app-made load was not loaded when the weight was on", () => {
