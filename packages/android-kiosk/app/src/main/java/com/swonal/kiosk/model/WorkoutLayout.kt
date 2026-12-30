@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
@@ -162,8 +163,19 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
 object WorkoutLayoutCodec {
     const val VERSION = 1
 
-    /** A full layout is well under 1 KiB; anything far bigger isn't one of ours. */
+    /**
+     * The size cap, as the server's: a value's compact JSON (`JSON.stringify` there, [JsonObject.toString]
+     * here) of at most this many characters. A full layout is well under 1 KiB. This kiosk makes and
+     * sends values within it, and its embedded API accepts values within it, as the server does.
+     */
     const val MAX_CHARS = 4096
+
+    /**
+     * What this kiosk accepts from a sync pull and reads: [MAX_CHARS] plus headroom, as the two
+     * serializers can count the same value slightly differently, so a value the server accepted is
+     * never refused here.
+     */
+    const val MAX_WIRE_CHARS = MAX_CHARS + 512
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -176,10 +188,96 @@ object WorkoutLayoutCodec {
         })
     }.toString()
 
+    /**
+     * [encode], keeping what this version can't read from [keepFrom] (the value stored before the
+     * edit): cards it doesn't know, and a known card's mode it doesn't offer while [layout] leaves
+     * that card at its default. So a lifter's edit here never drops what a newer kiosk or Companion
+     * set. Only from a [VERSION] value; [DEFAULT] (Reset) should be encoded without one.
+     */
+    fun encode(layout: WorkoutLayout, keepFrom: String?): String {
+        val stored = wireObjectOrNull(keepFrom) ?: return encode(layout)
+        val base = stored.takeIf { versionOf(it) == VERSION.toLong() }?.get("cards") as? JsonObject
+        if (base == null) {
+            logDiscard("a version ${versionOf(stored)} layout this kiosk can't read was replaced by a version $VERSION one")
+            return encode(layout)
+        }
+        val changed = layout.changedCards()
+        val merged = buildJsonObject {
+            put("v", VERSION)
+            put("cards", buildJsonObject {
+                changed.forEach { card -> put(card.wire, buildJsonObject { put("mode", layout.modeOf(card).wire) }) }
+                for ((key, value) in base) {
+                    val card = WorkoutCard.fromWire(key)
+                    if (card == null || (card !in changed && readableMode(card, value) == null)) put(key, value)
+                }
+            })
+        }.toString()
+        if (merged.length <= MAX_CHARS) return merged
+        logDiscard("cards this kiosk can't show were dropped: kept, the layout would pass $MAX_CHARS characters")
+        return encode(layout)
+    }
+
+    private fun logDiscard(what: String) {
+        runCatching { android.util.Log.w("WorkoutLayoutCodec", "Workout Screen edit: $what") }
+    }
+
+    /**
+     * [raw] if it is a Workout Screen value at all, as stored and synced: a JSON object of at most
+     * [maxChars] characters with a whole-number `v` of 1 or more and an object `cards`. Its content
+     * is kept as it is (a newer version's cards, modes and fields too); [decode] reads what this
+     * version knows. Null for anything else.
+     */
+    fun wireObjectOrNull(raw: String?, maxChars: Int = MAX_WIRE_CHARS): JsonObject? {
+        if (raw.isNullOrBlank() || raw.length > maxChars * 2) return null
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
+        return root.takeIf { isWireValue(it, maxChars) }
+    }
+
+    /** [value] as stored ([wireObjectOrNull]'s rules), or null if it isn't a Workout Screen value. */
+    fun normalizeWire(value: kotlinx.serialization.json.JsonElement?, maxChars: Int = MAX_WIRE_CHARS): String? =
+        (value as? JsonObject)?.takeIf { isWireValue(it, maxChars) }?.toString()
+
+    /** [raw] as stored ([wireObjectOrNull]'s rules), or null if it isn't a Workout Screen value. */
+    fun normalizeWire(raw: String?, maxChars: Int = MAX_WIRE_CHARS): String? = wireObjectOrNull(raw, maxChars)?.toString()
+
+    /**
+     * The size is measured on the compact form (whitespace in [raw] doesn't count), as the server does. A
+     * lone surrogate (half a UTF-16 pair) is refused, as on the server: there JSON.stringify counts it as 6
+     * characters, here as 1, so the two size rules would differ.
+     */
+    private fun isWireValue(obj: JsonObject, maxChars: Int): Boolean {
+        val version = versionOf(obj)
+        if (version == null || version < 1 || obj["cards"] !is JsonObject) return false
+        val compact = obj.toString()
+        return compact.length <= maxChars && !hasLoneSurrogate(compact)
+    }
+
+    private fun hasLoneSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= text.length || !Character.isLowSurrogate(text[i + 1])) return true
+                i += 2
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) return true
+            i++
+        }
+        return false
+    }
+
+    private fun versionOf(obj: JsonObject): Long? = (obj["v"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+
+    /** The mode this version shows for [card] from a stored entry, or null if it can't read one. */
+    private fun readableMode(card: WorkoutCard, entry: kotlinx.serialization.json.JsonElement): CardMode? {
+        val modeWire = ((entry as? JsonObject)?.get("mode") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return CardMode.fromWire(modeWire)?.takeIf { it in card.modes }
+    }
+
     fun decode(raw: String?): WorkoutLayout {
-        if (raw.isNullOrBlank() || raw.length > MAX_CHARS) return WorkoutLayout.DEFAULT
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
-            ?: return WorkoutLayout.DEFAULT
+        // Read up to [MAX_WIRE_CHARS], the size this kiosk stores from a pull.
+        val root = wireObjectOrNull(raw) ?: return WorkoutLayout.DEFAULT
         val version = (root["v"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
         if (version != VERSION) return WorkoutLayout.DEFAULT
         val cards = root["cards"] as? JsonObject ?: return WorkoutLayout.DEFAULT

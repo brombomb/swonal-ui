@@ -9,7 +9,18 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class SeedUserDto(
@@ -69,7 +80,22 @@ data class StoredUserSyncRecord(
     val updatedAtMs: Long,
     val deletedAtMs: Long? = null,
     /** Calendar day constant; null from an older peer keeps the local value on merge. */
-    val weekStart: Int? = null
+    val weekStart: Int? = null,
+    /**
+     * The lifter's Workout Screen layout, `{"v":1,"cards":{...}}` ([com.swonal.kiosk.model.WorkoutLayoutCodec]),
+     * passed on as it is (cards and modes this version doesn't know too). Null when never set here,
+     * or from an older peer: either way the receiver keeps its own value on merge. Today's screen is
+     * sent as `{"v":1,"cards":{}}`, never null, so a reset reaches the others. Any JSON is read here
+     * (so one odd value can't fail a whole pull) and only a valid object is stored.
+     */
+    val screenPrefs: JsonElement? = null,
+    /**
+     * [screenPrefs]' own revision (ms; a change is stamped after the previous revision, see
+     * SwonalDatabase.updateScreenPrefsJson). The layout merges by it alone, newer wins, whichever copy
+     * of the rest of the profile wins. Sent only with a value.
+     */
+    @Serializable(with = ScreenPrefsRevisionSerializer::class)
+    val screenPrefsUpdatedAtMs: Long? = null
 ) {
     fun toPublicUser(): User = User(
         id = id,
@@ -362,7 +388,14 @@ data class SyncPullResponse(
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
     val friends: List<StoredFriendRecord> = emptyList(),
-    val pendingQueuedWorkout: QueuedWorkoutPayload? = null
+    val pendingQueuedWorkout: QueuedWorkoutPayload? = null,
+    /**
+     * The server keeps each profile's Workout Screen layout ([StoredUserSyncRecord.screenPrefs]). An
+     * older server leaves this out (false): it drops the field from a push and still answers 200, so
+     * a kiosk sends its layouts again once it sees a server with this set (CloudSyncManager), and
+     * only then sends one again when a pulled profile has an older layout revision (applyPulledSync).
+     */
+    val screenPrefsSync: Boolean = false
 )
 
 @Serializable
@@ -380,3 +413,26 @@ data class RestoreBundleDto(
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
     val friends: List<StoredFriendRecord> = emptyList()
 )
+
+/** The largest layout revision (ms, about the year 5138) either side takes; the server's limit too. */
+internal const val MAX_SCREEN_PREFS_REVISION = 100_000_000_000_000L
+
+internal fun Long.takeIfScreenPrefsRevision(): Long? = takeIf { it in 0L..MAX_SCREEN_PREFS_REVISION }
+
+/**
+ * A layout revision that never fails a pull: anything but a whole number in range (a fraction, a
+ * huge number, a string) is read as no revision, the oldest.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+internal object ScreenPrefsRevisionSerializer : KSerializer<Long?> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("ScreenPrefsRevision", PrimitiveKind.LONG)
+
+    override fun deserialize(decoder: Decoder): Long? {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement()
+        return (element as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull?.takeIfScreenPrefsRevision()
+    }
+
+    override fun serialize(encoder: Encoder, value: Long?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeLong(value)
+    }
+}

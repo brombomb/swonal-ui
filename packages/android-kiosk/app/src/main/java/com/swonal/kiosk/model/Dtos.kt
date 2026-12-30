@@ -864,6 +864,8 @@ sealed interface WsInboundMessage {
     data object TemplatesUpdated : WsInboundMessage
     data object ExercisesUpdated : WsInboundMessage
     data class DemoPipUpdated(val userId: String, val enabled: Boolean) : WsInboundMessage
+    /** A lifter's Workout Screen layout changed on the server; the value itself comes with the next sync pull. */
+    data class ScreenPrefsUpdated(val userId: String) : WsInboundMessage
     data class Unknown(val type: String) : WsInboundMessage
 }
 
@@ -943,6 +945,9 @@ object WsMessageParser {
                 "demo_pip_updated" -> WsInboundMessage.DemoPipUpdated(
                     userId = obj["userId"]?.jsonPrimitive?.content ?: "",
                     enabled = obj["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                )
+                "screen_prefs_updated" -> WsInboundMessage.ScreenPrefsUpdated(
+                    userId = obj["userId"]?.jsonPrimitive?.content ?: ""
                 )
                 else -> WsInboundMessage.Unknown(type)
             }
