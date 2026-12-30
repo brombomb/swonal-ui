@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 class UpdateDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 520
+    override val dismissOnWeightEngaged: Boolean = false
 
     private var installing = false
     private var installJob: Job? = null

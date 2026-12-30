@@ -16,6 +16,9 @@ model User {
   accentColor            String             @default("#00F0FF") // Custom hex accent color per user
   weightUnit             String             @default("LB") // "LB" | "KG"
   weekStart              Int?               // java.util.Calendar day (1 = Sunday, 2 = Monday); null = kiosk region default
+  screenPrefsJson        String?            // Workout Screen layout JSON {"v":1,"cards":{...}} (kiosk WorkoutLayoutCodec); null = never set
+  screenPrefsUpdatedAtMs Float?             // screenPrefsJson's own revision (ms): sync merges the layout by it, newer wins
+  screenPrefsChangedAt   DateTime?          // server time the layout was last stored: brings layout-only changes into delta pulls (updatedAt stays)
   nostrPrivKeyHex        String?
   nostrPubKeyHex         String?
   nostrNpub              String?

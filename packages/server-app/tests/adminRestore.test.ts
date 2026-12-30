@@ -144,7 +144,9 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
           updated_at_ms INTEGER NOT NULL,
           deleted_at_ms INTEGER,
           dirty_sync INTEGER NOT NULL DEFAULT 0,
-          week_start INTEGER
+          week_start INTEGER,
+          screen_prefs_json TEXT,
+          screen_prefs_updated_at_ms INTEGER
         );
       `);
       await client.$executeRawUnsafe(`
@@ -327,7 +329,7 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
       );
     } else {
       await client.$executeRawUnsafe(
-        `INSERT INTO users (id, name, weight_unit, week_start, created_at, updated_at, updated_at_ms) VALUES (?, ?, 'LB', 2, ?, ?, ?)`,
+        `INSERT INTO users (id, name, weight_unit, week_start, screen_prefs_json, screen_prefs_updated_at_ms, created_at, updated_at, updated_at_ms) VALUES (?, ?, 'LB', 2, '{"v":1,"cards":{"coach":{"mode":"hidden"}}}', 4000, ?, ?, ?)`,
         ids.userId,
         'APK Lifter',
         nowIso,
@@ -809,6 +811,9 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     expect(body.restoredSetLogs).toBe(2);
     expect(body.restoredPersonalRecords).toBe(1);
     expect(body.restoredFriends).toBe(1);
+    const lifter = await prisma.user.findUniqueOrThrow({ where: { id: ids.userId } });
+    expect(JSON.parse(lifter.screenPrefsJson ?? 'null')).toEqual({ v: 1, cards: { coach: { mode: 'hidden' } } });
+    expect(lifter.screenPrefsUpdatedAtMs).toBe(4000);
 
     // Restore the same data through both SQLite layouts, including the linked workout clock.
     const where = { userId: ids.userId };

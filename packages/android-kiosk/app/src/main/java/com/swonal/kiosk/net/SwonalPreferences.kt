@@ -408,8 +408,9 @@ class SwonalPreferences(context: Context) {
         }
 
     /**
-     * Each lifter's workout-screen layout ([com.swonal.kiosk.model.WorkoutLayoutCodec] JSON) by user id.
-     * Kept on this kiosk only (not synced). Read once at start-up.
+     * Each lifter's workout-screen layout ([com.swonal.kiosk.model.WorkoutLayoutCodec] JSON) by user id,
+     * as builds before the users table's `screen_prefs_json` kept it. Read only to move it there
+     * ([com.swonal.kiosk.db.SwonalDatabase.importLegacyScreenPrefs]); each moved entry is removed.
      */
     fun workoutLayoutJsonByUser(): Map<String, String> =
         prefs.all.mapNotNull { (key, value) ->
@@ -417,7 +418,7 @@ class SwonalPreferences(context: Context) {
             if (key.startsWith(KEY_WORKOUT_LAYOUT_PREFIX) && userId.isNotEmpty() && value is String) userId to value else null
         }.toMap()
 
-    /** Saves a lifter's layout JSON; null (today's layout) removes the entry. */
+    /** Saves a lifter's old-style layout JSON; null removes the entry (once moved to the database). */
     fun setWorkoutLayoutJson(userId: String, json: String?) {
         val key = KEY_WORKOUT_LAYOUT_PREFIX + userId
         prefs.edit().apply { if (json == null) remove(key) else putString(key, json) }.apply()

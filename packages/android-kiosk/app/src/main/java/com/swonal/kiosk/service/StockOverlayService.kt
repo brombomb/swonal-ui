@@ -21,7 +21,9 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.net.CustomSwitchResult
 import com.swonal.kiosk.receiver.BootPlanner
+import com.swonal.kiosk.receiver.StockServiceState
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.util.RootShell
@@ -31,6 +33,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -216,15 +219,50 @@ class StockOverlayService : Service() {
 
         scope.launch(Dispatchers.IO) {
             try {
-                // 1. Break Android LockTaskMode pinning via Tonal's own internal broadcast
-                RootShell.run(BootPlanner.EXIT_TONAL_KIOSK)
+                // 1. Ask local daemon directly to tear down Stock Tonal, disable mcb.service,
+                //    lock /dev/ttyACM*, and re-initialize the motor (not gated by authRequired so
+                //    returning from Stock can never leave mcb.service active under a locked kiosk).
+                val repo = (application as? SwonalApp)?.repository
+                val switchResult = runCatching {
+                    repo?.localDaemon?.switchToCustomModeDetailed() ?: CustomSwitchResult.UNREACHABLE
+                }.getOrDefault(CustomSwitchResult.UNREACHABLE)
 
-                // 2. Kill and disable stock Tonal app (preventing background crash popups once
-                //    com.riptlabs.mcb.service is disabled) and stop Tonal launcher
-                RootShell.run(BootPlanner.DISABLE_STOCK_APPS)
-                RootShell.run("am force-stop com.tonal.tonallauncher")
+                if (switchResult == CustomSwitchResult.UNREACHABLE) {
+                    // Fallback ONLY when the daemon is confirmed unreachable (not timed out or
+                    // safety-refused): break kiosk pinning, stop/disable Stock UI and mcb.service,
+                    // lock the motor port, then verify ownership before launching tonal-daemon.
+                    RootShell.runWithTimeout(BootPlanner.EXIT_TONAL_KIOSK, BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+                    RootShell.runWithTimeout(BootPlanner.TAKE_OVER_MOTOR, BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+                    RootShell.runWithTimeout("am force-stop com.tonal.tonallauncher", BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+                    val checkOut = RootShell.runWithTimeout(
+                        BootPlanner.motorStateCheckCommand(),
+                        BootPlanner.ROOT_COMMAND_TIMEOUT_MS
+                    )
+                    val check = checkOut?.let {
+                        BootPlanner.parseMotorStateCheck(it.exitCode, it.stdout)
+                    }
+                    if (check?.stockService == StockServiceState.DISABLED && check.portRootOnly) {
+                        RootShell.runWithTimeout(
+                            "if [ -f /data/adb/service.d/98-swonal-daemon.sh ]; then " +
+                                "nohup sh /data/adb/service.d/98-swonal-daemon.sh >/dev/null 2>&1 </dev/null & fi",
+                            BootPlanner.ROOT_COMMAND_TIMEOUT_MS
+                        )
+                    } else {
+                        Log.w(
+                            TAG,
+                            "Fallback takeover not confirmed (stock=${check?.stockService}, portRootOnly=${check?.portRootOnly}); skipping daemon launch"
+                        )
+                        pendingReturnError.set("Could not confirm motor takeover from Stock Tonal. Check Diagnostics before loading weight.")
+                    }
+                } else if (switchResult == CustomSwitchResult.TIMEOUT) {
+                    Log.w(TAG, "Daemon Custom switch returned TIMEOUT; skipping root fallback to avoid racing motor ownership")
+                    pendingReturnError.set("Returning from Stock Tonal timed out. Wait a moment and check motor status in Diagnostics before loading weight.")
+                } else if (switchResult == CustomSwitchResult.REFUSED) {
+                    Log.w(TAG, "Daemon Custom switch returned REFUSED; skipping root fallback to avoid racing motor ownership")
+                    pendingReturnError.set("Motor daemon refused the return from Stock Tonal. Check Diagnostics or restart the Tonal to recover.")
+                }
 
-                // 3. Launch Swonal Kiosk MainActivity
+                // 2. Launch Swonal Kiosk MainActivity
                 val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
                     addFlags(
                         Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -233,9 +271,6 @@ class StockOverlayService : Service() {
                     )
                 }
                 startActivity(launchIntent)
-
-                // 4. Signal local daemon & server-app to reclaim motor serial & BLE hardware
-                (application as? SwonalApp)?.repository?.switchToCustomMode()
 
                 delay(800)
             } catch (e: Exception) {
@@ -251,8 +286,11 @@ class StockOverlayService : Service() {
         monitorJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 try {
-                    val focusResult = RootShell.run("dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'")
-                    val stdout = focusResult.stdout
+                    val focusResult = RootShell.runWithTimeout(
+                        "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
+                        5_000L
+                    )
+                    val stdout = focusResult?.stdout.orEmpty()
 
                     val isSwonalFocused = stdout.contains("com.swonal.kiosk")
                     val isStockFocused = stdout.contains("machineclient2") || stdout.contains("tonallauncher")
@@ -290,6 +328,10 @@ class StockOverlayService : Service() {
     companion object {
         private const val TAG = "StockOverlayService"
         private const val NOTIFICATION_ID = 9001
+
+        private val pendingReturnError = AtomicReference<String?>(null)
+
+        fun consumePendingReturnError(): String? = pendingReturnError.getAndSet(null)
 
         fun start(context: Context) {
             try {

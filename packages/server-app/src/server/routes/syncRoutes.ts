@@ -13,16 +13,19 @@ import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { setVolumeLb, syncedAssistedColumns } from '../setVolume';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
 import { isVideoPackMedia } from '../services/exerciseVideoImport';
+import { recordKioskPushFailed, recordKioskSynced } from '../services/healthService';
 import {
   clearPendingQueuedWorkout,
   getPendingQueuedWorkout,
 } from '../mcp/mcpServer';
+import { sweepOrphanedLifterRows } from '../services/lifterRows';
 import {
   commitRestoreRuntimeSettings,
   getDemoPipEnabled,
   getLastRestoreAtMs,
   setDemoPipEnabled,
 } from '../services/runtimeSettings';
+import { readStoredScreenPrefs, SyncScreenPrefsField, SyncScreenPrefsRevisionField, toScreenPrefsRevision, type ScreenPrefs } from '../utils/screenPrefs';
 import {
   clampHistoryMs,
   isNewerRevision,
@@ -70,6 +73,12 @@ const SyncUserSchema = z.object({
   weightUnit: z.string().max(8).default('LB'),
   // Optional + nullable: older kiosks omit it, and a missing value never resets the stored one.
   weekStart: z.number().int().min(1).max(7).nullable().optional(),
+  // Workout Screen layout (utils/screenPrefs): optional, older peers omit it; missing, null or not a layout
+  // keeps the stored one. Passed through as it is, cards and modes this server doesn't know included. It
+  // merges by its own revision (screenPrefsUpdatedAtMs, newer wins), not the profile's updatedAtMs, so an
+  // unrelated later profile edit on a kiosk never sends an old layout over a newer one.
+  screenPrefs: SyncScreenPrefsField,
+  screenPrefsUpdatedAtMs: SyncScreenPrefsRevisionField,
   nostrPubKeyHex: z.string().nullable().optional(),
   nostrNpub: z.string().nullable().optional(),
   nostrRelays: z.string().nullable().optional(),
@@ -425,7 +434,31 @@ export async function applySyncBundle(
   const conflictingPrograms: string[] = [];
   const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
   const pendingDemoPip: Array<[string, boolean]> = [];
+  let sweptTemplates = 0;
   const deletedUserIds = new Set<string>();
+  // Profiles whose Workout Screen layout this bundle changed (live ones only), for the Companion.
+  const screenPrefsStored = new Map<string, ScreenPrefs>();
+  // The bundle's layout and its revision when it is newer than [current]'s (a value with no revision is the oldest).
+  const newerLayout = (
+    u: (typeof bundle.users)[number],
+    current: { screenPrefsUpdatedAtMs: number | null } | null
+  ) => {
+    if (!u.screenPrefs) return null;
+    const at = u.screenPrefsUpdatedAtMs ?? 0;
+    const stored = toScreenPrefsRevision(current?.screenPrefsUpdatedAtMs);
+    if (stored !== undefined && at <= stored) return null;
+    return { screenPrefsJson: JSON.stringify(u.screenPrefs), screenPrefsUpdatedAtMs: at, screenPrefsChangedAt: new Date() };
+  };
+  const noteLayoutChange = (
+    u: (typeof bundle.users)[number],
+    layout: { screenPrefsJson: string } | null,
+    before: { screenPrefsJson: string | null } | null,
+    deleted: boolean
+  ) => {
+    if (layout && u.screenPrefs && !deleted && layout.screenPrefsJson !== before?.screenPrefsJson) {
+      screenPrefsStored.set(u.id, u.screenPrefs);
+    }
+  };
   const restoreUpdatedAt = (updatedAtMs: number): { updatedAt?: Date } =>
     isRestore ? { updatedAt: new Date(Math.min(updatedAtMs, Date.now())) } : {};
   const referencedUserIds = isRestore
@@ -461,6 +494,7 @@ export async function applySyncBundle(
             accentColor: u.accentColor,
             weightUnit: u.weightUnit,
             weekStart: u.weekStart ?? null,
+            ...(newerLayout(u, null) ?? {}),
             nostrPubKeyHex: u.nostrPubKeyHex ?? null,
             nostrNpub: u.nostrNpub ?? null,
             nostrRelays: u.nostrRelays ?? null,
@@ -483,15 +517,29 @@ export async function applySyncBundle(
           // setting together (after a commit, a retry would find the profile and skip it).
           setDemoPipEnabled(u.id, demoPipVal);
         }
+        noteLayoutChange(u, newerLayout(u, null), null, !!u.deletedAtMs);
         acceptedCounts.users += 1;
       };
       for (const u of bundle.users) {
-        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs) && !referencedUserIds?.has(u.id)) continue;
+        // A backup's starter profile with a Workout Screen layout is restored: the layout is the lifter's.
+        const restoresLayout = isRestore && u.screenPrefs !== undefined;
+        if (isUntouchedDemoSeedUser(u.id, u.updatedAtMs) && !restoresLayout && !referencedUserIds?.has(u.id)) {
+          // Nothing of an untouched starter profile is taken but its layout, into a profile the server has.
+          if (u.screenPrefs === undefined) continue;
+          const starter = await tx.user.findUnique({ where: { id: u.id } });
+          const layout = starter && !starter.deletedAt ? newerLayout(u, starter) : null;
+          if (starter && layout) {
+            await tx.user.update({ where: { id: u.id }, data: { ...layout, updatedAt: starter.updatedAt } });
+            noteLayoutChange(u, layout, starter, false);
+          }
+          continue;
+        }
         const existing = await tx.user.findUnique({ where: { id: u.id } });
         const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
         if (!existing) {
           await createUser(u);
         } else if (u.updatedAtMs >= existing.updatedAt.getTime()) {
+          const layout = newerLayout(u, existing);
           await tx.user.update({
             where: { id: u.id },
             data: {
@@ -503,6 +551,7 @@ export async function applySyncBundle(
               accentColor: u.accentColor,
               weightUnit: u.weightUnit,
               ...(u.weekStart != null ? { weekStart: u.weekStart } : {}),
+              ...(layout ?? {}),
               ...(u.nostrPubKeyHex ? { nostrPubKeyHex: u.nostrPubKeyHex } : {}),
               ...(u.nostrNpub ? { nostrNpub: u.nostrNpub } : {}),
               ...(u.nostrRelays ? { nostrRelays: u.nostrRelays } : {}),
@@ -522,7 +571,18 @@ export async function applySyncBundle(
               setDemoPipEnabled(u.id, u.demoPipEnabled);
             }
           }
+          noteLayoutChange(u, layout, existing, deletedAt != null);
           acceptedCounts.users += 1;
+        } else {
+          // The server's profile is newer, but the layout merges on its own: a newer one is still stored. The
+          // profile's updatedAt stays (a layout write must not win profile last-writer-wins over a kiosk's
+          // later edit of its other fields); screenPrefsChangedAt brings it into other kiosks' delta pulls, and
+          // its screen_prefs_updated broadcast pokes them.
+          const layout = newerLayout(u, existing);
+          if (layout) {
+            await tx.user.update({ where: { id: u.id }, data: { ...layout, updatedAt: existing.updatedAt } });
+            noteLayoutChange(u, layout, existing, existing.deletedAt != null);
+          }
         }
       }
       // Lifter profiles: only a missing one is created (deleted ones included), at its own version,
@@ -637,7 +697,7 @@ export async function applySyncBundle(
           tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
         const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
         const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
-        if (isRestore && wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
+        if (wouldWrite && !tpl.deletedAtMs && !hasWellFormedBlocks(parseJsonOrNull(cleanBlocks))) {
           rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: [] });
           continue;
         }
@@ -686,6 +746,10 @@ export async function applySyncBundle(
       if (await applyProgramDeletions(tx, bundle.programDeletions)) programsChanged = true;
       acceptedCounts.programDeletions = bundle.programDeletions.length;
       for (const shelf of bundle.programShelves) {
+        if (isRestore) {
+          const ownerExists = await tx.user.findUnique({ where: { id: shelf.userId }, select: { id: true } });
+          if (!ownerExists) continue;
+        }
         await syncShelf(tx, shelf);
         acceptedCounts.programShelves++;
       }
@@ -976,9 +1040,10 @@ export async function applySyncBundle(
             ]);
             if (!ownerExists || !exExists) continue;
           }
+          const idTaken = await tx.personalRecord.findUnique({ where: { id: pr.id }, select: { id: true } });
           await tx.personalRecord.create({
             data: {
-              id: pr.id,
+              id: idTaken ? randomUUID() : pr.id,
               userId: pr.userId,
               exerciseId: mappedExId,
               oneRepMaxEst: pr.oneRepMaxEst,
@@ -1019,10 +1084,11 @@ export async function applySyncBundle(
             const ownerExists = await tx.user.findUnique({ where: { id: fr.userId }, select: { id: true } });
             if (!ownerExists) continue;
           }
+          const idTaken = await tx.friend.findUnique({ where: { id: fr.id }, select: { id: true } });
           await tx.friend.create({
             data: {
               ...restoreUpdatedAt(fr.updatedAtMs),
-              id: fr.id,
+              id: idTaken ? randomUUID() : fr.id,
               userId: fr.userId,
               npub: fr.npub,
               pubkeyHex: fr.pubkeyHex,
@@ -1051,6 +1117,10 @@ export async function applySyncBundle(
           acceptedCounts.friends += 1;
         }
       }
+
+      // 8. A lifter this push deleted (or deleted earlier) takes their live routines and friends
+      // along, even when the pushing device still had them live.
+      sweptTemplates = (await sweepOrphanedLifterRows(tx)).templates;
     },
     { timeout: 120_000, maxWait: 30_000 }
   );
@@ -1083,8 +1153,11 @@ export async function applySyncBundle(
     acceptedCounts.setLogs + acceptedCounts.personalRecords + acceptedCounts.friends > 0;
   const notifyRestored = () => {
     if (acceptedCounts.users > 0) options.broadcastToClients?.({ type: 'users_updated' });
+    for (const [userId, screenPrefs] of screenPrefsStored) {
+      options.broadcastToClients?.({ type: 'screen_prefs_updated', userId, screenPrefs });
+    }
     if (acceptedCounts.exercises > 0) options.broadcastToClients?.({ type: 'exercises_updated' });
-    if (acceptedCounts.templates > 0 || programsChanged) options.broadcastToClients?.({ type: 'templates_updated' });
+    if (acceptedCounts.templates + sweptTemplates > 0 || programsChanged) options.broadcastToClients?.({ type: 'templates_updated' });
     if (anyRestored) options.notifyTonalSyncPoke?.(bundle.deviceId);
   };
 
@@ -1136,7 +1209,11 @@ export async function buildPullPayload(
         prisma.user.findMany({
           where: {
             ...(includeDeleted ? {} : { deletedAt: null }),
-            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+            // A layout-only write keeps updatedAt (see the push and the screen-prefs PATCH), so
+            // screenPrefsChangedAt brings it into delta pulls.
+            ...(sinceDate
+              ? { OR: [{ updatedAt: { gte: sinceDate } }, { screenPrefsChangedAt: { gte: sinceDate } }] }
+              : {}),
           },
           orderBy: { createdAt: 'asc' },
         }),
@@ -1215,8 +1292,13 @@ export async function buildPullPayload(
   return {
     syncProtocolVersion: SYNC_PROTOCOL_VERSION,
     serverTimeMs,
+    // This server keeps each profile's Workout Screen layout (screenPrefs + screenPrefsUpdatedAtMs). An older
+    // one leaves this out and drops the field from pushes, so a kiosk sends its layouts again once it sees it.
+    screenPrefsSync: true,
     users: [...users, ...lifterUsers]
-      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || !!referencedSeedUserIds?.has(u.id))
+      // A starter profile with a stored layout goes too: the layout is set without touching the profile.
+      .filter((u) => !isUntouchedDemoSeedUser(u.id, u.updatedAt.getTime()) || u.screenPrefsJson != null ||
+        !!referencedSeedUserIds?.has(u.id))
       .map((u) => ({
       id: u.id,
       name: u.name,
@@ -1226,6 +1308,8 @@ export async function buildPullPayload(
       accentColor: u.accentColor,
       weightUnit: u.weightUnit,
       weekStart: u.weekStart,
+      screenPrefs: readStoredScreenPrefs(u.screenPrefsJson),
+      screenPrefsUpdatedAtMs: u.screenPrefsJson ? (toScreenPrefsRevision(u.screenPrefsUpdatedAtMs) ?? 0) : null,
       nostrPubKeyHex: u.nostrPubKeyHex,
       nostrNpub: u.nostrNpub,
       nostrRelays: u.nostrRelays,
@@ -1408,6 +1492,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         programClocksEpoch,
       });
     } catch (err) {
+      await recordKioskPushFailed(req.headers, err);
       next(err);
     }
   });
@@ -1416,8 +1501,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
     try {
       const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : 0;
       const sinceMs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : 0;
+      const arrivedAt = new Date();
       await recoverCatalogForSync(notifyCatalogExercises);
       const payload = await buildPullPayload(sinceMs, sinceMs > 0, req.get('X-Swonal-Program-Targets') === '1');
+      // The kiosk pulls only after its pushes were accepted, so its data was all here on arrival.
+      await recordKioskSynced(arrivedAt);
       res.json({ ...payload, programCatalogSha256: programCatalogFingerprint() });
     } catch (err) {
       next(err);

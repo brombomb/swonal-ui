@@ -47,6 +47,7 @@ import { invalidateRuntimeSettingsCache } from '../services/runtimeSettings';
 import { configuredApiToken } from '../services/authService';
 import { assertExercisesExist } from '../services/exerciseValidation';
 import { LIVE_SESSION, LIVE_SET, liveRecords } from '../services/historyEdits';
+import { LIVE_OWNER } from '../services/lifterRows';
 import {
   ITEM_ACCESSORY_DESCRIPTION,
   MODE_FIELD_DESCRIPTION,
@@ -265,11 +266,11 @@ export async function getUserProfileAndPrs(userId: string) {
 export async function getUserWorkouts(userId: string) {
   // Archived routines are left out (list_workout_templates with archived "only" lists them).
   const templates = await prisma.workoutTemplate.findMany({
-    where: { userId, deletedAt: null, archivedAt: null },
+    where: { userId, deletedAt: null, archivedAt: null, ...LIVE_OWNER },
     orderBy: { createdAt: 'desc' },
   });
   const archivedTemplateCount = await prisma.workoutTemplate.count({
-    where: { userId, deletedAt: null, archivedAt: { not: null } },
+    where: { userId, deletedAt: null, archivedAt: { not: null }, ...LIVE_OWNER },
   });
   const sessions = await prisma.workoutSession.findMany({
     where: { userId, ...LIVE_SESSION },
@@ -288,7 +289,14 @@ export async function getUserWorkouts(userId: string) {
     templates: templates.map((t) => ({
       ...t,
       unit: STORED_WEIGHT_UNIT,
-      blocks: JSON.parse(t.blocksJson),
+      blocks: (() => {
+        try {
+          const parsed = JSON.parse(t.blocksJson);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })(),
     })),
     archivedTemplateCount,
     sessions,
@@ -370,7 +378,7 @@ export async function createCustomWorkoutTemplate(params: {
   blocks: WorkoutBlockInput[];
   scheduleDays?: number[];
 }) {
-  const user = await prisma.user.findUnique({ where: { id: params.userId } });
+  const user = await prisma.user.findFirst({ where: { id: params.userId, deletedAt: null } });
   if (!user) throw new Error(`User not found: ${params.userId}`);
   await assertExercisesExist(params.blocks);
   const effectiveUnit: WeightUnit =
@@ -496,6 +504,13 @@ export async function queueWorkoutForSession(params: {
   templateId: string;
 }): Promise<QueuedWorkoutPayload> {
   return withQueuedWorkoutLock(async () => {
+    const user = await prisma.user.findFirst({
+      where: { id: params.userId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!user) {
+      throw new Error(`User not found: ${params.userId}`);
+    }
     const template = await prisma.workoutTemplate.findFirst({
       where: { id: params.templateId, deletedAt: null },
     });

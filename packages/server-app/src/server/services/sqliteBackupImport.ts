@@ -167,29 +167,81 @@ function parseScheduleDaysJson(raw: unknown): number[] {
   }
 }
 
+/** A stored JSON column; the sync schema then checks what it is (anything unreadable is left out). */
+function parseJsonOrNull(v: unknown): unknown {
+  if (typeof v !== 'string') return null;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return null;
+  }
+}
+
 function parseWeekStart(v: unknown): number | null {
   const n = toNullableInt(v);
   return n !== null && n >= 1 && n <= 7 ? n : null;
 }
 
+const UNSAFE_CHECK_EXPRESSION =
+  /\b(?:zeroblob|randomblob|hex|printf|group_concat|replace|substr|substring|unicode|char|json_[a-z_]*)\s*\(/i;
+
+async function hardenUntrustedSqlite(client: PrismaClient): Promise<void> {
+  // Prevent untrusted schema expressions, triggers, or virtual tables from executing during import.
+  await client.$queryRawUnsafe(`PRAGMA trusted_schema = OFF`);
+  await client.$queryRawUnsafe(`PRAGMA query_only = ON`);
+  // Inspect sqlite_master before quick_check(1), since quick_check evaluates CHECK(...) expressions
+  // across every table (including unused ones) and could otherwise hit allocation DoS expressions.
+  const schemaRows = await client.$queryRawUnsafe<Array<{ name?: unknown; type?: unknown; sql?: unknown }>>(
+    `SELECT name, type, sql FROM sqlite_master`
+  );
+  for (const r of schemaRows) {
+    if (typeof r.sql !== 'string') continue;
+    if (/^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(r.sql)) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup contains virtual table "${String(r.name ?? '')}".`
+      );
+    }
+    if (/\bCHECK\s*\(/i.test(r.sql) && UNSAFE_CHECK_EXPRESSION.test(r.sql)) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup contains unsafe CHECK expression in "${String(r.name ?? '')}".`
+      );
+    }
+  }
+  const check = await client.$queryRawUnsafe<Array<Record<string, unknown>>>(`PRAGMA quick_check(1)`);
+  const firstVal = check[0] ? Object.values(check[0])[0] : null;
+  if (typeof firstVal !== 'string' || firstVal.toLowerCase() !== 'ok') {
+    throw new SqliteBackupImportError('Uploaded SQLite database failed integrity check.');
+  }
+}
+
 async function listTables(client: PrismaClient): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown }>>(
-    `SELECT name FROM sqlite_master WHERE type = 'table'`
+  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown; sql?: unknown }>>(
+    `SELECT name, sql FROM sqlite_master WHERE type = 'table'`
   );
   const out = new Set<string>();
   for (const r of rows) {
-    if (typeof r.name === 'string') out.add(r.name);
+    if (typeof r.name !== 'string') continue;
+    if (typeof r.sql === 'string' && /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i.test(r.sql)) {
+      throw new SqliteBackupImportError(`Untrusted SQLite backup contains virtual table "${r.name}".`);
+    }
+    out.add(r.name);
   }
   return out;
 }
 
 async function listColumns(client: PrismaClient, table: string): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown }>>(
-    `PRAGMA table_info("${table}")`
+  const rows = await client.$queryRawUnsafe<Array<{ name?: unknown; hidden?: unknown }>>(
+    `PRAGMA table_xinfo("${table}")`
   );
   const out = new Set<string>();
   for (const r of rows) {
-    if (typeof r.name === 'string') out.add(r.name);
+    const hidden = Number(r.hidden ?? 0);
+    if (hidden === 2 || hidden === 3) {
+      throw new SqliteBackupImportError(
+        `Untrusted SQLite backup table "${table}" contains generated columns.`
+      );
+    }
+    if (typeof r.name === 'string' && hidden === 0) out.add(r.name);
   }
   return out;
 }
@@ -285,6 +337,8 @@ async function readAndroidKioskDb(
         accentColor: toStr(r.accent_color, '#00F0FF'),
         weightUnit: toStr(r.weight_unit, 'LB'),
         weekStart: parseWeekStart(r.week_start),
+        screenPrefs: parseJsonOrNull(r.screen_prefs_json),
+        screenPrefsUpdatedAtMs: toNullableEpochMs(r.screen_prefs_updated_at_ms),
         nostrPubKeyHex: toNullableStr(r.nostr_pub_key_hex),
         nostrNpub: toNullableStr(r.nostr_npub),
         nostrRelays: toNullableStr(r.nostr_relays_json),
@@ -511,6 +565,8 @@ async function readServerPrismaDb(
         accentColor: toStr(r.accentColor, '#00F0FF'),
         weightUnit: toStr(r.weightUnit, 'LB'),
         weekStart: parseWeekStart(r.weekStart),
+        screenPrefs: parseJsonOrNull(r.screenPrefsJson),
+        screenPrefsUpdatedAtMs: toNullableEpochMs(r.screenPrefsUpdatedAtMs),
         nostrPubKeyHex: toNullableStr(r.nostrPubKeyHex),
         nostrNpub: toNullableStr(r.nostrNpub),
         nostrRelays: toNullableStr(r.nostrRelays),
@@ -751,6 +807,7 @@ export async function extractRestoreBundleFromSqlite(
       datasources: { db: { url: `file:${tmpPath}` } },
     });
 
+    await hardenUntrustedSqlite(sourcePrisma);
     const tables = await listTables(sourcePrisma);
     const isAndroidKiosk =
       tables.has('users') &&
