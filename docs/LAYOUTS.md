@@ -75,7 +75,7 @@ The usual order is below. `setup` is skipped when the arms are already in place,
 
 You describe the screen once, then only what's different at a moment. A file without `setup` shows its `ready` screen there, and `setup` requires what `ready` does. Rows that take each other's place share a spot, as tall as the tallest of them, so nothing else shifts when the weight comes on.
 
-**When it gets tight:** a row with only optional widgets may fold away, so the weight control stays large enough. That is how the workout screen works today. A row with a required widget never folds, so those have to fit.
+**When it gets tight:** a row with only optional widgets may fold away, so the weight control stays large enough. That is how the workout screen works today. There the routine progress card goes first. A row with a required widget never folds, so those have to fit.
 
 Free Lift can have its own differences too, for example session history where a routine shows what's next.
 
@@ -186,6 +186,7 @@ The file check reads all of these names. **Planned:** everything but `classic`, 
 | `symmetry` | Left/right balance | `bar` | `upper`, `lower`, `bottom` | 300 x 65 |
 | `speed` | Lifting speed and fatigue | `card` | `upper`, `lower`, `bottom` | 300 x 65 |
 | `up-next` | The next exercise | `card`, `compact` | `upper`, `lower`, `bottom` | 240 x 50, 240 x 32 |
+| `progress` | Blocks, rounds and sets done and left | `full`, `compact` | `upper`, `lower`, `bottom` | 360 x 150, 360 x 36 |
 | `program` | Where you are in a program | `strip` | `upper`, `lower`, `bottom` | 360 x 56 |
 | `heart-rate` | Heart rate from a wearable | `button` | `upper`, `lower`, `bottom` | 240 x 48 |
 | `music` | What's playing, and controls | `bar` | `upper`, `lower`, `bottom` | 480 x 48 |
@@ -193,7 +194,7 @@ The file check reads all of these names. **Planned:** everything but `classic`, 
 | `coach` | AI coach | `bar` | `upper`, `lower`, `bottom` | 360 x 48 |
 <!-- /GENERATED:optional -->
 
-Some widgets decide for themselves when they have something to show: music only while something plays, the coach only once it's set up, the program strip only in a program. A layout gives them a spot, not a rule.
+Some widgets decide for themselves when they have something to show: music only while something plays, the coach only once it's set up, the program strip only in a program, the routine progress card only in a routine. A layout can't pick the `compact` version of `progress` yet; each lifter can, in Settings. A layout gives them a spot, not a rule.
 
 ### Not in the app yet
 
@@ -207,7 +208,7 @@ You can't use these in a file yet. *PR* means someone has built it. *Idea* means
 | `speed`, as numbers | Three numbers (#458) | PR |
 | `heart-rate`, small | Only the number | Idea |
 | `music`, small | Cover and title | Idea |
-| `progress` | Blocks, rounds and sets done and left: full or compact (#463), thin line (#455), also in #458 | PR |
+| `progress`, more versions | A thin line (#455), also in #458 | PR |
 | `set-graphs` | Range and speed through the set (#455) | PR |
 | `session-history` | Sets logged so far in Free Lift (#458) | PR |
 | `rep-power` | One bar per rep, like the stock app (kudy) | Being built |
