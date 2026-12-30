@@ -40,7 +40,7 @@ object KioskPopups {
         onSleep: () -> Unit,
         onRestart: () -> Unit,
         onShutDown: () -> Unit
-    ) {
+    ): PopupWindow {
         val d = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
 
@@ -203,6 +203,7 @@ object KioskPopups {
             }
         }
         popup.showAsDropDown(anchor, -dp(194), dp(8))
+        return popup
     }
 
     private class PowerTile(

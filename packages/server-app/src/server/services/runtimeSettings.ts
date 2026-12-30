@@ -148,13 +148,17 @@ export function updateRuntimeSettings(patch: Partial<RuntimeSettingsData>): Runt
 
 export function getFavoritePlaylistIds(userId: string): string[] {
   const data = readSettingsFile();
-  return data.favoritePlaylistsByUser?.[userId] ?? [];
+  const map = data.favoritePlaylistsByUser;
+  if (!map || !Object.prototype.hasOwnProperty.call(map, userId)) return [];
+  const list = map[userId];
+  return Array.isArray(list) ? list : [];
 }
 
 export function toggleFavoritePlaylistId(userId: string, playlistId: string): string[] {
   const data = readSettingsFile();
-  const map = { ...(data.favoritePlaylistsByUser ?? {}) };
-  const current = new Set(map[userId] ?? []);
+  const map: Record<string, string[]> = Object.assign(Object.create(null), data.favoritePlaylistsByUser ?? {});
+  const existing = Object.prototype.hasOwnProperty.call(map, userId) && Array.isArray(map[userId]) ? map[userId] : [];
+  const current = new Set(existing);
   if (current.has(playlistId)) {
     current.delete(playlistId);
   } else {
@@ -162,7 +166,7 @@ export function toggleFavoritePlaylistId(userId: string, playlistId: string): st
   }
   const updated = Array.from(current);
   map[userId] = updated;
-  writeSettingsFile({ ...data, favoritePlaylistsByUser: map });
+  writeSettingsFile({ ...data, favoritePlaylistsByUser: { ...map } });
   return updated;
 }
 
@@ -170,7 +174,9 @@ export function getDemoPipEnabled(userId: string): boolean {
   const pending = pendingRestoreDemoPip.get(userId);
   if (pending !== undefined) return pending;
   const data = readSettingsFile();
-  return data.demoPipByUser?.[userId] ?? true;
+  const map = data.demoPipByUser;
+  if (!map || !Object.prototype.hasOwnProperty.call(map, userId)) return true;
+  return typeof map[userId] === 'boolean' ? map[userId] : true;
 }
 
 const pendingRestoreDemoPip = new Map<string, boolean>();
