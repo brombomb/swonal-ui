@@ -7,21 +7,21 @@ import java.util.Random
 
 class LayoutPlanTest {
 
-    private fun row(module: LayoutModule) = LayoutRow(listOf(listOf(LayoutItem.Module(module))))
+    private fun row(widget: LayoutWidget) = LayoutRow(listOf(listOf(LayoutItem.Widget(widget))))
 
-    private fun screens(vararg moments: Pair<LayoutMoment, List<LayoutModule>>) = LayoutScreens(
+    private fun screens(vararg moments: Pair<LayoutMoment, List<LayoutWidget>>) = LayoutScreens(
         AreaSet(), moments.associate { (m, list) -> m to AreaSet(mapOf(LayoutArea.UPPER to list.map(::row))) }
     )
 
-    private fun spots(screens: LayoutScreens): List<List<LayoutModule?>> = LayoutPlan.slots(screens, LayoutArea.UPPER).map { slot ->
-        screens.ownMoments.map { m -> slot.rows[m]?.let { (it.items.single() as LayoutItem.Module).module } }
+    private fun spots(screens: LayoutScreens): List<List<LayoutWidget?>> = LayoutPlan.slots(screens, LayoutArea.UPPER).map { slot ->
+        screens.ownMoments.map { m -> slot.rows[m]?.let { (it.items.single() as LayoutItem.Widget).widget } }
     }
 
-    private val e = LayoutModule.EXERCISE
-    private val r = LayoutModule.REPS
-    private val l = LayoutModule.LOG_SET
-    private val t = LayoutModule.REST
-    private val c = LayoutModule.COACH
+    private val e = LayoutWidget.EXERCISE
+    private val r = LayoutWidget.REPS
+    private val l = LayoutWidget.LOG_SET
+    private val t = LayoutWidget.REST
+    private val c = LayoutWidget.COACH
 
     @Test
     fun `rows that take each other's place share a spot, the others keep theirs`() {
@@ -47,15 +47,15 @@ class LayoutPlanTest {
                 )
             )
         )
-        assertEquals(emptyList<List<LayoutModule?>>(), spots(screens()))
+        assertEquals(emptyList<List<LayoutWidget?>>(), spots(screens()))
     }
 
     @Test
     fun `whatever the moments hold, each one gets all its rows in order`() {
         val random = Random(7)
-        val modules = LayoutModule.values().toList()
+        val widgets = LayoutWidget.values().toList()
         repeat(2000) {
-            val moments = LayoutMoment.values().map { m -> m to modules.shuffled(random).take(random.nextInt(6)) }
+            val moments = LayoutMoment.values().map { m -> m to widgets.shuffled(random).take(random.nextInt(6)) }
             val spots = spots(screens(*moments.toTypedArray()))
             moments.forEachIndexed { i, (_, list) -> assertEquals(list, spots.mapNotNull { it[i] }, "$moments") }
             assertTrue(spots.none { spot -> spot.all { it == null } }, "an empty spot: ${moments.toList()}")
@@ -77,10 +77,10 @@ class LayoutPlanTest {
         val random = Random(11)
         repeat(2000) {
             // Any moments that agree on the order
-            val order = LayoutModule.values().toList().shuffled(random).take(8)
+            val order = LayoutWidget.values().toList().shuffled(random).take(8)
             val moments = LayoutMoment.values().map { m -> m to order.filter { random.nextBoolean() } }
             val spots = spots(screens(*moments.toTypedArray()))
-            order.forEach { module -> assertTrue(spots.count { module in it } <= 1, "${module.id} moves: $moments") }
+            order.forEach { widget -> assertTrue(spots.count { widget in it } <= 1, "${widget.id} moves: $moments") }
             assertTrue(spots.size <= order.size)
         }
     }
@@ -101,8 +101,8 @@ class LayoutPlanTest {
     @Test
     fun `a tangled layout is planned quickly`() {
         // Every moment crosses between two chains at each step, so there are 2^20 ways down.
-        val a = LayoutModule.values().toList()
-        val rows = (0 until 40).map { i -> LayoutRow(listOf(listOf(LayoutItem.Panel("p$i", listOf(LayoutItem.Module(a[i % a.size])))))) }
+        val a = LayoutWidget.values().toList()
+        val rows = (0 until 40).map { i -> LayoutRow(listOf(listOf(LayoutItem.Panel("p$i", listOf(LayoutItem.Widget(a[i % a.size])))))) }
         fun pick(i: Int) = (0 until 20).map { rows[2 * it + ((it * i / 2) % 2)] }
         val screens = LayoutScreens(AreaSet(), LayoutMoment.values().mapIndexed { i, m -> m to AreaSet(mapOf(LayoutArea.UPPER to pick(i))) }.toMap())
         org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2)) {

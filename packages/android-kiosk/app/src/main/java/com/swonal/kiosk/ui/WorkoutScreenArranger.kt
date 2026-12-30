@@ -2,7 +2,7 @@ package com.swonal.kiosk.ui
 
 import android.util.Log
 import android.view.View
-import com.swonal.kiosk.layout.LayoutModule
+import com.swonal.kiosk.layout.LayoutWidget
 import com.swonal.kiosk.layout.RestRule
 import com.swonal.kiosk.layout.ScreenPlan
 import com.swonal.kiosk.model.WorkoutCard
@@ -29,7 +29,7 @@ class BuiltScreen(
 ) {
     val restRule: RestRule get() = plan?.restRule ?: RestRule.AS_TODAY
     /** Whether the demo card shows, as on today's screen; not when the demo only takes over [armDemo]. */
-    val showsDemo: Boolean get() = armDemo == null && (plan == null || LayoutModule.DEMO !in plan.omitted)
+    val showsDemo: Boolean get() = armDemo == null && (plan == null || LayoutWidget.DEMO !in plan.omitted)
     val hiddenCards: Set<WorkoutCard> get() = plan?.hiddenCards.orEmpty()
 
     /** The lifter's [settings] with the cards this screen has no place for hidden. */

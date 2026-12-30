@@ -17,23 +17,23 @@ class LayoutBoxMathTest {
     }
 
     @Test
-    fun `no column of any row is narrower than its module can be`() {
+    fun `no column of any row is narrower than its widget can be`() {
         val width = ScreenLayoutChecker.ROW_WIDTH_DP
         val gap = ScreenLayoutChecker.COLUMN_GAP_DP
-        val modules = LayoutModule.values().filter { LayoutArea.UPPER in it.defaultVersion.areas }
-        val pairs = modules.flatMap { a -> modules.map { listOf(a, it) } }
-        val rows = (pairs + pairs.flatMap { pair -> modules.map { pair + it } })
+        val widgets = LayoutWidget.values().filter { LayoutArea.UPPER in it.defaultVersion.areas }
+        val pairs = widgets.flatMap { a -> widgets.map { listOf(a, it) } }
+        val rows = (pairs + pairs.flatMap { pair -> widgets.map { pair + it } })
             .filter { row -> row.sumOf { it.defaultVersion.minWidthDp } + (row.size - 1) * gap <= width }
         assertTrue(rows.any { it.size == 3 })
-        for (modulesInRow in rows) {
-            val row = LayoutRow(modulesInRow.map { listOf(LayoutItem.Module(it)) })
+        for (widgetsInRow in rows) {
+            val row = LayoutRow(widgetsInRow.map { listOf(LayoutItem.Widget(it)) })
             val shares = ScreenPlan.columnShares(row)
             // With every column there, and with any one of them gone.
             for (gone in -1 until shares.size) {
                 val shows = shares.indices.map { it != gone }
                 val widths = LayoutBoxMath.columnWidths(width, shares, shows, gap)
                 shares.indices.filter { shows[it] }.forEach {
-                    assertTrue(widths[it] >= modulesInRow[it].defaultVersion.minWidthDp - 0.01f, "$modulesInRow without $gone: $widths")
+                    assertTrue(widths[it] >= widgetsInRow[it].defaultVersion.minWidthDp - 0.01f, "$widgetsInRow without $gone: $widths")
                 }
                 assertEquals(width.toFloat(), widths.sum() + LayoutBoxMath.gapsBefore(shows, gap).sum(), 0.01f)
             }

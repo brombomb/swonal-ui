@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * `docs/LAYOUTS.md` says what the code does: its tables are generated from [LayoutModule] and [DialStyle],
+ * `docs/LAYOUTS.md` says what the code does: its tables are generated from [LayoutWidget] and [DialStyle],
  * and its example and its sample message come out of the checker. After changing the list, run this with
  * `UPDATE_LAYOUT_DOCS=1` and commit the guide with the change.
  */
@@ -17,17 +17,17 @@ class LayoutGuideTest {
 
     private fun code(ids: Iterable<String>) = ids.joinToString(", ") { "`$it`" }
 
-    private fun areas(module: LayoutModule): String {
+    private fun areas(widget: LayoutWidget): String {
         fun list(areas: Set<LayoutArea>) = code(LayoutArea.values().filter { it in areas }.map { it.id })
-        val same = module.versions.map { it.areas }.distinct().size == 1
-        return if (same) list(module.defaultVersion.areas)
-        else module.versions.groupBy { it.areas }.entries.joinToString("; ") { (a, v) -> "${code(v.map { it.id })}: ${list(a)}" }
+        val same = widget.versions.map { it.areas }.distinct().size == 1
+        return if (same) list(widget.defaultVersion.areas)
+        else widget.versions.groupBy { it.areas }.entries.joinToString("; ") { (a, v) -> "${code(v.map { it.id })}: ${list(a)}" }
     }
 
-    private fun size(module: LayoutModule) =
-        module.versions.map { "${it.minWidthDp} x ${it.minHeightDp}" }.distinct().joinToString(", ")
+    private fun size(widget: LayoutWidget) =
+        widget.versions.map { "${it.minWidthDp} x ${it.minHeightDp}" }.distinct().joinToString(", ")
 
-    private fun level(module: LayoutModule): String = when (val l = module.level) {
+    private fun level(widget: LayoutWidget): String = when (val l = widget.level) {
         is LayoutLevel.OnScreen -> "On screen: ${code(l.moments.map { it.id })}"
         is LayoutLevel.Reachable -> "Reachable: ${if (l.moments.size == LayoutMoment.values().size) "always" else code(l.moments.map { it.id })}"
         LayoutLevel.Optional -> "Optional"
@@ -37,14 +37,14 @@ class LayoutGuideTest {
         (listOf(head, head.map { "---" }) + rows).joinToString("\n") { it.joinToString(" | ", "| ", " |") }
 
     private fun generated(): Map<String, String> {
-        val (optional, required) = LayoutModule.values().partition { it.level == LayoutLevel.Optional }
+        val (optional, required) = LayoutWidget.values().partition { it.level == LayoutLevel.Optional }
         return mapOf(
             "required" to table(
-                listOf("Module", "Shows", "Level", "Areas", "Smallest size (dp)"),
+                listOf("Widget", "Shows", "Level", "Areas", "Smallest size (dp)"),
                 required.map { listOf("`${it.id}`", it.shows, level(it), areas(it), size(it)) }
             ),
             "optional" to table(
-                listOf("Module", "Shows", "Versions", "Areas", "Smallest size (dp)"),
+                listOf("Widget", "Shows", "Versions", "Areas", "Smallest size (dp)"),
                 optional.map { listOf("`${it.id}`", it.shows, code(it.versions.map { v -> v.id }), areas(it), size(it)) }
             ),
             "dials" to table(listOf("Style", "What it's like"), DialStyle.values().map { listOf("`${it.id}`", it.shows) })
@@ -59,7 +59,7 @@ class LayoutGuideTest {
     }
 
     @Test
-    fun `the tables match the module list`() {
+    fun `the tables match the widget list`() {
         val text = file.readText()
         val fresh = withTables(text)
         if (update) file.writeText(fresh)
@@ -92,6 +92,6 @@ class LayoutGuideTest {
         val missing = file.readText().substringAfter("### Not in the app yet").substringBefore("### ")
         val ids = Regex("""(?m)^\| `([a-z-]+)` \|""").findAll(missing).map { it.groupValues[1] }.toList()
         assertTrue(ids.size >= 5, ids.toString())
-        assertEquals(emptyList<String>(), ids.filter { LayoutModule.fromId(it) != null })
+        assertEquals(emptyList<String>(), ids.filter { LayoutWidget.fromId(it) != null })
     }
 }

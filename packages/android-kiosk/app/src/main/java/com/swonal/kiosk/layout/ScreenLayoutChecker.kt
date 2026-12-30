@@ -5,11 +5,11 @@ import com.swonal.kiosk.layout.ScreenLayoutCodec.oneOf
 /**
  * The rules a layout has to keep, checked for every moment, in a routine and in Free Lift:
  *
- * - each module is where its [LayoutLevel] says, and only once;
+ * - each widget is where its [LayoutLevel] says, and only once;
  * - a row fits side by side, and what is beside the dial fits there;
- * - the rows with a required module leave the dial at least [DIAL_MIN_DP].
+ * - the rows with a required widget leave the dial at least [DIAL_MIN_DP].
  *
- * A row with only optional modules may fold away when it gets tight, as those rows of today's screen do
+ * A row with only optional widgets may fold away when it gets tight, as those rows of today's screen do
  * ([com.swonal.kiosk.ui.views.WorkoutColumnLayout]). So a layout with more of them than fit at once is
  * accepted, with a warning ([warnings]).
  *
@@ -41,27 +41,27 @@ object ScreenLayoutChecker {
         if (needs <= HEIGHT_DP) return emptyList()
         return listOf(
             "Not everything fits at once: it needs about $needs dp of height, and the screen has $HEIGHT_DP dp. " +
-                "When all of it has something to show, rows with only optional modules fold away so the dial stays large enough."
+                "When all of it has something to show, rows with only optional widgets fold away so the dial stays large enough."
         )
     }
 
     private fun problems(screens: LayoutScreens): List<String> =
         twice(screens) + heldInPanels(screens) + missing(screens) + tooWide(screens) + tooTall(screens)
 
-    private fun code(module: LayoutModule) = "`${module.id}`"
+    private fun code(widget: LayoutWidget) = "`${widget.id}`"
 
-    private fun modules(list: Collection<LayoutModule>) = oneOf(list.map { it.id }, "and", "`")
+    private fun widgets(list: Collection<LayoutWidget>) = oneOf(list.map { it.id }, "and", "`")
 
     private fun moments(list: Collection<LayoutMoment>) = oneOf(list.map { it.id }, "and", "`")
 
     private fun twice(screens: LayoutScreens): List<String> {
-        val found = LinkedHashMap<LayoutModule, MutableList<LayoutMoment>>()
+        val found = LinkedHashMap<LayoutWidget, MutableList<LayoutMoment>>()
         for (moment in screens.ownMoments) {
             val set = screens.at(moment)
             (set.onScreen + set.inPanels).groupingBy { it }.eachCount()
                 .filterValues { it > 1 }.keys.forEach { found.getOrPut(it) { mutableListOf() } += moment }
         }
-        return found.map { (module, at) -> "${code(module)} is in the layout more than once at ${moments(at)}. Keep one of them." }
+        return found.map { (widget, at) -> "${code(widget)} is in the layout more than once at ${moments(at)}. Keep one of them." }
     }
 
     private fun heldInPanels(screens: LayoutScreens): List<String> =
@@ -69,25 +69,25 @@ object ScreenLayoutChecker {
             .filter { it.level is LayoutLevel.OnScreen }
             .map { "${code(it)} can't be in a panel: it has to be on the screen itself." }
 
-    /** Why a module is gone at a moment: the moment filled [area], where [panel] (or the module itself) was. */
+    /** Why a widget is gone at a moment: the moment filled [area], where [panel] (or the widget itself) was. */
     private data class Cause(val moment: LayoutMoment, val area: String, val panel: String?)
 
     private fun missing(screens: LayoutScreens): List<String> {
-        val replaced = LinkedHashMap<Cause, MutableList<LayoutModule>>()
-        val never = LinkedHashMap<LayoutModule, MutableList<LayoutMoment>>()
+        val replaced = LinkedHashMap<Cause, MutableList<LayoutWidget>>()
+        val never = LinkedHashMap<LayoutWidget, MutableList<LayoutMoment>>()
         for (moment in screens.ownMoments) {
             val set = screens.at(moment)
-            for (module in LayoutModule.values()) {
-                val there = when (val level = module.level) {
+            for (widget in LayoutWidget.values()) {
+                val there = when (val level = widget.level) {
                     // One in a panel already has its own problem.
-                    is LayoutLevel.OnScreen -> moment !in level.moments || module in set.onScreen || module in set.inPanels
-                    is LayoutLevel.Reachable -> moment !in level.moments || module in set.onScreen || module in set.inPanels
+                    is LayoutLevel.OnScreen -> moment !in level.moments || widget in set.onScreen || widget in set.inPanels
+                    is LayoutLevel.Reachable -> moment !in level.moments || widget in set.onScreen || widget in set.inPanels
                     LayoutLevel.Optional -> true
                 }
                 if (there) continue
-                val cause = cause(screens, moment, module)
-                if (cause != null) replaced.getOrPut(cause) { mutableListOf() } += module
-                else never.getOrPut(module) { mutableListOf() } += moment
+                val cause = cause(screens, moment, widget)
+                if (cause != null) replaced.getOrPut(cause) { mutableListOf() } += widget
+                else never.getOrPut(widget) { mutableListOf() } += moment
             }
         }
         return replaced.map { (cause, gone) -> replacedText(cause, gone) } +
@@ -95,17 +95,17 @@ object ScreenLayoutChecker {
                 .map { (key, gone) -> neverText(key.first, key.second, gone) }
     }
 
-    private fun cause(screens: LayoutScreens, moment: LayoutMoment, module: LayoutModule): Cause? {
+    private fun cause(screens: LayoutScreens, moment: LayoutMoment, widget: LayoutWidget): Cause? {
         for (area in screens.moments[moment]?.rows?.keys.orEmpty()) {
             for (item in screens.areas.itemsIn(area)) {
-                if (item is LayoutItem.Module && item.module == module) return Cause(moment, area.id, null)
-                if (item is LayoutItem.Panel && item.opens.any { it.module == module }) return Cause(moment, area.id, item.label)
+                if (item is LayoutItem.Widget && item.widget == widget) return Cause(moment, area.id, null)
+                if (item is LayoutItem.Panel && item.opens.any { it.widget == widget }) return Cause(moment, area.id, item.label)
             }
         }
         return null
     }
 
-    private fun replacedText(cause: Cause, gone: List<LayoutModule>): String {
+    private fun replacedText(cause: Cause, gone: List<LayoutWidget>): String {
         val onScreen = gone.any { it.level is LayoutLevel.OnScreen }
         val what = if (onScreen) (if (gone.size == 1) "is missing" else "are missing") else "can't be reached"
         val held = cause.panel?.let { "the $it panel" } ?: if (gone.size == 1) "it" else "them"
@@ -114,16 +114,16 @@ object ScreenLayoutChecker {
             gone.size == 1 -> "Put it in another area, or add it"
             else -> "Put them in another area, or add them"
         }
-        return "At `${cause.moment.id}`, ${modules(gone)} $what. Your `${cause.moment.id}` moment replaces the area `${cause.area}`, " +
+        return "At `${cause.moment.id}`, ${widgets(gone)} $what. Your `${cause.moment.id}` moment replaces the area `${cause.area}`, " +
             "which held $held. $fix to `${cause.area}` for that moment."
     }
 
-    private fun neverText(at: List<LayoutMoment>, onScreen: Boolean, gone: List<LayoutModule>): String {
+    private fun neverText(at: List<LayoutMoment>, onScreen: Boolean, gone: List<LayoutWidget>): String {
         val it = if (gone.size == 1) "it" else "them"
         return if (onScreen) {
-            "${modules(gone)} must be on the screen at ${moments(at)}. Add $it to an area."
+            "${widgets(gone)} must be on the screen at ${moments(at)}. Add $it to an area."
         } else {
-            "${modules(gone)} can't be reached at ${moments(at)}. Add $it to an area or a panel."
+            "${widgets(gone)} can't be reached at ${moments(at)}. Add $it to an area or a panel."
         }
     }
 
@@ -148,7 +148,7 @@ object ScreenLayoutChecker {
     }
 
     private fun name(item: LayoutItem): String = when (item) {
-        is LayoutItem.Module -> code(item.module)
+        is LayoutItem.Widget -> code(item.widget)
         is LayoutItem.Panel -> "the ${item.label} panel"
     }
 
@@ -192,7 +192,7 @@ object ScreenLayoutChecker {
     )
 
     private fun isRequired(item: LayoutItem): Boolean = when (item) {
-        is LayoutItem.Module -> item.module.level != LayoutLevel.Optional
+        is LayoutItem.Widget -> item.widget.level != LayoutLevel.Optional
         is LayoutItem.Panel -> item.opens.any { isRequired(it) }
     }
 
@@ -203,10 +203,10 @@ object ScreenLayoutChecker {
         val fix = if (area in heights.beside) {
             "Nothing beside the dial folds, so move something out of `${area.id}`."
         } else {
-            "Give optional modules a row of their own (those fold when it gets tight), or put some in a panel."
+            "Give optional widgets a row of their own (those fold when it gets tight), or put some in a panel."
         }
         return listOf(
-            "The rows with required modules need ${heights.total} dp of height with the dial at its smallest, and the screen has $HEIGHT_DP dp. " +
+            "The rows with required widgets need ${heights.total} dp of height with the dial at its smallest, and the screen has $HEIGHT_DP dp. " +
                 "The most is in `${area.id}`: $most dp, with room kept for every moment. $fix"
         )
     }

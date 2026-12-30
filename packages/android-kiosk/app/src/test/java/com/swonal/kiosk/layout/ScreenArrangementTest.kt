@@ -55,12 +55,12 @@ class ScreenArrangementTest {
     fun `what can't be drawn yet is said, not drawn wrong`() {
         assertNotYet(
             "`up-next` in its version `compact` can't be drawn yet",
-            changed(""""up-next"""" to """{ "module": "up-next", "version": "compact" }""")
+            changed(""""up-next"""" to """{ "widget": "up-next", "version": "compact" }""")
         )
         assertNotYet("its dial is not in the middle", changed("\"middle\"" to "\"low\""))
         assertNotYet("its edges are not today's cable bars", changed(""""cable-bars"""" to "[]"))
         assertNotYet("its top bar is not today's", changed("""["lifter", "menu", "status"]""" to """["menu", "lifter", "status"]"""))
-        assertNotYet("something is behind the modules", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))
+        assertNotYet("something is behind the widgets", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))
         assertNotYet("it is different in Free Lift", changed(""""moments": {""" to """"freeLift": { "areas": { "edges": [] } }, "moments": {"""))
     }
 

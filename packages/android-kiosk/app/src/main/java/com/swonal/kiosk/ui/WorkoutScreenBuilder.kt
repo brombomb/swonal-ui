@@ -8,7 +8,7 @@ import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
 import com.swonal.kiosk.R
 import com.swonal.kiosk.databinding.ActivityKioskBinding
-import com.swonal.kiosk.layout.LayoutModule
+import com.swonal.kiosk.layout.LayoutWidget
 import com.swonal.kiosk.layout.LayoutRow
 import com.swonal.kiosk.layout.LayoutItem
 import com.swonal.kiosk.layout.PlanRow
@@ -66,7 +66,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         plan.below.forEach { row -> rows[row] = rowBox(row, boxes).also { column.addView(it, index++, LayoutParams(match, wrap)) } }
 
         // What no row used: the steppers and record line that aren't under the dial have their own rows by now.
-        plan.omitted.forEach { module -> parts(module)?.let { hidden.addView(it, FrameLayout.LayoutParams(wrap, wrap)) } }
+        plan.omitted.forEach { widget -> parts(widget)?.let { hidden.addView(it, FrameLayout.LayoutParams(wrap, wrap)) } }
         boxes.filterKeys { it !in used }.values.filter { it.parent == null }.forEach { hidden.addView(it) }
         column.addView(hidden, LayoutParams(0, 0))
         column.setFoldingRows(plan.foldOrder.map { rows.getValue(it) })
@@ -142,17 +142,17 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 orientation = LinearLayout.VERTICAL
                 gapPx = dp(ScreenArrangement.STACK_GAP_DP)
             }
-            items.map { it as LayoutItem.Module }.forEach { item ->
-                val module = item.module
-                val unit = unit(module, fullWidth = columns.size == 1, version = item.version.id, demoAfter = row.demoAfter)
+            items.map { it as LayoutItem.Widget }.forEach { item ->
+                val widget = item.widget
+                val unit = unit(widget, fullWidth = columns.size == 1, version = item.version.id, demoAfter = row.demoAfter)
                 keepHeight(unit, item, columns.size == 1, folds = row.foldRank != null)
                 column.addView(unit, LayoutParams(match, wrap))
-                if (module == LayoutModule.EXERCISE) exerciseAnchor = card
+                if (widget == LayoutWidget.EXERCISE) exerciseAnchor = card
             }
             card.addView(column, LayoutParams(0, wrap, shares[i]))
         }
         // A narrow navigate keeps room under its buttons: centred on that, its neighbor would sit low.
-        if (columns.size > 1 && LayoutModule.NAVIGATE in row.modules) card.gravity = Gravity.TOP
+        if (columns.size > 1 && LayoutWidget.NAVIGATE in row.widgets) card.gravity = Gravity.TOP
         card.shares = shares
         card.gapPx = dp(ScreenArrangement.COLUMN_GAP_DP)
         card.layoutParams = FrameLayout.LayoutParams(match, wrap).apply { topMargin = dp(ROW_GAP) }
@@ -160,41 +160,41 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     }
 
     /**
-     * What comes or goes inside a module with the weight on must not move the dial, so the module keeps room for it
+     * What comes or goes inside a widget with the weight on must not move the dial, so the widget keeps room for it
      * ([ScreenArrangement.keptDp]). In a row that never folds it also keeps it with nothing to show. In a folding row music, the program and balance/speed come and go
      * with their height, as on today's screen.
      */
-    private fun keepHeight(unit: LayoutBox, item: LayoutItem.Module, fullWidth: Boolean, folds: Boolean) {
-        if (folds && item.module in LIKE_TODAY) return
+    private fun keepHeight(unit: LayoutBox, item: LayoutItem.Widget, fullWidth: Boolean, folds: Boolean) {
+        if (folds && item.widget in LIKE_TODAY) return
         val kept = ScreenArrangement.keptDp(item, fullWidth)
         unit.minimumHeight = dp(kept)
         // A record can pop up mid-set, also for a lifter who hides the record line.
-        if (kept > 0 && (!folds || item.module == LayoutModule.RECORDS)) unit.present = { true }
+        if (kept > 0 && (!folds || item.widget == LayoutWidget.RECORDS)) unit.present = { true }
     }
 
     private fun isTelemetry(row: LayoutRow) =
-        row.items.map { (it as LayoutItem.Module).module } == listOf(LayoutModule.SYMMETRY, LayoutModule.SPEED)
+        row.items.map { (it as LayoutItem.Widget).widget } == listOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
 
-    /** A module left out: its views in a box of their own, or null when they stay where they are. */
-    private fun parts(module: LayoutModule): View? = when (module) {
+    /** A widget left out: its views in a box of their own, or null when they stay where they are. */
+    private fun parts(widget: LayoutWidget): View? = when (widget) {
         // The strip draws balance and speed: left out together it moves whole, alone its column does.
-        LayoutModule.SYMMETRY, LayoutModule.SPEED ->
-            if (LayoutModule.SYMMETRY in plan.omitted && LayoutModule.SPEED in plan.omitted) {
-                binding.telemetryStrip.takeIf { module == LayoutModule.SYMMETRY }?.also { detach(it) }
+        LayoutWidget.SYMMETRY, LayoutWidget.SPEED ->
+            if (LayoutWidget.SYMMETRY in plan.omitted && LayoutWidget.SPEED in plan.omitted) {
+                binding.telemetryStrip.takeIf { widget == LayoutWidget.SYMMETRY }?.also { detach(it) }
             } else {
-                telemetryColumn(module).also { detach(it) }
+                telemetryColumn(widget).also { detach(it) }
             }
-        else -> unit(module, fullWidth = true)
+        else -> unit(widget, fullWidth = true)
     }
 
-    private fun telemetryColumn(module: LayoutModule): View =
-        if (module == LayoutModule.SYMMETRY) binding.symmetryColumn else binding.velocityColumn
+    private fun telemetryColumn(widget: LayoutWidget): View =
+        if (widget == LayoutWidget.SYMMETRY) binding.symmetryColumn else binding.velocityColumn
 
-    /** One module as one movable box of its own views. */
+    /** One widget as one movable box of its own views. */
     private fun unit(
-        module: LayoutModule,
+        widget: LayoutWidget,
         fullWidth: Boolean,
-        version: String = module.defaultVersion.id,
+        version: String = widget.defaultVersion.id,
         demoAfter: Boolean = false
     ): LayoutBox {
         val box = LayoutBox(context).apply { orientation = LinearLayout.VERTICAL }
@@ -213,15 +213,15 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             box.addView(view, params)
         }
         fun noMargins(): LayoutParams.() -> Unit = { setMargins(0, 0, 0, 0); marginStart = 0; marginEnd = 0 }
-        when (module) {
-            LayoutModule.EXERCISE -> {
+        when (widget) {
+            LayoutWidget.EXERCISE -> {
                 take(exerciseHead, width = wrap)
                 take(binding.tvExerciseTitle)
                 take(binding.tvExerciseSubtitle)
             }
-            LayoutModule.LAST_TIME -> take(binding.tvLastTime)
-            LayoutModule.UP_NEXT -> take(binding.upNextCard)
-            LayoutModule.NAVIGATE -> {
+            LayoutWidget.LAST_TIME -> take(binding.tvLastTime)
+            LayoutWidget.UP_NEXT -> take(binding.upNextCard)
+            LayoutWidget.NAVIGATE -> {
                 val today = binding.btnTodayRoutine
                 // Today's room is kept while there is no routine for today, so nothing moves when one appears.
                 val slot = FrameLayout(context)
@@ -239,11 +239,11 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                     box.addView(slot, LayoutParams(match, dp(40)))
                 }
             }
-            LayoutModule.DEMO -> take(demoSlot, width = demoSlot.layoutParams.width) { gravity = Gravity.CENTER_HORIZONTAL }
-            LayoutModule.ARM_SETUP -> if (!demoAfter) take(binding.btnArmSync, height = dp(ARM_DIAGRAM_HEIGHT))
+            LayoutWidget.DEMO -> take(demoSlot, width = demoSlot.layoutParams.width) { gravity = Gravity.CENTER_HORIZONTAL }
+            LayoutWidget.ARM_SETUP -> if (!demoAfter) take(binding.btnArmSync, height = dp(ARM_DIAGRAM_HEIGHT))
                 else box.addView(armThenDemo(), LayoutParams(match, dp(ARM_DIAGRAM_HEIGHT)))
-            LayoutModule.ATTACHMENT -> take(attachmentRow, margins = noMargins())
-            LayoutModule.MODES -> {
+            LayoutWidget.ATTACHMENT -> take(attachmentRow, margins = noMargins())
+            LayoutWidget.MODES -> {
                 // A fixed head, so a mode with a percentage row never moves the dial.
                 val head = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
@@ -258,7 +258,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 else take(modeGrid, height = dimen(R.dimen.kiosk_setup_height))
                 take(binding.experimentalModesRow)
             }
-            LayoutModule.REPS -> {
+            LayoutWidget.REPS -> {
                 horizontal()
                 take(repsLabel, width = wrap)
                 take(binding.btnRepMinus, width = binding.btnRepMinus.layoutParams.width)
@@ -266,37 +266,37 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 take(binding.btnRepPlus, width = binding.btnRepPlus.layoutParams.width)
                 take(repsTarget, width = 0, weight = 1f)
             }
-            LayoutModule.LOG_SET -> {
+            LayoutWidget.LOG_SET -> {
                 horizontal()
                 take(binding.btnCompleteSet, width = 0, weight = 1f) { marginStart = 0 }
                 take(binding.btnCancelAutoComplete, width = binding.btnCancelAutoComplete.layoutParams.width)
             }
-            LayoutModule.FINISH -> take(binding.btnFinishWorkout) { marginStart = 0 }
-            LayoutModule.WEIGHT_STEPS -> take(stepStrip, width = wrap) { topMargin = 0; gravity = Gravity.CENTER_HORIZONTAL }
-            LayoutModule.RECORDS -> {
+            LayoutWidget.FINISH -> take(binding.btnFinishWorkout) { marginStart = 0 }
+            LayoutWidget.WEIGHT_STEPS -> take(stepStrip, width = wrap) { topMargin = 0; gravity = Gravity.CENTER_HORIZONTAL }
+            LayoutWidget.RECORDS -> {
                 take(recordStrip, width = wrap) { topMargin = 0; gravity = Gravity.CENTER_HORIZONTAL }
                 // The strip itself never hides; its pills do.
                 box.present = {
                     listOf(binding.prBadgePill, binding.prCelebrationPill, binding.overloadReadyPill).any { it.visibility != View.GONE }
                 }
             }
-            LayoutModule.SYMMETRY, LayoutModule.SPEED -> {
+            LayoutWidget.SYMMETRY, LayoutWidget.SPEED -> {
                 // Both: the strip as it is. One: the strip without the other, which [parts] takes out.
-                val other = if (module == LayoutModule.SYMMETRY) LayoutModule.SPEED else LayoutModule.SYMMETRY
+                val other = if (widget == LayoutWidget.SYMMETRY) LayoutWidget.SPEED else LayoutWidget.SYMMETRY
                 if (other in plan.omitted) {
-                    (telemetryColumn(module).layoutParams as LayoutParams).apply { marginStart = 0; marginEnd = 0 }
+                    (telemetryColumn(widget).layoutParams as LayoutParams).apply { marginStart = 0; marginEnd = 0 }
                 }
                 take(binding.telemetryStrip)
             }
-            LayoutModule.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
-            LayoutModule.COACH -> take(binding.inlineCoachRow) { marginStart = 0 }
-            LayoutModule.PROGRAM -> take(binding.programStrip, margins = noMargins())
-            LayoutModule.PROGRESS -> take(binding.routineProgressStrip, margins = noMargins())
-            LayoutModule.MUSIC -> {
+            LayoutWidget.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
+            LayoutWidget.COACH -> take(binding.inlineCoachRow) { marginStart = 0 }
+            LayoutWidget.PROGRAM -> take(binding.programStrip, margins = noMargins())
+            LayoutWidget.PROGRESS -> take(binding.routineProgressStrip, margins = noMargins())
+            LayoutWidget.MUSIC -> {
                 take(binding.musicErrorRow)
                 take(binding.musicPlayerRow)
             }
-            LayoutModule.AUDIO -> {
+            LayoutWidget.AUDIO -> {
                 take(binding.deviceVolumeRow)
                 // Room for the 48 dp touch area around the 34 dp mute button (updateDeviceMuteTouchTarget).
                 box.setPadding(0, dp(7), 0, dp(7))
@@ -305,8 +305,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 box.present = { row.parent === box && row.visibility != View.GONE }
             }
             // These stay where today's screen has them: a layout that moves one isn't built (ScreenArrangement).
-            LayoutModule.REST, LayoutModule.CABLE_BARS, LayoutModule.LIFTER, LayoutModule.STATUS, LayoutModule.MENU ->
-                error("${module.id} is not a row module")
+            LayoutWidget.REST, LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS, LayoutWidget.MENU ->
+                error("${widget.id} is not a row widget")
         }
         return box
     }
@@ -367,8 +367,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         /** Today's gap before the Today button, and the button at its widest: its 190 dp text and 12 dp each side. */
         const val COLUMN_GAP_TODAY = 8
         const val TODAY_SLOT_WIDTH = COLUMN_GAP_TODAY + 190 + 24
-        /** Modules that keep today's way of taking no room while they have nothing to show, in a row that may fold. */
-        val LIKE_TODAY = setOf(LayoutModule.MUSIC, LayoutModule.PROGRAM, LayoutModule.SYMMETRY, LayoutModule.SPEED)
+        /** Widgets that keep today's way of taking no room while they have nothing to show, in a row that may fold. */
+        val LIKE_TODAY = setOf(LayoutWidget.MUSIC, LayoutWidget.PROGRAM, LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
         /** Today's arm diagram: the setup card's 198 dp less the attachment row and the gap above it. */
         const val ARM_DIAGRAM_HEIGHT = 142
         /** The mode's description, and the percentage row when the mode has one. */

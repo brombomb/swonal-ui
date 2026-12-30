@@ -4,19 +4,19 @@ import com.swonal.kiosk.model.WorkoutCard
 
 /** The parts of the workout screen a layout file can fill, by the name the file uses. */
 enum class LayoutArea(val id: String) {
-    /** One bar across the top: up to [ScreenLayoutCodec.MAX_BAR_ITEMS] modules side by side. */
+    /** One bar across the top: up to [ScreenLayoutCodec.MAX_BAR_ITEMS] widgets side by side. */
     TOP("top"),
 
     /** Rows above the dial. */
     UPPER("upper"),
 
-    /** Modules under each other, left of the dial. */
+    /** Widgets under each other, left of the dial. */
     LEFT("left"),
 
-    /** Modules under each other, right of the dial. */
+    /** Widgets under each other, right of the dial. */
     RIGHT("right"),
 
-    /** One module that draws on both sides of the dial. */
+    /** One widget that draws on both sides of the dial. */
     EDGES("edges"),
 
     /** Rows below the dial. */
@@ -26,7 +26,7 @@ enum class LayoutArea(val id: String) {
     BOTTOM("bottom");
 
     companion object {
-        /** `back` is an area in the file too, but holds a [BackLayer] instead of modules. */
+        /** `back` is an area in the file too, but holds a [BackLayer] instead of widgets. */
         const val BACK = "back"
 
         fun fromId(id: String): LayoutArea? = values().firstOrNull { it.id == id }
@@ -60,7 +60,7 @@ enum class LayoutMoment(val id: String) {
     }
 }
 
-/** What a layout must do with a module. */
+/** What a layout must do with a widget. */
 sealed class LayoutLevel {
     /** Must be on the screen itself, not behind a panel's button, at each of [moments]. */
     data class OnScreen(val moments: Set<LayoutMoment>) : LayoutLevel()
@@ -72,11 +72,11 @@ sealed class LayoutLevel {
 }
 
 /**
- * One way a module can be drawn. [minWidthDp] x [minHeightDp] is the smallest size it can still be read
+ * One way a widget can be drawn. [minWidthDp] x [minHeightDp] is the smallest size it can still be read
  * and tapped at (without its card's padding, taken from today's screen on a 1080x1920 display at 213 dpi), and [areas] is where it can go. In [LayoutArea.EDGES], [minWidthDp] is the width of each side.
  * A version that isn't one box, or is itself a button for more, can't go [inPanel].
  */
-data class ModuleVersion(
+data class WidgetVersion(
     val id: String,
     val minWidthDp: Int,
     val minHeightDp: Int,
@@ -89,23 +89,23 @@ private val ROWS = setOf(LayoutArea.UPPER, LayoutArea.LOWER, LayoutArea.BOTTOM)
 private val SIDES = setOf(LayoutArea.LEFT, LayoutArea.RIGHT)
 
 /** A version that goes in the rows above and below the dial. */
-private fun rows(id: String, minWidthDp: Int, minHeightDp: Int) = listOf(ModuleVersion(id, minWidthDp, minHeightDp, ROWS))
+private fun rows(id: String, minWidthDp: Int, minHeightDp: Int) = listOf(WidgetVersion(id, minWidthDp, minHeightDp, ROWS))
 
 /**
- * Every module a layout can place: the whole allow-list. The load dial isn't one (a layout only names a
+ * Every widget a layout can place: the whole allow-list. The load dial isn't one (a layout only names a
  * [DialStyle] and a [DialPlace], so no file can leave it out or cover it), and neither are the warnings,
  * which the app draws itself in every layout.
  *
- * [views] are the ids the module owns in `activity_kiosk.xml`; the first is its main view. Unit tests hold
+ * [views] are the ids the widget owns in `activity_kiosk.xml`; the first is its main view. Unit tests hold
  * them to that file, to [WorkoutCard] and to [WorkoutCard.SAFETY_SPINE_VIEWS]. [card] is the lifter's own
- * show/hide setting for the module, which stays on top of any layout. The first of [versions] is what a
- * file gets by naming only the module. The tables in `docs/LAYOUTS.md` are generated from this list.
+ * show/hide setting for the widget, which stays on top of any layout. The first of [versions] is what a
+ * file gets by naming only the widget. The tables in `docs/LAYOUTS.md` are generated from this list.
  */
-enum class LayoutModule(
+enum class LayoutWidget(
     val id: String,
     val shows: String,
     val level: LayoutLevel,
-    val versions: List<ModuleVersion>,
+    val versions: List<WidgetVersion>,
     val views: List<String>,
     val card: WorkoutCard? = null
 ) {
@@ -166,25 +166,25 @@ enum class LayoutModule(
     FINISH(
         "finish", "Finish the workout",
         LayoutLevel.Reachable(),
-        listOf(ModuleVersion("button", 96, 52, ROWS + SIDES)),
+        listOf(WidgetVersion("button", 96, 52, ROWS + SIDES)),
         listOf("btnFinishWorkout")
     ),
     LIFTER(
         "lifter", "Who's lifting, switching, and taking turns",
         LayoutLevel.Reachable(),
-        listOf(ModuleVersion("bar", 220, 48, BAR)),
+        listOf(WidgetVersion("bar", 220, 48, BAR)),
         listOf("profilePillsContainer", "btnPartnerMode")
     ),
     STATUS(
         "status", "Whether the Tonal is connected",
         LayoutLevel.Reachable(),
-        listOf(ModuleVersion("dot", 40, 48, BAR)),
+        listOf(WidgetVersion("dot", 40, 48, BAR)),
         listOf("btnHardwareStatus")
     ),
     MENU(
         "menu", "Calendar, phone, friends, history, settings",
         LayoutLevel.Reachable(),
-        listOf(ModuleVersion("bar", 330, 48, BAR)),
+        listOf(WidgetVersion("bar", 330, 48, BAR)),
         listOf("btnCalendar", "btnCompanionQr", "btnSwocial", "btnHistory", "btnQuickPrefs")
     ),
 
@@ -198,7 +198,7 @@ enum class LayoutModule(
     CABLE_BARS(
         "cable-bars", "How far each cable is pulled",
         LayoutLevel.Optional,
-        listOf(ModuleVersion("bars", 100, 220, setOf(LayoutArea.EDGES), inPanel = false)),
+        listOf(WidgetVersion("bars", 100, 220, setOf(LayoutArea.EDGES), inPanel = false)),
         listOf("leftCableBar", "rightCableBar")
     ),
     ARM_SETUP(
@@ -271,7 +271,7 @@ enum class LayoutModule(
     AUDIO(
         "audio", "Volume and Voice",
         LayoutLevel.Optional,
-        rows("bar", 480, 48) + ModuleVersion("button", 48, 48, BAR, inPanel = false),
+        rows("bar", 480, 48) + WidgetVersion("button", 48, 48, BAR, inPanel = false),
         listOf("deviceVolumeRow", "btnAudioControls"),
         WorkoutCard.AUDIO
     ),
@@ -283,12 +283,12 @@ enum class LayoutModule(
         WorkoutCard.COACH
     );
 
-    val defaultVersion: ModuleVersion get() = versions.first()
+    val defaultVersion: WidgetVersion get() = versions.first()
 
-    fun version(id: String): ModuleVersion? = versions.firstOrNull { it.id == id }
+    fun version(id: String): WidgetVersion? = versions.firstOrNull { it.id == id }
 
     companion object {
-        fun fromId(id: String): LayoutModule? = values().firstOrNull { it.id == id }
+        fun fromId(id: String): LayoutWidget? = values().firstOrNull { it.id == id }
     }
 }
 

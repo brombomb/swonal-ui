@@ -27,7 +27,7 @@ enum class ScreenPart(val viewId: String) {
 
 /**
  * How the app draws a layout. One that only has today's rows in another order moves whole parts of today's screen
- * ([Result.Parts]). One with rows of its own, or without an optional module, is built from the modules
+ * ([Result.Parts]). One with rows of its own, or without an optional widget, is built from the widgets
  * ([Result.Built]). A layout that needs more than that (panels, something beside or behind the dial, another
  * version, other changes between moments) can't be drawn yet, and [Result.NotYet] says why.
  */
@@ -39,30 +39,30 @@ object ScreenArrangement {
         data class NotYet(val reason: String) : Result()
     }
 
-    private fun row(vararg columns: List<LayoutModule>) = LayoutRow(columns.map { c -> c.map { LayoutItem.Module(it) } })
-    private fun row(vararg modules: LayoutModule) = LayoutRow(modules.map { listOf(LayoutItem.Module(it)) })
+    private fun row(vararg columns: List<LayoutWidget>) = LayoutRow(columns.map { c -> c.map { LayoutItem.Widget(it) } })
+    private fun row(vararg widgets: LayoutWidget) = LayoutRow(widgets.map { listOf(LayoutItem.Widget(it)) })
 
-    private val TOP = row(LayoutModule.LIFTER, LayoutModule.MENU, LayoutModule.STATUS)
-    private val EDGES = row(LayoutModule.CABLE_BARS)
-    private val REST = row(LayoutModule.REST)
-    private val TELEMETRY = row(LayoutModule.SYMMETRY, LayoutModule.SPEED)
+    private val TOP = row(LayoutWidget.LIFTER, LayoutWidget.MENU, LayoutWidget.STATUS)
+    private val EDGES = row(LayoutWidget.CABLE_BARS)
+    private val REST = row(LayoutWidget.REST)
+    private val TELEMETRY = row(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
 
     /** The rows each part draws, in its own fixed order. */
     private val ROWS: Map<ScreenPart, List<LayoutRow>> = mapOf(
-        ScreenPart.PROGRAM to listOf(row(LayoutModule.PROGRAM)),
+        ScreenPart.PROGRAM to listOf(row(LayoutWidget.PROGRAM)),
         ScreenPart.EXERCISE_AND_SETUP to listOf(
             row(
-                listOf(LayoutModule.EXERCISE, LayoutModule.LAST_TIME, LayoutModule.UP_NEXT, LayoutModule.NAVIGATE),
-                listOf(LayoutModule.DEMO)
+                listOf(LayoutWidget.EXERCISE, LayoutWidget.LAST_TIME, LayoutWidget.UP_NEXT, LayoutWidget.NAVIGATE),
+                listOf(LayoutWidget.DEMO)
             ),
-            row(listOf(LayoutModule.ARM_SETUP, LayoutModule.ATTACHMENT), listOf(LayoutModule.MODES))
+            row(listOf(LayoutWidget.ARM_SETUP, LayoutWidget.ATTACHMENT), listOf(LayoutWidget.MODES))
         ),
-        ScreenPart.PROGRESS to listOf(row(LayoutModule.PROGRESS)),
-        ScreenPart.SET_DECK to listOf(row(LayoutModule.REPS, LayoutModule.LOG_SET, LayoutModule.FINISH)),
+        ScreenPart.PROGRESS to listOf(row(LayoutWidget.PROGRESS)),
+        ScreenPart.SET_DECK to listOf(row(LayoutWidget.REPS, LayoutWidget.LOG_SET, LayoutWidget.FINISH)),
         ScreenPart.TELEMETRY to listOf(TELEMETRY),
-        ScreenPart.LOAD_STAGE to listOf(row(LayoutModule.WEIGHT_STEPS), row(LayoutModule.RECORDS)),
-        ScreenPart.FOOTER to listOf(row(LayoutModule.HEART_RATE, LayoutModule.COACH)),
-        ScreenPart.DOCK to listOf(row(LayoutModule.MUSIC), row(LayoutModule.AUDIO))
+        ScreenPart.LOAD_STAGE to listOf(row(LayoutWidget.WEIGHT_STEPS), row(LayoutWidget.RECORDS)),
+        ScreenPart.FOOTER to listOf(row(LayoutWidget.HEART_RATE, LayoutWidget.COACH)),
+        ScreenPart.DOCK to listOf(row(LayoutWidget.MUSIC), row(LayoutWidget.AUDIO))
     )
 
     fun of(layout: ScreenLayout): Result {
@@ -71,7 +71,7 @@ object ScreenArrangement {
         val screens = layout.guided
         for (moment in LayoutMoment.values()) {
             val set = screens.at(moment)
-            if ((set.back ?: BackLayer.DEFAULT) != BackLayer.DEFAULT) return Result.NotYet("something is behind the modules")
+            if ((set.back ?: BackLayer.DEFAULT) != BackLayer.DEFAULT) return Result.NotYet("something is behind the widgets")
             if (set.rowsIn(LayoutArea.TOP) != listOf(TOP)) return Result.NotYet("its top bar is not today's")
             if (set.rowsIn(LayoutArea.EDGES) != listOf(EDGES)) return Result.NotYet("its edges are not today's cable bars")
             if (set.itemsIn(LayoutArea.LEFT).isNotEmpty() || set.itemsIn(LayoutArea.RIGHT).isNotEmpty()) {
@@ -80,8 +80,8 @@ object ScreenArrangement {
         }
         val all = LayoutMoment.values().flatMap { screens.at(it).items }
         if (all.any { it is LayoutItem.Panel }) return Result.NotYet("it has a panel")
-        all.filterIsInstance<LayoutItem.Module>().firstOrNull { it.version != it.module.defaultVersion && it != MODES_IN_A_ROW }?.let {
-            return Result.NotYet("`${it.module.id}` in its version `${it.version.id}` can't be drawn yet")
+        all.filterIsInstance<LayoutItem.Widget>().firstOrNull { it.version != it.widget.defaultVersion && it != MODES_IN_A_ROW }?.let {
+            return Result.NotYet("`${it.widget.id}` in its version `${it.version.id}` can't be drawn yet")
         }
         return inParts(screens) ?: built(screens)
     }
@@ -130,41 +130,41 @@ object ScreenArrangement {
     private fun built(screens: LayoutScreens): Result {
         val moments = LayoutMoment.values().map { screens.at(it) }
         val rows = moments.flatMap { set -> set.rows.filterKeys { it != LayoutArea.TOP && it != LayoutArea.EDGES }.values.flatten() }
-        if (rows.any { row -> row != REST && row.items.any { (it as LayoutItem.Module).module == LayoutModule.REST } }) {
-            return Result.NotYet("the rest timer shares its row with other modules")
+        if (rows.any { row -> row != REST && row.items.any { (it as LayoutItem.Widget).widget == LayoutWidget.REST } }) {
+            return Result.NotYet("the rest timer shares its row with other widgets")
         }
         val upperSpots = LayoutPlan.slots(screens, LayoutArea.UPPER).map { spot(it) ?: return CHANGES }
         val belowSpots = listOf(LayoutArea.LOWER, LayoutArea.BOTTOM).flatMap { LayoutPlan.slots(screens, it) }
             .map { spot(it) ?: return CHANGES }
-        fun Spot.has(module: LayoutModule) = row?.items?.any { (it as LayoutItem.Module).module == module } == true
+        fun Spot.has(widget: LayoutWidget) = row?.items?.any { (it as LayoutItem.Widget).widget == widget } == true
         // The warnings float over the rows above the dial, so there has to be something tall enough there, and
         // nothing a lifter needs with the weight on.
-        if (upperSpots.none { it.has(LayoutModule.EXERCISE) }) return Result.NotYet("the exercise is not above the dial, where the warnings float")
-        if (upperSpots.any { it.has(LayoutModule.WEIGHT_STEPS) }) {
+        if (upperSpots.none { it.has(LayoutWidget.EXERCISE) }) return Result.NotYet("the exercise is not above the dial, where the warnings float")
+        if (upperSpots.any { it.has(LayoutWidget.WEIGHT_STEPS) }) {
             return Result.NotYet("the weight buttons are above the dial, where a warning would cover them")
         }
-        val placed = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() }.map { (it as LayoutItem.Module).module }.toSet() +
-            listOfNotNull(LayoutModule.DEMO.takeIf { (upperSpots + belowSpots).any { it.demoAfter } })
-        if (LayoutModule.SYMMETRY in placed && LayoutModule.SPEED in placed && (upperSpots + belowSpots).none { it.row == TELEMETRY }) {
+        val placed = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() }.map { (it as LayoutItem.Widget).widget }.toSet() +
+            listOfNotNull(LayoutWidget.DEMO.takeIf { (upperSpots + belowSpots).any { it.demoAfter } })
+        if (LayoutWidget.SYMMETRY in placed && LayoutWidget.SPEED in placed && (upperSpots + belowSpots).none { it.row == TELEMETRY }) {
             return Result.NotYet("balance and speed can only be drawn side by side in a row of their own")
         }
         var restRule = RestRule.AS_TODAY
         (upperSpots + belowSpots).firstOrNull { it.timer }?.let { s ->
-            val telemetry = s.row != null && s.row.items.all { (it as LayoutItem.Module).module in TELEMETRY_MODULES }
+            val telemetry = s.row != null && s.row.items.all { (it as LayoutItem.Widget).widget in TELEMETRY_WIDGETS }
             if (!telemetry) restRule = if (s.timerWhileLifting) RestRule.ALWAYS else RestRule.WHILE_WEIGHT_OFF
         }
 
         val upper = planRows(upperSpots)
         var below = planRows(belowSpots)
         // The weight buttons, and then the record line, stay in the dial's box when the file has them right under it.
-        val underDial = mutableListOf<LayoutModule>()
-        for (module in listOf(LayoutModule.WEIGHT_STEPS, LayoutModule.RECORDS)) {
-            if (below.firstOrNull()?.let { !it.timer && it.row == row(module) } != true) break
-            underDial += module
+        val underDial = mutableListOf<LayoutWidget>()
+        for (widget in listOf(LayoutWidget.WEIGHT_STEPS, LayoutWidget.RECORDS)) {
+            if (below.firstOrNull()?.let { !it.timer && it.row == row(widget) } != true) break
+            underDial += widget
             below = below.drop(1)
         }
-        val plan = ScreenPlan(upper, underDial, below, LayoutModule.values().filter { it.level == LayoutLevel.Optional }
-            .filter { it != LayoutModule.CABLE_BARS && it !in placed }.toSet(), restRule)
+        val plan = ScreenPlan(upper, underDial, below, LayoutWidget.values().filter { it.level == LayoutLevel.Optional }
+            .filter { it != LayoutWidget.CABLE_BARS && it !in placed }.toSet(), restRule)
         if (underWarnings(plan.upper)) {
             return Result.NotYet("the rest timer, reps, log set or finish would be under the warnings")
         }
@@ -189,9 +189,9 @@ object ScreenArrangement {
                 spot.demoAfter -> null
                 else -> TODAY_BOXES[row]
             }
-            val modules = row?.items.orEmpty().map { (it as LayoutItem.Module).module }
-            val foldRank = if (modules.any { it.level != LayoutLevel.Optional }) null
-            else modules.maxOfOrNull { FOLD_RANKS.indexOfFirst { rank -> it in rank } } ?: FOLD_RANKS.size
+            val widgets = row?.items.orEmpty().map { (it as LayoutItem.Widget).widget }
+            val foldRank = if (widgets.any { it.level != LayoutLevel.Optional }) null
+            else widgets.maxOfOrNull { FOLD_RANKS.indexOfFirst { rank -> it in rank } } ?: FOLD_RANKS.size
             out += PlanRow(row, today, spot.timer, foldRank, spot.demoAfter)
             i += if (dock) 2 else 1
         }
@@ -207,57 +207,57 @@ object ScreenArrangement {
     const val WARNINGS_DP = 340
 
     /**
-     * The tallest a module is drawn, its margins included. In a row that never folds it always takes this much.
+     * The tallest a widget is drawn, its margins included. In a row that never folds it always takes this much.
      * [fullWidth]: it is in a row of one column. ScreenPlanTest ties these to the dimens, XML and code they come from;
      * those that depend on text were measured on the display above.
      */
-    fun tallestDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
+    fun tallestDp(item: LayoutItem.Widget, fullWidth: Boolean): Int = when (item.widget) {
         // The routine pill's line, then a name and a target of two lines each.
-        LayoutModule.EXERCISE -> 150
-        LayoutModule.REPS -> 70
-        LayoutModule.LOG_SET -> 52
-        LayoutModule.REST -> 56
-        LayoutModule.WEIGHT_STEPS -> 54
+        LayoutWidget.EXERCISE -> 150
+        LayoutWidget.REPS -> 70
+        LayoutWidget.LOG_SET -> 52
+        LayoutWidget.REST -> 56
+        LayoutWidget.WEIGHT_STEPS -> 54
         // The head, the buttons and the experimental modes' row.
-        LayoutModule.MODES -> if (item == MODES_IN_A_ROW) 60 + 54 + EXPERIMENTAL_ROW_DP else 60 + 198 + EXPERIMENTAL_ROW_DP
-        LayoutModule.ATTACHMENT -> 48
+        LayoutWidget.MODES -> if (item == MODES_IN_A_ROW) 60 + 54 + EXPERIMENTAL_ROW_DP else 60 + 198 + EXPERIMENTAL_ROW_DP
+        LayoutWidget.ATTACHMENT -> 48
         // Today's button goes beside the arrows in a full row, else under them.
-        LayoutModule.NAVIGATE -> if (fullWidth) 40 else 80
-        LayoutModule.FINISH -> 52
-        LayoutModule.DEMO -> 200
-        LayoutModule.ARM_SETUP -> 142
-        LayoutModule.LAST_TIME -> 24
-        LayoutModule.RECORDS -> 34
+        LayoutWidget.NAVIGATE -> if (fullWidth) 40 else 80
+        LayoutWidget.FINISH -> 52
+        LayoutWidget.DEMO -> 200
+        LayoutWidget.ARM_SETUP -> 142
+        LayoutWidget.LAST_TIME -> 24
+        LayoutWidget.RECORDS -> 34
         // The strip, with the spotter alert button in its heading.
-        LayoutModule.SYMMETRY, LayoutModule.SPEED -> 90
-        LayoutModule.UP_NEXT -> 50
+        LayoutWidget.SYMMETRY, LayoutWidget.SPEED -> 90
+        LayoutWidget.UP_NEXT -> 50
         // RoutineProgressStripView's own height: its header, bar and chips, or the compact line.
-        LayoutModule.PROGRESS -> if (item.version.id == "compact") 36 else 150
+        LayoutWidget.PROGRESS -> if (item.version.id == "compact") 36 else 150
         // ProgramWeekView: its heading, week tabs, days and the day's summary.
-        LayoutModule.PROGRAM -> 40 + 4 + 48 + 8 + 104 + 8 + 72
-        LayoutModule.HEART_RATE -> 54
+        LayoutWidget.PROGRAM -> 40 + 4 + 48 + 8 + 104 + 8 + 72
+        LayoutWidget.HEART_RATE -> 54
         // The error row with its 8 dp under it, and the player.
-        LayoutModule.MUSIC -> 40 + 48
-        LayoutModule.AUDIO -> 7 + 48 + 7
-        LayoutModule.COACH -> 50
-        LayoutModule.CABLE_BARS, LayoutModule.LIFTER, LayoutModule.STATUS, LayoutModule.MENU -> item.minHeightDp
+        LayoutWidget.MUSIC -> 40 + 48
+        LayoutWidget.AUDIO -> 7 + 48 + 7
+        LayoutWidget.COACH -> 50
+        LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS, LayoutWidget.MENU -> item.minHeightDp
     }
 
     /**
-     * The height a module always keeps, so that nothing that can come or go with the weight on moves the dial (a mode's
+     * The height a widget always keeps, so that nothing that can come or go with the weight on moves the dial (a mode's
      * percentage row, Finish after an automatic log, the Today button). What only changes with the weight off takes no
      * room until it shows, as on today's screen: a longer exercise name, the next exercise's details, the experimental
      * modes' row, the routine progress card (it comes with a routine). [neededHeightDp] counts those too, so there is always room for them.
      */
-    fun keptDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
-        LayoutModule.EXERCISE, LayoutModule.UP_NEXT, LayoutModule.PROGRESS -> 0
-        LayoutModule.MODES -> tallestDp(item, fullWidth) - EXPERIMENTAL_ROW_DP
+    fun keptDp(item: LayoutItem.Widget, fullWidth: Boolean): Int = when (item.widget) {
+        LayoutWidget.EXERCISE, LayoutWidget.UP_NEXT, LayoutWidget.PROGRESS -> 0
+        LayoutWidget.MODES -> tallestDp(item, fullWidth) - EXPERIMENTAL_ROW_DP
         else -> tallestDp(item, fullWidth)
     }
 
-    /** As low as a module is drawn in a row that never folds: a name of one line without a target, Up Next hidden by the lifter. */
-    fun lowestDp(item: LayoutItem.Module, fullWidth: Boolean): Int = when (item.module) {
-        LayoutModule.EXERCISE -> 70
+    /** As low as a widget is drawn in a row that never folds: a name of one line without a target, Up Next hidden by the lifter. */
+    fun lowestDp(item: LayoutItem.Widget, fullWidth: Boolean): Int = when (item.widget) {
+        LayoutWidget.EXERCISE -> 70
         else -> keptDp(item, fullWidth)
     }
 
@@ -266,12 +266,12 @@ object ScreenArrangement {
     /** Today's boxes that never fold, as low as they are drawn. */
     private val TODAY_LOWEST = mapOf(TodayBox.EXERCISE to 220, TodayBox.SETUP to 244, TodayBox.SET_DECK to 84)
 
-    /** The height a row that never folds takes with its gap above, without the rest timer, by its modules' [height]. */
-    private fun standingDp(row: PlanRow, height: (LayoutItem.Module, Boolean) -> Int = ::tallestDp): Int {
+    /** The height a row that never folds takes with its gap above, without the rest timer, by its widgets' [height]. */
+    private fun standingDp(row: PlanRow, height: (LayoutItem.Widget, Boolean) -> Int = ::tallestDp): Int {
         if (row.foldRank != null) return 0
         val columns = row.row!!.columns
         return columns.maxOf { column ->
-            val drawn = column.map { height(it as LayoutItem.Module, columns.size == 1) }.filter { it > 0 }
+            val drawn = column.map { height(it as LayoutItem.Widget, columns.size == 1) }.filter { it > 0 }
             drawn.sum() + (drawn.size - 1).coerceAtLeast(0) * STACK_GAP_DP
         } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
     }
@@ -280,7 +280,7 @@ object ScreenArrangement {
     private fun underWarnings(upper: List<PlanRow>): Boolean {
         var top = 0
         for (row in upper) {
-            if (top < WARNINGS_DP && (row.timer || row.modules.any { it in NOT_UNDER_WARNINGS })) return true
+            if (top < WARNINGS_DP && (row.timer || row.widgets.any { it in NOT_UNDER_WARNINGS })) return true
             top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, ::lowestDp)
         }
         return false
@@ -292,12 +292,12 @@ object ScreenArrangement {
      */
     fun neededHeightDp(plan: ScreenPlan): Int {
         fun height(row: PlanRow): Int {
-            val timer = if (row.timer) tallestDp(LayoutItem.Module(LayoutModule.REST), true) + ScreenLayoutChecker.ROW_GAP_DP else 0
+            val timer = if (row.timer) tallestDp(LayoutItem.Widget(LayoutWidget.REST), true) + ScreenLayoutChecker.ROW_GAP_DP else 0
             return maxOf(standingDp(row), timer)
         }
         val above = maxOf(WARNINGS_DP, plan.upper.sumOf { height(it) })
         return TOP_BAR_DP + QUEUED_BANNER_DP + above + plan.below.sumOf { height(it) } +
-            plan.underDial.sumOf { tallestDp(LayoutItem.Module(it), true) + ScreenLayoutChecker.ROW_GAP_DP } +
+            plan.underDial.sumOf { tallestDp(LayoutItem.Widget(it), true) + ScreenLayoutChecker.ROW_GAP_DP } +
             ScreenLayoutChecker.DIAL_MIN_DP
     }
 
@@ -306,17 +306,17 @@ object ScreenArrangement {
     const val STACK_GAP_DP = 8
     const val COLUMN_GAP_DP = ScreenLayoutChecker.COLUMN_GAP_DP
 
-    private val NOT_UNDER_WARNINGS = setOf(LayoutModule.REPS, LayoutModule.LOG_SET, LayoutModule.FINISH)
+    private val NOT_UNDER_WARNINGS = setOf(LayoutWidget.REPS, LayoutWidget.LOG_SET, LayoutWidget.FINISH)
 
     /** The one version besides the usual ones that can be built. */
-    private val MODES_IN_A_ROW = LayoutItem.Module(LayoutModule.MODES, LayoutModule.MODES.version("row")!!)
+    private val MODES_IN_A_ROW = LayoutItem.Widget(LayoutWidget.MODES, LayoutWidget.MODES.version("row")!!)
 
-    private val ARM_SETUP = LayoutItem.Module(LayoutModule.ARM_SETUP)
-    private val DEMO = LayoutItem.Module(LayoutModule.DEMO)
+    private val ARM_SETUP = LayoutItem.Widget(LayoutWidget.ARM_SETUP)
+    private val DEMO = LayoutItem.Widget(LayoutWidget.DEMO)
 
-    private val TELEMETRY_MODULES = setOf(LayoutModule.SYMMETRY, LayoutModule.SPEED)
-    private val MUSIC = row(LayoutModule.MUSIC)
-    private val AUDIO = row(LayoutModule.AUDIO)
+    private val TELEMETRY_WIDGETS = setOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
+    private val MUSIC = row(LayoutWidget.MUSIC)
+    private val AUDIO = row(LayoutWidget.AUDIO)
 
     private val TODAY_BOXES: Map<LayoutRow?, TodayBox> = mapOf(
         ROWS.getValue(ScreenPart.PROGRAM)[0] to TodayBox.PROGRAM,
@@ -332,17 +332,17 @@ object ScreenArrangement {
      * screen gives up the routine progress card before all of them. A built screen keeps it until late: a layout that
      * puts it at the top means it to be seen.
      */
-    private val FOLD_RANKS: List<Set<LayoutModule>> = listOf(
-        setOf(LayoutModule.HEART_RATE, LayoutModule.COACH),
-        TELEMETRY_MODULES,
-        setOf(LayoutModule.MUSIC, LayoutModule.AUDIO),
-        setOf(LayoutModule.PROGRAM),
-        setOf(LayoutModule.UP_NEXT),
-        setOf(LayoutModule.RECORDS),
-        setOf(LayoutModule.LAST_TIME),
-        setOf(LayoutModule.PROGRESS),
-        setOf(LayoutModule.ARM_SETUP),
-        setOf(LayoutModule.DEMO)
+    private val FOLD_RANKS: List<Set<LayoutWidget>> = listOf(
+        setOf(LayoutWidget.HEART_RATE, LayoutWidget.COACH),
+        TELEMETRY_WIDGETS,
+        setOf(LayoutWidget.MUSIC, LayoutWidget.AUDIO),
+        setOf(LayoutWidget.PROGRAM),
+        setOf(LayoutWidget.UP_NEXT),
+        setOf(LayoutWidget.RECORDS),
+        setOf(LayoutWidget.LAST_TIME),
+        setOf(LayoutWidget.PROGRESS),
+        setOf(LayoutWidget.ARM_SETUP),
+        setOf(LayoutWidget.DEMO)
     )
 
     private val CHANGES = Result.NotYet("its rows change between moments in another way than the rest timer taking a row's place")

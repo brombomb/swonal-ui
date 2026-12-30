@@ -20,7 +20,7 @@ class LayoutFilesTest {
 
     private fun plan(): ScreenPlan = (ScreenArrangement.of(flow) as ScreenArrangement.Result.Built).plan
 
-    private fun ids(rows: List<PlanRow>) = rows.map { row -> row.modules.joinToString(" ") { it.id } }
+    private fun ids(rows: List<PlanRow>) = rows.map { row -> row.widgets.joinToString(" ") { it.id } }
 
     @Test
     fun `every layout file in the app is accepted and drawn`() {
@@ -34,14 +34,14 @@ class LayoutFilesTest {
     }
 
     @Test
-    fun `flow has every module, the demo where setup has the arm guide`() {
+    fun `flow has every widget, the demo where setup has the arm guide`() {
         assertEquals("Flow", flow.name)
         val placed = LayoutMoment.values().flatMap { flow.guided.at(it).onScreen }.toSet()
-        assertEquals(LayoutModule.values().toSet(), placed)
+        assertEquals(LayoutWidget.values().toSet(), placed)
         val setup = flow.guided.at(LayoutMoment.SETUP).onScreen
         val ready = flow.guided.at(LayoutMoment.READY).onScreen
-        assertEquals(setOf(LayoutModule.ARM_SETUP), setup.toSet() - ready.toSet())
-        assertEquals(setOf(LayoutModule.DEMO), ready.toSet() - setup.toSet())
+        assertEquals(setOf(LayoutWidget.ARM_SETUP), setup.toSet() - ready.toSet())
+        assertEquals(setOf(LayoutWidget.DEMO), ready.toSet() - setup.toSet())
         assertNull(flow.freeLiftChanges)
         assertEquals(setOf(LayoutMoment.SETUP, LayoutMoment.REST), flow.guided.moments.keys)
     }
@@ -50,12 +50,12 @@ class LayoutFilesTest {
     fun `flow is built with its rows in the order it gives`() {
         val plan = plan()
         assertEquals(listOf("program", "progress", "exercise last-time navigate arm-setup attachment", "modes"), ids(plan.upper))
-        assertEquals(listOf(LayoutModule.WEIGHT_STEPS, LayoutModule.RECORDS), plan.underDial)
+        assertEquals(listOf(LayoutWidget.WEIGHT_STEPS, LayoutWidget.RECORDS), plan.underDial)
         assertEquals(listOf("symmetry speed", "reps log-set finish", "up-next", "heart-rate", "coach", "music audio"), ids(plan.below))
         // The rest timer takes balance and speed's place, as on today's screen.
         assertEquals("symmetry speed", ids(plan.below.filter { it.timer }).single())
         assertEquals(RestRule.AS_TODAY, plan.restRule)
-        assertEquals(emptySet<LayoutModule>(), plan.omitted)
+        assertEquals(emptySet<LayoutWidget>(), plan.omitted)
         assertEquals(listOf("exercise last-time navigate arm-setup attachment"), ids(plan.upper.filter { it.demoAfter }))
     }
 
