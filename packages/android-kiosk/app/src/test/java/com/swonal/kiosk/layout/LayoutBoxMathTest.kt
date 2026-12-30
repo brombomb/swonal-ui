@@ -41,34 +41,34 @@ class LayoutBoxMathTest {
     }
 
     /**
-     * A column where the dial gets what the unfolded rows leave of 400. The rows in [above] share a space that is never
-     * less than [floor], as the rows the warnings float over do.
+     * A column where the dial gets what the unfolded rows leave of 400, never less than 40. The rows in [above] share
+     * a space that is never less than [floor], as the rows the warnings float over do.
      */
     private fun fold(
         heights: Map<String, Int>, keep: Set<String> = emptySet(), min: Int = 220, above: Set<String> = emptySet(), floor: Int = 0
     ): Set<String> {
         var asked = emptySet<String>()
-        fun dial(): Int {
-            val shown = heights.filterKeys { it !in asked }
-            return 400 - shown.filterKeys { it !in above }.values.sum() - maxOf(floor, shown.filterKeys { it in above }.values.sum())
-        }
         return LayoutBoxMath.fold(
             heights.keys.toList(), keep,
-            fits = { asked = it; dial() >= min },
-            takesRoom = { heights.getValue(it) > 0 },
-            dialHeight = { dial() }
+            fits = {
+                asked = it
+                val shown = heights.filterKeys { row -> row !in asked }
+                val used = shown.filterKeys { row -> row !in above }.values.sum() + maxOf(floor, shown.filterKeys { row -> row in above }.values.sum())
+                maxOf(40, 400 - used) >= min
+            },
+            takesRoom = { heights.getValue(it) > 0 }
         )
     }
 
     @Test
-    fun `a row that gives the dial nothing isn't folded`() {
+    fun `a row that gives the dial nothing stays`() {
         val rows = mapOf("heart-rate" to 50, "demo" to 100)
         // Above the dial is as low as it gets already: only the row below helps.
-        assertEquals(setOf("demo"), fold(rows, min = 250, above = setOf("heart-rate"), floor = 160))
-        // It helps once it brings the space above down to the floor, if only in part.
-        assertEquals(setOf("heart-rate", "demo"), fold(mapOf("heart-rate" to 50, "demo" to 100), min = 1000, above = setOf("heart-rate"), floor = 20))
+        assertEquals(setOf("demo"), fold(rows, min = 230, above = setOf("heart-rate"), floor = 160))
         // What was folded stays folded while the weight may be on, whatever it gives.
-        assertEquals(setOf("heart-rate", "demo"), fold(rows, keep = setOf("heart-rate"), min = 250, above = setOf("heart-rate"), floor = 160))
+        assertEquals(setOf("heart-rate", "demo"), fold(rows, keep = setOf("heart-rate"), min = 230, above = setOf("heart-rate"), floor = 160))
+        // With the dial at its smallest a first row seems to give nothing, and is folded all the same.
+        assertEquals(setOf("footer", "dock"), fold(mapOf("footer" to 100, "dock" to 300, "strip" to 100), min = 290))
     }
 
     @Test
