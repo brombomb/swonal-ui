@@ -13,6 +13,7 @@ import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -173,6 +174,26 @@ class LocalDaemonWeightAckTest {
         repeat(3) { client.frame(daemon2, 45.0) }
         assertFalse(ack.confirmed, "acknowledged on another socket")
         assertTrue(client.pingAfter(first) { true } == null, "a ping sent on a closed socket")
+        client.stop()
+    }
+
+    @Test
+    fun `link_lost and snapshot frames reading off never count toward a weight-off confirmation`() {
+        enqueueDaemonConnection(0)
+        val (client, daemon) = connect()
+        repeat(3) { client.frame(daemon, 45.0, linkLost = true) }
+        daemon.send("""{"type":"telemetry","weight_enabled":false,"snapshot":true,"applied_resistance_lb":900.0}""")
+        waitUntil("the snapshot passed on") { passedOn.any { it.appliedResistanceLb == 900.0 } }
+        assertEquals(0L, client.telemetrySnapshot().frames)
+        assertEquals(0L, client.telemetrySnapshot().offRun)
+
+        repeat(3) { client.frame(daemon, 45.0) }
+        assertEquals(3L, client.telemetrySnapshot().offRun)
+
+        // Reading on, such a frame still ends the off run: never dropped.
+        daemon.send("""{"type":"telemetry","weight_enabled":true,"link_lost":true,"applied_resistance_lb":901.0}""")
+        waitUntil("the frame reading on") { passedOn.any { it.appliedResistanceLb == 901.0 } }
+        assertEquals(0L, client.telemetrySnapshot().offRun)
         client.stop()
     }
 }

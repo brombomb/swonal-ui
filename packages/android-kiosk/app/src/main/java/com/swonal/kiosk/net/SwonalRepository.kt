@@ -3150,7 +3150,8 @@ class SwonalRepository(
                 // Paired only on the current socket, and only with a press on that same socket: a closing one's late
                 // events never mark the new one's presses, nor does its held press mark a press on its replacement.
                 if (via == null || via === serverWs) serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs(), via)
-                handleSafetyEvent(msg.event)
+                // Planned sleep: a lost motor link is no cutout, as on the local link.
+                if (!(motorLinkLossPlanned && msg.event.reason == MOTOR_LINK_LOST)) handleSafetyEvent(msg.event)
             }
             is WsInboundMessage.Handle -> {
                 val held = (via == null || via === serverWs) && serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs(), via)

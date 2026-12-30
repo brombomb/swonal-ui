@@ -517,7 +517,10 @@ class LocalDaemonFailSafeClient(
                     // A sleeping motor's frame only says the daemon is alive: nobody is reading the
                     // board, so its "off" confirms nothing.
                     if (msg.frame.motorState != DeepSleepPolicy.MOTOR_STATE_SLEEPING) {
-                        frameCounter.record(msg.frame.weightEnabled)
+                        // A link_lost or snapshot frame isn't the board reading off; one reading on still counts.
+                        if (msg.frame.weightEnabled || (!msg.frame.linkLost && !msg.frame.snapshot)) {
+                            frameCounter.record(msg.frame.weightEnabled)
+                        }
                         if (!msg.frame.linkLost) onMotorSupervised?.invoke()
                     }
                     _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))

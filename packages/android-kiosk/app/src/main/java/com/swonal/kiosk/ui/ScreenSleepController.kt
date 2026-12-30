@@ -5,6 +5,7 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -322,9 +323,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             existing.update(secondsLeft)
             return
         }
-        val st = app.repository.uiStateFlow.value
-        val palette = st.palette(SwonalThemeTokens.isSystemNight(activity)).withStyle(ThemeStyleGate.shown)
-        warningDialog = ScreenSleepWarningDialog(activity, palette) {
+        warningDialog = ScreenSleepWarningDialog(activity, palette()) {
             IdleActivityTracker.noteActivity()
             dismissWarning()
         }.also {
@@ -332,6 +331,9 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             runCatching { it.show() }
         }
     }
+
+    private fun palette(): SwonalPalette = app.repository.uiStateFlow.value
+        .palette(SwonalThemeTokens.isSystemNight(activity)).withStyle(ThemeStyleGate.shown)
 
     private fun dismissWarning() {
         val dlg = warningDialog ?: return
@@ -349,7 +351,12 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
 
     private fun showOverlay(): ScreenBlankOverlay? {
         if (activity.isFinishing || activity.isDestroyed) return null
-        val overlay = ScreenBlankOverlay(activity) { wake() }
+        val overlay = ScreenBlankOverlay(
+            activity,
+            palette(),
+            onWeightOff = { app.repository.disableWeight(reportIfUnanswered = true) },
+            onWake = { wake() }
+        )
         blankOverlay = overlay
         if (runCatching { overlay.show() }.isFailure) {
             blankOverlay = null
@@ -538,6 +545,8 @@ private class ScreenSleepWarningDialog(
 @SuppressLint("ClickableViewAccessibility")
 private class ScreenBlankOverlay(
     context: Context,
+    palette: SwonalPalette,
+    private val onWeightOff: () -> Unit,
     private val onWake: () -> Unit
 ) : Dialog(context, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen) {
 
@@ -548,10 +557,37 @@ private class ScreenBlankOverlay(
         visibility = View.GONE
     }
 
+    /** The waking cover hides the dial: its own WEIGHT OFF, whatever the telemetry says. */
+    private val weightOff = TextView(context).apply {
+        val d = context.resources.displayMetrics.density
+        text = "WEIGHT OFF"
+        contentDescription = "Weight off"
+        textSize = 30f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        typeface = SwonalFonts.interExtraBold(context)
+        setTextColor(palette.criticalText)
+        // The banner's fill is see-through: an opaque one under it, so light theme's dark text reads on black.
+        background = LayerDrawable(
+            arrayOf(
+                GradientDrawable().apply { setColor(palette.bgDialog); cornerRadius = 16f * d },
+                palette.criticalBannerDrawable(d, 16f, interactive = true)
+            )
+        )
+        minHeight = dp(96)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onWeightOff() }
+        visibility = View.GONE
+    }.also { PressFeedback.attachSingle(it) }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
     /** Shows [text] at the screen's usual brightness, on the same touch-swallowing cover. */
     fun showMessage(text: String) {
         message.text = text
         message.visibility = View.VISIBLE
+        weightOff.visibility = View.VISIBLE
         window?.apply {
             attributes = attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
         }
@@ -566,6 +602,9 @@ private class ScreenBlankOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             ))
+            addView(weightOff, FrameLayout.LayoutParams(dp(360), dp(96), Gravity.CENTER).apply {
+                topMargin = dp(200) // under the message
+            })
             setOnTouchListener { _, ev ->
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) onWake()
                 true

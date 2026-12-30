@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
@@ -616,5 +617,22 @@ class MotorUnreachableTest {
         repo.setMotorAsleep(true, linkLossPlanned = false)
         sendFromDaemon(lost)
         withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent?.reason != "MOTOR_LINK_LOST") delay(10) }
+    }
+
+    @Test
+    fun `a lost motor link relayed by the server raises no cutout during planned sleep, anything else does`() = withRepo {
+        fun relay(reason: String) =
+            repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = reason)))
+        streamFrames(weightOn = false)
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        relay("MOTOR_LINK_LOST")
+        assertEquals(null, repo.uiStateFlow.value.safetyEvent)
+        // Only that reason is skipped.
+        relay("UNCOMMANDED_HARDWARE_ENGAGE")
+        assertEquals("UNCOMMANDED_HARDWARE_ENGAGE", repo.uiStateFlow.value.safetyEvent?.reason)
+        // Going to sleep or waking: a real loss.
+        repo.setMotorAsleep(true, linkLossPlanned = false)
+        relay("MOTOR_LINK_LOST")
+        assertEquals("MOTOR_LINK_LOST", repo.uiStateFlow.value.safetyEvent?.reason)
     }
 }
