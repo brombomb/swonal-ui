@@ -925,11 +925,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}
       >
         <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!isSyncHub ? (
               <>
                 <a
-                  href="/"
+                  href="/kiosk"
                   className="elevated-pill px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 hover:opacity-90"
                 >
                   <ArrowLeft size={15} />
@@ -1425,21 +1425,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="space-y-1 min-w-[200px] flex-1">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-base font-black tracking-tight">{tmpl.name}</h3>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="min-w-0 break-words text-base font-black tracking-tight">{tmpl.name}</h3>
                               {owner && (
                                 <span
-                                  className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
+                                  className="min-w-0 max-w-full px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5"
                                   style={{
                                     backgroundColor: `${owner.accentColor || '#00F0FF'}25`,
                                     color: owner.accentColor || '#00F0FF',
                                   }}
                                 >
                                   <span
-                                    className="w-1.5 h-1.5 rounded-full"
+                                    className="w-1.5 h-1.5 shrink-0 rounded-full"
                                     style={{ backgroundColor: owner.accentColor || '#00F0FF' }}
                                   />
-                                  {owner.name}
+                                  <span className="min-w-0 break-words">{owner.name}</span>
                                 </span>
                               )}
                             </div>
@@ -1480,12 +1480,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                           </div>
 
                           {/* Actions */}
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               onClick={() => void handleQueueProgram(tmpl.id, tmpl.name, tmpl.userId)}
                               disabled={queueingProgramId !== null}
-                              className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
+                              className="min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
                               style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
                               title="Queue workout directly on Tonal Kiosk screen"
                             >
@@ -1497,7 +1497,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleShareProgramToSwocial(tmpl.id, tmpl.name, tmpl.userId)}
                               disabled={isSharing}
-                              className="surface-card px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
+                              className="surface-card min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title="Share routine template with friends on Swocial"
                             >
@@ -1508,7 +1508,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                             <button
                               type="button"
                               onClick={() => setExpandedProgramId(isExpanded ? null : tmpl.id)}
-                              className="surface-card px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors"
+                              className="surface-card min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title={isExpanded ? 'Hide routine details' : 'View exercise list'}
                             >
@@ -1520,7 +1520,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleToggleArchiveProgram(tmpl.id, tmpl.name, !archived)}
                               disabled={isArchiving}
-                              className="surface-card px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
+                              className="surface-card min-h-[44px] px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
                               style={{ borderColor: 'var(--border-subtle)' }}
                               title={
                                 archived
@@ -1536,7 +1536,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                               type="button"
                               onClick={() => void handleDeleteProgram(tmpl.id, tmpl.name)}
                               disabled={isDeleting}
-                              className="p-1.5 rounded-xl text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
+                              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-xl text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-50"
                               title="Delete routine template"
                             >
                               <Trash2 size={15} />

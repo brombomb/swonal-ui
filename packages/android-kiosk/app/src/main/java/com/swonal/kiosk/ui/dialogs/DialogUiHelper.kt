@@ -21,6 +21,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.DialogFragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.launch
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.audio.VolumeKeyAdoption
@@ -74,6 +78,39 @@ abstract class BaseSwonalDialog : DialogFragment() {
     protected open val maxDialogWidthDp: Int = 460
     protected open val cancelableOnOutside: Boolean = true
     protected open val isFullScreen: Boolean = false
+    /**
+     * Hardware safety invariant: non-emergency modals auto-dismiss immediately if weight engages
+     * on either UI telemetry or direct local daemon telemetry so the main WEIGHT OFF dial is never
+     * obstructed. Subclasses with custom safety-dismiss flows or mandatory lock screens override.
+     */
+    protected open val dismissOnWeightEngaged: Boolean = true
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        if (!dismissOnWeightEngaged) return
+        if (repo.isWeightCurrentlyEngaged()) {
+            dismissAllowingStateLoss()
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    repo.telemetryFlow.collect { frame ->
+                        if ((frame.weightEnabled || repo.isWeightCurrentlyEngaged()) && isAdded && !isRemoving) {
+                            dismissAllowingStateLoss()
+                        }
+                    }
+                }
+                launch {
+                    repo.localDaemon.localTelemetry.collect { frame ->
+                        if ((frame.weightEnabled || repo.isWeightCurrentlyEngaged()) && isAdded && !isRemoving) {
+                            dismissAllowingStateLoss()
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val themeRes = if (isFullScreen) {

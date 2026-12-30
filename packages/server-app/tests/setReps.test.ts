@@ -439,6 +439,96 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
     expect(replay(t2, [[0, true], [5, true], [0, false]])).toBe(5);
   });
 
+  describe('a routine set paused before its target', () => {
+    const LOAD = { target_weight_lb: 40, profile_mode: 'standard', modifier_pct: 0 };
+    /** Weight on, `reps` counted one by one, weight off (the V1 board reads 0 in that frame). */
+    const engagement = (t: SetRepTracker, reps: number, target: number | null, load = LOAD, key = KEY) => {
+      for (let r = 0; r <= reps; r++) t.onFrame(r, key, true, target, load);
+      return t.onFrame(0, key, false, target, load);
+    };
+
+    it('goes on from its held count, also twice, and reaches the auto-log', () => {
+      const t = new SetRepTracker();
+      expect(engagement(t, 3, 8)).toBe(3);
+      expect(t.pausedReps).toBe(0);
+      expect(engagement(t, 2, 8)).toBe(5);
+      expect(t.pausedReps).toBe(3);
+      expect(engagement(t, 0, 8)).toBe(5);
+      expect(engagement(t, 3, 8)).toBe(8);
+      expect(autoLogReps(t.setReps, 8)).toBe(8);
+      t.reset();
+      expect(engagement(t, 2, 8)).toBe(2);
+    });
+
+    it('is replaced once at its target, or with no target', () => {
+      for (const target of [5, 4, null]) {
+        const t = new SetRepTracker();
+        engagement(t, 5, target);
+        expect(engagement(t, 2, target)).toBe(2);
+      }
+    });
+
+    it('is replaced at another weight, mode or modifier', () => {
+      const ecc = { target_weight_lb: 40, profile_mode: 'eccentric', modifier_pct: 20 };
+      for (const change of [{ target_weight_lb: 45 }, { profile_mode: 'chains' }, { modifier_pct: 25 }]) {
+        const t = new SetRepTracker();
+        engagement(t, 3, 8, ecc);
+        expect(engagement(t, 2, 8, { ...ecc, ...change })).toBe(2);
+      }
+    });
+
+    it('is replaced when the board restarts its count with the weight on', () => {
+      const t = new SetRepTracker();
+      for (const r of [0, 1, 2, 3, 0, 1]) t.onFrame(r, KEY, true, 8, LOAD);
+      expect(t.setReps).toBe(1);
+    });
+
+    it('sees a new engagement on a board that keeps its count at weight off and shows no 0 between', () => {
+      const t = new SetRepTracker();
+      const heavier = { ...LOAD, target_weight_lb: 50 };
+      t.onFrame(3, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, false, 8, LOAD);
+      expect(t.onFrame(1, KEY, true, 8, LOAD)).toBe(4);
+      t.onFrame(1, KEY, false, 8, LOAD);
+      t.onFrame(0, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, true, 8, LOAD);
+      t.onFrame(3, KEY, false, 8, LOAD);
+      expect(t.onFrame(1, KEY, true, 8, heavier)).toBe(1);
+    });
+
+    it('never adds the reps of a late frame that reads the weight off', () => {
+      const t = new SetRepTracker();
+      engagement(t, 5, 8);
+      for (let i = 0; i < 3; i++) {
+        expect(t.onFrame(5, KEY, false, 8, LOAD)).toBe(5);
+        expect(t.onFrame(0, KEY, false, 8, LOAD)).toBe(5);
+      }
+      expect(engagement(t, 2, 8)).toBe(7);
+      // Nor does it drop the reps from before the pause.
+      expect(t.onFrame(2, KEY, false, 8, LOAD)).toBe(7);
+      expect(engagement(t, 1, 8)).toBe(8);
+    });
+
+    it('never goes on for another set', () => {
+      const t = new SetRepTracker();
+      engagement(t, 3, 8);
+      expect(engagement(t, 2, 8, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-bench' }))).toBe(2);
+    });
+
+    it('goes on through trackSetReps, which reads the weight and load from the frame', () => {
+      const t = new SetRepTracker();
+      const frame = (rep_count: number, weight_enabled: boolean, target_weight_lb = 40) => ({
+        ...LOAD, rep_count, weight_enabled, target_weight_lb,
+      });
+      const feed = (f: ReturnType<typeof frame>) => trackSetReps(t, f, KEY, 8);
+      [frame(0, true), frame(3, true), frame(0, false), frame(0, true)].forEach(feed);
+      expect(feed(frame(1, true))).toBe(4);
+      feed(frame(0, false));
+      feed(frame(0, true, 45));
+      expect(feed(frame(1, true, 45))).toBe(1);
+    });
+  });
+
   it('works the same with a board that keeps the count at weight off', () => {
     const t = new SetRepTracker();
     expect(replay(t, [[0, true], [4, true], [4, false]])).toBe(4);

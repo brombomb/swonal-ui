@@ -1020,7 +1020,18 @@ class CloudSyncManager(
         val manifestBody = client.newCall(manifestReq).execute().use { resp ->
             if (resp.code == 404) return@withContext 0 // older server without media manifest
             if (!resp.isSuccessful) return@withContext 0
-            resp.body?.string().orEmpty()
+            val stream = resp.body?.byteStream() ?: return@withContext 0
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0L
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_MANIFEST_BYTES) return@withContext 0
+                out.write(buf, 0, n)
+            }
+            out.toString("UTF-8")
         }
         val rootObj = runCatching { SwonalJson.parseToJsonElement(manifestBody).jsonObject }.getOrNull()
             ?: return@withContext 0
@@ -1034,10 +1045,14 @@ class CloudSyncManager(
             val expectedSha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
             val sizeBytes = obj["sizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
             if (!SAFE_MEDIA_REL_PATH.matches(relPath) || relPath.contains("..")) continue
+            if (!SHA256_HEX_REGEX.matches(expectedSha)) continue
             if (sizeBytes <= 0L || sizeBytes > MAX_SYNC_MEDIA_BYTES) continue
             val fileName = relPath.removePrefix("media/")
+            if (fileName.startsWith(".")) continue
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext !in ALLOWED_SYNC_MEDIA_EXTS) continue
             val dest = java.io.File(mediaDir, fileName)
-            if (dest.isFile && expectedSha.isNotEmpty() && sha256Hex(dest) == expectedSha) {
+            if (dest.isFile && sha256Hex(dest) == expectedSha) {
                 continue
             }
             val dlReq = runCatching { peer.request("/$relPath").get().build() }
@@ -1061,7 +1076,11 @@ class CloudSyncManager(
                     }
                     true
                 }
-                if (ok && (expectedSha.isEmpty() || sha256Hex(tmp) == expectedSha)) {
+                if (ok && sha256Hex(tmp) == expectedSha) {
+                    if (!peer.current()) {
+                        runCatching { tmp.delete() }
+                        return@withContext downloaded
+                    }
                     if (!tmp.renameTo(dest)) {
                         tmp.copyTo(dest, overwrite = true)
                         runCatching { tmp.delete() }
@@ -1093,6 +1112,10 @@ class CloudSyncManager(
     companion object {
         private const val TAG = "CloudSyncManager"
         private val SAFE_MEDIA_REL_PATH = Regex("^media/[A-Za-z0-9._-]{1,128}$")
+        private val SHA256_HEX_REGEX = Regex("^[a-f0-9]{64}$")
+        // Non-executable allowlist: synced media is served under the kiosk origin (filesDir/media).
+        private val ALLOWED_SYNC_MEDIA_EXTS = setOf("mp4", "webm", "gif", "png", "jpg", "jpeg", "webp")
+        private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
         private const val MAX_SYNC_MEDIA_BYTES = 50L * 1024L * 1024L
 
         /** How long a server that answered 404 for /api/themes isn't asked again (except on a new sync socket). */

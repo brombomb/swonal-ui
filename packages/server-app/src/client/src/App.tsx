@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Lock, RefreshCw } from 'lucide-react';
 import { useSwonalState } from './hooks/useSwonalState';
 import { BOOTSTRAP_SLOW_THRESHOLD_MS, shouldShowBootstrapScreen } from './utils/bootstrapState';
+import { openingPathname } from './utils/phoneLanding';
 
 const CompanionView = lazy(() => import('./components/CompanionView').then(m => ({ default: m.CompanionView })));
 const HistoryView = lazy(() => import('./components/HistoryView').then(m => ({ default: m.HistoryView })));
@@ -120,9 +121,7 @@ function BootstrapStatusScreen({
 
 function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
   const swonal = useSwonalState();
-  const [pathname] = useState(() =>
-    typeof window !== 'undefined' ? window.location.pathname : '/'
-  );
+  const [pathname] = useState(() => (typeof window !== 'undefined' ? openingPathname() : '/'));
   const [scale, setScale] = useState(1);
 
   const isCompanion = pathname.startsWith('/companion');

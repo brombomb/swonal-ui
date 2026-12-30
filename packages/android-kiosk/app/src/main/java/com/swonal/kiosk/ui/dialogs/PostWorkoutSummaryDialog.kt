@@ -53,6 +53,7 @@ import kotlin.math.max
 class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 640
+    override val dismissOnWeightEngaged: Boolean = false
 
     private var motion: SummaryMotion? = null
     private var breakdownExpanded = false

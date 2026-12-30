@@ -160,6 +160,7 @@ class MainActivity : AppCompatActivity() {
     /** The font family [applyUiFonts] last set on the main screen's views. */
     private var appliedFontFamily: ThemeFontFamily? = null
     private var profileMenu: PopupWindow? = null
+    private var quickPrefsMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
     private var lastMediaGeneration = -1L
@@ -414,6 +415,9 @@ class MainActivity : AppCompatActivity() {
         // (stock Tonal, the system) may have changed it while the kiosk was away.
         app.deviceVolume.restore()
         renderBootMotorNotice()
+        com.swonal.kiosk.service.StockOverlayService.consumePendingReturnError()?.let { msg ->
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
         // If the user returned after cancelling or dismissing the fallback system installer,
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
@@ -518,6 +522,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         profileMenu?.dismiss()
+        quickPrefsMenu?.dismiss()
         super.onStop()
         audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)
@@ -534,6 +539,9 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         handleLaunchIntent(intent)
         renderBootMotorNotice()
+        com.swonal.kiosk.service.StockOverlayService.consumePendingReturnError()?.let { msg ->
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun openMediaBrowserDialog() {
@@ -1056,7 +1064,12 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
-            KioskPopups.showQuickPreferences(
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(this, "Disengage weight before opening Settings", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            quickPrefsMenu?.dismiss()
+            val popup = KioskPopups.showQuickPreferences(
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
@@ -1074,14 +1087,20 @@ class MainActivity : AppCompatActivity() {
                     }
                 },
                 onOpenApplicationSettings = {
-                    showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
+                    if (!repo.isWeightCurrentlyEngaged()) {
+                        showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
+                    }
                 },
                 onLaunchStockTonal = { launchStockTonalUi() },
                 onOpenBugReport = {
-                    showDialogOnce("bug_report") { com.swonal.kiosk.ui.dialogs.BugReportDialog() }
+                    if (!repo.isWeightCurrentlyEngaged()) {
+                        showDialogOnce("bug_report") { com.swonal.kiosk.ui.dialogs.BugReportDialog() }
+                    }
                 },
                 onOpenDeveloperTools = {
-                    showDialogOnce("app_drawer") { AppDrawerDialog() }
+                    if (!repo.isWeightCurrentlyEngaged()) {
+                        showDialogOnce("app_drawer") { AppDrawerDialog() }
+                    }
                 },
                 onSleep = {
                     lifecycleScope.launch {
@@ -1093,6 +1112,8 @@ class MainActivity : AppCompatActivity() {
                 onRestart = { runPowerAction(com.swonal.kiosk.util.DevicePower.Action.RESTART) },
                 onShutDown = { runPowerAction(com.swonal.kiosk.util.DevicePower.Action.SHUT_DOWN) }
             )
+            popup.setOnDismissListener { if (quickPrefsMenu === popup) quickPrefsMenu = null }
+            quickPrefsMenu = popup
         }
         binding.btnHardwareStatus.setOnClickListener {
             showDialogOnce("diagnostics") { DiagnosticsDialog() }
@@ -1720,6 +1741,7 @@ class MainActivity : AppCompatActivity() {
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
                             profileMenu?.dismiss()
+        quickPrefsMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                             app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
@@ -1742,6 +1764,7 @@ class MainActivity : AppCompatActivity() {
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
                             profileMenu?.dismiss()
+        quickPrefsMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                             app.mediaStageController.minimizeForSafety()
                         } else if (lastObservedWeightEngaged) {
@@ -2411,6 +2434,7 @@ class MainActivity : AppCompatActivity() {
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
             profileMenu?.dismiss()
+        quickPrefsMenu?.dismiss()
             app.mediaStageController.minimize()
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
@@ -3053,6 +3077,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun rebuildProfilePills(ui: KioskUiState) {
         profileMenu?.dismiss()
+        quickPrefsMenu?.dismiss()
         val container = binding.profilePillsContainer
         container.removeAllViews()
         if (ui.users.size > 2) {

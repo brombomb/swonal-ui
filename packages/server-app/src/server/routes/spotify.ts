@@ -495,34 +495,38 @@ export function createSpotifyRouter(
     return `https://accounts.spotify.com/authorize?${params.toString()}`;
   };
 
-  router.get('/speaker-status', async (_req, res) => {
-    const spotify = musicRegistry.get('spotify') as {
-      getTonalSpeakerStatus?: () => Promise<Record<string, unknown> | null>;
-    };
-    const st =
-      typeof spotify.getTonalSpeakerStatus === 'function'
-        ? await spotify.getTonalSpeakerStatus()
-        : null;
-    if (!st) {
+  router.get('/speaker-status', async (_req, res, next) => {
+    try {
+      const spotify = musicRegistry.get('spotify') as {
+        getTonalSpeakerStatus?: () => Promise<Record<string, unknown> | null>;
+      };
+      const st =
+        typeof spotify.getTonalSpeakerStatus === 'function'
+          ? await spotify.getTonalSpeakerStatus()
+          : null;
+      if (!st) {
+        res.json({
+          daemonOnline: false,
+          running: false,
+          hasCachedCredentials: false,
+          authenticatedUser: null,
+          deviceName: 'Tonal Speakers',
+        });
+        return;
+      }
       res.json({
-        daemonOnline: false,
-        running: false,
-        hasCachedCredentials: false,
-        authenticatedUser: null,
-        deviceName: 'Tonal Speakers',
+        daemonOnline: true,
+        running: Boolean(st.running),
+        hasCachedCredentials: Boolean(st.has_cached_credentials),
+        authenticatedUser: st.authenticated_user ?? null,
+        deviceName: st.device_name ?? 'Tonal Speakers',
+        activeAudioClients: st.active_audio_clients ?? 0,
+        isStreamingAudio: Boolean(st.is_streaming_audio),
+        wlanIp: st.wlan_ip ?? null,
       });
-      return;
+    } catch (err) {
+      next(err);
     }
-    res.json({
-      daemonOnline: true,
-      running: Boolean(st.running),
-      hasCachedCredentials: Boolean(st.has_cached_credentials),
-      authenticatedUser: st.authenticated_user ?? null,
-      deviceName: st.device_name ?? 'Tonal Speakers',
-      activeAudioClients: st.active_audio_clients ?? 0,
-      isStreamingAudio: Boolean(st.is_streaming_audio),
-      wlanIp: st.wlan_ip ?? null,
-    });
   });
 
   router.get('/speaker-auth/url', (req, res) => {
