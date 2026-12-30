@@ -194,6 +194,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
     ): View {
         val ui = repo.uiStateFlow.value
         if (arguments?.getBoolean("calendar") == true) selectedTab = 2
+        if (savedInstanceState == null) arguments?.getInt("tab", -1)?.takeIf { it in 0..2 }?.let { selectedTab = it }
         showingDay = arguments?.containsKey("date") == true
         val root = createCardRoot(18)
         root.addView(createDialogHeader("Workout Library"))

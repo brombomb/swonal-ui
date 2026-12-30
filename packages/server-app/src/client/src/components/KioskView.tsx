@@ -1,8 +1,10 @@
+import { newLookOn } from '../utils/newLook';
 import { isTimedOnly } from '../utils/setPlan';
 import { closeLoadedLibrary } from '../utils/workoutStart';
 import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
+import { KioskLook } from './KioskLook';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { KioskCableBar } from './KioskCableBar';
@@ -330,6 +332,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [mockStatusMsg, setMockStatusMsg] = useState<string | null>(null);
   const [isMockMode, setIsMockMode] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
+  // The new look, or this screen: chosen in this browser, and only with the weight off.
+  const [newLook, setNewLook] = useState(newLookOn);
+  const chooseLook = (next: boolean) => {
+    if (telemetry.weight_enabled) return;
+    window.localStorage.setItem('swonal_new_look', next ? '1' : '0');
+    setShowQuickSettings(false);
+    setNewLook(next);
+  };
   const quickSettingsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1239,8 +1249,43 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         style={{ background: 'radial-gradient(circle, var(--accent-muted) 0%, transparent 70%)' }}
       />
 
+      {newLook && (
+        <KioskLook
+          swonal={swonal}
+          light={isLightTheme}
+          listening={isListening}
+          onLibrary={openLibrary}
+          onKeypad={() => {
+            const currentShown =
+              activeUnit === 'KG' ? displayWeight.toFixed(1).replace(/\.0$/, '') : String(Math.round(displayWeight));
+            setWeightInputDraft(currentShown);
+            setWeightReplaceNext(true);
+            setWeightKeypadBar(activeBar);
+            setWeightKeypadNotice(null);
+            weightDialogRef.current?.showModal();
+          }}
+          onMusic={() => {
+            void refreshMusicNow();
+            musicDialogRef.current?.showModal();
+          }}
+          onVoice={toggleVoiceListening}
+          onFriends={() => {
+            void loadKioskFriendsData();
+            friendsDialogRef.current?.showModal();
+          }}
+          onProfiles={() => profileDialogRef.current?.showModal()}
+          onPhone={() => qrDialogRef.current?.showModal()}
+          onHardware={() => {
+            void refreshHaStatus();
+            void refreshCalibration();
+            mockDialogRef.current?.showModal();
+          }}
+          onClassic={() => chooseLook(false)}
+        />
+      )}
+
       {/* TOP STATUS BAR */}
-      <header className="relative surface-card rounded-3xl px-6 py-4 flex items-center justify-between gap-4 z-30">
+      {!newLook && <header className="relative surface-card rounded-3xl px-6 py-4 flex items-center justify-between gap-4 z-30">
         {/* Household Profile Quick Switcher */}
         <div className="flex items-center gap-3">
           <ProfileSwitcher
@@ -1423,6 +1468,16 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
                 <button
                   type="button"
+                  onClick={() => chooseLook(true)}
+                  disabled={telemetry.weight_enabled}
+                  className="w-full elevated-pill py-3 px-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40"
+                >
+                  <Sparkles size={16} style={{ color: 'var(--accent-ink)' }} />
+                  <span>Try the New Look (Beta)</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => {
                     setShowQuickSettings(false);
                     profileDialogRef.current?.showModal();
@@ -1532,11 +1587,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             />
           </button>
         </div>
-      </header>
+      </header>}
 
       {/* NOTIFICATION BANNERS (QUEUED WORKOUT / SAFETY CUTOUT): over the exercise card, so they never move or cover
           the load dial and its WEIGHT OFF */}
-      <div className="relative z-20 h-4 shrink-0">
+      <div className={newLook ? 'absolute inset-x-10 top-[150px] z-20 h-4' : 'relative z-20 h-4 shrink-0'}>
         <div className="absolute inset-x-0 top-4 space-y-3">
         {safetyEvent && (
           <div
@@ -1621,7 +1676,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
       {/* CENTER WORKOUT STAGE: grouped by task like the machine's own screen: exercise, setup, set, live form, weight,
           coach. The heights above the dial are fixed, so nothing that comes and goes moves WEIGHT OFF. */}
-      <main className="flex-1 min-h-0 flex flex-col gap-4">
+      {!newLook && <main className="flex-1 min-h-0 flex flex-col gap-4">
         {/* 1. Exercise: what to do now, what's next, and the form demo */}
         <section className="surface-card rounded-3xl p-5 h-[304px] shrink-0 flex gap-5">
           <div className="min-w-0 flex-1 flex flex-col gap-3">
@@ -2666,7 +2721,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         </div>
         )}
         </div>
-      </main>
+      </main>}
 
 
 

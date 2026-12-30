@@ -43,11 +43,11 @@ class AccessoryCatalogTest {
             muscleGroup = "Legs",
             accessory = "ANKLE_STRAPS",
             recommendedHeight = 1,
-            recommendedRotation = 1,
+            recommendedRotation = 2,
             recommendedAngle = 1,
             unilateral = true
         )
-        val arms = ArmPositions(height = ArmAxis(1, 1), rotation = ArmAxis(1, 1), angle = ArmAxis(1, 1))
+        val arms = ArmPositions(height = ArmAxis(1, 1), rotation = ArmAxis(2, 2), angle = ArmAxis(1, 1))
 
         val onHandles = ArmAlignmentHelper.evaluate(TelemetryFrame(accessory = "HANDLES", armPositions = arms), kickback)
         assertEquals(ArmAlignmentStatus.ADJUST, onHandles.status)

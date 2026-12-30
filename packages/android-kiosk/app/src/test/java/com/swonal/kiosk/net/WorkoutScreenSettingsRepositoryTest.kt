@@ -272,8 +272,10 @@ class WorkoutScreenSettingsRepositoryTest {
                 // same socket, then nothing more from its daemon: the stream stalls, the socket stays open.
                 sendFrame(weightEnabled = false)
                 awaitTrue("the last local frame in") { daemon.isLastTelemetryFresh(50L) }
+                val before = r.engageRequestFlow.value
                 sendLocal("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
                 awaitTrue("the engage request noted") { !r.workoutScreenMayChange() }
+                awaitTrue("the request published without a frame") { r.engageRequestFlow.value > before }
 
                 // Relayed off frames after the request resolve it for loadBlockedNow once the settle
                 // window passes, while this Tonal's pre-request frame is still inside the freshness window.

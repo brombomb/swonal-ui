@@ -70,7 +70,8 @@ describe('kiosk view weight keypad wiring', () => {
       opens.push(at);
       at = src.indexOf('weightDialogRef.current?.showModal()', at + 1);
     }
-    expect(opens).toHaveLength(2);
+    // The weight number by tap and by key, and the new look.
+    expect(opens).toHaveLength(3);
     opens.forEach((open, i) => {
       // This open path's own seed: after the previous showModal, so one path can't vouch for another.
       const seed = src.lastIndexOf('setWeightInputDraft(currentShown);', open);

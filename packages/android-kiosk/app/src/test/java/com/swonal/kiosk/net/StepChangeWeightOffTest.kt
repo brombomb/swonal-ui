@@ -2484,6 +2484,32 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a weight turned to on the ring and refused is never loaded later`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":25.0}"""
+        daemonSends(frame(on = false))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 25.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        repo.enterWeight(50.0, offOnly = true)
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+        // A handle press got there first
+        daemonSends(frame(on = true))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        withTimeout(5_000) { while (!repo.loadRefusalBackoffForTest()) delay(5) }
+        assertNull(repo.owedWeightForTest())
+        daemonSends(frame(on = false))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.weightEnabled || !repo.weightOffConfirmedForTest()) delay(10) }
+        withTimeout(10_000) { while (repo.loadRefusalBackoffForTest()) delay(10) }
+        daemonSends(frame(on = false))
+        delay(300)
+        assertEquals(1, motorLog().count { it.startsWith("set_weight") }, "${motorLog()}")
+        assertEquals(25.0, repo.telemetryFlow.value.targetWeightLb)
+    }
+
+    @Test
     fun `a stale frame showing the kiosk's last weight doesn't vouch for it after a send for another load`() = withRepo {
         startRepo()
         fun frame(on: Boolean, lb: Double) =

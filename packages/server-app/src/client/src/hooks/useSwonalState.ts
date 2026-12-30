@@ -31,6 +31,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
+import { rotationTarget } from '../utils/armPositions';
 import {
   AccessoryDeclaration,
   heldButtonEngageNotice,
@@ -73,6 +74,7 @@ import {
   startBootstrapLoad,
 } from '../utils/bootstrapState';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
+import { lowestLoad, newLookOn } from '../utils/newLook';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
@@ -336,6 +338,9 @@ function createAccessoryDeclaration(daemonLinkId: () => string | null): Declarat
   }, ownerId);
   return { declaration, ownerId };
 }
+
+/** The exercise id shown while just lifting: it matches no exercise, on purpose. */
+const JUST_LIFT_ID = 'just-lift';
 
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -772,7 +777,10 @@ export function useSwonalState() {
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
   const missingExerciseId = useMemo(
-    () => findMissingExerciseId(exercises, currentStep?.exerciseId || selectedExerciseId, exercisesLoaded),
+    () => {
+      const id = currentStep?.exerciseId || selectedExerciseId;
+      return id === JUST_LIFT_ID ? null : findMissingExerciseId(exercises, id, exercisesLoaded);
+    },
     [exercises, exercisesLoaded, currentStep, selectedExerciseId]
   );
   // The attachment the active exercise uses: the current routine item's pick, else the exercise's own.
@@ -1733,6 +1741,11 @@ export function useSwonalState() {
 
             const prev = telemetryRef.current;
             const discreteChanged =
+              // The first live frame often reads the same as the replayed one before it
+              !!prev.snapshot !== !!frame.snapshot ||
+              !!prev.link_lost !== !!frame.link_lost ||
+              !!prev.arm_positions.rotation.left_unlocked !== !!frame.arm_positions.rotation.left_unlocked ||
+              !!prev.arm_positions.rotation.right_unlocked !== !!frame.arm_positions.rotation.right_unlocked ||
               prev.weight_enabled !== frame.weight_enabled ||
               prev.target_weight_lb !== frame.target_weight_lb ||
               prev.applied_resistance_lb !== frame.applied_resistance_lb ||
@@ -2157,8 +2170,8 @@ export function useSwonalState() {
           accessory: resolveAccessory(exercise.accessory, step?.accessory),
           height_left: exercise.recommendedHeight,
           height_right: exercise.recommendedHeight,
-          rot_left: exercise.recommendedRotation,
-          rot_right: exercise.recommendedRotation,
+          rot_left: rotationTarget(exercise),
+          rot_right: rotationTarget(exercise),
           angle_left: exercise.recommendedAngle,
           angle_right: exercise.recommendedAngle,
         }),
@@ -2197,16 +2210,20 @@ export function useSwonalState() {
       const target = users.find((u) => u.id === userId);
       // Never substitute a Free Lift suggestion while the installed routine is hidden.
       if (installedSession.current && (!currentStep || installedSession.current !== sharedSessionIdRef.current)) return;
-      if (target && activeExercise) {
+      // Just Lift has no exercise, but in the new look the next lifter starts at the lowest there too.
+      const startsLow = !currentStep && newLookOn();
+      if (target && (activeExercise || (startsLow && selectedExerciseId === JUST_LIFT_ID))) {
         // In a routine, the step's own load for this lifter, as Next and Prev load it (its weight, mode and %, or
         // their AUTO weight on a kiosk); in a free lift, 85% of their best on the exercise, in the mode shown.
         let load: WeightLoad | null = null;
-        if (currentStep && !canLoadExercise(activeExercise, currentStep.accessory)) {
+        if (currentStep && activeExercise && !canLoadExercise(activeExercise, currentStep.accessory)) {
           showMotorNotice(LOAD_NOT_SENT);
           return;
         }
         if (currentStep) {
           load = routineStepLoad(currentStep);
+        } else if (startsLow || !activeExercise) {
+          load = lowestLoad(MIN_WEIGHT_LB);
         } else {
           const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
           const prs = prsResp.ok ? ((await prsResp.json()) as PersonalRecord[]) : [];
@@ -2262,6 +2279,7 @@ export function useSwonalState() {
       refreshUserHistory,
       users,
       activeExercise,
+      selectedExerciseId,
       currentStep,
       sendStepIntent,
       showMotorNotice,
@@ -2345,13 +2363,36 @@ export function useSwonalState() {
       // For the lifter shown (whose records these are): the kiosk drops it if another lifter is active by then.
       sendStepIntent(
         exercise.accessory,
-        loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
+        newLookOn()
+          ? lowestLoad(MIN_WEIGHT_LB)
+          : loadForExercise(exercise, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
         activeUser?.id
       );
       return true;
     },
     [activeUser?.id, personalRecords, sendStepIntent, showMotorNotice, telemetry.profile_mode]
   );
+
+  /**
+   * Just Lift: no exercise and no routine. Reps count, but with no exercise a set can't be logged. The attachment
+   * stays as it is, and so does the weight, unless the new look starts it at the lowest. Same as the kiosk's `selectJustLift`.
+   */
+  const selectJustLift = useCallback(() => {
+    if (telemetry.weight_enabled) return;
+    workoutStartSeqRef.current += 1;
+    unverifiedSession.current = null;
+    installedSession.current = null;
+    setRoutineSessionId(null);
+    setActiveTemplateName(null);
+    setRoutineSteps([]);
+    setCurrentStepIdx(0);
+    setSelectedExerciseId(JUST_LIFT_ID);
+    // So was an attachment declared for that step, which would hold a handle press off
+    sendDeclaration(accessoryDeclaration.workoutEnded());
+    // A load still owed was for the step or exercise before
+    owedLoadDropped(owedStepLoad.clear(), false);
+    if (newLookOn() && !sendStepIntent(null, lowestLoad(MIN_WEIGHT_LB), activeUser?.id)) showMotorNotice(LOAD_NOT_SENT);
+  }, [telemetry.weight_enabled, owedLoadDropped, owedStepLoad, sendStepIntent, showMotorNotice, activeUser?.id, sendDeclaration, accessoryDeclaration]);
 
   const startWorkoutTemplate = useCallback(
     async (
@@ -3335,6 +3376,7 @@ export function useSwonalState() {
     setShowDemoPip,
     activeExercise,
     missingExerciseId,
+    justLift: !currentStep && selectedExerciseId === JUST_LIFT_ID,
     activeExercisePr,
     overloadSuggestion,
     vbtMetrics,
@@ -3385,6 +3427,7 @@ export function useSwonalState() {
     deleteUser,
     togglePartnerMode,
     selectFreeExercise,
+    selectJustLift,
     selectExercise: selectFreeExercise,
     startWorkoutTemplate,
     stepRoutine,

@@ -70,6 +70,17 @@ class ArmAlignmentHelperTest {
     }
 
     @Test
+    fun `an alternating exercise needs both arms`() {
+        val ex = row.copy(unilateral = true, sides = ExerciseFields.SIDES_ALTERNATING)
+        val leftOnly = ArmAlignmentHelper.evaluate(frame(9 to 1, 4 to 1, 4 to 0), ex)
+        assertEquals(ArmAlignmentStatus.ADJUST, leftOnly.status)
+        assertFalse(leftOnly.armsMatched)
+        val rightUnlocked = ArmAlignmentHelper.evaluate(frame(9 to 9, 4 to 4, 4 to 4, rightUnlocked = true), ex)
+        assertEquals(ArmAlignmentStatus.UNLOCKED, rightUnlocked.status)
+        assertEquals(ArmAlignmentStatus.ALIGNED, ArmAlignmentHelper.evaluate(frame(9 to 9, 4 to 5, 4 to 4), ex).status)
+    }
+
+    @Test
     fun `unilateral exercise is aligned when either arm matches`() {
         val ex = row.copy(unilateral = true)
         val leftOnly = ArmAlignmentHelper.evaluate(frame(9 to 1, 4 to 1, 4 to 0), ex)

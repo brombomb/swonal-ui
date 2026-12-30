@@ -646,6 +646,38 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `three lifters take turns in the order picked and come back to the first`() {
+        val third = runBlocking {
+            repo.localDb.createUser("Taylor").also { repo.refreshAppState() }
+        }
+        frame(on = false, lb = 50.0)
+        repo.switchUser("u-sam")
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        assertFalse(repo.startTurns(listOf("u-sam")))
+        assertFalse(repo.startTurns(listOf("u-sam", "nobody")))
+        assertFalse(repo.startTurns(listOf("u-alex", "u-sam")))
+        frame(on = true, lb = 50.0)
+        assertFalse(repo.startTurns(listOf("u-sam", "u-alex")), "not with the weight on")
+        frame(on = false, lb = 50.0)
+        assertFalse(repo.uiStateFlow.value.sessionState.partnerModeEnabled)
+        assertTrue(repo.startTurns(listOf("u-sam", third.id, "u-alex")))
+        assertTrue(repo.startTurns(listOf("u-sam", third.id, "u-alex")), "already so")
+        assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        assertFalse(repo.startTurns(listOf("u-alex", "u-sam")), "not Alex's turn")
+        assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds, "and these go on")
+        // Picked again in another order: the new one counts
+        repo.startTurns(listOf("u-sam", "u-alex"))
+        assertEquals(listOf("u-sam", "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        repo.startTurns(listOf("u-sam", third.id, "u-alex"))
+        assertEquals(listOf("u-sam", third.id, "u-alex"), repo.uiStateFlow.value.sessionState.partnerUserIds)
+        listOf(third.id, "u-alex", "u-sam").forEach { next ->
+            repo.logCompletedSet(5)
+            awaitTrue("next lifter active") { repo.localEngine.getSessionState().activeUserId == next }
+            runBlocking { repo.refreshAppState() }
+        }
+    }
+
+    @Test
     fun `three profiles require a partner choice and rotate from the active lifter to that partner`() {
         val third = runBlocking {
             repo.localDb.createUser("Taylor").also { repo.refreshAppState() }

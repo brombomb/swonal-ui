@@ -59,7 +59,7 @@ const autoBench: RoutineStep = {
 describe('a lifter switch during a routine', () => {
   it("loads the step's own load for the lifter picked, without reading their best again", () => {
     const body = callback('switchUser');
-    expect(body).toMatch(/if \(currentStep\) \{\s*load = routineStepLoad\(currentStep\);\s*\} else \{/);
+    expect(body).toMatch(/if \(currentStep\) \{\s*load = routineStepLoad\(currentStep\);\s*\} else if \(startsLow \|\| !activeExercise\) \{[^}]*\} else \{/);
     // The best is read only in a free lift (the else branch).
     expect(body.indexOf('/api/prs/')).toBeGreaterThan(body.indexOf('load = routineStepLoad(currentStep);'));
     expect(body).toMatch(/sendStepIntent\(null, load, userId, lifterSeq, undefined, records\)/);
