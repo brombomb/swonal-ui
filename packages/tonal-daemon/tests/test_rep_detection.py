@@ -41,7 +41,7 @@ from src.rep_profiles import (
 from swolectl.controller import Controller, SafetyError, SafetyPolicy
 from swolectl.crc import crc16_bypass
 from swolectl.frame import Frame
-from swolectl.messages import MessageType, RepDetectionConfig, ResistanceState
+from swolectl.messages import MessageType, RepDetectionConfig, ResistanceState, encode_resistance_toggle
 from swolectl.transport import MemoryTransport
 
 # Stock normal preset (b85.g + vq9's fixed values), start 0 (not known), single/dual 0.
@@ -232,6 +232,28 @@ def test_controller_sends_config_frame_with_resistance_off():
         # It touches no resistance state.
         assert ctrl.configured_profile is None
         assert ctrl.resistance_state == ResistanceState.DISABLED
+    finally:
+        ctrl.close()
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_controller_needs_an_off_sample_from_after_the_last_toggle(raw):
+    ctrl, transport = _open_controller()
+    try:
+        if raw:
+            ctrl.send_raw(MessageType.RESISTANCE_TOGGLE, encode_resistance_toggle(ResistanceState.DISABLED, 2))
+        else:
+            ctrl.disable_resistance()
+        transport.writes.clear()
+        with pytest.raises(SafetyError, match="since the last toggle"):
+            ctrl.configure_rep_detection(RepDetectionConfig.short_range())
+        assert transport.writes == []
+        ctrl.telemetry = SimpleNamespace(device_enabled=True)
+        with pytest.raises(SafetyError, match="resistance on"):
+            ctrl.configure_rep_detection(RepDetectionConfig.short_range())
+        ctrl.telemetry = SimpleNamespace(device_enabled=False)
+        ctrl.configure_rep_detection(RepDetectionConfig.short_range())
+        assert len(transport.writes) == 1
     finally:
         ctrl.close()
 
@@ -506,6 +528,27 @@ async def test_never_sent_unless_weight_is_known_off(monkeypatch, setup, reason)
     result = await bridge.set_exercise(catalog_key="resisted-calf-raise")
     assert result["sent"] is False and result["reason"] == reason
     assert fake.sent == []
+
+
+async def test_waits_for_an_off_sample_sent_after_the_last_weight_off(monkeypatch):
+    """The sample from before a WEIGHT OFF reads off too, but says nothing about it."""
+    monkeypatch.delenv("REP_DETECTION_CONFIG", raising=False)
+    monkeypatch.setattr(motor_bridge_mod, "_REP_CFG_RETRY_SEC", 0.02)
+    fake = RepFake()
+    rx = fake.swonal_rx_order = motor_bridge_mod._RxOrder()
+    rx.controller = fake
+    bridge = _bridge(fake, enabled=True)
+    await bridge.disable_resistance()
+    result = await bridge.set_exercise(catalog_key="resisted-calf-raise")
+    assert result["sent"] is False and result["reason"] == "OFF_UNCONFIRMED"
+    await asyncio.sleep(0.1)
+    assert fake.sent == []
+    monkeypatch.setattr(bridge, "_latest_disengage_write_confirmed", lambda: True)  # the next sample
+    for _ in range(100):
+        if fake.sent:
+            break
+        await asyncio.sleep(0.02)
+    assert len(fake.sent) == 1, "tried again by itself"
 
 
 async def test_read_only_and_mock_never_send(monkeypatch):

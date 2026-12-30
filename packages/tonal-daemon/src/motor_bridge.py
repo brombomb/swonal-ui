@@ -6481,7 +6481,8 @@ class MotorBridge:
             return not_sent(reason)
         if self._cmd_lock.locked():  # also while it is being handed to a waiter
             # A bring-up, reconnect, enable or weight change is running or queued. Don't queue
-            # behind it (a WEIGHT OFF must never wait for this); the next declaration tries again.
+            # behind it; the next declaration tries again. The other way round, a WEIGHT OFF waits
+            # for the write below, as for any write (1 s at most, transport.py; the weight is off).
             return not_sent("BUSY")
         # No await between the check above and here, so this acquires without waiting.
         async with self._cmd_lock:
@@ -6579,6 +6580,9 @@ class MotorBridge:
         if not self._read_only_latch_off():
             # Must read off in the newest sample; no sample yet is not "off".
             return "LATCH_UNKNOWN"
+        if not self._latest_disengage_write_confirmed():
+            # That sample may be from before the last WEIGHT OFF: the next one tells (a retry).
+            return "OFF_UNCONFIRMED"
         return None
 
     def rep_detection_state(self) -> dict:
