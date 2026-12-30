@@ -167,6 +167,16 @@ function parseScheduleDaysJson(raw: unknown): number[] {
   }
 }
 
+/** A stored JSON column; the sync schema then checks what it is (anything unreadable is left out). */
+function parseJsonOrNull(v: unknown): unknown {
+  if (typeof v !== 'string') return null;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return null;
+  }
+}
+
 function parseWeekStart(v: unknown): number | null {
   const n = toNullableInt(v);
   return n !== null && n >= 1 && n <= 7 ? n : null;
@@ -327,6 +337,8 @@ async function readAndroidKioskDb(
         accentColor: toStr(r.accent_color, '#00F0FF'),
         weightUnit: toStr(r.weight_unit, 'LB'),
         weekStart: parseWeekStart(r.week_start),
+        screenPrefs: parseJsonOrNull(r.screen_prefs_json),
+        screenPrefsUpdatedAtMs: toNullableEpochMs(r.screen_prefs_updated_at_ms),
         nostrPubKeyHex: toNullableStr(r.nostr_pub_key_hex),
         nostrNpub: toNullableStr(r.nostr_npub),
         nostrRelays: toNullableStr(r.nostr_relays_json),
@@ -553,6 +565,8 @@ async function readServerPrismaDb(
         accentColor: toStr(r.accentColor, '#00F0FF'),
         weightUnit: toStr(r.weightUnit, 'LB'),
         weekStart: parseWeekStart(r.weekStart),
+        screenPrefs: parseJsonOrNull(r.screenPrefsJson),
+        screenPrefsUpdatedAtMs: toNullableEpochMs(r.screenPrefsUpdatedAtMs),
         nostrPubKeyHex: toNullableStr(r.nostrPubKeyHex),
         nostrNpub: toNullableStr(r.nostrNpub),
         nostrRelays: toNullableStr(r.nostrRelays),

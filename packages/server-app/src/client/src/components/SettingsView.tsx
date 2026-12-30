@@ -48,6 +48,12 @@ import { remoteMcpConfig } from '../utils/remoteMcpConfig';
 import { liveModeLabel } from '../utils/modePicks';
 import { getContrastTextColor } from '../utils/units';
 import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
+import {
+  cycleCardMode,
+  DEFAULT_WORKOUT_SCREEN,
+  modeLabel,
+  WORKOUT_SCREEN_CARDS,
+} from '../utils/workoutScreen';
 
 // The theme library (Profiles → Themes, with the theme codec, fonts and built-ins it brings) loads only when it's opened.
 const ThemesPanel = lazy(() => import('./ThemesPanel').then((m) => ({ default: m.ThemesPanel })));
@@ -74,6 +80,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
     exercises,
     refreshBootstrap,
     isSyncHub,
+    activeScreenPrefs,
+    setActiveScreenPrefs,
   } = swonal;
 
   const accentTextColor = getContrastTextColor(activeUser?.accentColor ?? '#00F0FF');
@@ -1211,6 +1219,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     </span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Workout Screen for Active Lifter: the kiosk's optional cards (synced with the profile) */}
+            {activeUser && (
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                <p className="text-xs uppercase tracking-widest font-bold opacity-70">
+                  Workout Screen — {activeUser.name}
+                </p>
+                <p className="text-xs opacity-70 leading-relaxed">
+                  Show, shrink or hide the optional cards on the Tonal&apos;s workout screen. WEIGHT OFF, the
+                  cable bars, ±weight, the rest timer, safety banners, Complete &amp; Log Set and the modes always
+                  stay. The kiosk applies a change once the weight is off, never mid-set.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {WORKOUT_SCREEN_CARDS.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      disabled={activeScreenPrefs === undefined}
+                      onClick={() => {
+                        // null = never set: today's screen.
+                        if (activeScreenPrefs !== undefined) void setActiveScreenPrefs(cycleCardMode(activeScreenPrefs, card.id));
+                      }}
+                      className="elevated-pill rounded-xl px-3 py-2.5 flex items-center justify-between text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                    >
+                      <span>{card.title}</span>
+                      <span style={{ color: 'var(--accent-ink)' }}>{modeLabel(activeScreenPrefs, card.id)}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={activeScreenPrefs === undefined}
+                    onClick={() => void setActiveScreenPrefs(DEFAULT_WORKOUT_SCREEN)}
+                    className="elevated-pill rounded-xl px-3 py-2.5 flex items-center justify-between text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                  >
+                    <span>Reset to default</span>
+                    <RefreshCw size={14} style={{ color: 'var(--accent-ink)' }} />
+                  </button>
+                </div>
+                <p className="text-xs opacity-60 leading-relaxed">
+                  The AI coach bar shows only when an AI coach is set up. Symmetry and Velocity show only while VBT
+                  &amp; Symmetry telemetry is on. Speaker button: a top-bar button opens the volume and Voice while
+                  the weight is off. The Demo Video choice is above.
+                </p>
               </div>
             )}
 

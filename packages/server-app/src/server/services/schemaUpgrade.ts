@@ -116,7 +116,12 @@ export async function ensureWorkoutSessionColumns(
 }
 
 /** User columns added after the first release, same rules as [EXERCISE_COLUMNS]. */
-const USER_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [['weekStart', 'INTEGER']];
+const USER_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
+  ['weekStart', 'INTEGER'],
+  ['screenPrefsJson', 'TEXT'],
+  ['screenPrefsUpdatedAtMs', 'REAL'],
+  ['screenPrefsChangedAt', 'DATETIME'],
+];
 
 /** Adds any missing User column from [USER_COLUMNS] (nullable). Returns the columns added. */
 export async function ensureUserColumns(
@@ -131,8 +136,8 @@ export async function ensureUserColumns(
  * same way. A failed Exercise or WorkoutTemplate upgrade is logged and startup continues (the
  * server still runs on the columns it has). A failed SetLog, WorkoutSession or User upgrade is
  * fatal: without the SetLog (lifter, plan, edit, assist) and WorkoutSession columns every set and
- * workout read and write would fail, and without User.weekStart every user read would, until the
- * next restart, so it rethrows and the caller doesn't start.
+ * workout read and write would fail, and without User.weekStart or the User.screenPrefs* columns
+ * every user read would, until the next restart, so it rethrows and the caller doesn't start.
  */
 export async function runStartupSchemaUpgrades(
   client: PrismaClient,
