@@ -75,6 +75,7 @@ class HomeAssistantBus {
   }
 
   private get webhookToken(): string | undefined {
+    if (this.persisted.webhookToken === '') return undefined;
     return (this.persisted.webhookToken || process.env.HA_WEBHOOK_TOKEN || '').trim() || undefined;
   }
 
@@ -83,6 +84,7 @@ class HomeAssistantBus {
   }
 
   get haToken(): string | undefined {
+    if (this.persisted.haToken === '') return undefined;
     return (this.persisted.haToken || process.env.HA_TOKEN || '').trim() || undefined;
   }
 
@@ -208,8 +210,76 @@ class HomeAssistantBus {
     }
   }
 
+  private sanitizeIntegrationUrl(
+    raw: string | undefined,
+    label: string,
+    stripTrailingSlashes = true
+  ): string | undefined {
+    const input = (raw ?? '').trim();
+    let trimmed = input;
+    if (stripTrailingSlashes) {
+      let end = input.length;
+      while (end > 0 && input.charCodeAt(end - 1) === 47) end--;
+      trimmed = end === input.length ? input : input.slice(0, end);
+    }
+    if (!trimmed) return undefined;
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(`${label} must be a valid http:// or https:// URL`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`${label} must use http:// or https://`);
+    }
+    const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const isLoopback =
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '127.0.0.1' ||
+      host.startsWith('127.') ||
+      host === '::1' ||
+      host === '0.0.0.0';
+    if (
+      !host ||
+      host === '169.254.169.254' ||
+      host.startsWith('169.254.') ||
+      host === 'metadata.google.internal' ||
+      host.startsWith('fe80:')
+    ) {
+      throw new Error(`${label} cannot target link-local or metadata addresses`);
+    }
+    if (isLoopback && port === '8765') {
+      throw new Error(`${label} cannot target the motor daemon port`);
+    }
+    const daemonUrl = process.env.TONAL_DAEMON_URL?.trim();
+    if (daemonUrl) {
+      try {
+        if (new URL(daemonUrl).origin === parsed.origin) {
+          throw new Error(`${label} cannot target the motor daemon origin`);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('motor daemon origin')) throw err;
+      }
+    }
+    return trimmed;
+  }
+
   async setConfig(patch: Partial<PersistedHomeAssistantConfig>): Promise<void> {
     const current = this.persisted;
+    const effectiveWebhookUrl = this.webhookUrl;
+    const effectiveHaUrl = this.haUrl;
+    const nextWebhookUrl =
+      patch.webhookUrl !== undefined
+        ? this.sanitizeIntegrationUrl(patch.webhookUrl, 'Webhook URL', false)
+        : current.webhookUrl;
+    const nextHaUrl =
+      patch.haUrl !== undefined
+        ? this.sanitizeIntegrationUrl(patch.haUrl, 'Home Assistant URL', true)
+        : current.haUrl;
+    const webhookUrlChanged = patch.webhookUrl !== undefined && nextWebhookUrl !== effectiveWebhookUrl;
+    const haUrlChanged = patch.haUrl !== undefined && nextHaUrl !== effectiveHaUrl;
     const next: PersistedHomeAssistantConfig = {
       mqttBrokerUrl: patch.mqttBrokerUrl !== undefined ? patch.mqttBrokerUrl.trim() || undefined : current.mqttBrokerUrl,
       mqttUsername: patch.mqttUsername !== undefined ? patch.mqttUsername.trim() || undefined : current.mqttUsername,
@@ -225,16 +295,20 @@ class HomeAssistantBus {
         patch.mqttDiscoveryEnabled !== undefined
           ? Boolean(patch.mqttDiscoveryEnabled)
           : (current.mqttDiscoveryEnabled ?? true),
-      webhookUrl: patch.webhookUrl !== undefined ? patch.webhookUrl.trim() || undefined : current.webhookUrl,
+      webhookUrl: nextWebhookUrl,
       webhookToken:
         patch.webhookToken !== undefined && patch.webhookToken.trim()
           ? patch.webhookToken.trim()
-          : current.webhookToken,
-      haUrl: patch.haUrl !== undefined ? patch.haUrl.trim().replace(/\/+$/, '') || undefined : current.haUrl,
+          : webhookUrlChanged
+            ? ''
+            : current.webhookToken,
+      haUrl: nextHaUrl,
       haToken:
         patch.haToken !== undefined && patch.haToken.trim()
           ? patch.haToken.trim()
-          : current.haToken,
+          : haUrlChanged
+            ? ''
+            : current.haToken,
     };
 
     updateRuntimeSettings({ homeAssistant: next });
@@ -253,6 +327,7 @@ class HomeAssistantBus {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
+      redirect: 'error',
       signal: AbortSignal.timeout(4000),
     });
     if (!res.ok) {
@@ -308,6 +383,7 @@ class HomeAssistantBus {
           method: 'POST',
           headers,
           body: JSON.stringify(enriched),
+          redirect: 'error',
           signal: AbortSignal.timeout(2500),
         });
         webhookDelivered = res.ok;

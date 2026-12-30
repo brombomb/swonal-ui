@@ -11,6 +11,7 @@ export const WORKOUT_SCREEN_CARDS = [
   { id: 'symmetry', title: 'Form symmetry', modes: [shown(), hidden()] },
   { id: 'velocity', title: 'Velocity (VBT)', modes: [shown(), hidden()] },
   { id: 'upNext', title: 'Up Next', modes: [shown(), { id: 'compact', label: 'Compact' }, hidden()] },
+  { id: 'routineProgress', title: 'Routine progress', modes: [shown(), { id: 'compact', label: 'Compact' }, hidden()] },
   { id: 'coach', title: 'AI coach bar', modes: [shown(), hidden()] },
   {
     id: 'audio',

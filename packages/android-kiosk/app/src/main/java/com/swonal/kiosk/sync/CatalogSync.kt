@@ -102,7 +102,34 @@ internal suspend fun SwonalDatabase.syncCatalog(
                 check(response.isSuccessful)
                 val body = requireNotNull(response.body)
                 val digest = requireNotNull(response.header("X-Catalog-SHA256"))
-                importPrograms(body.byteStream(), body.contentLength(), expectedSha256 = digest, unlocked = enabled) { enabled() }
+                val declaredLength = body.contentLength()
+                if (declaredLength >= 0L) {
+                    importPrograms(body.byteStream(), declaredLength, expectedSha256 = digest, unlocked = enabled) { enabled() }
+                } else {
+                    // Chunked or transparently gzipped responses report contentLength() == -1:
+                    // buffer up to ProgramImport.MAX_BYTES into a temp file to measure exact size.
+                    val staged = File.createTempFile("catalog-sync-dl-", ".tmp", requireNotNull(programLibrary.file).parentFile)
+                    try {
+                        var total = 0L
+                        body.byteStream().use { input ->
+                            staged.outputStream().use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    require(total <= com.swonal.kiosk.db.ProgramImport.MAX_BYTES)
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        staged.inputStream().use { input ->
+                            importPrograms(input, total, expectedSha256 = digest, unlocked = enabled) { enabled() }
+                        }
+                    } finally {
+                        staged.delete()
+                    }
+                }
                 false
             }
             if (split) {

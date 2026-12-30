@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui
 
+import com.swonal.kiosk.R
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.ui.views.WorkoutColumnLayout
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -107,7 +108,8 @@ class WorkoutScreenLayoutXmlTest {
         val order = byId("mainColumn")!!.children().map { it.id() }
         assertEquals(
             listOf(
-                "queuedWorkoutBanner", "programStrip", "exerciseSetupStage", "setControlDeck", "telemetrySlot",
+                "queuedWorkoutBanner", "programStrip", "exerciseSetupStage", "routineProgressStrip", "setControlDeck",
+                "telemetrySlot",
                 "centerLoadStage", "footerRow", "musicDock"
             ),
             order.dropWhile { it != "queuedWorkoutBanner" }
@@ -202,6 +204,36 @@ class WorkoutScreenLayoutXmlTest {
             val spine = (byId(id)!!.descendantIds() + id - kept).filter { it in WorkoutCard.SAFETY_SPINE_VIEWS }
             assertTrue(spine.isEmpty(), "folding $id would hide $spine")
         }
+    }
+
+    @Test
+    fun `the routine progress card gives up its height before any other row`() {
+        assertEquals(R.id.routineProgressStrip, WorkoutColumnLayout.YIELDING_ROWS.first())
+    }
+
+    @Test
+    fun `hiding routine progress leaves it gone, and the render follows the lifter's layout`() {
+        // Gone in the layout: Free Lift and a hidden card take no height and no margin
+        assertEquals("gone", byId("routineProgressStrip")!!.getAttribute("android:visibility"))
+        val render = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+            .substringAfter("private fun renderRoutineProgress(").substringBefore("\n    }")
+        assertTrue("shownLayout.modeOf(WorkoutCard.PROGRESS)" in render, "the card ignores the weight-off gated layout")
+        assertTrue("mode != CardMode.HIDDEN" in render)
+    }
+
+    @Test
+    fun `routine progress draws on the card in the accent's ink shade, with text that fits its fixed height`() {
+        val view = File("src/main/java/com/swonal/kiosk/ui/views/RoutineProgressStripView.kt").readText()
+        // The raw accent only fills the current move's tint and the logged disc, which has its own tick color
+        assertEquals(
+            listOf(
+                "fillPaint.color = ColorMath.withAlpha(p.accentPrimary, if (p.isDark) 0.16f else 0.12f)",
+                "fillPaint.color = p.accentPrimary"
+            ),
+            view.lines().map { it.trim() }.filter { "p.accentPrimary" in it }
+        )
+        assertTrue("strokePaint.color = p.accentTextColor" in view)
+        assertTrue("COMPLEX_UNIT_SP" !in view, "sp text grows past the card's dp rows")
     }
 
     @Test

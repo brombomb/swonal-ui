@@ -153,6 +153,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         refreshChromeAndBody()
         observeLiveAdminTelemetry()
+        parentFragmentManager.clearFragmentResult(SafetyDisclaimerDialog.RESULT_KEY_SAFETY_DISMISSED)
         parentFragmentManager.setFragmentResultListener(
             SafetyDisclaimerDialog.RESULT_KEY_SAFETY_DISMISSED,
             viewLifecycleOwner
@@ -579,6 +580,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         )
         liveAutoCompleteTimerTv = autoValTv
         autoRow.setOnClickListener {
+            if (repo.isWeightCurrentlyEngaged()) return@setOnClickListener
             val fm = parentFragmentManager
             if (!fm.isStateSaved && fm.findFragmentByTag("auto_complete_timer") == null) {
                 AutoCompleteTimerDialog().show(fm, "auto_complete_timer")
@@ -924,6 +926,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 }.also { it.sync(ui.coachConfigured) }
             }
             val note = when (card) {
+                WorkoutCard.PROGRESS ->
+                    "Where you are in a routine: block, round and sets. Compact is one thin line. It gives up its place first when the screen is full."
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO ->
@@ -2022,9 +2026,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         val safetyJob = viewLifecycleOwner.lifecycleScope.launch {
                             kotlinx.coroutines.flow.merge(
                                 repo.telemetryFlow,
-                                repo.localDaemon.lastLocalTelemetry
+                                repo.localDaemon.localTelemetry
                             ).collect { frame ->
-                                if (frame?.weightEnabled == true || repo.isWeightCurrentlyEngaged()) {
+                                if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
                                     if (confirm.isShowing) confirm.dismiss()
                                     dismissAllowingStateLoss()
                                 }
@@ -2955,8 +2959,18 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         row2.addView(makePillButton("Switch to Stock Tonal UI (shows floating Return to Swonal button)") {
             viewLifecycleOwner.lifecycleScope.launch {
                 if (repo.stockHandoffBlockedByBoot()) return@launch
-                val safe = repo.disableWeightAndAwait()
-                if (!safe) {
+                val confirmResult = repo.disableWeightAndConfirmOff()
+                val daemon = if (confirmResult == com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE) {
+                    repo.probeDaemonInstall()
+                } else {
+                    null
+                }
+                if (!com.swonal.kiosk.net.StockHandoffFallback.weightCheckAllowsHandoff(
+                        confirmResult,
+                        repo.isWeightCurrentlyEngaged(),
+                        daemon
+                    )
+                ) {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_LONG).show()
                 } else if (repo.switchToStockMode()) {
                     // Only once the hand-off went through (it can be refused, e.g. during a Restart).
@@ -3307,14 +3321,29 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                                     ).show()
                                     return@setOnClickListener
                                 }
-                                android.app.AlertDialog.Builder(requireContext())
+                                val leaveConfirm = android.app.AlertDialog.Builder(requireContext())
                                     .setTitle("Leave active routine?")
                                     .setMessage("Selecting ${ex.name} will replace \"$activeRoutine\" with a free lift.")
                                     .setNegativeButton("Cancel", null)
                                     .setPositiveButton("Switch") { _, _ ->
-                                        if (isAdded) repo.selectFreeExercise(ex)
+                                        if (isAdded && !repo.isWeightCurrentlyEngaged()) {
+                                            repo.selectFreeExercise(ex)
+                                        }
                                     }
-                                    .show()
+                                    .create()
+                                val leaveSafetyJob = viewLifecycleOwner.lifecycleScope.launch {
+                                    kotlinx.coroutines.flow.merge(
+                                        repo.telemetryFlow,
+                                        repo.localDaemon.localTelemetry
+                                    ).collect { frame ->
+                                        if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
+                                            if (leaveConfirm.isShowing) leaveConfirm.dismiss()
+                                            if (isAdded) dismissAllowingStateLoss()
+                                        }
+                                    }
+                                }
+                                leaveConfirm.setOnDismissListener { leaveSafetyJob.cancel() }
+                                leaveConfirm.show()
                             } else {
                                 repo.selectFreeExercise(ex)
                             }

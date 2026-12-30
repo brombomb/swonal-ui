@@ -24,6 +24,8 @@ import com.swonal.kiosk.model.Units
  * @param safetyCutout a safety cutout counted for this lift ([CutoutAttribution]): never adjusted.
  * @param adjustReps the full-weight reps among [reps] (the reps an assist made lighter left out), which alone count toward the
  *   rep goal for Auto-Adjust, never saving more than all of [reps] would (a goal met exactly skips the per-cable top); null = all.
+ * @param pausedReps the full-weight reps among [reps] from before the weight was turned off and on again mid-set (0: one go). They help
+ *   meet the rep goal, but only the reps after the pause can beat it: a rest mid-set never earns a heavier weight.
  */
 data class RememberedLift(
     val lifterId: String,
@@ -42,6 +44,7 @@ data class RememberedLift(
     val unit: String = "LB",
     val safetyCutout: Boolean = false,
     val adjustReps: Int? = null,
+    val pausedReps: Int = 0,
     /** The motor range's top per cable when the lift was saved: Auto-Adjust's next set never names more. */
     val maxLb: Double = Units.MAX_WEIGHT_LB
 ) {
@@ -79,7 +82,8 @@ data class RememberedLift(
             stepModifierPct = stepModifierPct,
             maxLb = maxLb
         )
-        val outcome = outcomeFor(adjustReps?.coerceIn(0, reps.coerceAtLeast(0)) ?: reps)
+        val full = adjustReps?.coerceIn(0, reps.coerceAtLeast(0)) ?: reps
+        val outcome = outcomeFor(if (pausedReps > 0) minOf(full, maxOf(target, full - pausedReps)) else full)
         val all = outcomeFor(reps)
         return if (all.pref.weightLb < outcome.pref.weightLb) all.copy(pref = all.pref.copy(lastReps = outcome.pref.lastReps)) else outcome
     }

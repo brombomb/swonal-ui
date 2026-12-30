@@ -2,6 +2,26 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.56.0](https://github.com/brombomb/swonal-ui/compare/v2.55.1...v2.56.0) (2026-12-30)
+
+
+### New Features
+
+* **kiosk,server-app:** keep counting when you turn the weight off mid-set ([#453](https://github.com/brombomb/swonal-ui/issues/453)) ([856dd61](https://github.com/brombomb/swonal-ui/commit/856dd616ee3279cb845cba88afff6a6ae6a8864e))
+
+
+### Bug Fixes
+
+* remove continuous adbd watchdog loop breaking Stock handoff + multi-agent safety & security hardening ([#456](https://github.com/brombomb/swonal-ui/issues/456)) ([1eccf47](https://github.com/brombomb/swonal-ui/commit/1eccf47706dbd2760153241484e836aa69123e22))
+
+## [2.55.1](https://github.com/brombomb/swonal-ui/compare/v2.55.0...v2.55.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **daemon:** don't count the board's start-point jump as movement for the inactivity cutoff ([#414](https://github.com/brombomb/swonal-ui/issues/414)) ([43c6e01](https://github.com/brombomb/swonal-ui/commit/43c6e016e9c712c7ab0b485ad007fdd994bcfd69))
+* **server-app:** make the web app usable on a phone ([#465](https://github.com/brombomb/swonal-ui/issues/465)) ([c2dd01c](https://github.com/brombomb/swonal-ui/commit/c2dd01cc27ae8a4a5451d4e68f360ad0c07d08e1))
+
 ## [2.55.0](https://github.com/brombomb/swonal-ui/compare/v2.54.0...v2.55.0) (2026-12-26)
 
 
