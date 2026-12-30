@@ -1298,7 +1298,7 @@ class SwonalRepository(
         return info
     }
 
-    private val _telemetryFlow = MutableStateFlow(TelemetryFrame())
+    private val _telemetryFlow = MutableStateFlow(TelemetryFrame(placeholder = true))
     val telemetryFlow: StateFlow<TelemetryFrame> = _telemetryFlow.asStateFlow()
 
     private val _vbtFlow = MutableStateFlow(VbtMetrics())
