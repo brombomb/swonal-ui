@@ -99,7 +99,8 @@ class WorkoutColumnLayout @JvmOverloads constructor(
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                 dial.let { it == null || it.measuredHeight >= minDialPx }
             },
-            takesRoom = { it.measuredHeight > 0 }
+            takesRoom = { it.measuredHeight > 0 },
+            dialHeight = { dial?.measuredHeight ?: 0 }
         )
     }
 

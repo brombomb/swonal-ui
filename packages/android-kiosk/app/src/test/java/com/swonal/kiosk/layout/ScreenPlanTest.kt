@@ -77,6 +77,20 @@ class ScreenPlanTest {
     }
 
     @Test
+    fun `today's telemetry slot keeps the rest timer's height, which a built row relies on`() {
+        // LayoutRowBox sets no height of its own there: a timer ending mid-set must not move the dial.
+        val xml = File("src/main/res/layout/activity_kiosk.xml").readText()
+        val slot = xml.substringAfter("@+id/telemetrySlot\"", "").substringBefore(">")
+        assertTrue("android:minHeight=\"@dimen/kiosk_rest_timer_height\"" in slot, slot)
+    }
+
+    @Test
+    fun `a record line with no pill showing doesn't count as something to see`() {
+        val builder = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenBuilder.kt").readText()
+        assertTrue("box.seen = {" in builder.substringAfter("LayoutWidget.RECORDS -> {", "").substringBefore("LayoutWidget.SYMMETRY"))
+    }
+
+    @Test
     fun `of two rows that fold alike the lower one goes first`() {
         val plan = plan(file(listOf("\"exercise\""), listOf("\"weight-steps\"", deck, "\"modes\"", """["attachment", "navigate"]""", "\"music\"", "\"heart-rate\"", "\"audio\"", "\"rest\"")))
         // Last the rest timer's own spot, which only gives its room while no timer runs.

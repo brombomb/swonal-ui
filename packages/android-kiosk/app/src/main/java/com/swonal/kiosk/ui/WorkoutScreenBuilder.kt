@@ -267,7 +267,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             LayoutWidget.RECORDS -> {
                 take(recordStrip, width = wrap) { topMargin = 0; gravity = Gravity.CENTER_HORIZONTAL }
                 // The strip itself never hides; its pills do.
-                box.present = {
+                box.seen = {
                     listOf(binding.prBadgePill, binding.prCelebrationPill, binding.overloadReadyPill).any { it.visibility != View.GONE }
                 }
             }

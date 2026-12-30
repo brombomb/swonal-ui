@@ -18,17 +18,26 @@ object LayoutBoxMath {
     /**
      * Which rows to fold, out of [order] (first to fold first). It starts from [keep] (empty while the weight is
      * off, so rows come back; the last answer while it may be on, so nothing comes back) and folds more only while
-     * [fits] says the dial hasn't its room. [fits] is asked about every set before [takesRoom] is asked about it.
+     * [fits] says the dial hasn't its room. A row that gives the dial nothing, going by [dialHeight] after [fits],
+     * stays: it would be gone for no gain. [fits] is asked about every set before [takesRoom] is asked about it, and
+     * last about the answer.
      */
-    fun <R> fold(order: List<R>, keep: Set<R>, fits: (Set<R>) -> Boolean, takesRoom: (R) -> Boolean): Set<R> {
+    fun <R> fold(order: List<R>, keep: Set<R>, fits: (Set<R>) -> Boolean, takesRoom: (R) -> Boolean, dialHeight: () -> Int): Set<R> {
         var folded = keep.filter { it in order }.toSet()
         var done = fits(folded)
+        var height = dialHeight()
+        var asked = folded
         for (row in order) {
             if (done) break
             if (row in folded || !takesRoom(row)) continue
-            folded = folded + row
-            done = fits(folded)
+            asked = folded + row
+            val fitsNow = fits(asked)
+            if (dialHeight() <= height) continue
+            folded = asked
+            done = fitsNow
+            height = dialHeight()
         }
+        if (asked != folded) fits(folded)
         return folded
     }
 
