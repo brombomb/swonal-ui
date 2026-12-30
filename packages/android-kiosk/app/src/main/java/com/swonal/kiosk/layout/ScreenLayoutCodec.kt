@@ -106,7 +106,7 @@ object ScreenLayoutCodec {
             val id = root["id"].text()?.takeIf { ID_PATTERN.matches(it) }
                 ?: problem("`id` must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit.", "")
             val name = label(root["name"], "`name`", ThemePackCodec.MAX_NAME_LENGTH)
-            val author = if (isAbsent(root["author"]) || root["author"].text()?.isBlank() == true) "" else {
+            val author = if (isAbsent(root["author"]) || root["author"].text()?.let { it.isBlank() && !ThemePackCodec.hasHiddenCharacters(it) } == true) "" else {
                 label(root["author"], "`author`", ThemePackCodec.MAX_AUTHOR_LENGTH)
             }
             val version = root["version"].wholeNumber()?.takeIf { it >= 1 }
@@ -187,10 +187,12 @@ object ScreenLayoutCodec {
         }
 
         private fun label(element: JsonElement?, what: String, max: Int): String {
-            val text = element.text()?.trim()
+            val raw = element.text()
+            val text = raw?.trim()
             return when {
+                // Before trimming, which would take control characters off the ends unseen.
+                raw != null && ThemePackCodec.hasHiddenCharacters(raw) -> problem("$what must not contain control or text-direction characters.", "")
                 text.isNullOrEmpty() || text.length > max -> problem("$what must be 1-$max characters of text.", "")
-                ThemePackCodec.hasHiddenCharacters(text) -> problem("$what must not contain control or text-direction characters.", "")
                 !ThemePackCodec.hasVisibleCharacter(text) -> problem("$what must contain a visible character.", "")
                 else -> text
             }
@@ -259,10 +261,9 @@ object ScreenLayoutCodec {
             val obj = element as? JsonObject ?: return problem(shape, BackLayer.DEFAULT)
             unknownKeys(obj, setOf("show", "dim"), "back.")
             val show = named(obj["show"], "$where, `back.show`", BackLayer.Show.values().map { it.id }, BackLayer.Show::fromId)
-                ?: return BackLayer.DEFAULT
-            val dim = if (obj["dim"] == null) 0 else obj["dim"].wholeNumber()?.takeIf { it in 0..100 }
+            val dim = if (isAbsent(obj["dim"])) 0 else obj["dim"].wholeNumber()?.takeIf { it in 0..100 }
                 ?: problem("$where, `back.dim` must be a whole number from 0 (clear) to 100 (black).", 0)
-            return BackLayer(show, dim)
+            return if (show == null) BackLayer.DEFAULT else BackLayer(show, dim)
         }
 
         private fun rows(area: LayoutArea, element: JsonElement, where: String): List<LayoutRow> {
@@ -313,7 +314,7 @@ object ScreenLayoutCodec {
 
         private fun item(area: LayoutArea, element: JsonElement, where: String): LayoutItem? {
             if (element is JsonObject && "panel" in element) return panel(area, element, where)
-            val item = widget(element, where) ?: return null
+            val item = widget(element, where, area) ?: return null
             // Planned as the `dots` version (#438). Until then, say so rather than only where it fits.
             if (area == LayoutArea.EDGES && item.widget == LayoutWidget.ARM_SETUP) {
                 return problem(
@@ -333,8 +334,11 @@ object ScreenLayoutCodec {
             return item
         }
 
-        /** A widget's entry, or null when it has a problem or is a widget this app doesn't have, which is skipped. */
-        private fun widget(element: JsonElement, where: String): LayoutItem.Widget? {
+        /**
+         * A widget's entry in [area] (null: in a panel), or null when it has a problem or is a widget this app doesn't
+         * have, which is skipped.
+         */
+        private fun widget(element: JsonElement, where: String, area: LayoutArea?): LayoutItem.Widget? {
             val obj = element as? JsonObject
             if (obj != null) unknownKeys(obj, setOf("widget", "version"), "widget.")
             val id = (if (obj != null) obj["widget"] else element).text()
@@ -350,8 +354,11 @@ object ScreenLayoutCodec {
             }
             if (obj == null || isAbsent(obj["version"])) return LayoutItem.Widget(widget)
             val asked = obj["version"].text() ?: return problem("$where: the version of `$id` must be its name, in quotes.", null)
-            val version = widget.version(asked) ?: widget.defaultVersion.also {
-                warnings += "$where: `$id` has no version `${shown(asked)}` in this swonal, so it's drawn as `${it.id}`."
+            val version = widget.version(asked) ?: run {
+                // A version that fits where this one was asked for. With none, the problem that follows says where it fits.
+                val fits = widget.versions.firstOrNull { if (area == null) it.inPanel else area in it.areas }
+                if (fits != null) warnings += "$where: `$id` has no version `${shown(asked)}` in this swonal, so it's drawn as `${fits.id}`."
+                fits ?: widget.defaultVersion
             }
             return LayoutItem.Widget(widget, version)
         }
@@ -367,7 +374,7 @@ object ScreenLayoutCodec {
                 if (it is JsonObject && "panel" in it) {
                     problem("$where: the panel \"$label\" holds another panel. Everything has to be one tap away.", null)
                 } else {
-                    widget(it, "$where, panel \"$label\"")?.let { item -> inPanel(item, where, label) }
+                    widget(it, "$where, panel \"$label\"", null)?.let { item -> inPanel(item, where, label) }
                 }
             }
             return if (opens.isEmpty()) null else LayoutItem.Panel(label, opens)

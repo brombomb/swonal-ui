@@ -367,7 +367,7 @@ class ScreenLayoutCodecTest {
         val dots = file(mapOf("moments" to """{ "setup": { "edges": { "widget": "arm-setup", "version": "dots" } } }"""))
         val r = ScreenLayoutCodec.parse(dots) as LayoutParseResult.Rejected
         assertEquals(listOf("`moments.setup`, `edges`: $why"), r.problems)
-        assertEquals(listOf("`moments.setup`, `edges`: `arm-setup` has no version `dots` in this swonal, so it's drawn as `diagram`."), r.warnings)
+        assertEquals(emptyList<String>(), r.warnings)
     }
 
     @Test
@@ -572,5 +572,46 @@ class ScreenLayoutCodecTest {
             }
             assertEquals(LayoutMoment.READY in moments, LayoutMoment.SETUP in moments, it.id)
         }
+    }
+
+    @Test
+    fun `free lift's setup goes on top of its own ready`() {
+        val guided = """{ "ready": { "upper": ["exercise", ["reps", "log-set"], "rest", "records"] } }"""
+        val freeLift = """{ "areas": { "lower": ["weight-steps", ["navigate", "finish"], "records"] },
+            "moments": { "ready": { "upper": ["exercise", ["reps", "log-set"], "rest"] }, "setup": { "bottom": ["heart-rate"] } } }"""
+        val layout = ok(file(mapOf("moments" to guided, "freeLift" to freeLift)))
+        val setup = layout.freeLift.at(LayoutMoment.SETUP)
+        assertEquals(layout.freeLift.at(LayoutMoment.READY).rowsIn(LayoutArea.UPPER), setup.rowsIn(LayoutArea.UPPER))
+        assertEquals(1, setup.onScreen.count { it == LayoutWidget.RECORDS })
+    }
+
+    @Test
+    fun `an unknown version falls back to one that fits where it is`() {
+        val r = ScreenLayoutCodec.parse(
+            file(areaChanges = mapOf("top" to """["lifter", "menu", "status", { "widget": "audio", "version": "compact" }]"""))
+        )
+        assertTrue(r is LayoutParseResult.Ok, r.toString())
+        assertEquals(listOf("`areas`, `top`: `audio` has no version `compact` in this swonal, so it's drawn as `button`."), (r as LayoutParseResult.Ok).warnings)
+    }
+
+    @Test
+    fun `hidden characters at the ends of a name are refused too`() {
+        val hidden = "must not contain control or text-direction characters."
+        assertProblem("`name` $hidden", file(mapOf("name" to "\"\\u0000Mine\\n\"")))
+        assertProblem("`author` $hidden", file(mapOf("author" to "\"\\n\\t\"")))
+        assertProblem("`areas`, `left`: a panel's name $hidden", file(areaChanges = mapOf("left" to """[{ "panel": "\nMore\u0007", "opens": ["records"] }]""")))
+        ok(file(mapOf("name" to "\"  Mine \"", "author" to "\"  \"")))
+    }
+
+    @Test
+    fun `back's dim may be null, and is checked even when show is wrong`() {
+        ok(file(areaChanges = mapOf("back" to """{ "show": "demo", "dim": null }""")))
+        assertEquals(
+            listOf(
+                "`areas`, `back.show` is \"video\", which this swonal doesn't have. Use \"background\" or \"demo\".",
+                "`areas`, `back.dim` must be a whole number from 0 (clear) to 100 (black)."
+            ),
+            problems(file(areaChanges = mapOf("back" to """{ "show": "video", "dim": 200 }""")))
+        )
     }
 }

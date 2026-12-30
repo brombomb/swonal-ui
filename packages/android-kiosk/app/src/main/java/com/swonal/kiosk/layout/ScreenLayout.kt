@@ -84,8 +84,10 @@ data class LayoutScreens(val areas: AreaSet, val moments: Map<LayoutMoment, Area
             LayoutMoment.values().mapNotNull { m ->
                 val own = moments[m]
                 val theirs = other.moments[m]
-                // A `setup` only one side has goes on top of the other's `ready`, which was its setup until now.
-                if (own == null && theirs == null) null else m to (own ?: changes(m) ?: AreaSet()).with(theirs)
+                // A `setup` that only [other] has goes on top of the `ready` of both, which was setup until then.
+                val base = own ?: moments[LayoutMoment.READY]?.takeIf { m == LayoutMoment.SETUP }?.with(other.moments[LayoutMoment.READY])
+                    ?: other.moments[LayoutMoment.READY]?.takeIf { m == LayoutMoment.SETUP }
+                if (own == null && theirs == null) null else m to (base ?: AreaSet()).with(theirs)
             }.toMap()
         )
 }
