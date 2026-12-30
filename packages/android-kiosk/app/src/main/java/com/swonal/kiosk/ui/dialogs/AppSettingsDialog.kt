@@ -923,6 +923,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 }.also { it.sync(ui.coachConfigured) }
             }
             val note = when (card) {
+                WorkoutCard.PROGRESS ->
+                    "Where you are in a routine: block, round and sets. Compact is one thin line. It gives up its place first when the screen is full."
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO ->
