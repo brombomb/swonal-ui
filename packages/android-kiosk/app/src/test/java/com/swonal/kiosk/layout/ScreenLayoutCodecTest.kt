@@ -145,7 +145,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("bottom" to """[{ "module": "up-next", "version": "huge" }]"""))
         )
         assertProblem(
-            "There is no moment `resting`. Use \"ready\", \"lifting\", \"set\" or \"rest\".",
+            "There is no moment `resting`. Use \"setup\", \"ready\", \"lifting\", \"set\" or \"rest\".",
             file(mapOf("moments" to """{ "resting": {} }"""))
         )
         assertProblem(
@@ -271,7 +271,8 @@ class ScreenLayoutCodecTest {
             assertEquals(1, found.size, found.toString())
             assertTrue(found.single().startsWith("`${module.id}` "), found.single())
             val said = found.single().removePrefix("`${module.id}` ")
-            LayoutMoment.values().forEach { assertEquals(it in at, said.contains("`${it.id}`"), "${module.id} at ${it.id}: $said") }
+            // The file has no `setup` moment, so that one is `ready` and isn't named.
+            LayoutMoment.values().filter { it != LayoutMoment.SETUP }.forEach { assertEquals(it in at, said.contains("`${it.id}`"), "${module.id} at ${it.id}: $said") }
         }
     }
 
@@ -400,5 +401,57 @@ class ScreenLayoutCodecTest {
         ok(file(mapOf("moments" to "{ $lifting }")))
         val found = problems(file(mapOf("moments" to "{ $rest, $lifting }"))).single()
         assertTrue(found.startsWith("The rows with required modules need") && found.contains("with room kept for every moment"), found)
+    }
+
+    private val armsUpper = """["exercise", ["reps", "log-set"], "rest", "arm-setup"]"""
+    private val demoUpper = """["exercise", ["reps", "log-set"], "rest", "demo"]"""
+
+    private fun upper(screens: LayoutScreens, moment: LayoutMoment) =
+        (screens.at(moment).itemsIn(LayoutArea.UPPER).last() as LayoutItem.Module).module
+
+    @Test
+    fun `without a setup moment, setup is ready`() {
+        val layout = ok(file(mapOf("moments" to """{ "ready": { "upper": $armsUpper } }"""), mapOf("upper" to demoUpper)))
+        assertEquals(layout.guided.at(LayoutMoment.READY), layout.guided.at(LayoutMoment.SETUP))
+        assertEquals(LayoutModule.ARM_SETUP, upper(layout.guided, LayoutMoment.SETUP))
+        assertEquals(LayoutModule.DEMO, upper(layout.guided, LayoutMoment.LIFTING))
+    }
+
+    @Test
+    fun `a setup moment changes the areas, not ready's`() {
+        val moments = """{ "setup": { "upper": $armsUpper }, "ready": { "upper": ["exercise", ["reps", "log-set"], "rest"] } }"""
+        val layout = ok(file(mapOf("moments" to moments), mapOf("upper" to demoUpper)))
+        assertEquals(LayoutModule.ARM_SETUP, upper(layout.guided, LayoutMoment.SETUP))
+        assertEquals(LayoutModule.REST, upper(layout.guided, LayoutMoment.READY))
+        assertEquals(LayoutModule.DEMO, upper(layout.guided, LayoutMoment.SET))
+    }
+
+    @Test
+    fun `free lift's setup goes on top of the ready it had until then, and a ready change still reaches it`() {
+        val ready = """"moments": { "ready": { "upper": $armsUpper } }"""
+        val own = ok(file(mapOf("moments" to """{ "ready": { "upper": $armsUpper } }""", "freeLift" to """{ "moments": { "setup": { "bottom": ["heart-rate"] } } }""")))
+        assertEquals(LayoutModule.ARM_SETUP, upper(own.freeLift, LayoutMoment.SETUP))
+        assertEquals(1, own.freeLift.at(LayoutMoment.SETUP).itemsIn(LayoutArea.BOTTOM).size)
+        assertEquals(0, own.guided.at(LayoutMoment.SETUP).itemsIn(LayoutArea.BOTTOM).size)
+        val theirs = ok(file(mapOf("freeLift" to "{ $ready }")))
+        assertEquals(LayoutModule.ARM_SETUP, upper(theirs.freeLift, LayoutMoment.SETUP))
+        assertEquals(LayoutModule.REST, upper(theirs.guided, LayoutMoment.SETUP))
+    }
+
+    @Test
+    fun `setup requires what ready does`() {
+        assertProblem(
+            "At `setup`, `exercise` is missing. Your `setup` moment replaces the area `upper`, which held it. " +
+                "Put it in another area, or add it to `upper` for that moment.",
+            file(mapOf("moments" to """{ "setup": { "upper": [["reps", "log-set"], "rest"] } }"""))
+        )
+        LayoutModule.values().forEach {
+            val moments = when (val level = it.level) {
+                is LayoutLevel.OnScreen -> level.moments
+                is LayoutLevel.Reachable -> level.moments
+                LayoutLevel.Optional -> emptySet()
+            }
+            assertEquals(LayoutMoment.READY in moments, LayoutMoment.SETUP in moments, it.id)
+        }
     }
 }

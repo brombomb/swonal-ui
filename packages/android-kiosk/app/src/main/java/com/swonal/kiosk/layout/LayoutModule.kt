@@ -35,7 +35,13 @@ enum class LayoutArea(val id: String) {
 
 /** What is going on in the workout; a layout may fill its areas differently at each. */
 enum class LayoutMoment(val id: String) {
-    /** Weight off, nothing counted yet. */
+    /**
+     * Weight off, and the arms aren't known to be where this move wants them. A file without this moment has [READY]'s
+     * screen here ([LayoutScreens.at]).
+     */
+    SETUP("setup"),
+
+    /** Weight off, the arms right, nothing counted yet. */
     READY("ready"),
 
     /** Weight on, or the app can't tell. */
@@ -48,7 +54,7 @@ enum class LayoutMoment(val id: String) {
     REST("rest");
 
     companion object {
-        val WEIGHT_OFF: Set<LayoutMoment> = setOf(READY, SET, REST)
+        val WEIGHT_OFF: Set<LayoutMoment> = setOf(SETUP, READY, SET, REST)
 
         fun fromId(id: String): LayoutMoment? = values().firstOrNull { it.id == id }
     }
@@ -106,7 +112,7 @@ enum class LayoutModule(
     // Required
     EXERCISE(
         "exercise", "Exercise name, set number, target",
-        LayoutLevel.OnScreen(setOf(LayoutMoment.READY, LayoutMoment.LIFTING, LayoutMoment.SET)),
+        LayoutLevel.OnScreen(setOf(LayoutMoment.SETUP, LayoutMoment.READY, LayoutMoment.LIFTING, LayoutMoment.SET)),
         rows("full", 300, 110),
         listOf("tvExerciseTitle", "tvRoutinePill", "tvMuscleGroup", "tvSidesTag", "tvExerciseSubtitle")
     ),

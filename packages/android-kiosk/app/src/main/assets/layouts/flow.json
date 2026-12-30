@@ -11,7 +11,7 @@
     "upper": [
       "program",
       "progress",
-      [["exercise", "last-time", "navigate"], ["arm-setup", "attachment"]],
+      [["exercise", "last-time", "navigate"], ["demo", "attachment"]],
       { "module": "modes", "version": "row" }
     ],
     "edges": "cable-bars",
@@ -25,6 +25,14 @@
     "bottom": ["heart-rate", "coach", "music", "audio"]
   },
   "moments": {
+    "setup": {
+      "upper": [
+        "program",
+        "progress",
+        [["exercise", "last-time", "navigate"], ["arm-setup", "attachment"]],
+        { "module": "modes", "version": "row" }
+      ]
+    },
     "rest": {
       "lower": [
         "weight-steps",

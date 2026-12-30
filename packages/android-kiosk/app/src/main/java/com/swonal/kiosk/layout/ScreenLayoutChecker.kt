@@ -56,7 +56,7 @@ object ScreenLayoutChecker {
 
     private fun twice(screens: LayoutScreens): List<String> {
         val found = LinkedHashMap<LayoutModule, MutableList<LayoutMoment>>()
-        for (moment in LayoutMoment.values()) {
+        for (moment in screens.ownMoments) {
             val set = screens.at(moment)
             (set.onScreen + set.inPanels).groupingBy { it }.eachCount()
                 .filterValues { it > 1 }.keys.forEach { found.getOrPut(it) { mutableListOf() } += moment }
@@ -65,7 +65,7 @@ object ScreenLayoutChecker {
     }
 
     private fun heldInPanels(screens: LayoutScreens): List<String> =
-        LayoutMoment.values().flatMap { screens.at(it).inPanels }.distinct()
+        screens.ownMoments.flatMap { screens.at(it).inPanels }.distinct()
             .filter { it.level is LayoutLevel.OnScreen }
             .map { "${code(it)} can't be in a panel: it has to be on the screen itself." }
 
@@ -75,7 +75,7 @@ object ScreenLayoutChecker {
     private fun missing(screens: LayoutScreens): List<String> {
         val replaced = LinkedHashMap<Cause, MutableList<LayoutModule>>()
         val never = LinkedHashMap<LayoutModule, MutableList<LayoutMoment>>()
-        for (moment in LayoutMoment.values()) {
+        for (moment in screens.ownMoments) {
             val set = screens.at(moment)
             for (module in LayoutModule.values()) {
                 val there = when (val level = module.level) {

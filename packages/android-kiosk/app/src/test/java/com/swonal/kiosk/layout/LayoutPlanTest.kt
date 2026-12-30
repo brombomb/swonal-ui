@@ -14,7 +14,7 @@ class LayoutPlanTest {
     )
 
     private fun spots(screens: LayoutScreens): List<List<LayoutModule?>> = LayoutPlan.slots(screens, LayoutArea.UPPER).map { slot ->
-        LayoutMoment.values().map { m -> slot.rows[m]?.let { (it.items.single() as LayoutItem.Module).module } }
+        screens.ownMoments.map { m -> slot.rows[m]?.let { (it.items.single() as LayoutItem.Module).module } }
     }
 
     private val e = LayoutModule.EXERCISE

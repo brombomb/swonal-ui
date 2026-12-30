@@ -67,7 +67,15 @@ data class AreaSet(val rows: Map<LayoutArea, List<LayoutRow>> = emptyMap(), val 
 /** A layout's areas, and what is different at a moment. */
 data class LayoutScreens(val areas: AreaSet, val moments: Map<LayoutMoment, AreaSet> = emptyMap()) {
     /** What is on the screen at [moment]: the moment's areas in place of the ones it names. */
-    fun at(moment: LayoutMoment): AreaSet = areas.with(moments[moment])
+    fun at(moment: LayoutMoment): AreaSet = areas.with(changes(moment))
+
+    /** What the file changes at [moment]; without a `setup` moment, setup is `ready`. */
+    private fun changes(moment: LayoutMoment): AreaSet? =
+        moments[moment] ?: moments[LayoutMoment.READY].takeIf { moment == LayoutMoment.SETUP }
+
+    /** The moments that can differ: all, but `setup` only when the file has it. */
+    val ownMoments: List<LayoutMoment>
+        get() = LayoutMoment.values().filter { it != LayoutMoment.SETUP || it in moments }
 
     /** These screens with [other]'s changes put in first, so a moment still wins over an area. */
     fun with(other: LayoutScreens?): LayoutScreens =
@@ -76,7 +84,8 @@ data class LayoutScreens(val areas: AreaSet, val moments: Map<LayoutMoment, Area
             LayoutMoment.values().mapNotNull { m ->
                 val own = moments[m]
                 val theirs = other.moments[m]
-                if (own == null && theirs == null) null else m to (own ?: AreaSet()).with(theirs)
+                // A `setup` only one side has goes on top of the other's `ready`, which was its setup until now.
+                if (own == null && theirs == null) null else m to (own ?: changes(m) ?: AreaSet()).with(theirs)
             }.toMap()
         )
 }

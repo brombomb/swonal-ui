@@ -60,12 +60,29 @@ Weight, rep counting, saving and safety stay in one shared place in the app. A l
 
 | Moment | When |
 |---|---|
-| `ready` | Weight off, nothing counted yet |
+| `setup` | Weight off, and the arms aren't known to be in place for this move |
+| `ready` | Weight off, the arms in place, nothing counted yet |
 | `lifting` | Weight on, or the app can't tell |
 | `set` | Weight off, with reps waiting to be logged (also timed and off-Tonal moves) |
 | `rest` | The rest timer is running or has just run out |
 
-You describe the screen once, then only what's different at a moment. Rows that take each other's place share a spot, as tall as the tallest of them, so nothing else shifts when the weight comes on.
+You describe the screen once, then only what's different at a moment. A file without `setup` shows its `ready` screen there, and `setup` requires what `ready` does. Rows that take each other's place share a spot, as tall as the tallest of them, so nothing else shifts when the weight comes on.
+
+**Setup, so far.** The app draws one difference between `setup` and the other moments: `arm-setup` in `setup`, in the place `demo` has at the others. Any other difference at `setup` can't be drawn yet.
+
+```text
+"areas":   { "upper": [["exercise", ["demo", "attachment"]]] },
+"moments": { "setup": { "upper": [["exercise", ["arm-setup", "attachment"]]] } }
+```
+
+The two share one space of the arm setup's size, so nothing else on the screen moves. There the demo is its video or picture alone.
+
+- The demo comes once the arms have read right for a second (both arms, or the working one on a one-arm move).
+- The arm setup comes back at once when an arm leaves its target or unlocks, or when the readings stop.
+- With the weight on, the space keeps what it shows.
+- A tap on the demo brings the arm setup back until the next exercise or lifter.
+- Without a demo for the exercise, or with **Form Demo Video** off in the lifter's settings, the arm setup stays.
+- A move done off the Tonal has no arm target, so its demo shows right away.
 
 **When it gets tight:** a row with only optional modules may fold away, so the dial stays large enough. That is how the workout screen works today. There the routine progress card goes first; in a layout with rows of its own it is one of the last, after "up next", records and "last time". A row with a required module never folds, so those have to fit.
 
@@ -84,18 +101,18 @@ Free Lift can have its own differences too, for example session history where a 
 <!-- GENERATED:required -->
 | Module | Shows | Level | Areas | Smallest size (dp) |
 | --- | --- | --- | --- | --- |
-| `exercise` | Exercise name, set number, target | On screen: `ready`, `lifting`, `set` | `upper`, `lower`, `bottom` | 300 x 110 |
+| `exercise` | Exercise name, set number, target | On screen: `setup`, `ready`, `lifting`, `set` | `upper`, `lower`, `bottom` | 300 x 110 |
 | `reps` | Reps done, and −1/+1 to correct them after the set | On screen: `lifting`, `set` | `upper`, `lower`, `bottom` | 360 x 68 |
 | `log-set` | Complete & Log Set, and stopping the automatic log | On screen: `set` | `upper`, `lower`, `bottom` | 244 x 52 |
 | `rest` | Rest countdown, +15 s, skip | On screen: `rest` | `upper`, `lower`, `bottom` | 360 x 56 |
 | `weight-steps` | −5, −1, +1, +5 | Reachable: always | `upper`, `lower`, `bottom` | 440 x 54 |
-| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218, 490 x 114 |
-| `attachment` | Bar, Handles, Rope, Straps | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 280 x 48 |
-| `navigate` | Previous, next, routines and exercises, and today's routine | Reachable: `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 320 x 40 |
-| `finish` | Finish the workout | Reachable: `ready`, `set`, `rest` | `upper`, `left`, `right`, `lower`, `bottom` | 96 x 52 |
-| `lifter` | Who's lifting, switching, and taking turns | Reachable: `ready`, `set`, `rest` | `top` | 220 x 48 |
-| `status` | Whether the Tonal is connected | Reachable: `ready`, `set`, `rest` | `top` | 40 x 48 |
-| `menu` | Calendar, phone, friends, history, settings | Reachable: `ready`, `set`, `rest` | `top` | 330 x 48 |
+| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218, 490 x 114 |
+| `attachment` | Bar, Handles, Rope, Straps | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 280 x 48 |
+| `navigate` | Previous, next, routines and exercises, and today's routine | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 320 x 40 |
+| `finish` | Finish the workout | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `left`, `right`, `lower`, `bottom` | 96 x 52 |
+| `lifter` | Who's lifting, switching, and taking turns | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 220 x 48 |
+| `status` | Whether the Tonal is connected | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 40 x 48 |
+| `menu` | Calendar, phone, friends, history, settings | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 330 x 48 |
 <!-- /GENERATED:required -->
 
 `modes` comes in two versions: `buttons` (the usual block, two by two) and `row` (all six in one line, with a "+" before the assists).
@@ -206,7 +223,7 @@ A calm screen with the demo behind everything and a low dial:
 }
 ```
 
-Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json). The app has a second one, [`flow.json`](../packages/android-kiosk/app/src/main/assets/layouts/flow.json): the routine progress card on top, the exercise beside the arm setup and attachment, the modes in one row, everything else under the dial, and no demo. **Settings > Workout Screen > Layout** switches between the two for the whole kiosk.
+Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json). The app has a second one, [`flow.json`](../packages/android-kiosk/app/src/main/assets/layouts/flow.json): the routine progress card on top, the exercise beside the arm setup and attachment, the modes in one row and everything else under the dial. The demo takes the arm setup's place once the arms are right. **Settings > Workout Screen > Layout** switches between the two for the whole kiosk.
 
 - A module is its name, or an object when you want a certain `version`.
 - **Lists:** in `upper`, `lower` and `bottom`, each entry is a row. `["reps", "log-set"]` is a row of two. `[["exercise", "last-time"], "demo"]` is a row of two columns, with two modules under each other in the first.
