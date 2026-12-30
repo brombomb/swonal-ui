@@ -288,7 +288,14 @@ export async function getUserWorkouts(userId: string) {
     templates: templates.map((t) => ({
       ...t,
       unit: STORED_WEIGHT_UNIT,
-      blocks: JSON.parse(t.blocksJson),
+      blocks: (() => {
+        try {
+          const parsed = JSON.parse(t.blocksJson);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })(),
     })),
     archivedTemplateCount,
     sessions,
@@ -496,6 +503,13 @@ export async function queueWorkoutForSession(params: {
   templateId: string;
 }): Promise<QueuedWorkoutPayload> {
   return withQueuedWorkoutLock(async () => {
+    const user = await prisma.user.findFirst({
+      where: { id: params.userId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!user) {
+      throw new Error(`User not found: ${params.userId}`);
+    }
     const template = await prisma.workoutTemplate.findFirst({
       where: { id: params.templateId, deletedAt: null },
     });

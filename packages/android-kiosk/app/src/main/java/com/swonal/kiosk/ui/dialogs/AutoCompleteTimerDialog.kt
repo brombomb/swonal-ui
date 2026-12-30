@@ -6,7 +6,7 @@ import com.swonal.kiosk.model.AutoCompleteSetTimer
  * Picker for the active profile's "Auto-Complete Set" timer: quick Off / 5 / 10 / 20 s choices,
  * or an exact number of seconds on the same keypad used for target weight.
  */
-class AutoCompleteTimerDialog : NumericKeypadDialog() {
+class AutoCompleteTimerDialog : SettingsKeypadDialog() {
 
     private var currentSec: Int = 0
 

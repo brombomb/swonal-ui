@@ -6,6 +6,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.util.BugReportSanitizer
 import com.swonal.kiosk.util.RootShell
@@ -65,8 +66,15 @@ object BugReportSender {
     private const val DAEMON_LOG_BACKUP_PATH = "$DAEMON_LOG_PATH.1"
     private const val DAEMON_LOG_PREVIOUS_PATH = "$DAEMON_LOG_PATH.1.prev"
     internal const val DAEMON_LOG_TAIL_LINES = 120
+    internal const val LOGCAT_TAIL_LINES = 250
     internal const val DAEMON_LOG_READ_ATTEMPTS = 3
     internal const val DAEMON_LOG_ROTATED_MARKER = "(daemon.log rotated while it was read; older lines left out)"
+    private const val MAX_SNAPSHOT_CHARS = 8_000
+    private const val MAX_LOGCAT_CHARS = 20_000
+    private const val MAX_DAEMON_LOG_CHARS = 22_000
+    private val NOISY_LOGCAT_LINE_REGEX = Regex(
+        """(?:\b[VDI]/(?:SurfaceView|OpenGLRenderer|AudioSystem|AudioTrack|AudioTrackCenter|libc-netbsd|Posix)\s*\()|(?:\bI/System\.out\s*\(\s*\d+\):\s*\[(?:CDS|socket)\])"""
+    )
 
     private val daemonProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -303,6 +311,19 @@ object BugReportSender {
         snapshot: BugReportDiagnosticsSnapshot,
         logcatTail: String
     ): String {
+        fun capTail(text: String, maxChars: Int): String {
+            if (text.length <= maxChars) return text
+            // Drop any incomplete first retained line so truncation never separates a secret value
+            // from the label BugReportSanitizer uses to redact it (e.g. Spotify user prefix).
+            val sliced = text.takeLast(maxChars)
+            val nl = sliced.indexOf('\n')
+            val clean = if (nl in 0 until sliced.length - 1) sliced.substring(nl + 1) else sliced
+            return "... [truncated ${text.length - clean.length} older chars] ...\n$clean"
+        }
+
+        fun scrubAndCap(text: String, maxChars: Int): String =
+            capTail(BugReportSanitizer.sanitize(text, redactNames = ctx.redactNames, maxChars = Int.MAX_VALUE), maxChars)
+
         val sb = StringBuilder()
         sb.appendLine("=== Swonal Diagnostic Report ===")
         sb.appendLine("App Version: $versionDisplay")
@@ -317,14 +338,22 @@ object BugReportSender {
         sb.appendLine("Last Boot: ${snapshot.lastBootLabel}")
         sb.appendLine()
         sb.appendLine("--- System & Daemon Snapshot ---")
-        sb.appendLine(snapshot.rootSystemSnapshot)
+        sb.appendLine(scrubAndCap(snapshot.rootSystemSnapshot, MAX_SNAPSHOT_CHARS))
         sb.appendLine()
-        sb.appendLine("--- App Logcat (last 250 lines) ---")
-        sb.appendLine(logcatTail)
+        sb.appendLine("--- App Logcat (last $LOGCAT_TAIL_LINES filtered lines) ---")
+        sb.appendLine(scrubAndCap(logcatTail, MAX_LOGCAT_CHARS))
         sb.appendLine()
         sb.appendLine("--- tonal-daemon.log (last $DAEMON_LOG_TAIL_LINES lines, daemon.log.1 then daemon.log) ---")
-        sb.appendLine(snapshot.daemonLogTail)
+        sb.appendLine(scrubAndCap(snapshot.daemonLogTail, MAX_DAEMON_LOG_CHARS))
         return sb.toString()
+    }
+
+    internal fun filterLogcatNoise(raw: String, maxLines: Int = LOGCAT_TAIL_LINES): String {
+        val kept = raw.lineSequence()
+            .filter { line -> line.isNotBlank() && !NOISY_LOGCAT_LINE_REGEX.containsMatchIn(line) }
+            .toList()
+        if (kept.isEmpty()) return raw.lineSequence().toList().takeLast(maxLines).joinToString("\n")
+        return kept.takeLast(maxLines).joinToString("\n")
     }
 
     private fun probeLocalDaemonHealth(localDaemonUrl: String, redactNames: List<String>): String {
@@ -336,7 +365,9 @@ object BugReportSender {
                 .build()
             daemonProbeClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    "HTTP ${resp.code} OK"
+                    val body = resp.body?.string().orEmpty()
+                    val summary = summarizeHealthJson(body)
+                    if (summary.isNotEmpty()) "HTTP ${resp.code} OK ($summary)" else "HTTP ${resp.code} OK"
                 } else {
                     "HTTP ${resp.code}"
                 }
@@ -347,18 +378,40 @@ object BugReportSender {
         }
     }
 
+    internal fun summarizeHealthJson(body: String): String {
+        val obj = runCatching { SwonalJson.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }.getOrNull()
+            ?: return ""
+        fun str(key: String): String? =
+            (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+        val parts = mutableListOf<String>()
+        str("state")?.let { parts += "state=$it" }
+        str("mode")?.let { parts += "mode=$it" }
+        str("weight_enabled")?.let { parts += "weight=$it" }
+        str("firmware_verified_by")?.let { parts += "fw=$it" }
+        str("mock_mode")?.takeIf { it == "true" }?.let { parts += "mock=true" }
+        return parts.joinToString(", ").take(120)
+    }
+
     private suspend fun collectRootSystemSnapshot(): String {
         val markers = BootPlanner.DAEMON_INSTALL_MARKERS.joinToString(" ") { "'$it'" }
         val pkg = "'package:${BootPlanner.MCB_SERVICE_PACKAGE}'"
         val cmd =
             "echo 'uid='\"\$(id -u)\"; " +
                 "for f in $markers; do if [ -e \"\$f\" ]; then echo \"marker=present:\$f\"; else echo \"marker=missing:\$f\"; fi; done; " +
-                "if [ -c ${BootPlanner.MOTOR_PORT} ]; then echo \"port=\$(ls -l ${BootPlanner.MOTOR_PORT})\"; else echo 'port=missing'; fi; " +
+                "if [ -f /data/adb/service.d/00-swonal-adbd.sh ]; then " +
+                "if grep -q 'Continuous hardware serial shield' /data/adb/service.d/00-swonal-adbd.sh 2>/dev/null; then " +
+                "echo 'adbd_script=legacy_watchdog_loop'; else echo 'adbd_script=clean'; fi; " +
+                "else echo 'adbd_script=missing'; fi; " +
+                "if [ -f /data/local/swonal-motor-firmware.json ]; then echo 'fw_record=present'; else echo 'fw_record=missing'; fi; " +
+                "found_port=0; for p in /dev/ttyACM*; do if [ -c \"\$p\" ]; then echo \"port=\$(ls -l \"\$p\")\"; found_port=1; fi; done; " +
+                "if [ \"\$found_port\" -eq 0 ]; then echo 'port=missing'; fi; " +
                 "if pm list packages -d 2>/dev/null | grep -qx $pkg; then echo 'mcb_service=disabled'; " +
                 "elif pm list packages -e 2>/dev/null | grep -qx $pkg; then echo 'mcb_service=enabled'; " +
                 "else echo 'mcb_service=unknown'; fi; " +
                 "echo 'procs:'; " +
-                "(ps 2>/dev/null || ps -A 2>/dev/null) | grep -E 'python|supervise-daemon|tonal-daemon' | grep -v grep || echo '(none)'"
+                "(ps 2>/dev/null || ps -A 2>/dev/null) | grep -E 'python|supervise-daemon|tonal-daemon|00-swonal-adbd' | grep -v grep || echo '(none)'; " +
+                "echo 'sys_events:'; " +
+                "logcat -d -v time -t 300 ActivityManager:I AndroidRuntime:E BootReceiver:I *:S 2>/dev/null | grep -E 'mcb\\.service|machineclient|Swonal|BootReceiver|FATAL EXCEPTION|AndroidRuntime' | tail -n 40 || echo '(none)'"
         val res = RootShell.runWithTimeout(cmd, ROOT_DIAG_TIMEOUT_MS)
             ?: return "(root snapshot timed out after ${ROOT_DIAG_TIMEOUT_MS}ms)"
         return if (res.isSuccess && res.stdout.isNotBlank()) {
@@ -370,9 +423,21 @@ object BugReportSender {
 
     private fun readLogcatTail(): String {
         val pid = Process.myPid().toString()
+        val filterSpecs = arrayOf(
+            "SurfaceView:S",
+            "OpenGLRenderer:S",
+            "AudioSystem:S",
+            "AudioTrack:S",
+            "AudioTrackCenter:S",
+            "libc-netbsd:S",
+            "Posix:S",
+            "*:I"
+        )
         val attempts = listOf(
-            arrayOf("logcat", "-d", "-v", "time", "-t", "250", "--pid=$pid"),
-            arrayOf("logcat", "-d", "-v", "time", "-t", "250")
+            arrayOf("logcat", "-d", "-v", "time", "-t", "600", "--pid=$pid", *filterSpecs),
+            arrayOf("logcat", "-d", "-v", "time", "-t", "600", *filterSpecs),
+            arrayOf("logcat", "-d", "-v", "time", "-t", "600", "--pid=$pid"),
+            arrayOf("logcat", "-d", "-v", "time", "-t", "600")
         )
         for (cmd in attempts) {
             val out = runCatching {
@@ -381,7 +446,7 @@ object BugReportSender {
                 proc.waitFor()
                 if (proc.exitValue() == 0 && text.isNotBlank()) text else null
             }.getOrNull()
-            if (!out.isNullOrBlank()) return out
+            if (!out.isNullOrBlank()) return filterLogcatNoise(out, LOGCAT_TAIL_LINES)
         }
         return "(logcat unavailable)"
     }

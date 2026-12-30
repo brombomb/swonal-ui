@@ -250,9 +250,10 @@ class RepAdjustRepositoryTest {
     }
 
     /** Weight on, then one frame per board rep count in [counts] (weight still on). */
-    private fun Harness.lift(counts: List<Int>) {
-        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
-        counts.forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+    private fun Harness.lift(counts: List<Int>, lb: Double = TelemetryFrame().targetWeightLb) {
+        (listOf(0) + counts).forEach {
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it, targetWeightLb = lb))
+        }
     }
 
     /** The V1 board zeroes its counter in the frame that turns the weight off. */
@@ -521,7 +522,7 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
-    fun `Reset Reps and a re-grip that counts again clear the correction`() = withRepo {
+    fun `Reset Reps and a re-grip at another weight clear the correction, a paused set keeps it`() = withRepo {
         startRoutine(targetReps = 10)
         lift(listOf(1, 2, 3, 4))
         repo.adjustSetReps(+1)
@@ -535,10 +536,78 @@ class RepAdjustRepositoryTest {
         weightOff()
         repo.adjustSetReps(+1)
         assertEquals(4, repo.setRepCountFlow.value)
-        // Weight on again without logging: the new engagement's first rep replaces the held count and its +1.
+        // Weight on again below the target: the set goes on from its 3 + 1.
         lift(listOf(1))
+        assertEquals(5, repo.setRepCountFlow.value)
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
+        weightOff()
+        // At another weight the new engagement's first rep replaces the held count and its +1.
+        lift(listOf(1), lb = 40.0)
         assertEquals(1, repo.setRepCountFlow.value)
         assertEquals(0, repo.setRepAdjustmentFlow.value)
+    }
+
+    @Test
+    fun `a routine set paused before its target goes on, and logs itself with all its reps at the target`() = withRepo {
+        startRoutine(targetReps = 8)
+        lift(listOf(2, 3, 4, 5))
+        weightOff()
+        delay(300)
+        assertEquals(emptyList<Int>(), loggedReps(), "5 of 8 doesn't log itself")
+        assertEquals(5, repo.setRepCountFlow.value)
+        lift(listOf(1, 2))
+        assertEquals(7, repo.setRepCountFlow.value)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 3))
+        assertEquals(8, repo.setRepCountFlow.value)
+        clearCommands()
+        weightOff()
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        assertEquals(listOf(8), loggedReps())
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        // Set 2 starts at 0.
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a paused set logged by hand with the weight on takes all its reps`() = withRepo {
+        startRoutine(targetReps = 10)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        assertEquals(listOf(5), loggedReps())
+    }
+
+    @Test
+    fun `reps a phone logged without ending the set are never added to after a re-grip`() = withRepo {
+        startRoutine(targetReps = 10)
+        lift(listOf(1, 2, 3))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val appliedChange = SwonalRepository::class.java.getDeclaredField("appliedExerciseChangeSeq").apply { isAccessible = true }
+        repo.logRemoteSet(sessionId, calfId, "u-alex", setNumber = 1) { lifterId ->
+            // A change applied while it saves, back to the same set: the log no longer ends the set shown.
+            appliedChange.setLong(repo, appliedChange.getLong(repo) + 1)
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = calfId, setNumber = 1,
+                weightLb = 25.0, repsCompleted = 3, remote = true
+            )
+        }.getOrThrow()
+        assertEquals(3, repo.setRepCountFlow.value, "the set went on")
+        weightOff()
+        lift(listOf(1))
+        assertEquals(1, repo.setRepCountFlow.value, "the 3 logged reps are not counted again")
+    }
+
+    @Test
+    fun `a Free Lift set is still replaced by the next engagement`() = withRepo {
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == calfId })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != calfId) delay(20) }
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value)
     }
 
     @Test

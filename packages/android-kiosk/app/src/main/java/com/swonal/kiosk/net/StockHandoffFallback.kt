@@ -59,7 +59,14 @@ object StockHandoffFallback {
     fun openMotorPortForStockCommand(port: String = BootPlanner.MOTOR_PORT): String {
         require(port.matches(Regex("^/[A-Za-z0-9_./-]+$")) && !port.contains("..")) { "Unsafe port: $port" }
         val stockEnabled = "pm list packages -e | grep -qx 'package:${BootPlanner.MCB_SERVICE_PACKAGE}'"
+        val daemonRunning =
+            "for p in /proc/[0-9]*; do " +
+                "pid=\${p#/proc/}; [ \"\$pid\" = \"\$\$\" ] && continue; [ \"\$pid\" = \"\$PPID\" ] && continue; " +
+                "c=\$(tr '\\0' ' ' < \"\$p/cmdline\" 2>/dev/null) || continue; " +
+                "case \"\$c\" in *' -c '*|*'-c '*) continue ;; *'python3 -m src.main'*) echo '${PORT_PREFIX}daemon-running'; exit 0 ;; esac; " +
+                "done"
         return "if [ \"\$(id -u)\" != \"0\" ]; then echo '${PORT_PREFIX}not-root'; exit 2; fi; " +
+            "$daemonRunning; " +
             "if ! $stockEnabled; then echo '${PORT_PREFIX}stock-not-enabled'; exit 0; fi; " +
             "if [ ! -c $port ]; then echo '${PORT_PREFIX}missing'; exit 0; fi; " +
             "chmod 0666 $port; " +

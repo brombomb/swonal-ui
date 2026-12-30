@@ -1659,7 +1659,14 @@ export function useSwonalState() {
             // of date (the kiosk treats it the same way).
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
-            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
+            // A routine set paused before its target goes on from its held count (SetRepTracker).
+            const continueBelow = repCueTarget(
+              repCueTargetRef.current,
+              loggedSetMarkRef.current,
+              setKeyRef.current,
+              generationBefore
+            );
+            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
             intervalFrame.current(frame);
             if (!frame.snapshot) {
@@ -2654,6 +2661,8 @@ export function useSwonalState() {
 
       // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
       const countedReps = setRepTrackerRef.current.setReps;
+      // Read with it: how many of them came before a pause.
+      const pausedReps = setRepTrackerRef.current.pausedReps;
       const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps, isTimedOnly(currentStep));
       if (decision.kind === 'confirm') {
         // Nothing counted and no explicit count: never log a guessed rep count; ask instead. The
@@ -2720,7 +2729,7 @@ export function useSwonalState() {
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
           ...nextStepFieldForLog(currentStep ? routineSteps[currentStepIdx + 1] : null),
           // The AUTO step it was lifted on, for a kiosk's memory of the lifter's AUTO weight (none on a fixed step).
-          ...autoStepFieldForLog(currentStep, activeExercise.id),
+          ...autoStepFieldForLog(currentStep, activeExercise.id, pausedReps),
         }),
       });
 
@@ -2728,8 +2737,11 @@ export function useSwonalState() {
       // Logged (counted, entered or auto-logged): the next set starts at 0, unless it already did (the server's
       // set_logged broadcast came first, or the step, exercise or lifter changed): the count is then the next set's.
       // Also record the logged set key so the logged step's target no longer applies to reps counted before advance.
-      resetRepsIfSameSet(isSameCount, resetSetReps);
-      loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
+      // Not when the count is already another set's (Next, then back, while this saved): that one isn't logged, and
+      // the server's own broadcast marks the set it resets.
+      if (resetRepsIfSameSet(isSameCount, resetSetReps)) {
+        loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
+      }
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
