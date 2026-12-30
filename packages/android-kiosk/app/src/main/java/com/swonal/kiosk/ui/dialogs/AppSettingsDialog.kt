@@ -97,6 +97,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var silentModeCardUserId: String? = null
     // The Workout Screen card's Coach row (Tab 0): follows a coach saved while Settings is open
     private var liveCoachRow: CoachRowSync? = null
+    private var liveLayoutRows: WorkoutScreenRowsSync? = null
 
     private var localTlsStatus: TextView? = null
 
@@ -345,6 +346,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         syncAccessoryRow(st)
                         syncWeekStartRow(st)
                         liveCoachRow?.sync(st.coachConfigured)
+                        liveLayoutRows?.sync(st.workoutLayoutByUser)
                     }
                 }
             }
@@ -459,6 +461,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveSilentModeTv = null
         silentModeCardUserId = null
         liveCoachRow = null
+        liveLayoutRows = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -886,7 +889,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         prefsCard.addView(hexRow)
         bodyContainer.addView(prefsCard)
 
-        // 1b. Workout Screen Card: which optional cards this lifter sees (kiosk-local)
+        // 1b. Workout Screen Card: which optional cards this lifter sees (stored with the profile, synced, also editable from the Companion)
         val screenCard = createSurfaceCard()
         screenCard.addView(makeCardHeading(
             "Workout Screen — ${activeUser?.name ?: "Active Lifter"}",
@@ -935,11 +938,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         val (resetRow, _) = makeLargeToggleRow("Reset Workout Screen", "Default")
         resetRow.setOnClickListener {
-            repo.setWorkoutLayout(cardUserId, WorkoutLayout.DEFAULT)
+            repo.resetWorkoutLayout(cardUserId)
             layoutValueViews.forEach { (card, tv) -> tv.text = card.label(shownLayout().modeOf(card)) }
         }
         screenCard.addView(resetRow)
         bodyContainer.addView(screenCard)
+        // Follows a change from a sync or the Companion while this is open.
+        liveLayoutRows = WorkoutScreenRowsSync(cardUserId) { card, label ->
+            layoutValueViews[card]?.let { if (it.text.toString() != label) it.text = label }
+        }
 
         // 2. Household Lifters Card
         val rosterCard = createSurfaceCard()
@@ -3618,5 +3625,13 @@ internal class CoachRowSync(private val show: (configured: Boolean) -> Unit) {
         if (configured == shown) return
         shown = configured
         show(configured)
+    }
+}
+
+/** Keeps the Workout Screen rows' labels showing [userId]'s stored layout while Settings is open. */
+internal class WorkoutScreenRowsSync(private val userId: String?, private val show: (WorkoutCard, String) -> Unit) {
+    fun sync(layoutByUser: Map<String, WorkoutLayout>) {
+        val layout = userId?.let { layoutByUser[it] } ?: WorkoutLayout.DEFAULT
+        WorkoutCard.values().forEach { show(it, it.label(layout.modeOf(it))) }
     }
 }

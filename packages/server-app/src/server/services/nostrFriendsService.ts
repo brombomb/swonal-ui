@@ -563,6 +563,10 @@ export async function importRoutine(
   userId: string,
   eventId: string
 ) {
+  // A removed lifter is given no routines.
+  const user = await prisma.user.findFirst({ where: { id: userId, deletedAt: null }, select: { id: true } });
+  if (!user) throw new Error(`User not found: ${userId}`);
+
   const activity = await prisma.friendActivity.findUnique({
     where: { eventId },
   });
