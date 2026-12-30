@@ -229,6 +229,30 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the heart rate button is off by default, a fixed 48dp target that keeps the top bar's height`() {
+        val btn = byId("btnHeartRateTop") ?: error("no btnHeartRateTop")
+        assertEquals("topStatusBar", (btn.parentNode as Element).id())
+        assertEquals("gone", btn.getAttribute("android:visibility"))
+        fun dp(attr: String): Int = btn.getAttribute("android:$attr").ifEmpty { "0dp" }.removeSuffix("dp").toInt()
+        assertEquals(48, dp("layout_width"))
+        assertEquals(48, dp("layout_height"))
+        assertTrue(dp("layout_height") + dp("layout_marginTop") + dp("layout_marginBottom") <= 40)
+        assertEquals("200dp", byId("tvPartnerLabel")!!.getAttribute("android:maxWidth"))
+    }
+
+    @Test
+    fun `the heart rate button opens what the row opens and follows the layout`() {
+        val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        assertTrue("binding.btnHeartRatePill.setOnClickListener(openHeartRate)" in activity)
+        assertTrue("binding.btnHeartRateTop.setOnClickListener(openHeartRate)" in activity)
+        val click = activity.substringAfter("val openHeartRate").substringBefore("binding.btnHeartRatePill.setOnClickListener")
+        assertTrue(click.indexOf("isWeightCurrentlyEngaged()") in 0 until click.indexOf("HeartRateDialog"))
+        val apply = activity.substringAfter("private fun applyWorkoutLayout(").substringBefore("\n    }")
+        assertTrue("btnHeartRatePill.visibility = if (heartRate == CardMode.SHOWN)" in apply)
+        assertTrue("btnHeartRateTop.visibility = if (heartRate == CardMode.BUTTON)" in apply)
+    }
+
+    @Test
     fun `optional cards sit outside the safety spine`() {
         // A card's views must not contain a spine view, or hiding the card would hide it too.
         WorkoutCard.values().forEach { card ->

@@ -37,13 +37,17 @@ data class HeartRateDevice(
     val rssi: Int = 0
 )
 
+private const val IDLE_HEART_RATE_MESSAGE = "Scan for a watch or heart rate strap"
+
 data class HeartRateStatus(
     val connection: HeartRateConnection = HeartRateConnection.IDLE,
-    val message: String = "Scan for a watch or heart rate strap",
+    val message: String = IDLE_HEART_RATE_MESSAGE,
     val devices: List<HeartRateDevice> = emptyList(),
     val sensorName: String? = null,
     val sensorAddress: String? = null,
-    val bpm: Int? = null
+    val bpm: Int? = null,
+    /** A scan found nothing, or a connection failed or dropped; [message] says which. */
+    val failed: Boolean = false
 )
 
 /**
@@ -90,6 +94,7 @@ class BleHeartRateMonitor(
         autoConnectTargetName = null
         _status.value = _status.value.copy(
             connection = HeartRateConnection.IDLE,
+            failed = found.isEmpty(),
             message = if (found.isEmpty()) {
                 "No sensors found. On Pixel Watch enable Connected Fitness; on Apple Watch start a BLE broadcaster."
             } else {
@@ -298,7 +303,7 @@ class BleHeartRateMonitor(
         return _status.value.bpm
     }
 
-    fun disconnect(message: String = "Scan for a watch or heart rate strap") {
+    fun disconnect(message: String = IDLE_HEART_RATE_MESSAGE) {
         stopScan()
         autoConnectTargetAddress = null
         autoConnectTargetName = null
@@ -315,7 +320,7 @@ class BleHeartRateMonitor(
         runCatching { connection?.close() }
         found.clear()
         onGap()
-        _status.value = HeartRateStatus(message = message)
+        _status.value = HeartRateStatus(message = message, failed = message != IDLE_HEART_RATE_MESSAGE)
     }
 
     private fun stopScan() {

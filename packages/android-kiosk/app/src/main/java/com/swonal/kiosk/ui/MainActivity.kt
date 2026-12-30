@@ -71,6 +71,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.CardMode
 import com.swonal.kiosk.model.WorkoutCard
+import com.swonal.kiosk.heartrate.HeartRateButtonContent
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WeightOffGate
 import com.swonal.kiosk.model.WorkoutLayoutGate
@@ -1272,15 +1273,17 @@ class MainActivity : AppCompatActivity() {
         binding.btnModifierPlus.setOnClickListener { repo.stepModifierPct(5) }
 
         // Heart Rate & Wearables
-        binding.btnHeartRatePill.setOnClickListener {
+        val openHeartRate = View.OnClickListener {
             if (repo.isWeightCurrentlyEngaged()) {
                 Toast.makeText(this, "Turn weight off before opening Heart Rate settings", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
+                return@OnClickListener
             }
             showDialogOnce(com.swonal.kiosk.ui.dialogs.HeartRateDialog.TAG) {
                 com.swonal.kiosk.ui.dialogs.HeartRateDialog.newInstance()
             }
         }
+        binding.btnHeartRatePill.setOnClickListener(openHeartRate)
+        binding.btnHeartRateTop.setOnClickListener(openHeartRate)
 
         // Voice Coach
         binding.btnOpenCoachModal.setOnClickListener {
@@ -1447,6 +1450,7 @@ class MainActivity : AppCompatActivity() {
         PressFeedback.attach(
             binding.btnPartnerMode,
             binding.btnAudioControls,
+            binding.btnHeartRateTop,
             binding.btnCompanionQr,
             binding.btnSwocial,
             binding.btnHistory,
@@ -2724,6 +2728,13 @@ class MainActivity : AppCompatActivity() {
             if (layout.modeOf(WorkoutCard.UP_NEXT) == CardMode.SHOWN) View.VISIBLE else View.GONE
         binding.prBadgePill.visibility = if (layout.isHidden(WorkoutCard.PR_LINE)) View.GONE else View.VISIBLE
         if (!layout.offersVoiceToggle && inlineVoiceActive) stopInlineVoiceControl()
+        val heartRate = layout.modeOf(WorkoutCard.HEART_RATE)
+        binding.btnHeartRatePill.visibility = if (heartRate == CardMode.SHOWN) View.VISIBLE else View.GONE
+        binding.btnHeartRateTop.visibility = if (heartRate == CardMode.BUTTON) View.VISIBLE else View.GONE
+        // The coach bar's gap is only there while the row is beside it.
+        binding.inlineCoachRow.layoutParams = (binding.inlineCoachRow.layoutParams as ViewGroup.MarginLayoutParams).apply {
+            marginStart = if (heartRate == CardMode.SHOWN) (8 * resources.displayMetrics.density).toInt() else 0
+        }
         renderLastTime()
     }
 
@@ -4113,24 +4124,53 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
+        renderHeartRateButton(HeartRateButtonContent.of(live, ble), accentHex, p)
         // The corners too: a held style can change them with the colors unchanged.
         val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}_${p.corners}"
         if (binding.btnHeartRatePill.tag != tagKey) {
             binding.btnHeartRatePill.tag = tagKey
             if (accentHex != null) {
-                val zoneColor = android.graphics.Color.parseColor(accentHex)
-                val bg = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = p.cornerRadiusPx(12f, d)
-                    setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(zoneColor, 36))
-                    setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
-                }
-                binding.btnHeartRatePill.background = bg
+                binding.btnHeartRatePill.background = heartRateZoneDrawable(accentHex, p)
                 binding.btnHeartRatePill.setTextColor(p.textPrimary)
             } else {
                 binding.btnHeartRatePill.background = p.elevatedPillDrawable(d, 12f, interactive = true)
                 binding.btnHeartRatePill.setTextColor(p.textMuted)
             }
         }
+    }
+
+    private fun heartRateZoneDrawable(accentHex: String, p: SwonalPalette): GradientDrawable {
+        val d = resources.displayMetrics.density
+        val zoneColor = android.graphics.Color.parseColor(accentHex)
+        return GradientDrawable().apply {
+            cornerRadius = p.cornerRadiusPx(12f, d)
+            setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(zoneColor, 36))
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
+        }
+    }
+
+    private fun renderHeartRateButton(content: HeartRateButtonContent, accentHex: String?, p: SwonalPalette) {
+        val button = binding.btnHeartRateTop
+        val d = resources.displayMetrics.density
+        if (button.text?.toString() != content.text) button.text = content.text
+        if (button.contentDescription?.toString() != content.description) button.contentDescription = content.description
+        val tagKey = "${accentHex}_${content.alert}_${p.bgElevated}_${p.textPrimary}_${p.warningText}_${p.corners}"
+        if (button.tag == tagKey) return
+        button.tag = tagKey
+        val bg = when {
+            accentHex != null -> heartRateZoneDrawable(accentHex, p)
+            content.alert -> p.warningPillDrawable(d, 12f, interactive = true)
+            else -> p.elevatedPillDrawable(d, 12f, interactive = true)
+        }
+        // Inset like the speaker button: a 48dp target that looks 40dp.
+        button.background = InsetDrawable(bg, (4 * d).toInt())
+        button.setTextColor(
+            when {
+                accentHex != null -> p.textPrimary
+                content.alert -> p.warningText
+                else -> p.textMuted
+            }
+        )
     }
 
     fun openSpotifyPairDialog(userId: String? = null) {
