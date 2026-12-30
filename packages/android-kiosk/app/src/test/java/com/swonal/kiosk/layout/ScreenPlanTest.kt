@@ -23,8 +23,8 @@ class ScreenPlanTest {
         val moments = if (rest.isEmpty()) "" else ", \"moments\": { \"rest\": { " +
             rest.entries.joinToString(", ") { "\"${it.key}\": ${list(it.value)}" } + " } }"
         return """{ "format": "swonal-layout", "schemaVersion": 1, "id": "t", "name": "T", "author": "t", "version": 1,
-            "dial": { "style": "classic", "place": "middle" },
-            "areas": { "top": $top, "upper": ${list(upper)}, "edges": "cable-bars", "lower": ${list(lower)}$extra }$moments }"""
+            "screens": { "workout": { "weightControl": { "style": "classic", "place": "middle" },
+            "areas": { "top": $top, "upper": ${list(upper)}, "edges": "cable-bars", "lower": ${list(lower)}$extra }$moments } } }"""
     }
 
     private val head = """[["exercise", "last-time", "navigate"], ["arm-setup", "attachment"]]"""
@@ -95,8 +95,8 @@ class ScreenPlanTest {
         val lower = listOf("\"weight-steps\"", deck, """["attachment", "navigate"]""", "\"modes\"", "\"rest\"")
         val demo = listOf("\"exercise\"", "\"demo\"")
         val arms = listOf("\"exercise\"", "\"arm-setup\"")
-        fun setup(rows: List<String>) = file(demo, lower).dropLast(1) +
-            """, "moments": { "setup": { "upper": ${rows.joinToString(", ", "[", "]")} } } }"""
+        fun setup(rows: List<String>) = file(demo, lower).removeSuffix(" } } }") +
+            """, "moments": { "setup": { "upper": ${rows.joinToString(", ", "[", "]")} } } } } }"""
         val plan = plan(setup(arms))
         val row = plan.upper.single { it.demoAfter }
         assertEquals(listOf(LayoutWidget.ARM_SETUP), row.widgets)

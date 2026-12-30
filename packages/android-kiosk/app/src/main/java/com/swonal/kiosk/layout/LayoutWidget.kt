@@ -92,8 +92,8 @@ private val SIDES = setOf(LayoutArea.LEFT, LayoutArea.RIGHT)
 private fun rows(id: String, minWidthDp: Int, minHeightDp: Int) = listOf(WidgetVersion(id, minWidthDp, minHeightDp, ROWS))
 
 /**
- * Every widget a layout can place: the whole allow-list. The load dial isn't one (a layout only names a
- * [DialStyle] and a [DialPlace], so no file can leave it out or cover it), and neither are the warnings,
+ * Every widget a layout can place: the whole allow-list. The weight control isn't one (a layout only names
+ * how it looks and where it sits, [WeightControl], so no file can leave it out or cover it), and neither are the warnings,
  * which the app draws itself in every layout.
  *
  * [views] are the ids the widget owns in `activity_kiosk.xml`; the first is its main view. Unit tests hold
@@ -292,20 +292,54 @@ enum class LayoutWidget(
     }
 }
 
-/** The dials the app has. A layout picks one by name; it can't bring its own, because the dial runs the motor. */
-enum class DialStyle(val id: String, val shows: String) {
-    CLASSIC("classic", "Today's dial, with the WEIGHT ON/OFF pill");
+/**
+ * The looks of the weight control the format names. A layout picks one; it can't bring its own, because the weight
+ * control runs the motor. [status] is for the guide's table. [hasSteps]: it has − and + of its own, so a layout
+ * needn't place [LayoutWidget.WEIGHT_STEPS].
+ */
+enum class WeightStyle(val id: String, val shows: String, val status: String, val hasSteps: Boolean = false) {
+    CLASSIC("classic", "Today's dial, with the WEIGHT ON/OFF pill", "Today"),
+    TAP("tap", "Tap the middle for on/off, drag the ring to set the weight", "Planned (#455)"),
+    BUTTONS("buttons", "A small dial with − and + built in", "Planned", hasSteps = true),
+    NUMERIC("numeric", "No ring: a big weight number and an ON/OFF control", "Planned"),
+    BAR("bar", "A low strip with the weight and ON/OFF", "Planned");
 
     companion object {
-        fun fromId(id: String): DialStyle? = values().firstOrNull { it.id == id }
+        fun fromId(id: String): WeightStyle? = values().firstOrNull { it.id == id }
     }
 }
 
-enum class DialPlace(val id: String) {
+enum class WeightPlace(val id: String) {
     MIDDLE("middle"),
-    LOW("low");
+    LOW("low"),
+
+    /** A strip along the bottom; only for [WeightStyle.BAR]. */
+    BAR("bar");
 
     companion object {
-        fun fromId(id: String): DialPlace? = values().firstOrNull { it.id == id }
+        fun fromId(id: String): WeightPlace? = values().firstOrNull { it.id == id }
+    }
+}
+
+enum class WeightSurface(val id: String) {
+    SOLID("solid"),
+
+    /** What is behind shows through; the weight number and WEIGHT OFF stay opaque. */
+    TRANSLUCENT("translucent");
+
+    companion object {
+        fun fromId(id: String): WeightSurface? = values().firstOrNull { it.id == id }
+    }
+}
+
+/** A passive visual drawn behind the weight readout. It never takes touches. */
+enum class WeightInside(val id: String) {
+    NONE("none"),
+    SYMMETRY("symmetry"),
+    REP_POWER("rep-power"),
+    TEMPO("tempo");
+
+    companion object {
+        fun fromId(id: String): WeightInside? = values().firstOrNull { it.id == id }
     }
 }

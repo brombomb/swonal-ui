@@ -10,19 +10,23 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 sealed class LayoutParseResult {
-    /** An accepted layout. [warnings] name keys that were skipped, and say when not everything fits at once. */
+    /** An accepted layout. [warnings] say what was ignored or replaced, and when not everything fits at once. */
     data class Ok(val layout: ScreenLayout, val warnings: List<String> = emptyList()) : LayoutParseResult()
 
-    /** A refused file, with everything found wrong in it, each as one line that says what to do about it. */
-    data class Rejected(val problems: List<String>) : LayoutParseResult()
+    /**
+     * A refused file, with everything found wrong in it, each as one line that says what to do about it. [warnings]
+     * say what was ignored or skipped on the way: a misspelled widget's name is there.
+     */
+    data class Rejected(val problems: List<String>, val warnings: List<String> = emptyList()) : LayoutParseResult()
 }
 
 /**
  * Reads layout files. The format is described in `docs/LAYOUTS.md`.
  *
- * Like a theme pack, the text must be strict JSON ([StrictJson]). Unlike one, a name this app doesn't know
- * (an area, moment, widget, version or dial) refuses the file: leaving a widget out quietly would show a
- * screen its author never made. An unknown key beside the known ones is skipped with a warning.
+ * Like a theme pack, the text must be strict JSON ([StrictJson]). So that a file made for a newer swonal can still
+ * load, three things are passed over with a warning: an unknown key at the top of the file, a widget this app doesn't
+ * have (a required one is then caught as missing) and a version it doesn't have (the usual one is drawn). Everything
+ * else unknown refuses the file, so that typing mistakes are found. Of `screens`, only `workout` is read.
  *
  * The file is read in two steps. First its shape and names, here; only when those are right, the rules
  * ([ScreenLayoutChecker]): what has to be on the screen, and whether it fits.
@@ -47,8 +51,16 @@ object ScreenLayoutCodec {
 
     private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9-]{0,39}$")
     private val ROOT_KEYS = setOf(
-        "\$schema", "format", "schemaVersion", "id", "name", "author", "version", "dial", "areas", "moments", "freeLift"
+        "\$schema", "format", "schemaVersion", "id", "name", "author", "version", "screens"
     )
+
+    private const val WORKOUT = "workout"
+
+    /** Screens the format has a name for, that this app doesn't draw from a file. */
+    private val OTHER_SCREENS = listOf("profile", "home", "summary")
+
+    /** What someone might call the weight control where a widget or an area goes. */
+    private val WEIGHT_NAMES = setOf("weightControl", "weight-control", "dial")
 
     fun parse(text: String): LayoutParseResult {
         // Every character is at least one UTF-8 byte, so a long text is over the cap without encoding it.
@@ -88,7 +100,9 @@ object ScreenLayoutCodec {
         private val warnings = LinkedHashSet<String>()
 
         fun read(root: JsonObject): LayoutParseResult {
-            skipUnknown(root, ROOT_KEYS, "")
+            for (key in root.keys - ROOT_KEYS) {
+                warnings += "`${shown(key)}` isn't something this swonal reads, so it was ignored." + closest(key, ROOT_KEYS)
+            }
             val id = root["id"].text()?.takeIf { ID_PATTERN.matches(it) }
                 ?: problem("`id` must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit.", "")
             val name = label(root["name"], "`name`", ThemePackCodec.MAX_NAME_LENGTH)
@@ -98,44 +112,78 @@ object ScreenLayoutCodec {
             val version = root["version"].wholeNumber()?.takeIf { it >= 1 }
                 ?: problem("`version` must be a whole number of at least 1.", 1)
 
-            var style = DialStyle.CLASSIC
-            var place = DialPlace.MIDDLE
-            val dial = root["dial"]
-            if (dial !is JsonObject) {
-                problem("`dial` is missing. Add `\"dial\": { \"style\": \"classic\", \"place\": \"middle\" }`.", Unit)
-            } else {
-                skipUnknown(dial, setOf("style", "place"), "dial.")
-                style = named(dial["style"], "`dial.style`", DialStyle.values().map { it.id }, DialStyle::fromId) ?: style
-                place = named(dial["place"], "`dial.place`", DialPlace.values().map { it.id }, DialPlace::fromId) ?: place
+            val workout = workoutScreen(root["screens"])
+            var control = WeightControl(WeightStyle.CLASSIC, WeightPlace.MIDDLE)
+            var guided = LayoutScreens(AreaSet())
+            var freeLift: LayoutScreens? = null
+            if (workout != null) {
+                unknownKeys(workout, setOf("weightControl", "areas", "moments", "freeLift"), "screens.workout.")
+                control = weightControl(workout["weightControl"]) ?: control
+                val areas = workout["areas"]
+                guided = LayoutScreens(
+                    if (isAbsent(areas)) problem("`areas` is missing: it says what is on the screen.", AreaSet()) else areaSet(areas, "`areas`"),
+                    moments(workout["moments"], "")
+                )
+                freeLift = freeLift(workout["freeLift"])
             }
+            if (problems.isNotEmpty()) return rejected()
 
-            val areas = root["areas"]
-            val guided = LayoutScreens(
-                if (isAbsent(areas)) problem("`areas` is missing: it says what is on the screen.", AreaSet()) else areaSet(areas, "`areas`"),
-                moments(root["moments"], "")
-            )
-            val freeLift = freeLift(root["freeLift"])
-            if (problems.isNotEmpty()) return LayoutParseResult.Rejected(problems.toList())
-
-            val layout = ScreenLayout(id, name, version, author, style, place, guided, freeLift)
+            val layout = ScreenLayout(id, name, version, author, control, guided, freeLift)
             val broken = ScreenLayoutChecker.problems(layout)
             return if (broken.isEmpty()) {
                 LayoutParseResult.Ok(layout, warnings.toList() + ScreenLayoutChecker.warnings(layout))
             } else {
-                LayoutParseResult.Rejected(broken)
+                problems += broken
+                rejected()
             }
         }
+
+        private fun rejected() = LayoutParseResult.Rejected(problems.toList(), warnings.toList())
 
         private fun <T> problem(text: String, instead: T): T {
             problems += text
             return instead
         }
 
-        private fun skipUnknown(obj: JsonObject, known: Set<String>, prefix: String) {
+        private fun unknownKeys(obj: JsonObject, known: Set<String>, prefix: String) {
             for (key in obj.keys - known) {
-                val near = closest(key, known)
-                warnings += "`$prefix${shown(key)}` means nothing in a layout file, so it was skipped." + near
+                problems += "`$prefix${shown(key)}` isn't a key a layout file has there. Remove it, or check the spelling." + closest(key, known)
             }
+        }
+
+        private fun workoutScreen(element: JsonElement?): JsonObject? {
+            val screens = element as? JsonObject
+            for (key in screens?.keys.orEmpty() - WORKOUT) {
+                if (key in OTHER_SCREENS) {
+                    warnings += "`screens.$key` was ignored: this swonal doesn't draw that screen."
+                } else {
+                    val known = listOf(WORKOUT) + OTHER_SCREENS
+                    problems += "There is no screen `${shown(key)}`. Use ${oneOf(known)}." + closest(key, known)
+                }
+            }
+            return screens?.get(WORKOUT) as? JsonObject ?: problem(
+                "This layout has no workout screen. Put `weightControl` and `areas` in `screens.workout`.", null
+            )
+        }
+
+        private fun weightControl(element: JsonElement?): WeightControl? {
+            val obj = element as? JsonObject ?: return problem(
+                "`weightControl` is missing. Add `\"weightControl\": { \"style\": \"classic\", \"place\": \"middle\" }`.", null
+            )
+            unknownKeys(obj, setOf("style", "place", "surface", "inside"), "weightControl.")
+            val style = named(obj["style"], "`weightControl.style`", WeightStyle.values().map { it.id }, WeightStyle::fromId)
+            val place = named(obj["place"], "`weightControl.place`", WeightPlace.values().map { it.id }, WeightPlace::fromId)
+            val surface = if (isAbsent(obj["surface"])) WeightSurface.SOLID else {
+                named(obj["surface"], "`weightControl.surface`", WeightSurface.values().map { it.id }, WeightSurface::fromId)
+            }
+            val inside = if (isAbsent(obj["inside"])) WeightInside.NONE else {
+                named(obj["inside"], "`weightControl.inside`", WeightInside.values().map { it.id }, WeightInside::fromId)
+            }
+            if (style == null || place == null || surface == null || inside == null) return null
+            if (place == WeightPlace.BAR && style != WeightStyle.BAR) {
+                return problem("`weightControl.place` \"bar\" is only for the `bar` style.", null)
+            }
+            return WeightControl(style, place, surface, inside)
         }
 
         private fun label(element: JsonElement?, what: String, max: Int): String {
@@ -156,7 +204,8 @@ object ScreenLayoutCodec {
         private fun freeLift(element: JsonElement?): LayoutScreens? {
             if (isAbsent(element)) return null
             val obj = element as? JsonObject ?: return problem("`freeLift` must be an object with `areas`, `moments` or both.", null)
-            skipUnknown(obj, setOf("areas", "moments"), "freeLift.")
+            if (obj.keys.any { it in WEIGHT_NAMES }) problem(fixedWeightControl("`freeLift`"), Unit)
+            unknownKeys(JsonObject(obj - WEIGHT_NAMES), setOf("areas", "moments"), "freeLift.")
             val areas = if (isAbsent(obj["areas"])) AreaSet() else areaSet(obj["areas"], "`freeLift.areas`")
             return LayoutScreens(areas, moments(obj["moments"], "freeLift."))
         }
@@ -172,13 +221,17 @@ object ScreenLayoutCodec {
                     val ids = LayoutMoment.values().map { it.id }
                     problem("There is no moment `${shown(key)}`. Use ${oneOf(ids)}." + closest(key, ids), Unit)
                 } else {
-                    out[moment] = areaSet(value, "`${prefix}moments.$key`")
+                    out[moment] = areaSet(value, "`${prefix}moments.$key`", inMoment = true)
                 }
             }
             return out
         }
 
-        private fun areaSet(element: JsonElement?, where: String): AreaSet {
+        private fun fixedWeightControl(where: String) =
+            "$where can't change the weight control: it keeps one place and size on the whole workout screen. " +
+                "Set it once, in `screens.workout.weightControl`."
+
+        private fun areaSet(element: JsonElement?, where: String, inMoment: Boolean = false): AreaSet {
             val obj = element as? JsonObject ?: return problem("$where must be an object of areas.", AreaSet())
             val rows = LinkedHashMap<LayoutArea, List<LayoutRow>>()
             var back: BackLayer? = null
@@ -187,7 +240,11 @@ object ScreenLayoutCodec {
                 when {
                     key == LayoutArea.BACK -> back = backLayer(value, where)
                     area != null -> rows[area] = rows(area, value, "$where, `$key`")
-                    key == DIAL -> problem("$where names `dial`, which isn't an area. The dial has its own `dial` part at the top of the file.", Unit)
+                    key in WEIGHT_NAMES -> problem(
+                        if (inMoment) fixedWeightControl(where)
+                        else "$where names `$key`, which isn't an area. The weight control has its own `weightControl` part in `screens.workout`.",
+                        Unit
+                    )
                     else -> {
                         val ids = LayoutArea.values().map { it.id } + LayoutArea.BACK
                         problem("$where names the area `${shown(key)}`, which doesn't exist. Use ${oneOf(ids)}." + closest(key, ids), Unit)
@@ -200,7 +257,7 @@ object ScreenLayoutCodec {
         private fun backLayer(element: JsonElement, where: String): BackLayer {
             val shape = "$where, `back` must look like `{ \"show\": \"demo\", \"dim\": 40 }`."
             val obj = element as? JsonObject ?: return problem(shape, BackLayer.DEFAULT)
-            skipUnknown(obj, setOf("show", "dim"), "back.")
+            unknownKeys(obj, setOf("show", "dim"), "back.")
             val show = named(obj["show"], "$where, `back.show`", BackLayer.Show.values().map { it.id }, BackLayer.Show::fromId)
                 ?: return BackLayer.DEFAULT
             val dim = if (obj["dim"] == null) 0 else obj["dim"].wholeNumber()?.takeIf { it in 0..100 }
@@ -219,11 +276,12 @@ object ScreenLayoutCodec {
             if (area == LayoutArea.TOP) {
                 if (list.isEmpty()) return emptyList()
                 if (list.size > MAX_BAR_ITEMS) problem("$where has ${list.size} widgets side by side; $MAX_BAR_ITEMS is the most.", Unit)
-                return listOf(LayoutRow(list.mapNotNull { single(area, it, where, "The top bar is one row, side by side.") }.map { listOf(it) }))
+                val items = list.mapNotNull { single(area, it, where, "The top bar is one row, side by side.") }
+                return if (items.isEmpty()) emptyList() else listOf(LayoutRow(items.map { listOf(it) }))
             }
             if (list.size > MAX_ROWS) problem("$where has ${list.size} rows; $MAX_ROWS is the most.", Unit)
             if (area == LayoutArea.LEFT || area == LayoutArea.RIGHT) {
-                return list.mapNotNull { single(area, it, where, "Beside the dial there is only room for widgets under each other.") }
+                return list.mapNotNull { single(area, it, where, "Beside the weight control there is only room for widgets under each other.") }
                     .map { LayoutRow(listOf(listOf(it))) }
             }
             return list.mapNotNull { row(area, it, where) }
@@ -256,6 +314,13 @@ object ScreenLayoutCodec {
         private fun item(area: LayoutArea, element: JsonElement, where: String): LayoutItem? {
             if (element is JsonObject && "panel" in element) return panel(area, element, where)
             val item = widget(element, where) ?: return null
+            // Planned as the `dots` version (#438). Until then, say so rather than only where it fits.
+            if (area == LayoutArea.EDGES && item.widget == LayoutWidget.ARM_SETUP) {
+                return problem(
+                    "$where: `arm-setup` along the `edges` (the arm dots, #438) isn't drawn yet. " +
+                        "For now put `arm-setup` in `upper`, `lower` or `bottom`.", null
+                )
+            }
             if (area !in item.version.areas) {
                 val other = item.widget.versions.filter { area in it.areas }
                 val tip = if (other.isNotEmpty()) {
@@ -268,25 +333,31 @@ object ScreenLayoutCodec {
             return item
         }
 
+        /** A widget's entry, or null when it has a problem or is a widget this app doesn't have, which is skipped. */
         private fun widget(element: JsonElement, where: String): LayoutItem.Widget? {
             val obj = element as? JsonObject
+            if (obj != null) unknownKeys(obj, setOf("widget", "version"), "widget.")
             val id = (if (obj != null) obj["widget"] else element).text()
                 ?: return problem("$where: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
-            if (id == DIAL) return problem("$where: the dial doesn't go in an area. It has its own `dial` part at the top of the file.", null)
-            val widget = LayoutWidget.fromId(id) ?: return problem(
-                "$where: there is no widget `${shown(id)}`." + closest(id, LayoutWidget.values().map { it.id }).ifEmpty {
-                    " Check the name in docs/LAYOUTS.md. If it's a new widget, update swonal."
-                }, null
-            )
-            if (obj == null) return LayoutItem.Widget(widget)
-            skipUnknown(obj, setOf("widget", "version"), "$id: ")
-            if (isAbsent(obj["version"])) return LayoutItem.Widget(widget)
-            val version = named(obj["version"], "$where: the version of `$id`", widget.versions.map { it.id }, widget::version)
-            return version?.let { LayoutItem.Widget(widget, it) }
+            if (id in WEIGHT_NAMES) {
+                return problem("$where: the weight control doesn't go in an area. It has its own `weightControl` part in `screens.workout`.", null)
+            }
+            val widget = LayoutWidget.fromId(id)
+            if (widget == null) {
+                warnings += "$where: this swonal has no widget `${shown(id)}`, so it was skipped." +
+                    closest(id, LayoutWidget.values().map { it.id })
+                return null
+            }
+            if (obj == null || isAbsent(obj["version"])) return LayoutItem.Widget(widget)
+            val asked = obj["version"].text() ?: return problem("$where: the version of `$id` must be its name, in quotes.", null)
+            val version = widget.version(asked) ?: widget.defaultVersion.also {
+                warnings += "$where: `$id` has no version `${shown(asked)}` in this swonal, so it's drawn as `${it.id}`."
+            }
+            return LayoutItem.Widget(widget, version)
         }
 
         private fun panel(area: LayoutArea, obj: JsonObject, where: String): LayoutItem? {
-            skipUnknown(obj, setOf("panel", "opens"), "panel: ")
+            unknownKeys(obj, setOf("panel", "opens"), "panel.")
             if (area == LayoutArea.EDGES) return problem("$where: a panel's button can't go there.", null)
             val label = label(obj["panel"], "$where: a panel's name", MAX_LABEL_LENGTH)
             val list = obj["opens"] as? JsonArray
@@ -310,7 +381,6 @@ object ScreenLayoutCodec {
         }
     }
 
-    private const val DIAL = "dial"
     private const val BYTE_ORDER_MARK = '\uFEFF'
 
     /** [text] from the file as it can be shown in a message: short, and without hidden characters. */

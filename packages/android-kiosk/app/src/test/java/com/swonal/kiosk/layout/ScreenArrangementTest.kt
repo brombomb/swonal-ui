@@ -57,7 +57,10 @@ class ScreenArrangementTest {
             "`up-next` in its version `compact` can't be drawn yet",
             changed(""""up-next"""" to """{ "widget": "up-next", "version": "compact" }""")
         )
-        assertNotYet("its dial is not in the middle", changed("\"middle\"" to "\"low\""))
+        assertNotYet("a weight control placed `low` isn't drawn yet", changed("\"middle\"" to "\"low\""))
+        assertNotYet("the weight control style `tap` isn't drawn yet", changed("\"classic\"" to "\"tap\""))
+        assertNotYet("a `translucent` weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"surface\": \"translucent\""))
+        assertNotYet("`symmetry` inside the weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"inside\": \"symmetry\""))
         assertNotYet("its edges are not today's cable bars", changed(""""cable-bars"""" to "[]"))
         assertNotYet("its top bar is not today's", changed("""["lifter", "menu", "status"]""" to """["menu", "lifter", "status"]"""))
         assertNotYet("something is behind the widgets", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))

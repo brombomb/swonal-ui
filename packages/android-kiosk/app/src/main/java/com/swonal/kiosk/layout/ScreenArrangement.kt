@@ -67,7 +67,7 @@ object ScreenArrangement {
 
     fun of(layout: ScreenLayout): Result {
         if (layout.freeLift != layout.guided) return Result.NotYet("it is different in Free Lift")
-        if (layout.dialPlace != DialPlace.MIDDLE) return Result.NotYet("its dial is not in the middle")
+        notDrawn(layout.weightControl)?.let { return Result.NotYet(it) }
         val screens = layout.guided
         for (moment in LayoutMoment.values()) {
             val set = screens.at(moment)
@@ -344,6 +344,15 @@ object ScreenArrangement {
         setOf(LayoutWidget.ARM_SETUP),
         setOf(LayoutWidget.DEMO)
     )
+
+    /** What of [control] this app can't draw yet, or null when it is today's dial as it is. */
+    private fun notDrawn(control: WeightControl): String? = when {
+        control.style != WeightStyle.CLASSIC -> "the weight control style `${control.style.id}` isn't drawn yet"
+        control.place != WeightPlace.MIDDLE -> "a weight control placed `${control.place.id}` isn't drawn yet"
+        control.surface != WeightSurface.SOLID -> "a `${control.surface.id}` weight control isn't drawn yet"
+        control.inside != WeightInside.NONE -> "`${control.inside.id}` inside the weight control isn't drawn yet"
+        else -> null
+    }
 
     private val CHANGES = Result.NotYet("its rows change between moments in another way than the rest timer taking a row's place")
 

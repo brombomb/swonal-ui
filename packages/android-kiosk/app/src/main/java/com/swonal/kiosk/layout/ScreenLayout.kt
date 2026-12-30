@@ -90,6 +90,14 @@ data class LayoutScreens(val areas: AreaSet, val moments: Map<LayoutMoment, Area
         )
 }
 
+/** The weight control: one for the whole workout screen, at every moment. */
+data class WeightControl(
+    val style: WeightStyle,
+    val place: WeightPlace,
+    val surface: WeightSurface = WeightSurface.SOLID,
+    val inside: WeightInside = WeightInside.NONE
+)
+
 /**
  * A workout-screen layout: which widgets are on the screen, where, and at which moment. It is data only:
  * it can't hold code, talk to the motor, or change how a set is run or saved. Read one with
@@ -100,8 +108,7 @@ data class ScreenLayout(
     val name: String,
     val version: Int,
     val author: String,
-    val dialStyle: DialStyle,
-    val dialPlace: DialPlace,
+    val weightControl: WeightControl,
     /** The screens in a routine or program, and in Free Lift too unless [freeLiftChanges] says otherwise. */
     val guided: LayoutScreens,
     val freeLiftChanges: LayoutScreens? = null

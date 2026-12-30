@@ -7,7 +7,7 @@ import com.swonal.kiosk.layout.ScreenLayoutCodec.oneOf
  *
  * - each widget is where its [LayoutLevel] says, and only once;
  * - a row fits side by side, and what is beside the dial fits there;
- * - the rows with a required widget leave the dial at least [DIAL_MIN_DP].
+ * - the rows with a required widget leave the weight control at least [DIAL_MIN_DP].
  *
  * A row with only optional widgets may fold away when it gets tight, as those rows of today's screen do
  * ([com.swonal.kiosk.ui.views.WorkoutColumnLayout]). So a layout with more of them than fit at once is
@@ -30,9 +30,10 @@ object ScreenLayoutChecker {
     const val COLUMN_GAP_DP = 8
 
     fun problems(layout: ScreenLayout): List<String> {
-        val guided = problems(layout.guided)
+        val builtIn = if (layout.weightControl.style.hasSteps) setOf(LayoutWidget.WEIGHT_STEPS) else emptySet()
+        val guided = problems(layout.guided, builtIn)
         if (layout.freeLiftChanges == null) return guided
-        return guided + problems(layout.freeLift).filterNot { it in guided }.map { "In Free Lift: $it" }
+        return guided + problems(layout.freeLift, builtIn).filterNot { it in guided }.map { "In Free Lift: $it" }
     }
 
     /** What the author of an accepted layout should know. */
@@ -41,12 +42,12 @@ object ScreenLayoutChecker {
         if (needs <= HEIGHT_DP) return emptyList()
         return listOf(
             "Not everything fits at once: it needs about $needs dp of height, and the screen has $HEIGHT_DP dp. " +
-                "When all of it has something to show, rows with only optional widgets fold away so the dial stays large enough."
+                "When all of it has something to show, rows with only optional widgets fold away so the weight control stays large enough."
         )
     }
 
-    private fun problems(screens: LayoutScreens): List<String> =
-        twice(screens) + heldInPanels(screens) + missing(screens) + tooWide(screens) + tooTall(screens)
+    private fun problems(screens: LayoutScreens, builtIn: Set<LayoutWidget>): List<String> =
+        twice(screens) + heldInPanels(screens) + missing(screens, builtIn) + tooWide(screens) + tooTall(screens)
 
     private fun code(widget: LayoutWidget) = "`${widget.id}`"
 
@@ -72,7 +73,7 @@ object ScreenLayoutChecker {
     /** Why a widget is gone at a moment: the moment filled [area], where [panel] (or the widget itself) was. */
     private data class Cause(val moment: LayoutMoment, val area: String, val panel: String?)
 
-    private fun missing(screens: LayoutScreens): List<String> {
+    private fun missing(screens: LayoutScreens, builtIn: Set<LayoutWidget>): List<String> {
         val replaced = LinkedHashMap<Cause, MutableList<LayoutWidget>>()
         val never = LinkedHashMap<LayoutWidget, MutableList<LayoutMoment>>()
         for (moment in screens.ownMoments) {
@@ -84,7 +85,7 @@ object ScreenLayoutChecker {
                     is LayoutLevel.Reachable -> moment !in level.moments || widget in set.onScreen || widget in set.inPanels
                     LayoutLevel.Optional -> true
                 }
-                if (there) continue
+                if (there || widget in builtIn) continue
                 val cause = cause(screens, moment, widget)
                 if (cause != null) replaced.getOrPut(cause) { mutableListOf() } += widget
                 else never.getOrPut(widget) { mutableListOf() } += moment
@@ -166,7 +167,7 @@ object ScreenLayoutChecker {
                     if (width <= room) continue
                     val names = row.columns.joinToString(" + ") { column -> column.joinToString(", ") { name(it) } }
                     out += if (besideDial) {
-                        "`${area.id}`: $names needs $width dp, and there is $room dp beside the dial. Put it above or below the dial."
+                        "`${area.id}`: $names needs $width dp, and there is $room dp beside the weight control. Put it above or below the weight control."
                     } else {
                         "`${area.id}`: $names side by side need $width dp, and a row has $room dp. " +
                             if (area == LayoutArea.TOP) "Take one out, or put it in a panel." else "Give one of them its own row."
@@ -187,7 +188,7 @@ object ScreenLayoutChecker {
     private fun heights(screens: LayoutScreens, counted: (LayoutRow) -> Boolean) = Heights(
         listOf(LayoutArea.TOP, LayoutArea.UPPER, LayoutArea.LOWER, LayoutArea.BOTTOM)
             .associateWith { area -> spotHeights(screens, area, counted).sumOf { it + ROW_PADDING_DP + ROW_GAP_DP } },
-        // Nothing beside the dial folds, so all of it counts.
+        // Nothing beside the weight control folds, so all of it counts.
         listOf(LayoutArea.LEFT, LayoutArea.RIGHT, LayoutArea.EDGES).associateWith { besideHeight(screens, it) }
     )
 
@@ -201,12 +202,12 @@ object ScreenLayoutChecker {
         if (heights.total <= HEIGHT_DP) return emptyList()
         val (area, most) = heights.most
         val fix = if (area in heights.beside) {
-            "Nothing beside the dial folds, so move something out of `${area.id}`."
+            "Nothing beside the weight control folds, so move something out of `${area.id}`."
         } else {
             "Give optional widgets a row of their own (those fold when it gets tight), or put some in a panel."
         }
         return listOf(
-            "The rows with required widgets need ${heights.total} dp of height with the dial at its smallest, and the screen has $HEIGHT_DP dp. " +
+            "The rows with required widgets need ${heights.total} dp of height with the weight control at its smallest, and the screen has $HEIGHT_DP dp. " +
                 "The most is in `${area.id}`: $most dp, with room kept for every moment. $fix"
         )
     }

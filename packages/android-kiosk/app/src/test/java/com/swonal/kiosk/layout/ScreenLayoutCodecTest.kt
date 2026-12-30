@@ -16,15 +16,22 @@ class ScreenLayoutCodecTest {
 
     private fun obj(fields: Map<String, String>) = fields.entries.joinToString(", ", "{ ", " }") { (k, v) -> "\"$k\": $v" }
 
+    private val workoutKeys = setOf("weightControl", "areas", "moments", "freeLift")
+
+    /** A whole file; [changes] to the workout screen's keys go there, the others at the top. */
     private fun file(changes: Map<String, String?> = emptyMap(), areaChanges: Map<String, String?> = emptyMap()): String {
         fun Map<String, String>.changed(by: Map<String, String?>) =
             (this + by).filterValues { it != null }.mapValues { it.value!! }
+        val (inWorkout, atTop) = changes.entries.partition { it.key in workoutKeys }
+        val workout = mapOf(
+            "weightControl" to """{ "style": "classic", "place": "low" }""",
+            "areas" to obj(areas.changed(areaChanges))
+        ).changed(inWorkout.associate { it.key to it.value })
         return obj(
             mapOf(
                 "format" to "\"swonal-layout\"", "schemaVersion" to "1", "id" to "\"mine\"", "name" to "\"Mine\"",
-                "author" to "\"alex\"", "version" to "3", "dial" to """{ "style": "classic", "place": "low" }""",
-                "areas" to obj(areas.changed(areaChanges))
-            ).changed(changes)
+                "author" to "\"alex\"", "version" to "3", "screens" to obj(mapOf("workout" to obj(workout)))
+            ).changed(atTop.associate { it.key to it.value })
         )
     }
 
@@ -45,7 +52,7 @@ class ScreenLayoutCodecTest {
         val layout = ok(file())
         assertEquals(listOf("mine", "Mine", "alex"), listOf(layout.id, layout.name, layout.author))
         assertEquals(3, layout.version)
-        assertEquals(DialStyle.CLASSIC to DialPlace.LOW, layout.dialStyle to layout.dialPlace)
+        assertEquals(WeightControl(WeightStyle.CLASSIC, WeightPlace.LOW, WeightSurface.SOLID, WeightInside.NONE), layout.weightControl)
         val upper = layout.guided.areas.rowsIn(LayoutArea.UPPER)
         assertEquals(3, upper.size)
         assertEquals(listOf(listOf(LayoutItem.Widget(LayoutWidget.REPS)), listOf(LayoutItem.Widget(LayoutWidget.LOG_SET))), upper[1].columns)
@@ -117,8 +124,8 @@ class ScreenLayoutCodecTest {
     fun `every mistake in the shape is listed at once`() {
         val found = problems(
             file(
-                mapOf("id" to "\"My Layout\"", "version" to "0", "name" to "\"\"", "dial" to """{ "style": "ring", "place": "low" }"""),
-                mapOf("upper" to """["exercize"]""", "uper" to "[]")
+                mapOf("id" to "\"My Layout\"", "version" to "0", "name" to "\"\"", "weightControl" to """{ "style": "ring", "place": "low" }"""),
+                mapOf("upper" to """"exercise"""", "uper" to "[]")
             )
         )
         assertEquals(
@@ -126,8 +133,8 @@ class ScreenLayoutCodecTest {
                 "`id` must be 1-40 lowercase letters, digits or dashes, starting with a letter or digit.",
                 "`name` must be 1-40 characters of text.",
                 "`version` must be a whole number of at least 1.",
-                "`dial.style` is \"ring\", which this swonal doesn't have. Use \"classic\".",
-                "`areas`, `upper`: there is no widget `exercize`. Did you mean `exercise`?",
+                "`weightControl.style` is \"ring\", which this swonal doesn't have. Use \"classic\", \"tap\", \"buttons\", \"numeric\" or \"bar\".",
+                "`areas`, `upper` must be a list, such as `[\"exercise\"]`.",
                 "`areas` names the area `uper`, which doesn't exist. Use \"top\", \"upper\", \"left\", \"right\", \"edges\", \"lower\", \"bottom\" or \"back\". Did you mean `upper`?"
             ),
             found
@@ -136,14 +143,6 @@ class ScreenLayoutCodecTest {
 
     @Test
     fun `names that don't exist`() {
-        assertProblem(
-            "`areas`, `bottom`: there is no widget `lap-counter`. Check the name in docs/LAYOUTS.md. If it's a new widget, update swonal.",
-            file(areaChanges = mapOf("bottom" to """["lap-counter"]"""))
-        )
-        assertProblem(
-            "`areas`, `bottom`: the version of `up-next` is \"huge\", which this swonal doesn't have. Use \"card\" or \"compact\".",
-            file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "version": "huge" }]"""))
-        )
         assertProblem(
             "There is no moment `resting`. Use \"setup\", \"ready\", \"lifting\", \"set\" or \"rest\".",
             file(mapOf("moments" to """{ "resting": {} }"""))
@@ -159,16 +158,51 @@ class ScreenLayoutCodecTest {
     }
 
     @Test
-    fun `the dial can't be put in an area`() {
+    fun `the weight control can't be put in an area`() {
+        val inArea = "`areas`, `bottom`: the weight control doesn't go in an area. It has its own `weightControl` part in `screens.workout`."
+        listOf("dial", "weight-control", "weightControl").forEach {
+            assertProblem(inArea, file(areaChanges = mapOf("bottom" to """["$it"]""")))
+        }
         assertProblem(
-            "`areas`, `bottom`: the dial doesn't go in an area. It has its own `dial` part at the top of the file.",
-            file(areaChanges = mapOf("bottom" to """["dial"]"""))
+            "`areas` names `weight-control`, which isn't an area. The weight control has its own `weightControl` part in `screens.workout`.",
+            file(areaChanges = mapOf("weight-control" to """["exercise"]"""))
         )
         assertProblem(
-            "`areas` names `dial`, which isn't an area. The dial has its own `dial` part at the top of the file.",
-            file(areaChanges = mapOf("dial" to """["exercise"]"""))
+            "`weightControl` is missing. Add `\"weightControl\": { \"style\": \"classic\", \"place\": \"middle\" }`.",
+            file(mapOf("weightControl" to null))
         )
-        assertProblem("`dial` is missing. Add `\"dial\": { \"style\": \"classic\", \"place\": \"middle\" }`.", file(mapOf("dial" to null)))
+    }
+
+    @Test
+    fun `no moment and no Free Lift change can move or change the weight control`() {
+        val why = "can't change the weight control: it keeps one place and size on the whole workout screen. " +
+            "Set it once, in `screens.workout.weightControl`."
+        val low = """{ "style": "classic", "place": "low" }"""
+        assertProblem("`moments.rest` $why", file(mapOf("moments" to """{ "rest": { "weightControl": $low } }""")))
+        assertProblem("`freeLift` $why", file(mapOf("freeLift" to """{ "weightControl": $low }""")))
+        assertProblem("`freeLift.moments.set` $why", file(mapOf("freeLift" to """{ "moments": { "set": { "weightControl": $low } } }""")))
+    }
+
+    @Test
+    fun `every name the format has for the weight control is read`() {
+        val layout = ok(file(mapOf("weightControl" to """{ "style": "bar", "place": "bar", "surface": "translucent", "inside": "rep-power" }""")))
+        assertEquals(WeightControl(WeightStyle.BAR, WeightPlace.BAR, WeightSurface.TRANSLUCENT, WeightInside.REP_POWER), layout.weightControl)
+        for (style in listOf("classic", "tap", "buttons", "numeric", "bar")) ok(file(mapOf("weightControl" to """{ "style": "$style", "place": "middle" }""")))
+        for (inside in listOf("none", "symmetry", "rep-power", "tempo")) {
+            ok(file(mapOf("weightControl" to """{ "style": "classic", "place": "low", "inside": "$inside" }""")))
+        }
+        assertProblem("`weightControl.place` \"bar\" is only for the `bar` style.", file(mapOf("weightControl" to """{ "style": "classic", "place": "bar" }""")))
+        assertProblem(
+            "`weightControl.surface` is \"glass\", which this swonal doesn't have. Use \"solid\" or \"translucent\".",
+            file(mapOf("weightControl" to """{ "style": "classic", "place": "low", "surface": "glass" }"""))
+        )
+    }
+
+    @Test
+    fun `a weight control with its own − and + needs no weight-steps widget`() {
+        val without = mapOf("lower" to """[["navigate", "finish"]]""")
+        ok(file(mapOf("weightControl" to """{ "style": "buttons", "place": "low" }"""), without))
+        assertTrue(problems(file(areaChanges = without)).single().startsWith("`weight-steps` "))
     }
 
     @Test
@@ -184,7 +218,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("top" to """["lifter", "menu", "status", ["audio"]]"""))
         )
         assertProblem(
-            "`areas`, `left` has a list inside the list. Beside the dial there is only room for widgets under each other.",
+            "`areas`, `left` has a list inside the list. Beside the weight control there is only room for widgets under each other.",
             file(areaChanges = mapOf("left" to """[["finish"]]"""))
         )
         assertProblem("`areas`, `bottom` has an empty row. Remove it.", file(areaChanges = mapOf("bottom" to "[[]]")))
@@ -237,22 +271,108 @@ class ScreenLayoutCodecTest {
         )
     }
 
+    private fun warnings(text: String): List<String> = when (val r = ScreenLayoutCodec.parse(text)) {
+        is LayoutParseResult.Ok -> r.warnings
+        is LayoutParseResult.Rejected -> throw AssertionError("refused: ${r.problems.joinToString("\n")}\n$text")
+    }
+
     @Test
-    fun `an unknown key is skipped with a warning`() {
-        val r = ScreenLayoutCodec.parse(file(mapOf("moment" to "{}", "\$schema" to "\"x\"", "notes" to "\"hi\"")))
-        assertTrue(r is LayoutParseResult.Ok, r.toString())
+    fun `an unknown key at the top is ignored with a warning`() {
         assertEquals(
             listOf(
-                "`moment` means nothing in a layout file, so it was skipped. Did you mean `moments`?",
-                "`notes` means nothing in a layout file, so it was skipped."
+                "`screen` isn't something this swonal reads, so it was ignored. Did you mean `screens`?",
+                "`notes` isn't something this swonal reads, so it was ignored."
             ),
-            (r as LayoutParseResult.Ok).warnings
+            warnings(file(mapOf("screen" to "{}", "\$schema" to "\"x\"", "notes" to "\"hi\"")))
         )
     }
 
     @Test
+    fun `an unknown key deeper down is refused, so typing mistakes are found`() {
+        fun key(path: String, meant: String = "") = "`$path` isn't a key a layout file has there. Remove it, or check the spelling.$meant"
+        assertProblem(key("screens.workout.moment", " Did you mean `moments`?"), file(mapOf("moments" to null)).replace("\"areas\":", "\"moment\": {}, \"areas\":"))
+        assertProblem(
+            key("weightControl.plase", " Did you mean `place`?"),
+            file(mapOf("weightControl" to """{ "style": "classic", "place": "low", "plase": "low" }"""))
+        )
+        assertProblem(key("freeLift.area", " Did you mean `areas`?"), file(mapOf("freeLift" to """{ "area": {} }""")))
+        assertProblem(key("back.dimm"), file(areaChanges = mapOf("back" to """{ "show": "demo", "dimm": 4 }""")))
+        assertProblem(key("widget.verson", " Did you mean `version`?"), file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "verson": "compact" }]""")))
+        assertProblem(key("panel.icon"), file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": ["records"], "icon": "x" }]""")))
+        assertEquals(
+            listOf(key("widget.module"), "`areas`, `bottom`: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`."),
+            problems(file(areaChanges = mapOf("bottom" to """[{ "module": "up-next" }]""")))
+        )
+    }
+
+    @Test
+    fun `only the workout screen is read, and there has to be one`() {
+        val other = file().replace("\"workout\":", "\"home\": { \"anything\": 1 }, \"summary\": {}, \"profile\": {}, \"workout\":")
+        assertEquals(
+            listOf("home", "summary", "profile").map { "`screens.$it` was ignored: this swonal doesn't draw that screen." },
+            warnings(other)
+        )
+        val none = "This layout has no workout screen. Put `weightControl` and `areas` in `screens.workout`."
+        assertProblem(none, file(mapOf("screens" to null)))
+        assertProblem(none, file(mapOf("screens" to "{}")))
+        assertProblem(none, file(mapOf("screens" to """{ "home": {} }""")))
+        assertProblem("There is no screen `workuot`. Use \"workout\", \"profile\", \"home\" or \"summary\". Did you mean `workout`?",
+            file().replace("\"workout\":", "\"workuot\": {}, \"workout\":"))
+    }
+
+    @Test
+    fun `an unknown widget is skipped, and what it leaves empty goes with it`() {
+        val layout = warnings(file(areaChanges = mapOf("bottom" to """["lap-counter"]""")))
+        assertEquals(listOf("`areas`, `bottom`: this swonal has no widget `lap-counter`, so it was skipped."), layout)
+        val r = ScreenLayoutCodec.parse(
+            file(
+                areaChanges = mapOf(
+                    "upper" to """["exercise", ["reps", "log-set"], "rest", ["x-one", "x-two"], [["x-three"], "records"]]""",
+                    "left" to """[{ "panel": "More", "opens": ["x-four"] }]""",
+                    "edges" to "\"x-five\"",
+                    "bottom" to """[{ "widget": "x-six", "version": "y" }]"""
+                )
+            )
+        ) as LayoutParseResult.Ok
+        assertEquals(6, r.warnings.size)
+        val set = r.layout.guided.areas
+        assertEquals(4, set.rowsIn(LayoutArea.UPPER).size)
+        assertEquals(listOf(listOf(LayoutItem.Widget(LayoutWidget.RECORDS))), set.rowsIn(LayoutArea.UPPER).last().columns)
+        assertEquals(listOf(0, 0, 0), listOf(LayoutArea.LEFT, LayoutArea.EDGES, LayoutArea.BOTTOM).map { set.rowsIn(it).size })
+        assertEquals(emptyList<LayoutItem>(), ok(file(areaChanges = mapOf("top" to """["lifter", "menu", "status"]""", "bottom" to "[]"))).guided.areas.itemsIn(LayoutArea.BOTTOM))
+    }
+
+    @Test
+    fun `a misspelled required widget is caught as missing, and the warning names the typo`() {
+        val r = ScreenLayoutCodec.parse(file(areaChanges = mapOf("upper" to """["exercize", ["reps", "log-set"], "rest"]"""))) as LayoutParseResult.Rejected
+        assertEquals(listOf("`exercise` must be on the screen at `ready`, `lifting` and `set`. Add it to an area."), r.problems)
+        assertEquals(listOf("`areas`, `upper`: this swonal has no widget `exercize`, so it was skipped. Did you mean `exercise`?"), r.warnings)
+    }
+
+    @Test
+    fun `an unknown version is drawn as the usual one, with a warning`() {
+        val r = ScreenLayoutCodec.parse(file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "version": "huge" }]"""))) as LayoutParseResult.Ok
+        assertEquals(listOf("`areas`, `bottom`: `up-next` has no version `huge` in this swonal, so it's drawn as `card`."), r.warnings)
+        assertEquals(listOf(LayoutItem.Widget(LayoutWidget.UP_NEXT)), r.layout.guided.areas.itemsIn(LayoutArea.BOTTOM))
+        assertProblem(
+            "`areas`, `bottom`: the version of `up-next` must be its name, in quotes.",
+            file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "version": 2 }]"""))
+        )
+    }
+
+    @Test
+    fun `arm-setup along the edges says it isn't drawn yet`() {
+        val why = "`arm-setup` along the `edges` (the arm dots, #438) isn't drawn yet. For now put `arm-setup` in `upper`, `lower` or `bottom`."
+        assertProblem("`areas`, `edges`: $why", file(areaChanges = mapOf("edges" to "\"arm-setup\"")))
+        val dots = file(mapOf("moments" to """{ "setup": { "edges": { "widget": "arm-setup", "version": "dots" } } }"""))
+        val r = ScreenLayoutCodec.parse(dots) as LayoutParseResult.Rejected
+        assertEquals(listOf("`moments.setup`, `edges`: $why"), r.problems)
+        assertEquals(listOf("`moments.setup`, `edges`: `arm-setup` has no version `dots` in this swonal, so it's drawn as `diagram`."), r.warnings)
+    }
+
+    @Test
     fun `messages don't repeat hidden or endless text from the file`() {
-        val found = problems(file(areaChanges = mapOf("bottom" to "[\"a\\u202eb${"c".repeat(80)}\"]"))).single()
+        val found = warnings(file(areaChanges = mapOf("bottom" to "[\"a\\u202eb${"c".repeat(80)}\"]"))).single()
         assertTrue(!found.contains('\u202e') && found.length < 180, found)
     }
 
@@ -325,7 +445,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("lower" to """["weight-steps", [["navigate", "demo", "arm-setup", "symmetry", "speed", "coach"], "finish"], [["last-time", "up-next", "records", "heart-rate", "program"], "exercise"]]""", "upper" to """[["reps", "log-set"], "rest"]"""))
         ).single()
         assertTrue(
-            Regex("The rows with required widgets need 1\\d{3} dp of height with the dial at its smallest, and the screen has 1402 dp\\. The most is in `lower`: \\d+ dp, .*").matches(tall),
+            Regex("The rows with required widgets need 1\\d{3} dp of height with the weight control at its smallest, and the screen has 1402 dp\\. The most is in `lower`: \\d+ dp, .*").matches(tall),
             tall
         )
     }
@@ -363,8 +483,8 @@ class ScreenLayoutCodecTest {
         ok(file(areaChanges = mapOf("left" to panels, "upper" to split)))
         // 570 dp of buttons beside the dial, and rows of 78 (top), 324 (upper), 166 (lower) and 326 (bottom).
         assertProblem(
-            "The rows with required widgets need 1464 dp of height with the dial at its smallest, and the screen has 1402 dp. " +
-                "The most is in `left`: 570 dp, with room kept for every moment. Nothing beside the dial folds, so move something out of `left`.",
+            "The rows with required widgets need 1464 dp of height with the weight control at its smallest, and the screen has 1402 dp. " +
+                "The most is in `left`: 570 dp, with room kept for every moment. Nothing beside the weight control folds, so move something out of `left`.",
             file(areaChanges = mapOf("left" to panels, "right" to null, "upper" to split, "bottom" to """["modes", "attachment"]"""))
         )
         // 220 dp of dial in 771: 275 on each side, less the bars and the gaps.
@@ -428,12 +548,11 @@ class ScreenLayoutCodecTest {
 
     @Test
     fun `free lift's setup goes on top of the ready it had until then, and a ready change still reaches it`() {
-        val ready = """"moments": { "ready": { "upper": $armsUpper } }"""
         val own = ok(file(mapOf("moments" to """{ "ready": { "upper": $armsUpper } }""", "freeLift" to """{ "moments": { "setup": { "bottom": ["heart-rate"] } } }""")))
         assertEquals(LayoutWidget.ARM_SETUP, upper(own.freeLift, LayoutMoment.SETUP))
         assertEquals(1, own.freeLift.at(LayoutMoment.SETUP).itemsIn(LayoutArea.BOTTOM).size)
         assertEquals(0, own.guided.at(LayoutMoment.SETUP).itemsIn(LayoutArea.BOTTOM).size)
-        val theirs = ok(file(mapOf("freeLift" to "{ $ready }")))
+        val theirs = ok(file(mapOf("freeLift" to """{ "moments": { "ready": { "upper": $armsUpper } } }""")))
         assertEquals(LayoutWidget.ARM_SETUP, upper(theirs.freeLift, LayoutMoment.SETUP))
         assertEquals(LayoutWidget.REST, upper(theirs.guided, LayoutMoment.SETUP))
     }
