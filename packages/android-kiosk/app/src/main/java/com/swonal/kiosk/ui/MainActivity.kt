@@ -59,6 +59,8 @@ import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
+import com.swonal.kiosk.model.ArmDemoSwap
+import com.swonal.kiosk.model.ArmsAsk
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.OffTonal
@@ -131,6 +133,9 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** How often the arm diagram's shared space is checked between telemetry frames. */
+private const val ARM_DEMO_CHECK_MS = 250L
+
 /** [MainActivity.renderArmAlignmentBadgeIfChanged] target key while there is no active exercise. */
 private const val NO_ARM_TARGET_KEY = "no-exercise"
 
@@ -177,6 +182,13 @@ class MainActivity : AppCompatActivity() {
     private var lastMediaEpoch = -1L
     private var lastAlbumArtUrl: String? = null
     private var exoPlayer: ExoPlayer? = null
+    /** Which of the two shows in a layout's arm diagram space ([BuiltScreen.armDemo]). */
+    private val armDemoSwap = ArmDemoSwap()
+    /** The demo for that space: null without one, or while the lifter has the demo hidden. */
+    private var armDemoUrl: String? = null
+    private var armDemoMediaKey: String = ""
+    /** A demo that didn't load: the diagram stays instead of an empty frame, until the next exercise or sync. */
+    private var armDemoFailedUrl: String? = null
     private var seekingVolume: Boolean = false
     private var seekingDeviceVolume: Boolean = false
     /** The speaker icon's last drawn state (null = not drawn yet), so a render only swaps the image on change. */
@@ -548,7 +560,7 @@ class MainActivity : AppCompatActivity() {
         // Re-sync video player if Form Demo card was active before backgrounding
         val ui = app.repository.uiStateFlow.value
         val mediaUrl = resolveMediaUrl(ui.serverUrl, ui.activeExercise?.mediaUrl)
-        if (ui.showDemoPip && !mediaUrl.isNullOrBlank()) {
+        if (screen.showsDemo && ui.showDemoPip && !mediaUrl.isNullOrBlank()) {
             loadFormDemoMedia(mediaUrl, ui.syncEpoch)
         }
     }
@@ -565,6 +577,8 @@ class MainActivity : AppCompatActivity() {
             app.repository.disableWeight()
         }
         releaseFormDemoVideo()
+        armDemoSwap.restartWait()
+        screen.armDemo?.show(false)
         renderTrainerCamera(null)
     }
 
@@ -1270,6 +1284,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnNextExercise.setOnClickListener { repo.stepRoutine(1) }
         binding.btnCloseFormDemo.setOnClickListener { repo.setShowDemoPip(false) }
         binding.btnRestoreFormDemo.setOnClickListener { repo.setShowDemoPip(true) }
+        screen.armDemo?.onTapDemo {
+            armDemoSwap.dismiss()
+            updateArmDemo()
+        }
 
         // Load Dial Interactions
         binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
@@ -1810,6 +1828,17 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // The arm diagram's space: its one-second wait, readings going stale and the screen going to sleep
+                // happen without a telemetry frame or a state change.
+                if (screen.armDemo != null) {
+                    launch {
+                        while (true) {
+                            updateArmDemo()
+                            delay(ARM_DEMO_CHECK_MS)
+                        }
+                    }
+                }
+
                 // 1. High-Frequency 30Hz Telemetry Hot Path (Canvas + strictly diffed discrete labels)
                 launch {
                     repo.telemetryFlow.collect { frame ->
@@ -2330,6 +2359,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
+        updateArmDemo()
         renderAccessoryButtonsIfChanged(frame.accessory)
         renderDynamicModeButtonsIfChanged(
             frame.profileMode,
@@ -2618,7 +2648,8 @@ class MainActivity : AppCompatActivity() {
             loadFormDemoMedia(mediaUrl, ui.syncEpoch)
         } else {
             binding.formDemoCard.visibility = View.GONE
-            releaseFormDemoVideo()
+            // A shared space looks after the player itself (updateArmDemo).
+            if (screen.armDemo == null) releaseFormDemoVideo()
             if (ui.activeTemplateName != null && ui.routineSteps.isNotEmpty()) {
                 binding.tvCenteredStepStatus.visibility = View.VISIBLE
                 binding.tvCenteredStepStatus.text = "${ui.currentStep?.note ?: ui.currentStep?.sourceSet ?: ui.activeTemplateName} • Step ${ui.currentStepIdx + 1} / ${ui.routineSteps.size}"
@@ -2627,6 +2658,14 @@ class MainActivity : AppCompatActivity() {
             }
             binding.btnRestoreFormDemo.visibility =
                 if (!mediaUrl.isNullOrBlank() && !ui.showDemoPip) View.VISIBLE else View.GONE
+        }
+
+        if (screen.armDemo != null) {
+            val mediaKey = "${ex?.id}|${ui.syncEpoch}"
+            if (mediaKey != armDemoMediaKey) armDemoFailedUrl = null
+            armDemoMediaKey = mediaKey
+            armDemoUrl = mediaUrl?.takeIf { ui.showDemoPip && it.isNotBlank() }
+            updateArmDemo()
         }
 
         // 9. Weight Stepper Labels (LB vs KG)
@@ -3022,6 +3061,45 @@ class MainActivity : AppCompatActivity() {
                 binding.btnArmInfo.setColorFilter(p.textMuted)
             }
         }
+    }
+
+    /**
+     * Shows the arm diagram or the demo in the space they share ([ArmDemoSwap]) and runs the video only while it
+     * shows. It only changes what is drawn: nothing here reaches the motor. Cheap enough for every telemetry frame.
+     */
+    private fun updateArmDemo() {
+        val cell = screen.armDemo ?: return
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val frame = repo.telemetryFlow.value
+        val ex = ui.activeExercise
+        val live = !frame.snapshot && !frame.linkLost && repo.armReadingsLive()
+        val arms = when {
+            ex == null -> ArmsAsk.NOT_RIGHT
+            OffTonal.isOffTonal(ex) -> ArmsAsk.NOTHING
+            live && lastArmDiagram?.allMatched == true -> ArmsAsk.RIGHT
+            else -> ArmsAsk.NOT_RIGHT
+        }
+        val url = armDemoUrl?.takeIf { it != armDemoFailedUrl }
+        val available = url != null && !screenSleepController.isBlanked && cell.onScreen
+        val showDemo = armDemoSwap.showsDemo(
+            ui.activeUser?.id, ex?.id, arms, available, live && frame.weightEnabled, SystemClock.elapsedRealtime()
+        )
+        cell.show(showDemo)
+        if (showDemo && url != null) {
+            loadFormDemoMedia(url, ui.syncEpoch)
+        } else if (lastMediaUrl != null) {
+            releaseFormDemoVideo()
+            // Not the last move's picture while the next one loads.
+            binding.ivFormDemo.setImageDrawable(null)
+        }
+    }
+
+    private fun armDemoFailed(url: String) {
+        if (screen.armDemo == null || isDestroyed) return
+        armDemoFailedUrl = url
+        binding.root.post { updateArmDemo() }
     }
 
     private fun renderAccessoryButtonsIfChanged(activeAccessory: String) {
@@ -3699,6 +3777,11 @@ class MainActivity : AppCompatActivity() {
                 binding.pvFormDemo.player = it
                 it.repeatMode = Player.REPEAT_MODE_ONE
                 it.volume = 0f
+                it.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        lastMediaUrl?.let(::armDemoFailed)
+                    }
+                })
             }
             val item = MediaItem.fromUri(fullUrl)
             val calls = app.repository.cloudSyncManager.catalogClipCalls(fullUrl)
@@ -3719,6 +3802,7 @@ class MainActivity : AppCompatActivity() {
             binding.ivFormDemo.visibility = View.VISIBLE
             binding.ivFormDemo.load(fullUrl) {
                 crossfade(true)
+                listener(onError = { _, _ -> armDemoFailed(fullUrl) })
             }
         }
     }

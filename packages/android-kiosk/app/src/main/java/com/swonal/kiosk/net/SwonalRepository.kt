@@ -4704,6 +4704,17 @@ class SwonalRepository(
     }
 
     /**
+     * Whether the arm positions shown are live: a telemetry frame within [TELEMETRY_LIVE_MS], from this Tonal's daemon
+     * when it has one ([localDaemonExpected]), else from the server. Unlike [isMotorSoftwareUnreachable] there is no
+     * startup grace: no frame yet means no reading. For what the screen shows only, never for the motor.
+     */
+    fun armReadingsLive(): Boolean {
+        if (localDaemonExpected()) return localDaemon.isLastTelemetryFresh(TELEMETRY_LIVE_MS)
+        val lastFrameAtMs = lastLiveFrameAtMs
+        return lastFrameAtMs > 0L && monotonicNowMs() - lastFrameAtMs <= TELEMETRY_LIVE_MS
+    }
+
+    /**
      * Whether this Tonal should have a daemon answering on the local link: it sent a frame this run
      * (its last frame is kept after the link drops), or the last boot handed it the motor
      * ([MotorBootOutcome.TAKEN_OVER]: found installed). Without either (no daemon installed, the

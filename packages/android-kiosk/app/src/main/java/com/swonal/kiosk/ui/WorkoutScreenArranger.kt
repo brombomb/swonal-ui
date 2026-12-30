@@ -22,11 +22,14 @@ class BuiltScreen(
     val cards: List<View> = emptyList(),
     /** The box holding the exercise, for what is laid over it; null for today's card. */
     val exerciseAnchor: View? = null,
+    /** The space the arm diagram and the demo share, when the layout has one. */
+    val armDemo: ArmDemoCell? = null,
     /** Building it failed part way, so the views may be half moved: inflate the screen again. */
     val broken: Boolean = false
 ) {
     val restRule: RestRule get() = plan?.restRule ?: RestRule.AS_TODAY
-    val showsDemo: Boolean get() = plan == null || LayoutModule.DEMO !in plan.omitted
+    /** Whether the demo card shows, as on today's screen; not when the demo only takes over [armDemo]. */
+    val showsDemo: Boolean get() = armDemo == null && (plan == null || LayoutModule.DEMO !in plan.omitted)
     val hiddenCards: Set<WorkoutCard> get() = plan?.hiddenCards.orEmpty()
 
     /** The lifter's [settings] with the cards this screen has no place for hidden. */
