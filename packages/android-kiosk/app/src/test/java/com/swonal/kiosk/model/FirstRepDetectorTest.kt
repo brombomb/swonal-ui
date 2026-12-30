@@ -1,0 +1,195 @@
+package com.swonal.kiosk.model
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Test
+
+class FirstRepDetectorTest {
+
+    private class Row(val ms: Long, val left: Double, val right: Double, val board: Int)
+
+    /** One weight-on engagement recorded on a V1 (positions in 0.1 in, the board's raw count). */
+    private fun recording(name: String): List<Row> =
+        javaClass.getResourceAsStream("/first-rep/$name.csv")!!.bufferedReader().readLines().drop(1).map { line ->
+            val (ms, left, right, board) = line.split(",")
+            Row(ms.toLong(), left.toDouble(), right.toDouble(), board.toInt())
+        }
+
+    /** When the detector sees rep 1 (ms into the engagement), or null; [boardBlind] hides the board's count from it. */
+    private fun seenAt(name: String, boardBlind: Boolean = false): Long? {
+        val detector = FirstRepDetector()
+        detector.onFrame(0, false, false, 0, "set", 0, 0.0, 0.0)
+        var seen: Long? = null
+        for (row in recording(name)) {
+            val board = if (boardBlind) 0 else row.board
+            if (detector.onFrame(row.ms + 100, true, false, board, "set", 0, row.left, row.right)) {
+                assertNull(seen, "only one rep per engagement")
+                seen = row.ms
+            }
+        }
+        return seen
+    }
+
+    private fun boardAt(name: String): Long = recording(name).first { it.board > 0 }.ms
+
+    private fun assertEarly(name: String, expectedMs: Long) {
+        assertEquals(expectedMs, seenAt(name), name)
+        assertEquals(true, expectedMs < boardAt(name), name)
+    }
+
+    @Test
+    fun `recorded one arm burnout set is seen as the first rep ends`() = assertEarly("burnout_one_arm", 3_830)
+
+    @Test
+    fun `recorded set with both arms`() = assertEarly("both_arms", 3_000)
+
+    @Test
+    fun `recorded alternating curl`() = assertEarly("alternating_curl", 4_070)
+
+    @Test
+    fun `recorded short calf raise counts on the board first`() {
+        assertNull(seenAt("calf_preset"))
+    }
+
+    @Test
+    fun `recorded calf raise with long travel`() = assertEarly("calf_long_travel", 3_250)
+
+    @Test
+    fun `recorded set that goes in and back out`() = assertEarly("in_and_back_one_arm", 3_670)
+
+    @Test
+    fun `recorded sets whose handles come back to the arm are left to the board`() {
+        for (name in listOf("from_arm_standard", "from_arm_five_reps", "from_arm_offset_zero", "from_arm_one_side")) {
+            assertNull(seenAt(name, boardBlind = true), name)
+        }
+    }
+
+    @Test
+    fun `recorded moves that are no rep`() {
+        for (name in listOf("pull_to_start_and_hold", "handles_put_back", "slack_only", "slack_then_pull_in")) {
+            assertNull(seenAt(name, boardBlind = true), name)
+        }
+    }
+
+    /** The left cable through [points] (position to the ms it takes to get there), a frame every 40 ms. */
+    private class Path(start: Double, val detector: FirstRepDetector = FirstRepDetector()) {
+        var ms = 0L
+        var pos = start
+        var reps = 0
+
+        init {
+            detector.onFrame(ms, false, false, 0, "set", 0, pos, 0.0)
+            frame()
+        }
+
+        fun frame(blocked: Boolean = false, board: Int = 0, key: String = "set", generation: Long = 0, on: Boolean = true) {
+            ms += 40
+            if (detector.onFrame(ms, on, blocked, board, key, generation, pos, 0.0)) reps++
+        }
+
+        fun to(target: Double, overMs: Long = 800): Path {
+            val from = pos
+            val steps = (overMs / 40).toInt()
+            for (i in 1..steps) {
+                pos = from + (target - from) * i / steps
+                frame()
+            }
+            return this
+        }
+
+        fun hold(forMs: Long = 600): Path = to(pos, forMs)
+    }
+
+    @Test
+    fun `a single rep counts once it stops where it began`() {
+        assertEquals(1, Path(200.0).hold().to(420.0).to(202.0).hold().reps)
+    }
+
+    @Test
+    fun `a squat goes in and back out after the pull to the start`() {
+        val path = Path(0.0).to(300.0).hold()
+        assertEquals(0, path.reps)
+        assertEquals(1, path.to(120.0).to(298.0).hold().reps)
+    }
+
+    @Test
+    fun `pulling the handles out to the start position is no rep`() {
+        assertEquals(0, Path(0.0).to(300.0).hold(3_000).reps)
+        assertEquals(0, Path(0.0).to(150.0).hold().to(300.0).hold(3_000).reps)
+        assertEquals(0, Path(0.0).to(320.0).to(290.0).hold(3_000).reps)
+    }
+
+    @Test
+    fun `handles pulled out and put back are no rep`() {
+        assertEquals(0, Path(0.0).to(300.0).hold().to(0.0).hold().reps)
+        // Nor on the way back past a start position they were already at
+        assertEquals(0, Path(200.0).to(320.0).to(0.0).hold().reps)
+    }
+
+    @Test
+    fun `a twitch or a short move is no rep`() {
+        assertEquals(0, Path(200.0).hold().to(212.0, 200).to(200.0, 200).hold().reps)
+        assertEquals(0, Path(200.0).to(188.0, 200).to(200.0, 200).hold().reps)
+    }
+
+    @Test
+    fun `a 3 in sway counts nothing, also after a release and a re-engage`() {
+        for (sway in listOf(30.0, -30.0)) {
+            val path = Path(200.0).hold(1_200)
+            assertEquals(0, path.to(200.0 + sway).to(200.0).hold().to(200.0 + sway).to(200.0).hold().reps, "$sway")
+            path.frame(on = false)
+            path.frame()
+            assertEquals(0, path.hold().to(200.0 + sway).to(200.0).hold().reps, "$sway again")
+        }
+    }
+
+    @Test
+    fun `a move of 4 in is a rep, one that ends well short of its start is not`() {
+        // Held past the slack window first
+        assertEquals(1, Path(200.0).hold(1_200).to(242.0).to(200.0).hold().reps)
+        assertEquals(1, Path(200.0).hold(1_200).to(158.0).to(200.0).hold().reps)
+        assertEquals(0, Path(200.0).hold(1_200).to(236.0).to(200.0).hold().reps)
+        assertEquals(0, Path(200.0).hold(1_200).to(260.0).to(218.0).hold().reps)
+    }
+
+    @Test
+    fun `half way back is no rep`() {
+        assertEquals(0, Path(200.0).to(400.0).to(300.0).hold().reps)
+    }
+
+    @Test
+    fun `only the first rep is its business`() {
+        assertEquals(1, Path(200.0).to(400.0).to(200.0).to(400.0).to(200.0).hold().reps)
+    }
+
+    @Test
+    fun `nothing once the board counts, or the set or its positions change, until the weight is off`() {
+        val doubts = listOf<Path.() -> Unit>(
+            { frame(board = 1) },
+            { frame(blocked = true) },
+            { frame(key = "other") },
+            { frame(generation = 1) },
+            { ms += 5_000; frame() }
+        )
+        for (doubt in doubts) {
+            val path = Path(200.0).hold()
+            path.doubt()
+            assertEquals(0, path.to(400.0).to(200.0).hold().reps)
+            path.frame(on = false)
+            path.frame()
+            assertEquals(1, path.to(400.0).to(200.0).hold().reps)
+        }
+    }
+
+    @Test
+    fun `weight already on at the first frame counts nothing`() {
+        val detector = FirstRepDetector()
+        var seen = false
+        var ms = 0L
+        for (pos in (200..400 step 10) + (400 downTo 200 step 10) + List(20) { 200 }) {
+            ms += 40
+            seen = detector.onFrame(ms, true, false, 0, "set", 0, pos.toDouble(), 0.0) || seen
+        }
+        assertEquals(false, seen)
+    }
+}

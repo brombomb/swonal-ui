@@ -401,4 +401,65 @@ class SetRepTrackerTest {
     private companion object {
         const val KEY = "session-1:0:ex-bench"
     }
+
+    @Test
+    fun `a rep seen in the cables shows 1 until the board counts, which replaces it`() {
+        val t = SetRepTracker()
+        assertEquals(1, t.onFrame(0, "k", firstRep = true))
+        assertEquals(1, t.onFrame(0, "k"))
+        assertEquals(1, t.onFrame(1, "k"))
+        assertTrue(t.boardConfirmedProvisional)
+        assertEquals(2, t.onFrame(2, "k"))
+
+        val jumped = SetRepTracker()
+        jumped.onFrame(0, "k", firstRep = true)
+        assertEquals(2, jumped.onFrame(2, "k"))
+        assertFalse(jumped.boardConfirmedProvisional)
+    }
+
+    @Test
+    fun `it is held at weight off and a paused set goes on from it`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", true, Int.MAX_VALUE, 30.0, firstRep = true)
+        assertEquals(1, t.onFrame(0, "k", false, Int.MAX_VALUE, 30.0))
+        assertEquals(2, t.onFrame(0, "k", true, Int.MAX_VALUE, 30.0, firstRep = true))
+        assertEquals(3, t.onFrame(2, "k", true, Int.MAX_VALUE, 30.0))
+    }
+
+    @Test
+    fun `it never takes the place of a held count, the board's count does`() {
+        val t = SetRepTracker()
+        t.onFrame(5, "k", true, null, 30.0)
+        t.onFrame(0, "k", false, null, 30.0)
+        assertEquals(5, t.onFrame(0, "k", true, null, 45.0, firstRep = true))
+        assertFalse(t.provisionalRep)
+        assertEquals(2, t.onFrame(2, "k", true, null, 45.0))
+    }
+
+    @Test
+    fun `corrections apply to it and stay when the board takes over`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertTrue(t.adjust(1))
+        assertEquals(2, t.setReps)
+        assertEquals(3, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `after a log with the weight on the board's next count does not repeat it`() {
+        for ((board, left) in listOf(2 to 1, 1 to 0)) {
+            val t = SetRepTracker()
+            t.onFrame(0, "k", firstRep = true)
+            t.reset()
+            assertEquals(0, t.onFrame(0, "k"))
+            assertEquals(left, t.onFrame(board, "k"), "board $board")
+            assertEquals(2, t.onFrame(3, "k"))
+        }
+        // Not once the weight has been off: the board starts again from nothing
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.reset()
+        t.onFrame(0, "k", false)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
 }

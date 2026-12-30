@@ -22,7 +22,8 @@ package com.swonal.kiosk.model
  * "/ target" and the one the weight-off auto-log compares with the target, so all three agree.
  * The V1 board can report two reps in one frame (its first rep comes late: 0 then 2); the cue is
  * picked for where the count lands, and reaching the target that way still plays
- * [RepCue.TARGET_REACHED].
+ * [RepCue.TARGET_REACHED]. A first rep seen in the cables before that ([FirstRepDetector]) has its
+ * own cue then.
  *
  * Pure Kotlin (no Android types) so it runs in JVM unit tests. Mirrored by `repCues.ts` in the web
  * client.

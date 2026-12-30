@@ -602,6 +602,33 @@ class RepAdjustRepositoryTest {
         assertEquals(1, repo.setRepCountFlow.value, "the 3 logged reps are not counted again")
     }
 
+    @Test
+    fun `a rest after rep 1 seen in the cables starts no countdown under load, weight off does`() = withRepo {
+        repo.setAutoCompleteTimerSec(60)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.autoCompleteTimerSec != 60) delay(20) }
+        startRoutine(targetReps = 5)
+        var ms = 0L
+        repo.assistedRepClockForTest = { ms }
+        fun frame(pos: Double, on: Boolean = true) {
+            ms += 40
+            repo.handleLocalTelemetryFrame(
+                TelemetryFrame(weightEnabled = on, leftCable = CableData(position = pos), rightCable = CableData(position = pos))
+            )
+        }
+        frame(200.0, on = false)
+        for (i in 0..20) frame(200.0 + 11 * i)
+        for (i in 0..20) frame(420.0 - 11 * i)
+        // Still at the bottom for longer than the countdown's own settle time
+        repeat(15) {
+            delay(100)
+            frame(200.0)
+        }
+        assertEquals(1, repo.setRepCountFlow.value)
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        frame(200.0, on = false)
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+    }
+
     private suspend fun Harness.freeLift(id: String) {
         repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == id })
         withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != id) delay(20) }
