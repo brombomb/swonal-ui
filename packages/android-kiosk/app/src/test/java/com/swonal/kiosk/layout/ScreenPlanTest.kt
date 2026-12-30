@@ -23,8 +23,8 @@ class ScreenPlanTest {
         val moments = if (rest.isEmpty()) "" else ", \"moments\": { \"rest\": { " +
             rest.entries.joinToString(", ") { "\"${it.key}\": ${list(it.value)}" } + " } }"
         return """{ "format": "swonal-layout", "schemaVersion": 1, "id": "t", "name": "T", "author": "t", "version": 1,
-            "dial": { "style": "classic", "place": "middle" },
-            "areas": { "top": $top, "upper": ${list(upper)}, "edges": "cable-bars", "lower": ${list(lower)}$extra }$moments }"""
+            "screens": { "workout": { "weightControl": { "style": "classic", "place": "middle" },
+            "areas": { "top": $top, "upper": ${list(upper)}, "edges": "cable-bars", "lower": ${list(lower)}$extra }$moments } } }"""
     }
 
     private val head = """[["exercise", "last-time", "navigate"], ["arm-setup", "attachment"]]"""

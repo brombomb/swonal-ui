@@ -6,7 +6,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * `docs/LAYOUTS.md` says what the code does: its tables are generated from [LayoutWidget] and [DialStyle],
+ * `docs/LAYOUTS.md` says what the code does: its tables are generated from [LayoutWidget] and [WeightStyle],
  * and its example and its sample message come out of the checker. After changing the list, run this with
  * `UPDATE_LAYOUT_DOCS=1` and commit the guide with the change.
  */
@@ -47,7 +47,7 @@ class LayoutGuideTest {
                 listOf("Widget", "Shows", "Versions", "Areas", "Smallest size (dp)"),
                 optional.map { listOf("`${it.id}`", it.shows, code(it.versions.map { v -> v.id }), areas(it), size(it)) }
             ),
-            "dials" to table(listOf("Style", "What it's like"), DialStyle.values().map { listOf("`${it.id}`", it.shows) })
+            "styles" to table(listOf("Style", "What it's like", "Status"), WeightStyle.values().map { listOf("`${it.id}`", it.shows, it.status) })
         )
     }
 
@@ -79,10 +79,11 @@ class LayoutGuideTest {
     fun `the sample message is what the checker says`() {
         val quoted = file.readLines().single { it.startsWith("> At `rest`") }.removePrefix("> ")
         val r = ScreenLayoutCodec.parse(
-            """{"format": "swonal-layout", "schemaVersion": 1, "id": "x", "name": "X", "version": 1, "dial": {"style": "classic", "place": "middle"},
+            """{"format": "swonal-layout", "schemaVersion": 1, "id": "x", "name": "X", "version": 1, "screens": {"workout": {
+               "weightControl": {"style": "classic", "place": "middle"},
                "areas": {"top": ["lifter", "menu", "status"], "upper": ["exercise", ["reps", "log-set"], "rest"],
                          "right": [{"panel": "Modes", "opens": ["modes", "attachment"]}], "lower": ["weight-steps", ["navigate", "finish"]]},
-               "moments": {"rest": {"right": []}}}"""
+               "moments": {"rest": {"right": []}}}}}"""
         )
         assertEquals(LayoutParseResult.Rejected(listOf(quoted)), r)
     }
