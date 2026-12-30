@@ -53,6 +53,65 @@ if [ "$(getprop service.adb.tcp.port)" != "5555" ]; then
     start adbd
 fi
 
+# Migrate legacy 00-swonal-adbd.sh (installed by <= v2.55.0 install-device.sh) so OTA upgrades also
+# remove the continuous 10 s `pm disable` / `am force-stop` loop that breaks Stock Tonal handoff.
+ADBD_BOOT_SCRIPT="${SWONAL_ADBD_BOOT_SCRIPT:-/data/adb/service.d/00-swonal-adbd.sh}"
+if [ -f "$ADBD_BOOT_SCRIPT" ] && [ ! -L "$ADBD_BOOT_SCRIPT" ] && grep -q '^    # Continuous hardware serial shield$' "$ADBD_BOOT_SCRIPT" 2>/dev/null; then
+    ADBD_DIR=$(dirname "$ADBD_BOOT_SCRIPT")
+    ADBD_BASE=$(basename "$ADBD_BOOT_SCRIPT")
+    ADBD_TMP="${ADBD_DIR}/.${ADBD_BASE}.migrating.$$"
+    rm -f "$ADBD_TMP"
+    skip_shield=0
+    (
+        umask 077
+        : > "$ADBD_TMP"
+    )
+    write_ok=1
+    if ! (
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [ "$skip_shield" -eq 0 ] && [ "$line" = "    # Continuous hardware serial shield" ]; then
+                skip_shield=1
+                continue
+            fi
+            if [ "$skip_shield" -eq 1 ]; then
+                if [ "$line" = "    done" ]; then
+                    skip_shield=0
+                fi
+                continue
+            fi
+            printf '%s\n' "$line" || exit 1
+        done
+        [ "$skip_shield" -eq 0 ] || exit 1
+    ) < "$ADBD_BOOT_SCRIPT" > "$ADBD_TMP"; then
+        write_ok=0
+    fi
+    if [ "$write_ok" -eq 1 ] && [ -s "$ADBD_TMP" ] && sh -n "$ADBD_TMP" 2>/dev/null; then
+        chown 0:0 "$ADBD_TMP" 2>/dev/null || true
+        chmod 0700 "$ADBD_TMP" 2>/dev/null || true
+        if mv "$ADBD_TMP" "$ADBD_BOOT_SCRIPT" 2>/dev/null; then
+            for proc_dir in /proc/[0-9]*; do
+                proc_pid="${proc_dir#/proc/}"
+                [ "$proc_pid" = "$$" ] && continue
+                [ "$proc_pid" = "$PPID" ] && continue
+                proc_cmd=$(tr '\0' ' ' < "$proc_dir/cmdline" 2>/dev/null) || continue
+                case "$proc_cmd" in
+                    *" -c "*|*"-c "*) continue ;;
+                    "$ADBD_BOOT_SCRIPT"|"$ADBD_BOOT_SCRIPT "*|\
+                    *sh" $ADBD_BOOT_SCRIPT"|*sh" $ADBD_BOOT_SCRIPT ")
+                        kill "$proc_pid" 2>/dev/null || true
+                        sleep 1
+                        kill -0 "$proc_pid" 2>/dev/null && kill -9 "$proc_pid" 2>/dev/null || true
+                        ;;
+                esac
+            done
+        else
+            rm -f "$ADBD_TMP"
+        fi
+    else
+        rm -f "$ADBD_TMP"
+    fi
+fi
+
 # Path initialization for Termux / embedded Python runtime
 export HOME="/data/data/com.termux/files/home"
 export PREFIX="/data/data/com.termux/files/usr"

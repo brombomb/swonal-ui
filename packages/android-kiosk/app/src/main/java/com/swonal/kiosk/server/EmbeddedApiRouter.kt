@@ -588,8 +588,13 @@ class EmbeddedApiRouter(
             } else if (m == Method.PATCH || m == Method.POST) {
                 val b = parseJsonBody(session)
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                if (repo.uiStateFlow.value.authRequired) {
+                    return server.jsonError(Status.FORBIDDEN, "Kiosk is locked.")
+                }
+                // The lifter in the URL, not the active one.
+                engine.findUser(uid) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
                 engine.setDemoPip(uid, enabled)
-                repo.setShowDemoPip(enabled)
+                repo.publishDemoPip(uid, enabled)
                 repo.notifyDirtySync()
                 jsonOk("""{"enabled":$enabled}""")
             } else {
@@ -642,21 +647,31 @@ class EmbeddedApiRouter(
                 session.headers.containsKey("transfer-encoding") || session.headers.containsKey("content-encoding"))
                 return error(Status.BAD_REQUEST, "Choose an exercise video ZIP.")
             if (size > MAX_VIDEO_PACK_BYTES) return error(Status.PAYLOAD_TOO_LARGE, "Video pack exceeds 128 MiB.")
-            if (repo.uiStateFlow.value.authRequired) return error(Status.FORBIDDEN, "Kiosk is locked.")
+            if (repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+                return error(Status.FORBIDDEN, "Kiosk is locked.")
+            }
             if (!videoImportMutex.tryLock()) return error(Status.CONFLICT, "Another video pack is importing.")
             var committed = false
             try {
                 val result = engine.db.importExerciseVideos(
                     session.inputStream, size, server.mediaDir, repo.builtInExerciseCatalog(),
-                    unlocked = { !repo.uiStateFlow.value.authRequired && server.isRequestStillAuthenticated(session) },
+                    unlocked = {
+                        repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                            server.isRequestStillAuthenticated(session)
+                    },
                     overwriteExistingMedia = queryParam(session, "overwrite") == "true",
                     onCommitted = { committed = true }
-                ) { !repo.uiStateFlow.value.authRequired && server.checkRequestAuth(session).authenticated }
+                ) {
+                    repo.uiStateFlow.value.let { !it.authRequired && !it.authChecking } &&
+                        server.checkRequestAuth(session).authenticated
+                }
                 return jsonOk(SwonalJson.encodeToString(result))
             } catch (_: IllegalArgumentException) {
                 return error(Status.BAD_REQUEST, "Invalid video pack or import unavailable.")
             } catch (_: java.util.zip.ZipException) {
                 return error(Status.BAD_REQUEST, "Invalid video ZIP.")
+            } catch (_: Exception) {
+                return error(Status.INTERNAL_ERROR, "Video pack import failed.")
             } finally {
                 try {
                     // Publication is durable even if the request is cancelled after COMMIT.
@@ -1007,6 +1022,9 @@ class EmbeddedApiRouter(
         // as from an older client (the set's history and the memory never disagree on the rep goal).
         val autoStep = (b["autoStep"] as? JsonObject)?.let { companionAutoStep(exerciseId, it) }
             ?.takeIf { it.targetReps == plan.targetReps }
+        // How many of its reps came before a pause (missing or malformed = none, as from an older client)
+        val autoPausedReps = ((b["autoStep"] as? JsonObject)?.get("pausedReps") as? JsonPrimitive)
+            ?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 } ?: 0
         // A set of a routine (it names its next step, or its plan places it) never gives the partner Free Lift memory.
         val inRoutine = partnerNextStep != null || plan.blockIndex != null || plan.stepIndex != null
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
@@ -1015,7 +1033,7 @@ class EmbeddedApiRouter(
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(
-            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep
+            sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep, autoPausedReps
         ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
@@ -1213,6 +1231,9 @@ class EmbeddedApiRouter(
 
     private suspend fun handleDaemon(session: IHTTPSession, m: Method, segs: List<String>): Response {
         val route = segs.drop(2).joinToString("/")
+        if (m != Method.GET && repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked").apply { closeConnection(true) }
+        }
         return when {
             m == Method.GET && route == "health" -> {
                 val h = repo.localDaemon.fetchDirectHealth()
@@ -1231,7 +1252,17 @@ class EmbeddedApiRouter(
                     return server.jsonError(Status.CONFLICT, refusal)
                 }
                 try {
-                    if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
+                    if (repo.isWeightCurrentlyEngaged()) {
+                        val confirm = repo.disableWeightAndConfirmOff()
+                        if (confirm != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
+                            repo.isWeightCurrentlyEngaged()
+                        ) {
+                            return server.jsonError(
+                                Status.CONFLICT,
+                                "Could not confirm weight disengage — aborting Stock Tonal switch"
+                            )
+                        }
+                    }
                     val ok = repo.localDaemon.switchToStockModeDirect()
                     jsonOk("""{"ok":$ok,"mode":"STOCK"}""")
                 } catch (e: com.swonal.kiosk.util.OwnershipUncertainty.MarkerNotSavedException) {
