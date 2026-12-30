@@ -149,13 +149,13 @@ class AutoAdjustRepositoryTest {
         awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
     }
 
-    private fun startBench(auto: Boolean, weightLb: Double = 45.0, sets: Int = 3) {
+    private fun startBench(auto: Boolean, weightLb: Double = 45.0, sets: Int = 3, perSide: Boolean? = null) {
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "t-auto", userId = "u-alex", name = "Auto",
                 blocks = listOf(
                     WorkoutBlock(
-                        items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = weightLb, autoWeight = auto))
+                        items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = weightLb, autoWeight = auto, perSide = perSide))
                     )
                 )
             )
@@ -187,6 +187,27 @@ class AutoAdjustRepositoryTest {
         awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
         // A routine set never becomes Free Lift memory
         assertNull(savedPref("u-alex", BENCH))
+    }
+
+    @Test
+    fun `a pause on Side 1 never raises the AUTO weight once Side 2 is logged`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, sets = 1, perSide = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // Side 1: 8, weight off, 4 more. 12 of 10, but only past the goal because of the rest
+        lift(reps = 8, lb = 20.0)
+        lift(reps = 4, lb = 20.0)
+        repo.logCompletedSet()
+        awaitTrue("on Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // Side 2: 12 in one go
+        lift(reps = 12, lb = 20.0)
+        repo.logCompletedSet()
+        // Side 1 already saved its own row: wait for Side 2's log, then its save
+        awaitTrue("Side 2 logged") { runBlocking { repo.localEngine.listSessions("u-alex").sumOf { it.setLogs.size } } == 2 }
+        Thread.sleep(500)
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
     }
 
     @Test

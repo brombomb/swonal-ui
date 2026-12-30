@@ -9334,15 +9334,16 @@ class SwonalRepository(
             val side2 = side2Of(step)
             if (mark != null && side2 != null) autoSetLiftedUnread[lifterId] = AutoWeightMark(side2, mark.fallbackLb)
         }
-        step?.let { noteSideLoggedLocked(lifterId, it, fullReps ?: reps, noted?.liftId ?: 0L) }
+        step?.let { noteSideLoggedLocked(lifterId, it, fullReps ?: reps, noted?.pausedReps ?: 0, noted?.liftId ?: 0L) }
         return noted
     }
 
     /**
      * Under [telemetryLock]: a set's Side 1 as logged, for Auto-Adjust to judge the set by its weaker side.
+     * [goalReps]: its full reps as they count toward the rep goal ([RememberedLift.goalReps]).
      * [liftId]: 0 when its reps were entered with no lift.
      */
-    private class LoggedSideOne(val sessionId: String?, val step: RoutineStep, val fullReps: Int, val liftId: Long)
+    private class LoggedSideOne(val sessionId: String?, val step: RoutineStep, val goalReps: Int, val liftId: Long)
 
     /** Which set a Side 1 began: one per lifter and set, so no other lifter's or set's log takes its place. */
     private data class SideOneKey(
@@ -9356,10 +9357,13 @@ class SwonalRepository(
     private val loggedSideOnes = HashMap<SideOneKey, LoggedSideOne>()
 
     /** Under [telemetryLock], once a side of a set of [step] is logged: Side 1 is kept until its Side 2 is logged. */
-    private fun noteSideLoggedLocked(lifterId: String, step: RoutineStep, fullReps: Int, liftId: Long) {
+    private fun noteSideLoggedLocked(lifterId: String, step: RoutineStep, fullReps: Int, pausedReps: Int, liftId: Long) {
         when (step.side) {
             1 -> loggedSideOnes[sideOneKey(lifterId, step)] =
-                LoggedSideOne(localEngine.getSessionState().activeSessionId, step, fullReps, liftId)
+                LoggedSideOne(
+                    localEngine.getSessionState().activeSessionId, step,
+                    RememberedLift.goalReps(fullReps, pausedReps, step.targetReps), liftId
+                )
             2 -> loggedSideOnes.remove(sideOneKey(lifterId, step))
         }
     }
@@ -9374,7 +9378,8 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: [lift], logged on [step]. A set's Side 2 adjusts the AUTO weight for the whole set
-     * (Side 1 never does: [RememberedLift.setUnfinished]): by the fewer full reps of its two sides, not at all if
+     * (Side 1 never does: [RememberedLift.setUnfinished]): by the fewer full reps of its two sides (each with its
+     * own pause counted, [RememberedLift.goalReps]), not at all if
      * a safety cutout counted for either, and as the exercise's first set for "First Set Only" if its Side 1 was.
      */
     private fun withSideOneLocked(lift: RememberedLift, step: RoutineStep?): RememberedLift {
@@ -9386,7 +9391,11 @@ class SwonalRepository(
         } ?: return finished
         if (session != null) firstSetGate.continueSet(session, lift.lifterId, lift.exerciseId, side1.liftId, lift.liftId)
         return finished.copy(
-            adjustReps = minOf(lift.adjustReps ?: lift.reps, side1.fullReps),
+            adjustReps = minOf(
+                RememberedLift.goalReps(lift.adjustReps ?: lift.reps, lift.pausedReps, step.targetReps),
+                side1.goalReps
+            ),
+            pausedReps = 0,
             safetyCutout = lift.safetyCutout || cutouts.isCutout(side1.liftId)
         )
     }
@@ -11728,7 +11737,7 @@ class SwonalRepository(
                         val step = steps[logs.lastIndex]
                         val noted = loggedSideOnes[sideOneKey(uid, step)]?.takeIf { it.sessionId == session.id }
                         loggedSideOnes[sideOneKey(uid, step)] =
-                            LoggedSideOne(session.id, step, side1.repsCompleted, noted?.liftId ?: 0L)
+                            LoggedSideOne(session.id, step, noted?.goalReps ?: side1.repsCompleted, noted?.liftId ?: 0L)
                     }
                 }
                 LocalWorkoutEngine.PreparedSession(session,localEngine.db.getUserById(uid) ?: return@launch)
@@ -13590,7 +13599,9 @@ class SwonalRepository(
                     val autoSide = autoStep?.copy(setNumber = setNumber, side = side)
                     remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoSide, autoPausedReps, ui) }
                     if (autoSide != null && ui.routineSteps.isEmpty()) {
-                        noteSideLoggedLocked(lifterId, autoSide, saved.setLog.repsCompleted, remoteNoted?.liftId ?: 0L)
+                        noteSideLoggedLocked(
+                            lifterId, autoSide, saved.setLog.repsCompleted, autoPausedReps, remoteNoted?.liftId ?: 0L
+                        )
                     }
                     // With no lift to remember, still its exercise's first logged set for "First Set Only". After the
                     // lift above, which the gate admits as the first set when there is one.

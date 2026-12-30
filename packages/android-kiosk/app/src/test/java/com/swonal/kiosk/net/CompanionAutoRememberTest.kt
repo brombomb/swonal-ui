@@ -274,6 +274,23 @@ class CompanionAutoRememberTest {
     }
 
     @Test
+    fun `a Companion's pause on one side never raises the AUTO weight of a one-side set`() {
+        autoAdjust(true)
+        val plain = """{"targetReps":10,"mode":"standard","modifierPct":0}"""
+        val paused = """{"targetReps":10,"mode":"standard","modifierPct":0,"pausedReps":8}"""
+        for ((side1, side2) in listOf(paused to plain, plain to paused)) {
+            val sessionId = companionRowLifted(reps = 12)
+            assertEquals(201, postSet(sessionId, reps = 12, autoStep = side1, assisted = ""","side":1"""))
+            frame(on = true)
+            frame(on = true, reps = 12)
+            frame(on = false)
+            assertEquals(201, postSet(sessionId, reps = 12, autoStep = side2, assisted = ""","side":2"""))
+            settleSaves()
+            assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+        }
+    }
+
+    @Test
     fun `a Companion's AUTO step at another rep goal than the set's plan is ignored`() {
         autoAdjust(true)
         val sessionId = companionRowLifted(reps = 8)

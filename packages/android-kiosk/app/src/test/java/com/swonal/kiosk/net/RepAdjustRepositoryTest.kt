@@ -201,7 +201,7 @@ class RepAdjustRepositoryTest {
     }
 
     /** Starts a calf raise routine of two sets of [targetReps], weight off, and clears the start's motor commands. */
-    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null) {
+    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null, perSide: Boolean? = null) {
         val ui = repo.uiStateFlow.value
         repo.startWorkoutTemplate(
             WorkoutTemplate(
@@ -215,7 +215,8 @@ class RepAdjustRepositoryTest {
                         items = listOf(
                             WorkoutBlockItem(
                                 exerciseId = ui.exercises.first { it.name == "Resisted Calf Raise" }.id,
-                                sets = 2,
+                                // Per side, one set is the two steps the other routines' two sets are
+                                sets = if (perSide == true) 1 else 2, perSide = perSide,
                                 targetReps = targetReps, targetSeconds = duration,
                                 targetWeightLb = 20.0
                             )
@@ -567,6 +568,30 @@ class RepAdjustRepositoryTest {
         // Set 2 starts at 0.
         lift(listOf(1, 2))
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a set paused on Side 1 goes on as Side 1, and Side 2 starts at 0`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        assertEquals(listOf(1, 2), repo.uiStateFlow.value.routineSteps.map { it.side })
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(5, repo.setRepCountFlow.value)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "still Side 1")
+        weightOff()
+        // The switch to Side 2 waits for a fresh reading from the daemon that the weight is off
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        delay(200)
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value, "Side 1's reps are not added to Side 2's")
+        weightOff()
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().size < 2) delay(20) }
+        val sets = repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }.sortedBy { it.stepIndex }
+        assertEquals(listOf(1 to 5, 2 to 2), sets.map { it.side to it.repsCompleted })
     }
 
     @Test
