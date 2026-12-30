@@ -86,6 +86,14 @@ class ScreenArrangementTest {
     }
 
     @Test
+    fun `a layout that keeps balance and speed while resting is refused before it gets here`() {
+        val noTimer = standard.replace("\"rest\"\n          ]", "[\"symmetry\", \"speed\"]\n          ]")
+        assertTrue(noTimer != standard)
+        val r = ScreenLayoutCodec.parse(noTimer) as LayoutParseResult.Rejected
+        assertEquals(listOf("`rest` must be on the screen at `rest`. Add it to an area."), r.problems)
+    }
+
+    @Test
     fun `each part moves the view it is named after`() {
         val source = File("src/main/java/com/swonal/kiosk/ui/WorkoutScreenArranger.kt").readText()
         val moved = Regex("""ScreenPart\.(\w+) -> (\w+)""").findAll(source).associate { it.groupValues[1] to it.groupValues[2] }
