@@ -346,10 +346,27 @@ port_holders() {
         # thousands of forks, seconds on the Tonal), lines ending "... -> /dev/ttyACM0". Only the
         # link target is read from them: the name column differs between ls versions (Android 6's
         # toolbox ls prints just the fd number, "6", where GNU, BusyBox and toybox print the path).
-        # shellcheck disable=SC2010
-        if ls -l "$PROC_DIR"/[0-9]*/fd/* 2> /dev/null | grep -q -e " -> $1\$"; then
-            port_holder_pids "$1"
-        fi
+        # Its status says nothing (a process that ends meanwhile makes it fail), but not one line
+        # does: this shell has files open itself.
+        # shellcheck disable=SC2010,SC2012
+        ls -l "$PROC_DIR"/[0-9]*/fd/* 2> /dev/null | (
+            IFS= read -r line || exit 2
+            case "$line" in
+                *" -> $1") exit 0 ;;
+            esac
+            grep -q -e " -> $1\$"
+        )
+        case $? in
+            0)
+                pids=$(port_holder_pids "$1")
+                echo "${pids:-unknown}"
+                ;;
+            1) ;;
+            *)
+                log WARNING "dead-man: ls could not list the open files; looking for $1 in $PROC_DIR one by one"
+                port_holder_pids "$1"
+                ;;
+        esac
     elif command -v lsof > /dev/null 2>&1; then
         lsof -t "$1" 2> /dev/null | tr '\n' ' ' | sed 's/ *$//'
     fi
@@ -357,7 +374,8 @@ port_holders() {
 
 # Which pids have file $1 open, from the /proc fd link paths themselves (no ls output parsed): test's
 # -ef (same device and inode; stat follows the fd link to the file it has open) is a shell builtin in
-# mksh, BusyBox ash, dash and bash, so this forks nothing. Only run once the ls above found a holder.
+# mksh, BusyBox ash, dash and bash, so this forks nothing. Only run once the ls above found a holder,
+# or failed. Empty if it finds none.
 port_holder_pids() {
     out=""
     for link in "$PROC_DIR"/[0-9]*/fd/*; do
@@ -369,7 +387,7 @@ port_holder_pids() {
             *) out="${out:+$out }$pid" ;;
         esac
     done
-    echo "${out:-unknown}"
+    echo "$out"
 }
 
 # Runs in the background (deadman_disengage bounds it). Exit 0 written to a port, 1 failed, 2 no
@@ -761,6 +779,9 @@ case "${1:-run}" in
     disengage)
         LOG_TO_STDERR=1
         deadman_init
+        # A TERM or INT lets the write finish, as in run(): ending here would leave it running, and it
+        # could reach a daemon started right after.
+        trap 'signals=$((signals + 1))' TERM INT
         deadman_disengage
         case "$DEADMAN_RESULT" in
             written) exit 0 ;;

@@ -1188,6 +1188,24 @@ def test_disengage_writes_three_resistance_off_frames(rig):
     assert "dead-man: resistance-off frame x3 written to %s" % board.port in rig.log_text()
 
 
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_during_disengage_lets_the_write_finish_first(rig, sig):
+    """Ending at once would leave the write running in the background, for the next daemon to meet."""
+    board = rig.use_board()
+    slow = rig.dir / "slow-stty"
+    slow.write_text('#!/bin/sh\n: > "%s.started"\nexec sleep 0.8\n' % slow)
+    slow.chmod(0o755)
+    rig.env["SWONAL_DEADMAN_STTY"] = str(slow)
+    proc = rig.popen(rig.shell + [str(SUPERVISOR), "disengage"], rig.env)
+    _wait_for(Path(str(slow) + ".started").exists, what="the write to start")
+
+    proc.send_signal(sig)
+
+    assert proc.wait(timeout=5) == 0
+    _wait_for(lambda: len(board.received()) >= 60, timeout=0.2, what="60 bytes", step=0.005)
+    assert board.received() == RESISTANCE_OFF * 3
+
+
 def test_disengage_without_a_motor_port(rig):
     result = rig.command("disengage", timeout=10)
     assert result.returncode == 2
@@ -1679,6 +1697,26 @@ def test_toolbox_ls_with_the_port_free_still_writes(rig):
 
     assert rig.command("disengage", timeout=10).returncode == 0
     _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_failing_ls_is_not_taken_for_a_free_port(rig, held):
+    """ls fails without a word: the /proc links are checked one by one instead."""
+    board = rig.use_board()
+    proc = _fake_proc(rig.dir / "proc", {101: {0: "/dev/null"}, 4242: {6: board.port if held else board.port + "9"}})
+    rig.env["SWONAL_PROC_DIR"] = str(proc)
+    _use_ls(rig, "#!/bin/sh\nexit 1\n")
+
+    result = rig.command("disengage", timeout=10)
+
+    assert "ls could not list the open files" in result.stderr
+    if held:
+        assert result.returncode == 3, result.stderr
+        assert "not writing to %s: it is open in pid 4242 (" % board.port in result.stderr
+        assert board.frames == []
+    else:
+        assert result.returncode == 0, result.stderr
+        _wait_for(lambda: len(board.frames) >= 3, timeout=2, what="3 frames")
 
 
 def test_a_holder_whose_pid_cannot_be_found_still_keeps_the_port_unwritten(rig):
