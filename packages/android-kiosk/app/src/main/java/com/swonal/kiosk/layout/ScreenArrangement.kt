@@ -9,6 +9,8 @@ enum class ScreenPart(val viewId: String) {
 
     /** The exercise card, the setup card under it, and the warnings that float over both. */
     EXERCISE_AND_SETUP("exerciseSetupStage"),
+    /** The routine progress card. */
+    PROGRESS("routineProgressStrip"),
     SET_DECK("setControlDeck"),
 
     /** Balance and speed, or the rest timer in their place. */
@@ -52,6 +54,7 @@ object ScreenArrangement {
             ),
             row(listOf(LayoutWidget.ARM_SETUP, LayoutWidget.ATTACHMENT), listOf(LayoutWidget.MODES))
         ),
+        ScreenPart.PROGRESS to listOf(row(LayoutWidget.PROGRESS)),
         ScreenPart.SET_DECK to listOf(row(LayoutWidget.REPS, LayoutWidget.LOG_SET, LayoutWidget.FINISH)),
         ScreenPart.TELEMETRY to listOf(TELEMETRY),
         ScreenPart.LOAD_STAGE to listOf(row(LayoutWidget.WEIGHT_STEPS), row(LayoutWidget.RECORDS)),

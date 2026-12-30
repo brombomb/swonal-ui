@@ -50,6 +50,7 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
 import { ThemeLibrary } from './themes/themeLibrary';
 import { startScheduledBackupLoop } from './services/backupService';
+import { createRejectionRecorder, recordKioskPushFailed, recordKioskSessionEvent } from './services/healthService';
 import { getServerConfig } from './config';
 import { isDirectLocalhost, isRequestAuthenticated } from './services/authService';
 import {
@@ -227,6 +228,14 @@ export async function createSwonalServer(
     }
     jsonParserDefault(req, res, next);
   });
+  // A push whose body can't be read never reaches its route.
+  app.use('/api/sync/push', (err: { status?: number }, req: Request, _res: Response, next: NextFunction) => {
+    if (isRequestAuthenticated(req)) {
+      const reason = err.status === 413 ? 'The upload is too large for this server.' : 'The upload could not be read.';
+      void recordKioskPushFailed(req.headers, new Error(reason));
+    }
+    next(err);
+  });
 
   homeAssistantBus.init();
 
@@ -284,6 +293,7 @@ export async function createSwonalServer(
   });
 
   const stopBackupLoop = startScheduledBackupLoop(prisma);
+  const recordSyncRejected = createRejectionRecorder();
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
@@ -1166,6 +1176,7 @@ export async function createSwonalServer(
 
   syncWss.on('connection', (client, req) => {
     if (!isRequestAuthenticated(req)) {
+      void recordSyncRejected(req.headers);
       client.close(4401, 'Unauthorized');
       return;
     }
@@ -1195,6 +1206,7 @@ export async function createSwonalServer(
           broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
         } else if (type === 'session_event' && typeof msg.eventType === 'string') {
+          void recordKioskSessionEvent(msg.eventType);
           void homeAssistantBus.publishSessionEvent(
             msg.eventType,
             (typeof msg.payload === 'object' && msg.payload !== null ? msg.payload : {}) as Record<string, unknown>
@@ -1271,6 +1283,7 @@ export async function createSwonalServer(
       return;
     }
     if (!isRequestAuthenticated(req)) {
+      if (req.path.startsWith('/sync/')) void recordSyncRejected(req.headers);
       res.status(401).json({ error: 'Authentication required' });
       return;
     }

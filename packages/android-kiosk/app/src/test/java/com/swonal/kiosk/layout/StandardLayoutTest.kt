@@ -122,15 +122,15 @@ class StandardLayoutTest {
         assertEquals(null, standard.freeLiftChanges)
         // One spot, as the telemetry slot is.
         val spots = LayoutPlan.slots(standard.guided, LayoutArea.UPPER)
-        assertEquals(5, spots.size)
-        assertEquals(listOf(1, 1, 1, 1, 2), spots.map { it.rows.values.distinct().size })
+        assertEquals(6, spots.size)
+        assertEquals(listOf(1, 1, 1, 1, 1, 2), spots.map { it.rows.values.distinct().size })
     }
 
     @Test
     fun `the rows today's screen may fold hold only optional widgets, the rest timer apart`() {
         val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
         val folding = Regex("""R\.id\.(\w+)""").findAll(source.substringAfter("val YIELDING_ROWS").substringBefore(")")).map { it.groupValues[1] }.toSet()
-        assertEquals(setOf("footerRow", "telemetrySlot", "musicDock", "programStrip"), folding)
+        assertEquals(setOf("routineProgressStrip", "footerRow", "telemetrySlot", "musicDock", "programStrip"), folding)
         val required = LayoutWidget.values().filter { it.level != LayoutLevel.Optional }
             .filter { m -> m.views.map { view(it) }.any { v -> (sequenceOf(v) + v.parents()).any { it.id() in folding } } }
         // The telemetry slot keeps the rest timer's height while that runs.

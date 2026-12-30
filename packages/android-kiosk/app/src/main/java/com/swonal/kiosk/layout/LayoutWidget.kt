@@ -241,6 +241,14 @@ enum class LayoutWidget(
         listOf("upNextCard"),
         WorkoutCard.UP_NEXT
     ),
+    PROGRESS(
+        "progress", "Blocks, rounds and sets done and left",
+        LayoutLevel.Optional,
+        // full: the header, the bar and one row of chips; compact: one line. As RoutineProgressStripView draws them.
+        rows("full", 360, 150) + rows("compact", 360, 36),
+        listOf("routineProgressStrip"),
+        WorkoutCard.PROGRESS
+    ),
     PROGRAM(
         "program", "Where you are in a program",
         LayoutLevel.Optional,
