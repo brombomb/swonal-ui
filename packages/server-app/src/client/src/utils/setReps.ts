@@ -399,13 +399,16 @@ export function trackSetReps(
  * Whether a `set_logged` broadcast (a set logged by any client) used up the held count of the
  * current set: same exercise, and the same session unless this client has none yet. Without this a
  * second client keeps showing the same reps after weight off and could log them again. An
- * unrelated set (another exercise or session) leaves the count alone.
+ * unrelated set (another exercise or session) leaves the count alone, and so does one the kiosk saved
+ * from a count already replaced ([keepsCount]).
  */
 export function isLoggedForCurrentSet(
   setLog: { sessionId?: string | null; exerciseId?: string | null } | null | undefined,
   activeSessionId: string | null | undefined,
-  activeExerciseId: string | null | undefined
+  activeExerciseId: string | null | undefined,
+  keepsCount = false
 ): boolean {
+  if (keepsCount) return false;
   if (!setLog?.exerciseId || setLog.exerciseId !== activeExerciseId) return false;
   return !activeSessionId || !setLog.sessionId || setLog.sessionId === activeSessionId;
 }
