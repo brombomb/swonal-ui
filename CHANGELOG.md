@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.58.0](https://github.com/brombomb/swonal-ui/compare/v2.57.0...v2.58.0) (2026-12-30)
+
+
+### New Features
+
+* sync Workout Screen settings with the profile and edit them from the Companion ([#461](https://github.com/brombomb/swonal-ui/issues/461)) ([9d1a0cc](https://github.com/brombomb/swonal-ui/commit/9d1a0cc4fc4bb44133ce7c51d09db7a36d922215))
+
+
+### Bug Fixes
+
+* remove a lifter's routines and friends with the lifter ([#460](https://github.com/brombomb/swonal-ui/issues/460)) ([01b79b8](https://github.com/brombomb/swonal-ui/commit/01b79b8aa0a48a3f413b680d0dc695ebe32f74a5))
+
 ## [2.57.0](https://github.com/brombomb/swonal-ui/compare/v2.56.0...v2.57.0) (2026-12-30)
 
 
