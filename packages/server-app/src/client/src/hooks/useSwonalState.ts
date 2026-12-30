@@ -154,6 +154,7 @@ import {
   takeSessionPrs,
   totalRepsOf,
   trackSetReps,
+  continueBelowOf,
 } from '../utils/setReps';
 
 interface SpotifySdkPlayer {
@@ -806,9 +807,9 @@ export function useSwonalState() {
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
   repCueTargetRef.current = activeTemplateName && currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null;
-  // Free Lift: a paused set goes on until it is logged. No routine installed, not just hidden.
-  const freeLiftCountsOnRef = useRef(false);
-  freeLiftCountsOnRef.current = installedSteps.length === 0 && !isOffTonal(activeExercise);
+  // Whether a paused set goes on (continueBelowOf). In a routine: one is installed, not just shown.
+  const pausedSetRef = useRef<{ exercise: typeof activeExercise; inRoutine: boolean }>({ exercise: activeExercise, inRoutine: false });
+  pausedSetRef.current = { exercise: activeExercise, inRoutine: installedSteps.length > 0 };
   // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
   // reps counted on it get no countdown cues (repCueTarget).
   const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
@@ -1663,9 +1664,11 @@ export function useSwonalState() {
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
             // A paused set goes on from its held count (SetRepTracker).
-            const continueBelow = freeLiftCountsOnRef.current
-              ? Infinity
-              : repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore);
+            const continueBelow = continueBelowOf(
+              pausedSetRef.current.exercise,
+              pausedSetRef.current.inRoutine,
+              repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore)
+            );
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
             intervalFrame.current(frame);

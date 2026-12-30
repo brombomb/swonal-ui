@@ -1,4 +1,6 @@
-import type { SessionPrHit } from '../types';
+import type { Exercise, SessionPrHit } from '../types';
+import { isOffTonal } from './motorCommands';
+import { sidesOf } from './sidesLabel';
 
 /**
  * How many reps a "Complete & Log Set" stores (upstream issue #16).
@@ -250,6 +252,22 @@ function sameLoad(a: SetLoad, b: SetLoad): boolean {
     a.profile_mode === b.profile_mode &&
     a.modifier_pct === b.modifier_pct
   );
+}
+
+/**
+ * Below how many held reps a set paused by turning the weight off goes on at the next engagement
+ * ({@link SetRepTracker.onFrame}'s `continueBelow`); null = the next engagement replaces it. A routine step: its
+ * target ([stepTarget], null once logged). Free Lift: until it is logged, but not on a one-side move, where the next
+ * engagement may be the other side: 10 + 10 is not a set of 20. Off the Tonal: never. Same rule as the kiosk.
+ */
+export function continueBelowOf(
+  exercise: Pick<Exercise, 'place' | 'sides' | 'unilateral'> | null | undefined,
+  inRoutine: boolean,
+  stepTarget: number | null
+): number | null {
+  if (isOffTonal(exercise)) return null;
+  if (inRoutine) return stepTarget;
+  return sidesOf(exercise) === 'one-side' ? null : Infinity;
 }
 
 /**

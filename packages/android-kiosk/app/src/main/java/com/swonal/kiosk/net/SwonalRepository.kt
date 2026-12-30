@@ -3469,9 +3469,14 @@ class SwonalRepository(
             val repsBefore = setRepTracker.setReps
             val generationBefore = setRepTracker.generation
             // A paused set goes on from its held count at the same load: in Free Lift until it is logged, on a
-            // routine step while below its target. Off the Tonal a later engagement's count replaces it.
-            val continueBelow = if (ui.currentStep != null) repCueTarget(ui)
-                else Int.MAX_VALUE.takeUnless { OffTonal.isOffTonal(ui.activeExercise) }
+            // routine step while below its target. Off the Tonal a later engagement's count replaces it, as in Free
+            // Lift on a one-side move: the next engagement may be the other side, and 10 + 10 is not a set of 20.
+            val continueBelow = when {
+                OffTonal.isOffTonal(ui.activeExercise) -> null
+                ui.currentStep != null -> repCueTarget(ui)
+                SidesLabel.sidesOf(ui.activeExercise) == ExerciseFields.SIDES_ONE_SIDE -> null
+                else -> Int.MAX_VALUE
+            }
             // Before this frame's reps: the one that turns the weight on can bring the rep that reaches the target.
             val paused = continueBelow != null && repsBefore in 1 until continueBelow
             val setReps = if (live) setRepTracker.onFrame(

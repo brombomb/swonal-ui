@@ -680,6 +680,22 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
+    fun `a one-side move in Free Lift starts over at the next engagement, an alternating one goes on`() = withRepo {
+        for ((sides, second) in listOf("one-side" to 2, "alternating" to 5)) {
+            repo.localEngine.updateExercise("ex-row", sides = sides)
+            repo.refreshAppState()
+            freeLift("ex-row")
+            assertEquals(sides, repo.uiStateFlow.value.activeExercise?.sides)
+            repo.resetReps()
+            lift(listOf(1, 2, 3))
+            weightOff()
+            lift(listOf(1, 2))
+            assertEquals(second, repo.setRepCountFlow.value, sides)
+            weightOff()
+        }
+    }
+
+    @Test
     fun `a resumed Free Lift set learns its rest point again and its countdown logs every rep`() = withRepo {
         repo.setAutoCompleteTimerSec(3)
         freeLift(calfId)
@@ -693,7 +709,6 @@ class RepAdjustRepositoryTest {
         // Back on, standing still where the bottom was before the pause: not known to be rest any more.
         val until = System.currentTimeMillis() + 1_500
         while (System.currentTimeMillis() < until) {
-            at(0, 40.0)
             at(0, 0.0)
             delay(50)
         }
