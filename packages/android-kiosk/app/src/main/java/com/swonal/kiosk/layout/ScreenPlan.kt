@@ -52,29 +52,29 @@ data class PlanRow(
     val timer: Boolean = false,
     val foldRank: Int? = null
 ) {
-    val modules: List<LayoutModule> get() = row?.items.orEmpty().filterIsInstance<LayoutItem.Module>().map { it.module }
+    val widgets: List<LayoutWidget> get() = row?.items.orEmpty().filterIsInstance<LayoutItem.Widget>().map { it.widget }
 
     /** Whether the row gets a card of its own: not for today's boxes, nor when everything in it draws its own frame. */
-    val framed: Boolean get() = today == null && modules.any { it !in SELF_FRAMED }
+    val framed: Boolean get() = today == null && widgets.any { it !in SELF_FRAMED }
 
     private companion object {
         val SELF_FRAMED = setOf(
-            LayoutModule.HEART_RATE, LayoutModule.COACH, LayoutModule.PROGRAM, LayoutModule.SYMMETRY,
-            LayoutModule.SPEED, LayoutModule.RECORDS, LayoutModule.WEIGHT_STEPS
+            LayoutWidget.HEART_RATE, LayoutWidget.COACH, LayoutWidget.PROGRAM, LayoutWidget.SYMMETRY,
+            LayoutWidget.SPEED, LayoutWidget.RECORDS, LayoutWidget.WEIGHT_STEPS
         )
     }
 }
 
 /**
  * What to build for a layout that isn't just today's rows in another order. [upper] are the rows above the dial,
- * [underDial] the modules that stay in the dial's own box, [below] the rows under that. [omitted] modules are
+ * [underDial] the widgets that stay in the dial's own box, [below] the rows under that. [omitted] widgets are
  * kept, hidden, so the app can go on setting them.
  */
 data class ScreenPlan(
     val upper: List<PlanRow>,
-    val underDial: List<LayoutModule>,
+    val underDial: List<LayoutWidget>,
     val below: List<PlanRow>,
-    val omitted: Set<LayoutModule>,
+    val omitted: Set<LayoutWidget>,
     val restRule: RestRule
 ) {
     /** The rows that may fold, first to fold first: by rank, and the lower of two equals first. */

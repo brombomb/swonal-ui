@@ -21,7 +21,7 @@ sealed class LayoutParseResult {
  * Reads layout files. The format is described in `docs/LAYOUTS.md`.
  *
  * Like a theme pack, the text must be strict JSON ([StrictJson]). Unlike one, a name this app doesn't know
- * (an area, moment, module, version or dial) refuses the file: leaving a module out quietly would show a
+ * (an area, moment, widget, version or dial) refuses the file: leaving a widget out quietly would show a
  * screen its author never made. An unknown key beside the known ones is skipped with a warning.
  *
  * The file is read in two steps. First its shape and names, here; only when those are right, the rules
@@ -35,14 +35,14 @@ object ScreenLayoutCodec {
     const val MAX_BYTES = 32 * 1024
     const val MAX_LABEL_LENGTH = 16
 
-    /** Modules side by side in a row. */
+    /** Widgets side by side in a row. */
     const val MAX_COLUMNS = 3
 
-    /** Modules side by side in the top bar. */
+    /** Widgets side by side in the top bar. */
     const val MAX_BAR_ITEMS = 6
     const val MAX_ROWS = 10
 
-    /** Modules under each other in one column, and modules in one panel. */
+    /** Widgets under each other in one column, and widgets in one panel. */
     const val MAX_STACK = 6
 
     private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9-]{0,39}$")
@@ -210,20 +210,20 @@ object ScreenLayoutCodec {
 
         private fun rows(area: LayoutArea, element: JsonElement, where: String): List<LayoutRow> {
             if (area == LayoutArea.EDGES) {
-                // One module, written without a list; an empty list clears the area.
+                // One widget, written without a list; an empty list clears the area.
                 if (element is JsonArray && element.isEmpty()) return emptyList()
-                if (element is JsonArray) return problem("$where holds one module, not a list. Write it without the [ ].", emptyList())
+                if (element is JsonArray) return problem("$where holds one widget, not a list. Write it without the [ ].", emptyList())
                 return listOfNotNull(item(area, element, where)).map { LayoutRow(listOf(listOf(it))) }
             }
             val list = element as? JsonArray ?: return problem("$where must be a list, such as `[\"exercise\"]`.", emptyList())
             if (area == LayoutArea.TOP) {
                 if (list.isEmpty()) return emptyList()
-                if (list.size > MAX_BAR_ITEMS) problem("$where has ${list.size} modules side by side; $MAX_BAR_ITEMS is the most.", Unit)
+                if (list.size > MAX_BAR_ITEMS) problem("$where has ${list.size} widgets side by side; $MAX_BAR_ITEMS is the most.", Unit)
                 return listOf(LayoutRow(list.mapNotNull { single(area, it, where, "The top bar is one row, side by side.") }.map { listOf(it) }))
             }
             if (list.size > MAX_ROWS) problem("$where has ${list.size} rows; $MAX_ROWS is the most.", Unit)
             if (area == LayoutArea.LEFT || area == LayoutArea.RIGHT) {
-                return list.mapNotNull { single(area, it, where, "Beside the dial there is only room for modules under each other.") }
+                return list.mapNotNull { single(area, it, where, "Beside the dial there is only room for widgets under each other.") }
                     .map { LayoutRow(listOf(listOf(it))) }
             }
             return list.mapNotNull { row(area, it, where) }
@@ -233,7 +233,7 @@ object ScreenLayoutCodec {
         private fun single(area: LayoutArea, element: JsonElement, where: String, why: String): LayoutItem? =
             if (element is JsonArray) problem("$where has a list inside the list. $why", null) else item(area, element, where)
 
-        /** A module on its own, or a list of columns; a column is a module or a list of modules under each other. */
+        /** A widget on its own, or a list of columns; a column is a widget or a list of widgets under each other. */
         private fun row(area: LayoutArea, element: JsonElement, where: String): LayoutRow? {
             if (element !is JsonArray) return item(area, element, where)?.let { LayoutRow(listOf(listOf(it))) }
             if (element.isEmpty()) return problem("$where has an empty row. Remove it.", null)
@@ -243,9 +243,9 @@ object ScreenLayoutCodec {
                     column !is JsonArray -> item(area, column, where)?.let { listOf(it) }
                     column.isEmpty() -> problem("$where has an empty column. Remove it.", null)
                     else -> {
-                        if (column.size > MAX_STACK) problem("$where has ${column.size} modules under each other in one column; $MAX_STACK is the most.", Unit)
+                        if (column.size > MAX_STACK) problem("$where has ${column.size} widgets under each other in one column; $MAX_STACK is the most.", Unit)
                         column.mapNotNull {
-                            single(area, it, where, "A row can hold columns, and a column can hold modules, but no further.")
+                            single(area, it, where, "A row can hold columns, and a column can hold widgets, but no further.")
                         }.takeIf { it.isNotEmpty() }
                     }
                 }
@@ -255,34 +255,34 @@ object ScreenLayoutCodec {
 
         private fun item(area: LayoutArea, element: JsonElement, where: String): LayoutItem? {
             if (element is JsonObject && "panel" in element) return panel(area, element, where)
-            val item = module(element, where) ?: return null
+            val item = widget(element, where) ?: return null
             if (area !in item.version.areas) {
-                val other = item.module.versions.filter { area in it.areas }
+                val other = item.widget.versions.filter { area in it.areas }
                 val tip = if (other.isNotEmpty()) {
                     "Its version ${oneOf(other.map { it.id }, quote = "`")} can."
                 } else {
-                    "It fits in ${oneOf(LayoutArea.values().filter { a -> item.module.versions.any { a in it.areas } }.map { it.id }, quote = "`")}."
+                    "It fits in ${oneOf(LayoutArea.values().filter { a -> item.widget.versions.any { a in it.areas } }.map { it.id }, quote = "`")}."
                 }
-                return problem("$where: `${item.module.id}` can't go there. $tip", null)
+                return problem("$where: `${item.widget.id}` can't go there. $tip", null)
             }
             return item
         }
 
-        private fun module(element: JsonElement, where: String): LayoutItem.Module? {
+        private fun widget(element: JsonElement, where: String): LayoutItem.Widget? {
             val obj = element as? JsonObject
-            val id = (if (obj != null) obj["module"] else element).text()
-                ?: return problem("$where: each entry is a module's name, `{ \"module\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
+            val id = (if (obj != null) obj["widget"] else element).text()
+                ?: return problem("$where: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
             if (id == DIAL) return problem("$where: the dial doesn't go in an area. It has its own `dial` part at the top of the file.", null)
-            val module = LayoutModule.fromId(id) ?: return problem(
-                "$where: there is no module `${shown(id)}`." + closest(id, LayoutModule.values().map { it.id }).ifEmpty {
-                    " Check the name in docs/LAYOUTS.md. If it's a new module, update swonal."
+            val widget = LayoutWidget.fromId(id) ?: return problem(
+                "$where: there is no widget `${shown(id)}`." + closest(id, LayoutWidget.values().map { it.id }).ifEmpty {
+                    " Check the name in docs/LAYOUTS.md. If it's a new widget, update swonal."
                 }, null
             )
-            if (obj == null) return LayoutItem.Module(module)
-            skipUnknown(obj, setOf("module", "version"), "$id: ")
-            if (isAbsent(obj["version"])) return LayoutItem.Module(module)
-            val version = named(obj["version"], "$where: the version of `$id`", module.versions.map { it.id }, module::version)
-            return version?.let { LayoutItem.Module(module, it) }
+            if (obj == null) return LayoutItem.Widget(widget)
+            skipUnknown(obj, setOf("widget", "version"), "$id: ")
+            if (isAbsent(obj["version"])) return LayoutItem.Widget(widget)
+            val version = named(obj["version"], "$where: the version of `$id`", widget.versions.map { it.id }, widget::version)
+            return version?.let { LayoutItem.Widget(widget, it) }
         }
 
         private fun panel(area: LayoutArea, obj: JsonObject, where: String): LayoutItem? {
@@ -290,23 +290,23 @@ object ScreenLayoutCodec {
             if (area == LayoutArea.EDGES) return problem("$where: a panel's button can't go there.", null)
             val label = label(obj["panel"], "$where: a panel's name", MAX_LABEL_LENGTH)
             val list = obj["opens"] as? JsonArray
-            if (list == null || list.isEmpty()) return problem("$where: the panel \"$label\" needs `opens`, a list of the modules in it.", null)
-            if (list.size > MAX_STACK) problem("$where: the panel \"$label\" opens ${list.size} modules; $MAX_STACK is the most.", Unit)
+            if (list == null || list.isEmpty()) return problem("$where: the panel \"$label\" needs `opens`, a list of the widgets in it.", null)
+            if (list.size > MAX_STACK) problem("$where: the panel \"$label\" opens ${list.size} widgets; $MAX_STACK is the most.", Unit)
             val opens = list.mapNotNull {
                 if (it is JsonObject && "panel" in it) {
                     problem("$where: the panel \"$label\" holds another panel. Everything has to be one tap away.", null)
                 } else {
-                    module(it, "$where, panel \"$label\"")?.let { item -> inPanel(item, where, label) }
+                    widget(it, "$where, panel \"$label\"")?.let { item -> inPanel(item, where, label) }
                 }
             }
             return if (opens.isEmpty()) null else LayoutItem.Panel(label, opens)
         }
 
-        private fun inPanel(item: LayoutItem.Module, where: String, label: String): LayoutItem.Module? {
+        private fun inPanel(item: LayoutItem.Widget, where: String, label: String): LayoutItem.Widget? {
             if (item.version.inPanel) return item
-            val other = item.module.versions.filter { it.inPanel }
+            val other = item.widget.versions.filter { it.inPanel }
             val tip = if (other.isEmpty()) "" else " Its version ${oneOf(other.map { it.id }, quote = "`")} can."
-            return problem("$where: `${item.module.id}` can't go in a panel (\"$label\").$tip", null)
+            return problem("$where: `${item.widget.id}` can't go in a panel (\"$label\").$tip", null)
         }
     }
 

@@ -9,9 +9,9 @@ import android.widget.LinearLayout
 import com.swonal.kiosk.layout.LayoutBoxMath
 
 /**
- * A module, a column or a row's card on a screen a layout file built. It takes no room at all while nothing in it
+ * A widget, a column or a row's card on a screen a layout file built. It takes no room at all while nothing in it
  * shows (music that isn't playing, a coach that isn't set up), so no empty card or gap is left behind.
- * [present] tells whether something does. In a row that never folds the modules are always present and keep room for
+ * [present] tells whether something does. In a row that never folds the widgets are always present and keep room for
  * what can come or go with the weight on, so that moves nothing; a card with nothing to see isn't drawn.
  */
 class LayoutBox(context: Context) : LinearLayout(context) {
@@ -22,7 +22,7 @@ class LayoutBox(context: Context) : LinearLayout(context) {
     /** For a row's card: each column's share of the width, given only to the columns with something in them. */
     var shares: List<Float>? = null
 
-    /** The room between children that show: columns side by side, or modules under each other. */
+    /** The room between children that show: columns side by side, or widgets under each other. */
     var gapPx = 0
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
