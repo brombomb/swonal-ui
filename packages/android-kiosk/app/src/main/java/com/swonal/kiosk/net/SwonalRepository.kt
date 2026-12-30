@@ -5112,10 +5112,10 @@ class SwonalRepository(
 
     /** Waits up to [timeoutMs] for telemetry from this Tonal's own daemon, received from now on, to read the weight off. */
     suspend fun awaitFreshWeightOff(timeoutMs: Long = 3_000L): Boolean {
-        val before = localDaemon.telemetrySnapshot().frames
+        val before = localDaemon.boardTelemetrySnapshot().frames
         val deadline = monotonicNowMs() + timeoutMs
         while (true) {
-            val now = localDaemon.telemetrySnapshot()
+            val now = localDaemon.boardTelemetrySnapshot()
             val result = WeightOffConfirmation.evaluate(
                 newLocalFrames = now.frames - before,
                 consecutiveLocalOffFrames = now.offRun,

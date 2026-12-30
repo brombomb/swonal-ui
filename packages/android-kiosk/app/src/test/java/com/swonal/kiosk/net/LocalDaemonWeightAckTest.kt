@@ -178,22 +178,23 @@ class LocalDaemonWeightAckTest {
     }
 
     @Test
-    fun `link_lost and snapshot frames reading off never count toward a weight-off confirmation`() {
+    fun `link_lost and snapshot frames reading off never count toward the confirmation of a wake`() {
         enqueueDaemonConnection(0)
         val (client, daemon) = connect()
         repeat(3) { client.frame(daemon, 45.0, linkLost = true) }
         daemon.send("""{"type":"telemetry","weight_enabled":false,"snapshot":true,"applied_resistance_lb":900.0}""")
         waitUntil("the snapshot passed on") { passedOn.any { it.appliedResistanceLb == 900.0 } }
-        assertEquals(0L, client.telemetrySnapshot().frames)
-        assertEquals(0L, client.telemetrySnapshot().offRun)
+        assertEquals(0L, client.boardTelemetrySnapshot().frames)
+        assertEquals(0L, client.boardTelemetrySnapshot().offRun)
+        assertEquals(4L, client.telemetrySnapshot().offRun, "Restart and Shut Down count as before")
 
         repeat(3) { client.frame(daemon, 45.0) }
-        assertEquals(3L, client.telemetrySnapshot().offRun)
+        assertEquals(3L, client.boardTelemetrySnapshot().offRun)
 
         // Reading on, such a frame still ends the off run: never dropped.
         daemon.send("""{"type":"telemetry","weight_enabled":true,"link_lost":true,"applied_resistance_lb":901.0}""")
         waitUntil("the frame reading on") { passedOn.any { it.appliedResistanceLb == 901.0 } }
-        assertEquals(0L, client.telemetrySnapshot().offRun)
+        assertEquals(0L, client.boardTelemetrySnapshot().offRun)
         client.stop()
     }
 }

@@ -145,6 +145,11 @@ class LocalDaemonFailSafeClient(
      */
     fun telemetrySnapshot(): TelemetryFrameCounter.Snapshot = frameCounter.snapshot()
 
+    private val boardFrameCounter = TelemetryFrameCounter()
+
+    /** [telemetrySnapshot] of the board's own readings alone, for a wake: no link_lost or snapshot frame reads off here. */
+    fun boardTelemetrySnapshot(): TelemetryFrameCounter.Snapshot = boardFrameCounter.snapshot()
+
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
 
@@ -517,9 +522,10 @@ class LocalDaemonFailSafeClient(
                     // A sleeping motor's frame only says the daemon is alive: nobody is reading the
                     // board, so its "off" confirms nothing.
                     if (msg.frame.motorState != DeepSleepPolicy.MOTOR_STATE_SLEEPING) {
+                        frameCounter.record(msg.frame.weightEnabled)
                         // A link_lost or snapshot frame isn't the board reading off; one reading on still counts.
                         if (msg.frame.weightEnabled || (!msg.frame.linkLost && !msg.frame.snapshot)) {
-                            frameCounter.record(msg.frame.weightEnabled)
+                            boardFrameCounter.record(msg.frame.weightEnabled)
                         }
                         if (!msg.frame.linkLost) onMotorSupervised?.invoke()
                     }
