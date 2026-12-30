@@ -344,7 +344,15 @@ class OffTonalStepTest {
                     repo.localEngine.updateExercise(stored.id, place = "off-tonal")
                 }
                 repo.refreshAppState()
+                // start() checks the passcode lock in the background, and the rep buttons refuse taps while it does.
+                // With no daemon there is no connection to wait for below, so wait for the check itself.
+                val lockCheck = CompletableDeferred<Unit>()
+                repo.beforeLockCheckDoneForTest = { lockCheck.complete(Unit) }
                 repo.start()
+                withTimeout(15_000) {
+                    lockCheck.await()
+                    while (repo.uiStateFlow.value.authChecking) delay(20)
+                }
                 if (daemonUp) withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
                 val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket, daemonRefusing)
                 assertEquals(

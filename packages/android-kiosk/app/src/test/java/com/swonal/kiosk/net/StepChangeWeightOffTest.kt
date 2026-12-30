@@ -11329,8 +11329,8 @@ class StepChangeWeightOffTest {
         val weightOn = AtomicBoolean(false)
         whileDaemonStreamsLive(weightOn) {
             weightReads(weightOn, true)
-            repo.stepRoutine(1)
-            delay(300)
+            // Wait for this Next to give up: while it still waits for the weight to go off, it would move on once it did.
+            messagesFrom(1) { repo.stepRoutine(1) }
             assertOnStep(0, "Bench Press")
             weightReads(weightOn, false)
         }
