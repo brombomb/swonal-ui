@@ -100,7 +100,7 @@ export async function findUnknownExerciseIds(
   return ids.filter((id) => !foundIds.has(id));
 }
 
-export async function assertExercisesExist(blocks: unknown, prefix?: string): Promise<void> {
-  const missing = await findUnknownExerciseIds(exerciseIdsInBlocks(blocks));
+export async function assertExercisesExist(blocks: unknown, prefix?: string, db?: ExerciseReader): Promise<void> {
+  const missing = await findUnknownExerciseIds(exerciseIdsInBlocks(blocks), { db });
   if (missing.length > 0) throw new UnknownExerciseError(missing, prefix);
 }

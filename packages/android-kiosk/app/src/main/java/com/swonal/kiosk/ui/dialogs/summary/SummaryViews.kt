@@ -128,7 +128,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
 
     /** A small uppercase section title, with an optional icon in the same color. */
     fun heading(value: String, color: Int, iconRes: Int? = null): TextView =
-        text(value, HEADING_SP, SwonalFonts.interExtraBold(ctx), color).apply {
+        text(value, HEADING_SP, SwonalFonts.sansExtraBold(ctx), color).apply {
             letterSpacing = HEADING_TRACKING
             gravity = Gravity.CENTER_VERTICAL
             if (iconRes != null) {
@@ -139,7 +139,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
 
     /** A small rounded label: success colors when [positive], muted otherwise. */
     fun chip(value: String, positive: Boolean): TextView =
-        text(value, CHIP_SP, SwonalFonts.interExtraBold(ctx), if (positive) p.successText else p.textMuted).apply {
+        text(value, CHIP_SP, SwonalFonts.sansExtraBold(ctx), if (positive) p.successText else p.textMuted).apply {
             ellipsize = null
             background = if (positive) {
                 p.successPillDrawable(density, CHIP_RADIUS_DP, interactive = false)
@@ -165,10 +165,10 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         column.addView(text("WORKOUT COMPLETE", KICKER_SP, SwonalFonts.monoExtraBold(ctx), p.accentInk).apply {
             letterSpacing = KICKER_TRACKING
         }, wrap().apply { topMargin = dp(12) })
-        column.addView(text(title, TITLE_SP, SwonalFonts.interBlack(ctx), p.textPrimary, lines = 2).apply {
+        column.addView(text(title, TITLE_SP, SwonalFonts.sansBlack(ctx), p.textPrimary, lines = 2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
         }, matchWidth(4))
-        val sub = text(subline.orEmpty(), SUBLINE_SP, SwonalFonts.interSemiBold(ctx), p.textMuted, lines = 2).apply {
+        val sub = text(subline.orEmpty(), SUBLINE_SP, SwonalFonts.sansSemiBold(ctx), p.textMuted, lines = 2).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = if (subline == null) View.GONE else View.VISIBLE
             contentDescription = subline?.let { spoken(it) }
@@ -230,7 +230,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
                 setPadding(dp(8), dp(12), dp(8), dp(12))
                 contentDescription = "${cell.spokenLabel} ${cell.spokenValue ?: if (cell.value == NO_VALUE) "none" else cell.value}"
                 val value = number(cell.value, STAT_SP)
-                val label = text(cell.label, STAT_LABEL_SP, SwonalFonts.interExtraBold(ctx), p.textMuted).apply { letterSpacing = HEADING_TRACKING }
+                val label = text(cell.label, STAT_LABEL_SP, SwonalFonts.sansExtraBold(ctx), p.textMuted).apply { letterSpacing = HEADING_TRACKING }
                 silence(value, label)
                 addView(value, wrap())
                 addView(label, wrap().apply { topMargin = dp(3) })
@@ -264,9 +264,9 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         background = p.accentMutedDrawable(density, CARD_TILE_RADIUS_DP, 1f, interactive = false)
         setPadding(dp(16), dp(12), dp(16), dp(12))
         contentDescription = card.spoken
-        val name = text(card.name, PR_NAME_SP, SwonalFonts.interExtraBold(ctx), p.textPrimary)
+        val name = text(card.name, PR_NAME_SP, SwonalFonts.sansExtraBold(ctx), p.textPrimary)
         val headline = number(card.headline, PR_HEADLINE_SP, p.accentInk)
-        val unit = text(card.unitLabel, PR_UNIT_SP, SwonalFonts.interBold(ctx), p.textMuted)
+        val unit = text(card.unitLabel, PR_UNIT_SP, SwonalFonts.sansBold(ctx), p.textMuted)
         silence(name, headline, unit)
         addView(name, matchWidth())
         addView(LinearLayout(ctx).apply {
@@ -292,7 +292,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
     }
 
     fun tileLabel(value: String, iconRes: Int, iconColor: Int): TextView =
-        text(value, TILE_LABEL_SP, SwonalFonts.interExtraBold(ctx), p.textMuted).apply {
+        text(value, TILE_LABEL_SP, SwonalFonts.sansExtraBold(ctx), p.textMuted).apply {
             letterSpacing = TILE_LABEL_TRACKING
             gravity = Gravity.CENTER_VERTICAL
             setCompoundDrawables(icon(iconRes, iconColor, TILE_ICON_DP), null, null, null)
@@ -324,7 +324,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
         addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(number("${hr.averageBpm}", TILE_NUMBER_SP), wrap())
-            addView(text("avg", DETAIL_SP, SwonalFonts.interBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(6))
+            addView(text("avg", DETAIL_SP, SwonalFonts.sansBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(6))
             addView(text("· ${hr.peakBpm} peak", DETAIL_SP, SwonalFonts.monoBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(6))
             silence(this)
         }, matchWidth(8))
@@ -339,7 +339,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             silence(bar)
             addView(bar, matchWidth(10).apply { height = dp(HR_BAR_HEIGHT_DP) })
             motion.grow(bar)
-            addView(text(dominant, ZONE_SP, SwonalFonts.interSemiBold(ctx), p.textMuted, lines = 2).also { silence(it) }, matchWidth(8))
+            addView(text(dominant, ZONE_SP, SwonalFonts.sansSemiBold(ctx), p.textMuted, lines = 2).also { silence(it) }, matchWidth(8))
         }
     }
 
@@ -353,7 +353,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             addView(iconView(R.drawable.ic_award_medal, p.accentInk, AWARD_ICON_DP))
         }, LinearLayout.LayoutParams(dp(AWARD_ICON_BOX_DP), dp(AWARD_ICON_BOX_DP)))
         addView(vertical().apply {
-            addView(text(title, AWARD_TITLE_SP, SwonalFonts.interExtraBold(ctx), p.textPrimary, lines = 2))
+            addView(text(title, AWARD_TITLE_SP, SwonalFonts.sansExtraBold(ctx), p.textPrimary, lines = 2))
             addView(text(points, AWARD_POINTS_SP, SwonalFonts.monoBold(ctx), p.textMuted).apply { ellipsize = null })
             silence(this)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
@@ -379,7 +379,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             horizontal().apply {
                 addView(View(ctx).apply { background = rounded(muscleColor(i), BAR_RADIUS_DP) },
                     LinearLayout.LayoutParams(dp(LEGEND_SWATCH_DP), dp(LEGEND_SWATCH_DP)))
-                addView(text(share.name, LEGEND_SP, SwonalFonts.interBold(ctx), p.textPrimary),
+                addView(text(share.name, LEGEND_SP, SwonalFonts.sansBold(ctx), p.textPrimary),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) })
                 addView(number(share.label, LEGEND_SP, p.textMuted), wrap(6))
             }
@@ -407,9 +407,9 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
             setPadding(dp(16), 0, dp(16), 0)
             isClickable = true
             isFocusable = true
-            addView(text("Exercise breakdown", BREAKDOWN_TITLE_SP, SwonalFonts.interBold(ctx), p.textPrimary),
+            addView(text("Exercise breakdown", BREAKDOWN_TITLE_SP, SwonalFonts.sansBold(ctx), p.textPrimary),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(text(count, BREAKDOWN_COUNT_SP, SwonalFonts.interSemiBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(8))
+            addView(text(count, BREAKDOWN_COUNT_SP, SwonalFonts.sansSemiBold(ctx), p.textMuted).apply { ellipsize = null }, wrap(8))
             addView(chevron, LinearLayout.LayoutParams(dp(CHEVRON_DP), dp(CHEVRON_DP)).apply { marginStart = dp(8) })
             for (i in 0 until childCount) silence(getChildAt(i))
         }.also { PressFeedback.attachSingle(it) }
@@ -431,10 +431,10 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
     private fun exerciseRow(line: ExerciseLine): View = horizontal().apply {
         minimumHeight = dp(ROW_MIN_HEIGHT_DP)
         contentDescription = line.spoken
-        addView(text(line.name, ROW_SP, SwonalFonts.interBold(ctx), p.textPrimary),
+        addView(text(line.name, ROW_SP, SwonalFonts.sansBold(ctx), p.textPrimary),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (line.pr) {
-            addView(text("PR", PR_TAG_SP, SwonalFonts.interBlack(ctx), p.accentTextColor).apply {
+            addView(text("PR", PR_TAG_SP, SwonalFonts.sansBlack(ctx), p.accentTextColor).apply {
                 ellipsize = null
                 letterSpacing = PR_TAG_TRACKING
                 background = p.accentPillDrawable(density, PR_TAG_RADIUS_DP, interactive = false)
@@ -451,7 +451,7 @@ internal class SummaryViews(private val ctx: Context, val p: SwonalPalette) {
     }
 
     /** A centered muted line, e.g. when the workout has no sets. */
-    fun note(value: String): TextView = text(value, ZONE_SP, SwonalFonts.interSemiBold(ctx), p.textMuted, lines = 3).apply {
+    fun note(value: String): TextView = text(value, ZONE_SP, SwonalFonts.sansSemiBold(ctx), p.textMuted, lines = 3).apply {
         gravity = Gravity.CENTER_HORIZONTAL
         layoutParams = matchWidth(SECTION_GAP_DP)
     }

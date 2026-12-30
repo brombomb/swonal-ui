@@ -139,7 +139,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     private fun makeAutoNote(line: String): TextView = TextView(requireContext()).apply {
         text = line
         textSize = AUTO_EXPLANATION_TEXT_SP
-        typeface = SwonalFonts.interSemiBold(requireContext())
+        typeface = SwonalFonts.sansSemiBold(requireContext())
         gravity = Gravity.CENTER
         setTextColor(palette.textMuted)
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

@@ -136,7 +136,7 @@ class AwardDetailDialog : HistoryModalDialog() {
     private fun text(value: String, color: Int, bold: Boolean): TextView = TextView(requireContext()).apply {
         text = value
         textSize = TEXT_SP
-        typeface = if (bold) SwonalFonts.interBold(requireContext()) else SwonalFonts.interSemiBold(requireContext())
+        typeface = if (bold) SwonalFonts.sansBold(requireContext()) else SwonalFonts.sansSemiBold(requireContext())
         setTextColor(color)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END

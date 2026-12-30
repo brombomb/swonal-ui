@@ -194,7 +194,7 @@ private fun SwonalDatabase.exercisesByIdUnlocked(c: SQLiteConnection, ids: List<
     val out = HashMap<String, Exercise>()
     ids.distinct().chunked(500).forEach { chunk ->
         c.prepare(
-            "SELECT ${SwonalDatabase.EXERCISE_COLUMNS} FROM exercises WHERE id IN (${chunk.joinToString(",") { "?" }})"
+            "SELECT ${SwonalDatabase.EXERCISE_DISPLAY_COLUMNS} FROM exercises WHERE id IN (${chunk.joinToString(",") { "?" }})"
         ).useStmt { s ->
             chunk.forEachIndexed { i, id -> s.bindText(i + 1, id) }
             while (s.step()) {

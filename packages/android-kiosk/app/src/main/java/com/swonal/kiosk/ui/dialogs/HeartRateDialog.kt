@@ -97,7 +97,7 @@ class HeartRateDialog : BaseSwonalDialog() {
         val zoneBadge = TextView(requireContext()).apply {
             text = "NO SIGNAL"
             textSize = 12f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(Color.WHITE)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = GradientDrawable().apply {
@@ -111,7 +111,7 @@ class HeartRateDialog : BaseSwonalDialog() {
 
         val statusText = TextView(requireContext()).apply {
             textSize = 13f
-            typeface = SwonalFonts.interSemiBold(requireContext())
+            typeface = SwonalFonts.sansSemiBold(requireContext())
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -125,7 +125,7 @@ class HeartRateDialog : BaseSwonalDialog() {
             text = "Pixel Watch: open Connected Fitness and turn on heart-rate sharing.\n" +
                 "Apple Watch: start a BLE broadcaster (HeartCast / ECHO / BlueHeart) or push via POST /api/heart-rate."
             textSize = 11.5f
-            typeface = SwonalFonts.interRegular(requireContext())
+            typeface = SwonalFonts.sansRegular(requireContext())
             setTextColor(p.textMuted)
             setLineSpacing(0f, 1.25f)
             layoutParams = LinearLayout.LayoutParams(
@@ -192,7 +192,7 @@ class HeartRateDialog : BaseSwonalDialog() {
         val zonesSectionHeader = TextView(requireContext()).apply {
             text = "HEART RATE ZONES (5-ZONE MODEL)"
             textSize = 11f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -231,7 +231,7 @@ class HeartRateDialog : BaseSwonalDialog() {
         val maxHrLabel = TextView(requireContext()).apply {
             text = "Max HR (BPM)"
             textSize = 13f
-            typeface = SwonalFonts.interSemiBold(requireContext())
+            typeface = SwonalFonts.sansSemiBold(requireContext())
             setTextColor(p.textPrimary)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -396,14 +396,14 @@ class HeartRateDialog : BaseSwonalDialog() {
             val label = TextView(requireContext()).apply {
                 text = "${dev.name}  (${dev.address.takeLast(5)})"
                 textSize = 14f
-                typeface = SwonalFonts.interSemiBold(requireContext())
+                typeface = SwonalFonts.sansSemiBold(requireContext())
                 setTextColor(p.textPrimary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val connectCue = TextView(requireContext()).apply {
                 text = "Connect"
                 textSize = 12f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.accentInk)
             }
             row.addView(label)

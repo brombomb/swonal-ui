@@ -151,18 +151,53 @@ export const DEFAULT_COACH_MODELS: Record<AiProviderId, string> = {
   ollama: 'llama3.2',
 };
 
-function sanitizeHttpBaseUrl(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error('Base URL must use http:// or https://');
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0.0.0.0' || h === '127.0.0.1' || h.startsWith('127.');
+}
+
+function isBlockedIntegrationUrl(parsed: URL): boolean {
+  const h = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  // Block cloud metadata / link-local ranges unconditionally.
+  if (h === '169.254.169.254' || h.startsWith('169.254.') || h === 'metadata.google.internal' || h.startsWith('fe80:')) {
+    return true;
+  }
+  // Never allow integration URLs to target the motor daemon (configured TONAL_DAEMON_URL or loopback :8765).
+  const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  if (isLoopbackHost(h) && port === '8765') {
+    return true;
+  }
+  const daemonUrl = process.env.TONAL_DAEMON_URL?.trim();
+  if (daemonUrl) {
+    try {
+      if (new URL(daemonUrl).origin === parsed.origin) return true;
+    } catch {
+      // ignore malformed env
     }
-    return trimmed;
+  }
+  return false;
+}
+
+function sanitizeHttpBaseUrl(raw: string | undefined): string {
+  const input = (raw ?? '').trim();
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 47) end--;
+  const trimmed = end === input.length ? input : input.slice(0, end);
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
   } catch {
     throw new Error('Base URL must be a valid http:// or https:// URL');
   }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Base URL must use http:// or https://');
+  }
+  if (isBlockedIntegrationUrl(parsed)) {
+    throw new Error('Base URL host is not allowed (link-local/metadata and motor daemon origins are blocked)');
+  }
+  return trimmed;
 }
 
 class AiCoachService {
@@ -215,6 +250,11 @@ class AiCoachService {
 
   setConfig(cfg: Partial<AiCoachConfig>): void {
     this.ensureHydrated();
+    const prevBaseUrl = this.baseUrl;
+    const nextBaseUrl =
+      cfg.baseUrl !== undefined ? sanitizeHttpBaseUrl(cfg.baseUrl) : this.baseUrl;
+    const baseUrlChanged = cfg.baseUrl !== undefined && nextBaseUrl !== prevBaseUrl;
+
     if (cfg.provider) {
       const providerChanged = cfg.provider !== this.provider;
       this.provider = cfg.provider;
@@ -225,13 +265,14 @@ class AiCoachService {
     if (cfg.model !== undefined && cfg.model.trim()) {
       this.model = cfg.model.trim();
     }
-    if (cfg.clearApiKey) {
+    const suppliedNewKey = cfg.apiKey !== undefined && Boolean(cfg.apiKey.trim());
+    if (cfg.clearApiKey || (baseUrlChanged && !suppliedNewKey)) {
       this.apiKey = '';
-    } else if (cfg.apiKey !== undefined && cfg.apiKey.trim()) {
-      this.apiKey = cfg.apiKey.trim();
+    } else if (suppliedNewKey) {
+      this.apiKey = cfg.apiKey!.trim();
     }
     if (cfg.baseUrl !== undefined) {
-      this.baseUrl = sanitizeHttpBaseUrl(cfg.baseUrl);
+      this.baseUrl = nextBaseUrl;
     }
 
     updateRuntimeSettings({

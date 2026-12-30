@@ -52,6 +52,8 @@ export interface AutoStepField {
     targetReps: number;
     mode: RoutineStep['mode'];
     modifierPct: number;
+    /** The set's reps from before a pause; left out with none. */
+    pausedReps?: number;
   };
 }
 
@@ -59,12 +61,24 @@ export interface AutoStepField {
  * The AUTO step (kiosk Auto-Adjust Weights) a set of [exerciseId] is logged on: its rep goal, mode and %. A kiosk
  * remembers the lift there, as after its own AUTO sets, so the lifter's next AUTO set at that rep goal loads the
  * adjusted weight. server-app has no Auto-Adjust and ignores it. Left out for a fixed step, a set of another
- * exercise than the step's, and a free lift.
+ * exercise than the step's, and a free lift. [pausedReps] of the set came before a pause: they help meet the rep
+ * goal, but never raise the weight.
  */
-export function autoStepFieldForLog(step: RoutineStep | null | undefined, exerciseId: string): AutoStepField {
+export function autoStepFieldForLog(
+  step: RoutineStep | null | undefined,
+  exerciseId: string,
+  pausedReps = 0
+): AutoStepField {
   if (!step || step.exerciseId !== exerciseId || step.autoWeight !== true) return {};
   if (step.targetSeconds != null || (step.programLoadPct != null && (step.programLoadPct !== 100 || step.blockType === 'WARMUP'))) return {};
-  return { autoStep: { targetReps: step.targetReps, mode: step.mode, modifierPct: step.modifierPct } };
+  return {
+    autoStep: {
+      targetReps: step.targetReps,
+      mode: step.mode,
+      modifierPct: step.modifierPct,
+      ...(pausedReps > 0 ? { pausedReps } : {}),
+    },
+  };
 }
 
 /** The routine step a logged set is followed by, sent with the log for a Work-In partner's weight. */

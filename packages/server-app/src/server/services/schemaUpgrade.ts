@@ -8,6 +8,7 @@ import { ensureSetLogPlanColumns } from '../setPlan';
  * columns (ensureColumnUnlocked). Adding them first keeps a later `db push` a no-op.
  */
 const EXERCISE_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
+  ['videoPackMediaUrl', 'TEXT'],
   ['catalogKey', 'TEXT'],
   ['catalogRev', 'INTEGER'],
   ['catalogHash', 'TEXT'],
@@ -169,6 +170,85 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "ProgramDeletion" (
+    "id" TEXT NOT NULL, "userId" TEXT NOT NULL, "deletedAtMs" REAL NOT NULL,
+    "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY ("id", "userId"))`;
+  await client.$executeRaw`CREATE INDEX IF NOT EXISTS "ProgramDeletion_receivedAt_idx"
+    ON "ProgramDeletion"("receivedAt")`;
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "ProgramShelf" (
+    "userId" TEXT NOT NULL PRIMARY KEY, "data" TEXT NOT NULL,
+    "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE)`;
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "TrainingProgram" (
+      "id" TEXT NOT NULL PRIMARY KEY, "userId" TEXT NOT NULL, "name" TEXT NOT NULL, "description" TEXT, "level" TEXT,
+      "createdAt" DATETIME NOT NULL, "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE
+    )`;
+  const hasCadence = async () => (await client.$queryRawUnsafe<Array<{ name: string }>>(
+    'PRAGMA table_info("TrainingProgram")'
+  )).some(c => c.name === 'cadence');
+  if (!await hasCadence()) {
+    try {
+      await client.$executeRaw`ALTER TABLE "TrainingProgram" ADD COLUMN "cadence" TEXT`;
+    } catch (err) {
+      if (!await hasCadence()) throw err;
+    }
+  }
+  const hasRun = async () => (await client.$queryRawUnsafe<Array<{ name: string }>>(
+    'PRAGMA table_info("TrainingProgram")'
+  )).some(c => c.name === 'runJson');
+  if (!await hasRun()) {
+    try {
+      await client.$executeRaw`ALTER TABLE "TrainingProgram" ADD COLUMN "runJson" TEXT`;
+    } catch (err) {
+      if (!await hasRun()) throw err;
+    }
+  }
+  await client.$executeRaw`CREATE INDEX IF NOT EXISTS "TrainingProgram_userId_createdAt_idx"
+      ON "TrainingProgram"("userId", "createdAt")`;
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "TrainingProgramDay" (
+    "programId" TEXT NOT NULL, "week" INTEGER NOT NULL, "day" INTEGER NOT NULL, "templateId" TEXT NOT NULL,
+    PRIMARY KEY ("programId","week","day"),
+    FOREIGN KEY ("programId") REFERENCES "TrainingProgram"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+    FOREIGN KEY ("templateId") REFERENCES "WorkoutTemplate"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+  )`;
+  await client.$executeRaw`CREATE INDEX IF NOT EXISTS "TrainingProgramDay_templateId_idx" ON "TrainingProgramDay"("templateId")`;
+  try {
+    await ensureHouseholdThemeTable(client, log);
+  } catch (err) {
+    // Only the theme library needs it: everything else still works.
+    logError('[schema] adding the HouseholdTheme table failed:', err);
+  }
+}
+
+/**
+ * The HouseholdTheme table (the theme library), exactly as `prisma db push` creates it. Added to an
+ * existing database (one with a User table) that updated without `db push`; a database without the
+ * User table is left alone (a fresh install gets everything from `db push`). Returns whether it was
+ * added. IF NOT EXISTS: the other process (HTTP server or MCP stdio) may add it at the same time.
+ */
+export async function ensureHouseholdThemeTable(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<boolean> {
+  const user = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+  if (user.length === 0) return false;
+  const existing = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("HouseholdTheme")');
+  if (existing.length > 0) return false;
+  await client.$executeRawUnsafe(`CREATE TABLE IF NOT EXISTS "HouseholdTheme" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "version" INTEGER NOT NULL,
+    "name" TEXT NOT NULL,
+    "author" TEXT NOT NULL DEFAULT '',
+    "json" TEXT,
+    "deleted" BOOLEAN NOT NULL DEFAULT false,
+    "revision" INTEGER NOT NULL,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL
+)`);
+  log('[schema] added table HouseholdTheme');
+  return true;
 }
 
 /** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */
@@ -217,6 +297,7 @@ export async function ensureTemplateColumns(
 /** WorkoutSession columns added after the first release (nullable). */
 const SESSION_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
   ['heartRateSummaryJson', 'TEXT'],
+  ['programClocks', 'TEXT'],
 ];
 
 /**

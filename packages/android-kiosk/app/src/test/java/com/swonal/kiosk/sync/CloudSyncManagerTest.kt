@@ -3,6 +3,7 @@ package com.swonal.kiosk.sync
 import com.swonal.kiosk.net.useLegacyWeightRangeForTest
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.db.SyncPushRequest
 import com.swonal.kiosk.db.TrainingProgram
 import com.swonal.kiosk.db.ProgramChange
@@ -19,6 +20,9 @@ import com.swonal.kiosk.db.StoredTemplateSyncRecord
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.SyncPullResponse
+import com.swonal.kiosk.db.SyncPushResponse
+import com.swonal.kiosk.db.ProgramActivationDependency
+import com.swonal.kiosk.db.ProgramRun
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -75,6 +79,136 @@ class CloudSyncManagerTest {
                 if (clearAll) map.clear()
                 pending.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
             }
+        }
+    }
+
+    @Test
+    fun programSwitchWaitsForReplacementAcrossBatchesAndRetries() = runBlocking {
+        val active = TrainingProgram("first", "Next", listOf(listOf("missing")), id = "new", run = ProgramRun("new", 2))
+        val closure = active.copy(id = "old", weeks = listOf(listOf("ok")), run =
+            ProgramRun("old", 2, status = "paused", activationDependency = ProgramActivationDependency(active.id, 2)))
+        val other = closure.copy(id = "other", run = ProgramRun("other", 1, status = "paused"))
+        val earlier = closure.copy(id = "earlier", run = ProgramRun("earlier", 1, status = "paused",
+            activationDependency = ProgramActivationDependency(closure.id, 1)))
+        val rows = listOf(earlier, closure, other, active)
+        assertEquals(rows, rows.readyPrograms { true })
+        assertEquals(listOf(other), rows.readyPrograms { it.id != active.id })
+        for (response in listOf(SyncPushResponse(), SyncPushResponse(rejectedPrograms = listOf(active.id)))) {
+            assertEquals(listOf(other), rows.activateBeforeClosing(4096) {
+                assertEquals(listOf(active), it)
+                response
+            })
+        }
+        assertEquals(listOf(earlier, closure, other), rows.activateBeforeClosing(4096) {
+            assertEquals(listOf(active), it)
+            SyncPushResponse(acceptedCounts = mapOf("programs" to 1))
+        })
+    }
+
+    @Test
+    fun serverChangesBeforeSendAndBeforeAcknowledgementKeepTheUploadPending() = runBlocking {
+        val dir = Files.createTempDirectory("sync-origin-").toFile()
+        val memory = MemoryPrefs()
+        val ctx = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = memory
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(ctx)
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val pushed = java.util.concurrent.atomic.AtomicInteger()
+        val server = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri == "/media/program-demo.mp4") {
+                    return newFixedLengthResponse(listOf("authorization", "cookie", "range").joinToString("|") { session.headers[it].orEmpty() })
+                }
+                if (session.uri == "/api/sync/push") {
+                    session.parseBody(HashMap())
+                    pushed.incrementAndGet()
+                }
+                return newFixedLengthResponse(Response.Status.OK, "application/json",
+                    """{"ok":true,"serverTimeMs":123,"programTargetsSync":true}""")
+            }
+        }
+        server.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        val original = "http://127.0.0.1:${server.listeningPort}"
+        fun select(url: String, key: String) {
+            prefs.clearCredentials()
+            prefs.syncServerUrl = url
+            memory.edit().putString("api_token", key).putString("session_cookie", "sid=$key").apply()
+        }
+        try {
+            prefs.syncMode = SyncMode.SERVER_SYNC
+            select(original, "paired")
+            val media = CloudSyncManager(db, LocalWorkoutEngine(db), prefs, scope)
+            val url = "$original/media/program-demo.mp4"
+            assertNull(media.catalogClipCalls("file:///media/program-demo.mp4"))
+            assertNull(media.catalogClipCalls("$original/media/ordinary.mp4"))
+            assertNull(media.catalogClipCalls("http://127.0.0.1:1/media/program-demo.mp4"))
+            val calls = requireNotNull(media.catalogClipCalls(url))
+            val request = okhttp3.Request.Builder().url(url).header("Range", "bytes=3-").build()
+            calls.newCall(request).execute().use {
+                assertEquals("Bearer paired|sid=paired|bytes=3-", it.body?.string())
+            }
+            val initialEpoch = media.lifecycleEpoch
+            media.stop()
+            assertTrue(media.lifecycleEpoch != initialEpoch)
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) {
+                calls.newCall(request).execute().close()
+            }
+            val refreshed = requireNotNull(media.catalogClipCalls(url))
+            refreshed.newCall(request).execute().use { assertEquals(200, it.code) }
+            select(original, "changed")
+            org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) {
+                refreshed.newCall(request).execute().close()
+            }
+            for (host in listOf("http://example.org", "http://10.0.0.1.example.org")) {
+                select(host, "secret")
+                assertNull(media.catalogClipCalls("$host/media/program-demo.mp4"))
+                assertTrue(media.syncNow().exceptionOrNull()?.message.orEmpty().contains("HTTPS"))
+            }
+            for (host in listOf("https://example.org", "http://192.168.1.10", "http://trainer.local")) {
+                select(host, "paired")
+                requireNotNull(media.catalogClipCalls("$host/media/program-demo.mp4"))
+            }
+            media.stop()
+            db.createUser("Pending")
+            for (phase in listOf("before", "after", "retry")) {
+                select(original, "first")
+                val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.url.encodedPath != "/api/sync/push") return@addInterceptor chain.proceed(req)
+                    assertEquals("Bearer first", req.header("Authorization"))
+                    assertEquals("sid=first", req.header("Cookie"))
+                    if (phase == "before") select("http://127.0.0.1:1", "second")
+                    val response = chain.proceed(req)
+                    if (phase == "after") select("http://127.0.0.1:1", "second")
+                    response
+                }.build()
+                val manager = CloudSyncManager(db, LocalWorkoutEngine(db), prefs, scope, httpClientOverride = client)
+                val result = manager.syncNow()
+                assertEquals(phase == "retry", result.isSuccess, result.exceptionOrNull()?.message)
+                assertEquals(phase != "retry", db.countDirtySyncRows() > 0)
+                if (phase == "before") assertEquals(0, pushed.get())
+                if (phase == "after") assertEquals(1, pushed.get())
+                manager.stop()
+            }
+        } finally {
+            scope.cancel()
+            server.stop()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun encodedBatchesIncludeSeparatorsAndDoNotSplitRows() {
+        val rows = listOf("éé", "a", "bb")
+        org.junit.jupiter.api.Assertions.assertEquals(listOf(listOf("éé", "a"), listOf("bb")),
+            rows.batches(6) { it.toByteArray().size }.toList())
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) {
+            rows.batches(3) { it.toByteArray().size }.toList()
         }
     }
 
@@ -197,7 +331,12 @@ class CloudSyncManagerTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val callOrder = java.util.Collections.synchronizedList(mutableListOf<String>())
         val pushedBody = java.util.concurrent.atomic.AtomicReference("")
+        val batches = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val refused = java.util.concurrent.atomic.AtomicReference("")
         val capable = AtomicBoolean(false)
+        val clocks = AtomicBoolean(false)
+        val clockEpoch = java.util.concurrent.atomic.AtomicReference("first")
+        val failTemplate = AtomicBoolean(false)
         val programHeader = java.util.concurrent.atomic.AtomicReference("")
         val pulledCursor = java.util.concurrent.atomic.AtomicReference("")
         val restoreSupportsPrograms = AtomicBoolean(false)
@@ -218,10 +357,16 @@ class CloudSyncManagerTest {
                         val files = HashMap<String, String>()
                         runCatching { session.parseBody(files) }
                         pushedBody.set(files["postData"].orEmpty())
+                        batches.add(pushedBody.get())
+                        if (failTemplate.get() && pushedBody.get().contains("After rollback")) {
+                            return newFixedLengthResponse(Response.Status.INTERNAL_ERROR, "text/plain", "retry")
+                        }
+                        val rejected = refused.get().takeIf { it.isNotEmpty() && pushedBody.get().contains(it) && pushedBody.get().contains("setTargets") }
+                            ?.let { """[{"id":"$it","unknownExerciseIds":[]}]""" } ?: "[]"
                         newFixedLengthResponse(
                             Response.Status.OK,
                             "application/json",
-                            """{"ok":true,"serverTimeMs":3000000,"exerciseIdRemap":{},"acceptedCounts":{"users":1}}"""
+                            """{"ok":true,"programClocksSync":${clocks.get()},"programClocksEpoch":"${clockEpoch.get()}","rejectedTemplates":$rejected,"serverTimeMs":3000000,"exerciseIdRemap":{},"acceptedCounts":{"users":1}}"""
                         )
                     }
                     "/api/sync/pull" -> {
@@ -275,11 +420,72 @@ class CloudSyncManagerTest {
                 assertTrue(pushedBody.get().contains(session.id), "Legacy history still syncs")
                 assertEquals(native.id, db.getSessionWithLogs(session.id)?.templateId)
                 capable.set(true)
+                refused.set(native.id)
+                repeat(2) {
+                    batches.clear()
+                    assertTrue(syncManager.syncNow().isSuccess)
+                    if (it == 0) assertEquals("0", pulledCursor.get())
+                    assertTrue(batches.any { body -> body.contains(native.id) && body.contains("setTargets") })
+                    val history = batches.filter { body -> body.contains(session.id) }
+                    if (it == 0) {
+                        assertTrue(history.single().contains(native.id), "Keep the link if the server has an older revision")
+                        assertTrue(!history.single().contains("setTargets"), "Send history separately from rejected changes")
+                        assertEquals(native.id, db.getSessionWithLogs(session.id)?.templateId)
+                    } else assertTrue(history.isEmpty(), "Do not send the same history again on rejection")
+                }
+                refused.set("")
+                batches.clear()
                 assertTrue(syncManager.syncNow().isSuccess)
-                assertTrue(pushedBody.get().contains(native.id))
-                assertTrue(pushedBody.get().contains("setTargets"))
-                assertTrue(pushedBody.get().contains(session.id), "Recovered server receives the native link")
-                assertEquals("0", pulledCursor.get())
+                val parent = batches.indexOfFirst { it.contains(native.id) && it.contains("setTargets") }
+                val child = batches.indexOfFirst { it.contains(session.id) && it.contains(native.id) }
+                assertTrue(parent >= 0 && child > parent, "Recovered server receives the native link after its prescription")
+                // Simulate a rolled-back server. The clean owner must be recreated
+                // before a new linked routine reaches the template-only request.
+                val linked = db.createTemplate(user.id, "After rollback", null, listOf(WorkoutBlock(items = listOf(
+                    WorkoutBlockItem(exercise.id, sets = 1)
+                ))))
+                val linkedSession = db.createSession(user.id, linked.id)
+                db.insertSetAndEvaluatePr(linkedSession.id, user.id, exercise.id, 1, "standard", 0, 20.0, 8, 160.0, null, 25.0)
+                // A legacy profile acknowledgement must invalidate edit support even if the template fails.
+                db.setSetting("history_edit_sync_server", "1")
+                failTemplate.set(true)
+                assertTrue(syncManager.syncNow().isFailure)
+                assertEquals(null, db.getSetting("history_edit_sync_server"))
+                failTemplate.set(false)
+                batches.clear()
+                assertTrue(syncManager.syncNow().isSuccess)
+                val profileBatch = batches.indexOfFirst { it.contains("lifterProfiles") && it.contains("Rob") }
+                val templateBatch = batches.indexOfFirst { it.contains("After rollback") }
+                assertTrue(profileBatch >= 0 && templateBatch > profileBatch)
+                assertTrue(batches.indexOfFirst { it.contains(linkedSession.id) } > templateBatch)
+                // Same URL and unchanged program-target support. A new server must receive
+                // previously acknowledged standalone snapshots once, including after rollback.
+                repeat(3) { cycle ->
+                    // A restored database can keep clock support and the URL but lose attribution.
+                    if (cycle == 2) clockEpoch.set("restored")
+                    clocks.set(true)
+                    repeat(2) { attempt ->
+                        batches.clear()
+                        assertTrue(syncManager.syncNow().isSuccess)
+                        val sent = batches.filter { it.contains(linkedSession.id) }
+                        assertEquals(if (attempt == 0) 1 else 0, sent.size)
+                        if (attempt == 0) {
+                            val replay = SwonalJson.decodeFromString(com.swonal.kiosk.db.SyncPushRequest.serializer(), sent.single())
+                            val requests = batches.map {
+                                SwonalJson.decodeFromString(com.swonal.kiosk.db.SyncPushRequest.serializer(), it)
+                            }
+                            assertTrue(requests.any { batch -> batch.lifterProfiles.any { it.id == user.id } })
+                            assertTrue(requests.any { batch -> batch.exercises.any { it.id == exercise.id } })
+                            assertTrue(requests.any { batch -> batch.templates.any { it.id == linked.id } })
+                            assertTrue(replay.setLogs.any { it.sessionId == linkedSession.id })
+                            assertEquals(emptyMap<String, Long>(), replay.sessions.single { it.id == linkedSession.id }.programClocks)
+                        }
+                    }
+                    if (cycle == 0) {
+                        clocks.set(false)
+                        assertTrue(syncManager.syncNow().isSuccess)
+                    }
+                }
                 capable.set(false)
                 assertTrue(syncManager.syncNow().isSuccess)
                 assertEquals(null, db.getSetting("program_targets_sync_base"))
@@ -305,6 +511,68 @@ class CloudSyncManagerTest {
         }
     }
 
+    @Test
+    fun `reconfiguring during a socket handshake permits the replacement socket to forward events`() {
+        val dir = Files.createTempDirectory("swonal-sync-socket").toFile()
+        val memPrefs = MemoryPrefs()
+        val ctx = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = memPrefs
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(ctx)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val oldHandshake = java.util.concurrent.CountDownLatch(1)
+        val releaseOld = java.util.concurrent.CountDownLatch(1)
+        val received = java.util.concurrent.CountDownLatch(1)
+        val old = okhttp3.mockwebserver.MockWebServer()
+        val replacement = okhttp3.mockwebserver.MockWebServer()
+        fun dispatcher(delayOld: Boolean) = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                if (request.path == "/ws/sync") {
+                    if (delayOld) {
+                        oldHandshake.countDown()
+                        releaseOld.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    return okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+                        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            if (!delayOld && text.contains("replacement-probe")) received.countDown()
+                        }
+                    })
+                }
+                return okhttp3.mockwebserver.MockResponse().setBody("""{"ok":true,"serverTimeMs":123,"programTargetsSync":true}""")
+            }
+        }
+        old.dispatcher = dispatcher(true)
+        replacement.dispatcher = dispatcher(false)
+        old.start(java.net.InetAddress.getLoopbackAddress(), 0)
+        replacement.start(java.net.InetAddress.getLoopbackAddress(), 0)
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val manager = CloudSyncManager(db, LocalWorkoutEngine(db), prefs, scope)
+        try {
+            prefs.syncMode = SyncMode.SERVER_SYNC
+            prefs.syncServerUrl = old.url("/").toString()
+            manager.startOrReconfigure()
+            assertTrue(oldHandshake.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            prefs.syncServerUrl = replacement.url("/").toString()
+            manager.startOrReconfigure()
+            releaseOld.countDown()
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
+            while (received.count > 0 && System.nanoTime() < deadline) {
+                manager.forwardSessionEvent("replacement-probe", kotlinx.serialization.json.JsonObject(emptyMap()))
+                received.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+            assertEquals(0L, received.count)
+        } finally {
+            releaseOld.countDown()
+            manager.stop()
+            scope.cancel()
+            old.shutdown()
+            replacement.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
     /** A server that ignores deletions and keeps sending the program, then one that stores them. */
     @Test
     fun `a program deletion stays queued until a server confirms it`() {
@@ -318,6 +586,8 @@ class CloudSyncManagerTest {
         val prefs = SwonalPreferences(ctx)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val storesDeletions = AtomicBoolean(false)
+        val conflict = AtomicBoolean(false)
+        val receivedDeletions = java.util.concurrent.atomic.AtomicInteger()
         val pushed = java.util.concurrent.atomic.AtomicReference(SyncPushRequest())
         val remote = java.util.concurrent.atomic.AtomicReference<TrainingProgram?>(null)
         val mockServer = object : NanoHTTPD("127.0.0.1", 0) {
@@ -328,11 +598,18 @@ class CloudSyncManagerTest {
                     val files = HashMap<String, String>()
                     session.parseBody(files)
                     pushed.set(SwonalJson.decodeFromString(SyncPushRequest.serializer(), files["postData"].orEmpty()))
-                    val stored = if (storesDeletions.get()) ",\"programDeletions\":1" else ""
-                    json("""{"ok":true,"serverTimeMs":3000000,"acceptedCounts":{"programs":1$stored}}""")
+                    if (conflict.get()) {
+                        val id = pushed.get().programs.single().id
+                        json("""{"ok":true,"serverTimeMs":3000000,"rejectedPrograms":["$id"],"conflictingPrograms":["$id"]}""")
+                    } else {
+                        receivedDeletions.addAndGet(pushed.get().programDeletions.size)
+                        val stored = if (storesDeletions.get()) ",\"programDeletions\":${pushed.get().programDeletions.size}" else ""
+                        json("""{"ok":true,"serverTimeMs":3000000,"acceptedCounts":{"programs":1$stored}}""")
+                    }
                 }
                 "/api/sync/pull" -> json(SwonalJson.encodeToString(SyncPullResponse.serializer(),
-                    SyncPullResponse(serverTimeMs = 3000500, programs = listOfNotNull(remote.get()))))
+                    SyncPullResponse(serverTimeMs = 3000500, programs = if (conflict.get() && session.parms["since"] != "0")
+                        emptyList() else listOfNotNull(remote.get()))))
                 else -> newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json", "{}")
             }
         }
@@ -346,9 +623,16 @@ class CloudSyncManagerTest {
             runBlocking {
                 val user = db.createUser("Rob")
                 val routine = db.createTemplate(user.id, "Upper", null, emptyList())
-                val plan = db.createProgram(TrainingProgram(user.id, "Build", listOf(listOf(routine.id))))
                 sync()
-                val reply = plan.copy(run = plan.run!!.copy(revision = plan.run!!.revision + 1_000_000))
+                val plan = db.createProgram(TrainingProgram(user.id, "Build", listOf(listOf(routine.id))))
+                val reply = plan.copy(run = plan.run!!.copy(revision = plan.run!!.revision + 1_000_000, favorite = true))
+                conflict.set(true)
+                remote.set(reply)
+                sync()
+                assertTrue(db.listPrograms(user.id).single().run!!.favorite)
+                assertTrue(db.collectSyncPushRequest().programs.isEmpty())
+                conflict.set(false)
+                remote.set(null)
                 db.deleteProgram(ProgramChange(user.id, plan.id, "delete"))
                 // Ignored, with nothing sent back: only the missing count keeps it queued.
                 repeat(2) {
@@ -368,6 +652,30 @@ class CloudSyncManagerTest {
                 assertEquals(listOf(plan.id), pushed.get().programDeletions.map { it.id })
                 sync()
                 assertTrue(pushed.get().programDeletions.isEmpty())
+
+                // A large deletion history must also travel through the split-upload path.
+                val deletionCount = 20_000
+                db.withTx { connection ->
+                    connection.prepare("""
+                        WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM ids WHERE n < ?)
+                        INSERT INTO program_deletions(id, user_id, deleted_at_ms, dirty_sync)
+                        SELECT printf('00000000-0000-4000-8000-%012d', n), ?, 1, 1 FROM ids
+                    """.trimIndent()).useStmt { statement ->
+                        statement.bindInt(1, deletionCount)
+                        statement.bindText(2, user.id)
+                        statement.step()
+                    }
+                }
+                storesDeletions.set(false)
+                receivedDeletions.set(0)
+                sync()
+                assertEquals(deletionCount, receivedDeletions.get())
+                assertEquals(deletionCount, db.collectSyncPushRequest().programDeletions.size)
+                storesDeletions.set(true)
+                receivedDeletions.set(0)
+                sync()
+                assertEquals(deletionCount, receivedDeletions.get())
+                assertTrue(db.collectSyncPushRequest().programDeletions.isEmpty())
             }
             syncManager.stop()
         } finally {
@@ -375,6 +683,27 @@ class CloudSyncManagerTest {
             mockServer.stop()
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `pull backfills legacy clocks once including standalone snapshots`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        try {
+            val user = db.createUser("Lifter")
+            val other = db.createUser("Partner")
+            val legacy = StoredSessionSyncRecord("legacy", user.id, startedAt = "2026-01-01T00:00:00Z")
+            val active = mapOf(java.util.UUID.randomUUID().toString() to 123L)
+            val sessions = listOf(legacy, legacy.copy(id = "second"))
+            db.applyPulledSync(SyncPullResponse(sessions = sessions))
+            db.applyPulledSync(SyncPullResponse(sessions = sessions.map { it.copy(userId = other.id, programClocks = active) }))
+            assertTrue(db.exportRestoreBundle().sessions.all { it.programClocks == null })
+            val updates = listOf(legacy.copy(programClocks = emptyMap()), sessions.last().copy(programClocks = active))
+            repeat(2) { db.applyPulledSync(SyncPullResponse(sessions = updates)) }
+            db.applyPulledSync(SyncPullResponse(sessions = sessions.map { it.copy(programClocks = mapOf("other" to 1L)) }))
+            val saved = db.exportRestoreBundle().sessions.associateBy { it.id }
+            assertEquals(emptyMap<String, Long>(), saved.getValue("legacy").programClocks)
+            assertEquals(active, saved.getValue("second").programClocks)
+        } finally { db.close() }
     }
 
     @Test

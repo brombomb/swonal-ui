@@ -1,0 +1,14 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "sunrise",
+  "name": "Sunrise",
+  "version": 1,
+  "author": "Alex",
+  "dark": {
+    "canvasCenter": "#393939",
+    "surfaceTop": "#32FFFFFF",
+    "surfaceBottom": "#32FFFFFF",
+    "gridLine": "#00000000"
+  }
+}

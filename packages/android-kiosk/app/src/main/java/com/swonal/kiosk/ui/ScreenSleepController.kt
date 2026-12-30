@@ -26,6 +26,8 @@ import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.theme.ThemeStyleGate
+import com.swonal.kiosk.theme.withStyle
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import com.swonal.kiosk.util.SleepEngageGate
@@ -285,7 +287,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             return
         }
         val st = app.repository.uiStateFlow.value
-        val palette = st.palette(SwonalThemeTokens.isSystemNight(activity))
+        val palette = st.palette(SwonalThemeTokens.isSystemNight(activity)).withStyle(ThemeStyleGate.shown)
         warningDialog = ScreenSleepWarningDialog(activity, palette) {
             IdleActivityTracker.noteActivity()
             dismissWarning()
@@ -377,7 +379,7 @@ private class ScreenSleepWarningDialog(
             addView(TextView(context).apply {
                 text = "Going to sleep"
                 textSize = 26f
-                typeface = SwonalFonts.interBold(context)
+                typeface = SwonalFonts.sansBold(context)
                 setTextColor(palette.textPrimary)
                 gravity = Gravity.CENTER
             })
@@ -385,7 +387,7 @@ private class ScreenSleepWarningDialog(
             addView(TextView(context).apply {
                 text = "Tap anywhere to stay awake"
                 textSize = 17f
-                typeface = SwonalFonts.interSemiBold(context)
+                typeface = SwonalFonts.sansSemiBold(context)
                 setTextColor(palette.textMuted)
                 gravity = Gravity.CENTER
             })

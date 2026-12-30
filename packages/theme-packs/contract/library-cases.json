@@ -1,0 +1,798 @@
+{
+  "about": "Theme library contract cases, run by server-app (tests/themeLibrary.test.ts) and the kiosk's embedded server (ThemeLibraryContractTest). Each case starts with an empty library. See README.md for the step format.",
+  "packs": {
+    "sunrise": {
+      "format": "swonal-theme",
+      "schemaVersion": 1,
+      "id": "sunrise",
+      "name": "Sunrise",
+      "version": 1,
+      "author": "Alex",
+      "dark": {
+        "canvas": "#0B0A08",
+        "textMuted": "#A8A29E"
+      },
+      "typography": {
+        "family": "barlow"
+      },
+      "shape": {
+        "corners": "round"
+      }
+    },
+    "dusk": {
+      "format": "swonal-theme",
+      "schemaVersion": 1,
+      "id": "dusk",
+      "name": "Dusk",
+      "version": 1,
+      "dark": {}
+    },
+    "unreadable": {
+      "format": "swonal-theme",
+      "schemaVersion": 1,
+      "id": "unreadable",
+      "name": "Unreadable",
+      "version": 1,
+      "dark": {
+        "textPrimary": "#1A2030",
+        "textMuted": "#141820"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "a new theme is stored, listed and read back",
+      "steps": [
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 0,
+            "ids": []
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "expect": {
+            "status": 201,
+            "changed": true,
+            "version": 1,
+            "revision": 1,
+            "warnings": []
+          }
+        },
+        {
+          "op": "get",
+          "id": "sunrise",
+          "expect": {
+            "status": 200,
+            "version": 1,
+            "deleted": false,
+            "name": "Sunrise",
+            "author": "Alex",
+            "hasJson": true
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 1,
+            "ids": [
+              "sunrise"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same version with the same content, formatted differently, changes nothing",
+      "steps": [
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "style": "pretty",
+          "expect": {
+            "status": 201,
+            "changed": true
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "style": "compact",
+          "expect": {
+            "status": 200,
+            "changed": false,
+            "version": 1,
+            "revision": 1
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "style": "reordered",
+          "expect": {
+            "status": 200,
+            "changed": false
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "a higher version replaces it",
+      "steps": [
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "expect": {
+            "status": 201
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "set": {
+            "version": 2,
+            "name": "Sunrise II"
+          },
+          "expect": {
+            "status": 200,
+            "changed": true,
+            "version": 2,
+            "revision": 2
+          }
+        },
+        {
+          "op": "get",
+          "id": "sunrise",
+          "expect": {
+            "status": 200,
+            "version": 2,
+            "name": "Sunrise II"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same version with other content is a conflict",
+      "steps": [
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "expect": {
+            "status": 201
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "set": {
+            "name": "Sunrise edited"
+          },
+          "expect": {
+            "status": 409,
+            "code": "version_conflict",
+            "error": "theme \"sunrise\" is already at version 1: raise \"version\" above 1 to replace it"
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "set": {
+            "version": 3
+          },
+          "expect": {
+            "status": 200,
+            "changed": true
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "set": {
+            "version": 2
+          },
+          "expect": {
+            "status": 409,
+            "code": "version_conflict",
+            "error": "theme \"sunrise\" is already at version 3: raise \"version\" above 3 to replace it"
+          }
+        },
+        {
+          "op": "put",
+          "id": "sunrise",
+          "pack": "sunrise",
+          "set": {
+            "version": 3,
+            "motion": "a new key"
+          },
+          "expect": {
+            "status": 409,
+            "code": "version_conflict"
+          }
+        },
+        {
+          "op": "get",
+          "id": "sunrise",
+          "expect": {
+            "status": 200,
+            "version": 3,
+            "name": "Sunrise"
+          }
+        }
+      ]
+    },
+    {
+      "name": "built-in ids are reserved",
+      "steps": [
+        {
+          "op": "put",
+          "id": "classic",
+          "pack": "dusk",
+          "set": {
+            "id": "classic"
+          },
+          "expect": {
+            "status": 400,
+            "code": "reserved",
+            "error": "id \"classic\" belongs to a built-in pack"
+          }
+        },
+        {
+          "op": "put",
+          "id": "high-contrast",
+          "pack": "dusk",
+          "expect": {
+            "status": 400,
+            "code": "reserved"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "id": "midnight"
+          },
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "id \"midnight\" belongs to a built-in pack"
+          }
+        },
+        {
+          "op": "delete",
+          "id": "graphite",
+          "expect": {
+            "status": 400,
+            "code": "reserved"
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 0,
+            "ids": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "the pack's id must be the address's",
+      "steps": [
+        {
+          "op": "put",
+          "id": "dawn",
+          "pack": "dusk",
+          "expect": {
+            "status": 400,
+            "code": "id_mismatch",
+            "error": "the pack's id \"dusk\" doesn't match the address's \"dawn\""
+          }
+        }
+      ]
+    },
+    {
+      "name": "an invalid pack is refused with every reason",
+      "steps": [
+        {
+          "op": "put",
+          "id": "unreadable",
+          "pack": "unreadable",
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "errorStartsWith": "contrast check failed: dark: textPrimary on canvas is",
+            "minReasons": 4
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "dark": {
+              "canvas": "red"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "dark.canvas must be a #RRGGBB or #AARRGGBB color",
+            "reasons": [
+              "dark.canvas must be a #RRGGBB or #AARRGGBB color"
+            ]
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "raw": "{\"format\": \"swonal-theme\", \"id\": dusk}",
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "not a JSON object"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "padBytes": 65536,
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "larger than 64 KiB"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "raw": "{\"format\":\"swonal-theme\",\"schemaVersion\":1,\"id\":\"dusk\",\"name\":\"Dusk \\ud800\",\"version\":1,\"dark\":{}}",
+          "expect": {
+            "status": 400,
+            "code": "invalid",
+            "error": "text must not contain a lone surrogate (half of a character pair, as an unpaired escape writes)"
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 0,
+            "ids": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a body without the pack text is a bad request",
+      "steps": [
+        {
+          "op": "put",
+          "id": "dusk",
+          "body": {
+            "pack": "x"
+          },
+          "expect": {
+            "status": 400,
+            "code": "bad_request",
+            "error": "body must be a JSON object with the theme pack's JSON text in \"json\""
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "body": {
+            "json": {
+              "format": "swonal-theme"
+            }
+          },
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "body": [
+            "x"
+          ],
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "rawBody": "{\"json\": ",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "rawBody": "not json",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "rawBody": "{\"json\": \"{\\\"format\\\":\\\"swonal-theme\\\",\\\"schemaVersion\\\":1,\\\"id\\\":\\\"dusk\\\",\\\"name\\\":\\\"Dusk\\\",\\\"version\\\":1,\\\"dark\\\":{}}\", \"x\": abc}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "rawBody": "{\"json\": \"{\\\"format\\\":\\\"swonal-theme\\\",\\\"schemaVersion\\\":1,\\\"id\\\":\\\"dusk\\\",\\\"name\\\":\\\"Dusk\\\",\\\"version\\\":1,\\\"dark\\\":{}}\", \"x\": abc}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "rawBody": "{\"json\": \"{\n  \\\"format\\\": \\\"swonal-theme\\\",\n  \\\"schemaVersion\\\": 1,\n  \\\"id\\\": \\\"dusk\\\",\n  \\\"name\\\": \\\"Dusk\\\",\n  \\\"version\\\": 1,\n  \\\"dark\\\": {}\n}\"}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "validate",
+          "rawBody": "{\"json\": \"{\n  \\\"format\\\": \\\"swonal-theme\\\",\n  \\\"schemaVersion\\\": 1,\n  \\\"id\\\": \\\"dusk\\\",\n  \\\"name\\\": \\\"Dusk\\\",\n  \\\"version\\\": 1,\n  \\\"dark\\\": {}\n}\"}",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "contentType": "text/plain",
+          "expect": {
+            "status": 400,
+            "code": "bad_request"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "padBytes": 2200000,
+          "expect": {
+            "status": 413,
+            "code": "too_large",
+            "error": "Body exceeds max limit",
+            "reasons": [
+              "Body exceeds max limit"
+            ]
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "ids": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "warnings come back with the stored theme",
+      "steps": [
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "typography": {
+              "family": "comic-sans"
+            }
+          },
+          "expect": {
+            "status": 201,
+            "changed": true,
+            "warnings": [
+              "typography.family is not a font this app has, so Inter is used"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "delete leaves a tombstone that only a higher version replaces",
+      "steps": [
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "version": 4
+          },
+          "expect": {
+            "status": 201,
+            "revision": 1
+          }
+        },
+        {
+          "op": "delete",
+          "id": "dusk",
+          "expect": {
+            "status": 200,
+            "changed": true,
+            "deleted": true,
+            "version": 4,
+            "revision": 2
+          }
+        },
+        {
+          "op": "delete",
+          "id": "dusk",
+          "expect": {
+            "status": 200,
+            "changed": false,
+            "deleted": true
+          }
+        },
+        {
+          "op": "get",
+          "id": "dusk",
+          "expect": {
+            "status": 200,
+            "deleted": true,
+            "version": 4,
+            "hasJson": false
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 2,
+            "ids": [
+              "dusk"
+            ],
+            "liveIds": []
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "version": 4
+          },
+          "expect": {
+            "status": 409,
+            "code": "version_conflict",
+            "error": "theme \"dusk\" was deleted at version 4: raise \"version\" above 4 to add it again"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "version": 3
+          },
+          "expect": {
+            "status": 409,
+            "code": "version_conflict"
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "set": {
+            "version": 5
+          },
+          "expect": {
+            "status": 200,
+            "changed": true,
+            "deleted": false,
+            "version": 5,
+            "revision": 3
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 3,
+            "liveIds": [
+              "dusk"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown ids are not found",
+      "steps": [
+        {
+          "op": "get",
+          "id": "nobody",
+          "expect": {
+            "status": 404,
+            "code": "not_found",
+            "error": "no theme \"nobody\" in the library"
+          }
+        },
+        {
+          "op": "delete",
+          "id": "nobody",
+          "expect": {
+            "status": 404,
+            "code": "not_found"
+          }
+        }
+      ]
+    },
+    {
+      "name": "at most 24 live themes",
+      "steps": [
+        {
+          "op": "fill",
+          "count": 24,
+          "prefix": "fill"
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "expect": {
+            "status": 409,
+            "code": "library_full",
+            "error": "the theme library is full (24 themes): delete one first"
+          }
+        },
+        {
+          "op": "put",
+          "id": "fill-1",
+          "pack": "dusk",
+          "set": {
+            "id": "fill-1",
+            "version": 2
+          },
+          "expect": {
+            "status": 200,
+            "changed": true
+          }
+        },
+        {
+          "op": "delete",
+          "id": "fill-2",
+          "expect": {
+            "status": 200,
+            "changed": true
+          }
+        },
+        {
+          "op": "put",
+          "id": "dusk",
+          "pack": "dusk",
+          "expect": {
+            "status": 201
+          }
+        },
+        {
+          "op": "put",
+          "id": "fill-2",
+          "pack": "dusk",
+          "set": {
+            "id": "fill-2",
+            "version": 2
+          },
+          "expect": {
+            "status": 409,
+            "code": "library_full"
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 27,
+            "liveCount": 24
+          }
+        }
+      ]
+    },
+    {
+      "name": "validate checks without storing",
+      "steps": [
+        {
+          "op": "validate",
+          "pack": "sunrise",
+          "expect": {
+            "status": 200,
+            "ok": true,
+            "reasons": [],
+            "warnings": [],
+            "themeId": "sunrise"
+          }
+        },
+        {
+          "op": "validate",
+          "pack": "dusk",
+          "set": {
+            "shape": {
+              "corners": "blob"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "ok": true,
+            "warnings": [
+              "shape.corners is not a corner style this app has, so standard corners are used"
+            ]
+          }
+        },
+        {
+          "op": "validate",
+          "pack": "unreadable",
+          "expect": {
+            "status": 200,
+            "ok": false,
+            "errorStartsWith": "contrast check failed:",
+            "minReasons": 4
+          }
+        },
+        {
+          "op": "validate",
+          "pack": "dusk",
+          "set": {
+            "id": "classic"
+          },
+          "expect": {
+            "status": 200,
+            "ok": false,
+            "error": "id \"classic\" belongs to a built-in pack",
+            "reasons": [
+              "id \"classic\" belongs to a built-in pack"
+            ]
+          }
+        },
+        {
+          "op": "list",
+          "expect": {
+            "status": 200,
+            "revision": 0,
+            "ids": []
+          }
+        }
+      ]
+    }
+  ]
+}

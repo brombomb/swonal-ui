@@ -1,0 +1,15 @@
+{
+  "format": "swonal-theme",
+  "schemaVersion": 1,
+  "id": "night-shift",
+  "name": "Sunrise",
+  "version": 1,
+  "author": "Alex",
+  "dark": {},
+  "typography": {
+    "family": "barlow"
+  },
+  "shape": {
+    "corners": "sharp"
+  }
+}

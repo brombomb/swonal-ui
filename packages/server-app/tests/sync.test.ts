@@ -794,7 +794,54 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
       body: JSON.stringify({ userId: template.userId, templateId: template.id }),
     });
     expect(start.status).toBe(409);
-    await expect(queueWorkoutForSession({ userId: template.userId, templateId: template.id })).rejects.toThrow('trainer');
+    const capableStart = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({ userId: template.userId, templateId: template.id }),
+    });
+    expect(capableStart.status).toBe(201);
+    createdSessionIds.push((await capableStart.json()).id);
+    const legacyEdit = await fetch(`${baseUrl}/api/templates/${template.id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blocks: [{ ...blocks[0], items: [{ ...blocks[0].items[0], setTargets: undefined }] }] }),
+    });
+    expect(legacyEdit.status).toBe(409);
+    expect((await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: template.id } })).blocksJson).toBe(template.blocksJson);
+    const sockets: WebSocket[] = [];
+    async function connect(programTargets: boolean) {
+      const received: Record<string, unknown>[] = [];
+      const socket = new WebSocket(`${wsUrl}/ws/sync`, { headers: programTargets ? headers : {} });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.on('error', reject);
+        socket.on('message', raw => {
+          const value = JSON.parse(raw.toString());
+          received.push(value);
+          if (value.type === 'sync_hello') resolve();
+        });
+      });
+      return { socket, received };
+    }
+    try {
+      const old = await connect(false);
+      const modern = await connect(true);
+      const delivery = new Promise<Record<string, unknown>>(resolve => {
+        modern.socket.on('message', raw => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type === 'workout_queued') resolve(msg);
+        });
+      });
+      const queued = await queueWorkoutForSession({ userId: template.userId, templateId: template.id });
+      expect(queued.blocks).toEqual(blocks);
+      expect(await delivery).toMatchObject({ workout: { blocks } });
+      expect((await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()).pendingQueuedWorkout).toBeNull();
+      expect((await (await fetch(`${baseUrl}/api/sync/pull?since=0`, { headers })).json()).pendingQueuedWorkout.blocks).toEqual(blocks);
+      expect(old.received.some(message => message.type === 'workout_queued')).toBe(false);
+      const late = await connect(false);
+      const restored = await (await fetch(`${baseUrl}/api/sync/restore-bundle`)).json();
+      expect(JSON.parse(restored.templates.find((row: { id: string }) => row.id === template.id).nativeBlocksJson)).toEqual(blocks);
+      expect(late.received.some(message => message.type === 'workout_queued')).toBe(false);
+      await clearPendingQueuedWorkout(queued.queuedAt);
+    } finally { sockets.forEach(socket => socket.close()); }
   });
 
   it('relinks history synced without a native template when capability returns', async () => {

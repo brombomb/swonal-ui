@@ -811,7 +811,7 @@ class RepCountPromptRepositoryTest {
             val release = CountDownLatch(1)
             gatedScope.launch {
                 started.countDown()
-                release.await(5, TimeUnit.SECONDS)
+                release.await(60, TimeUnit.SECONDS)
             }
             assertTrue(started.await(5, TimeUnit.SECONDS))
 
@@ -2878,7 +2878,7 @@ class RepCountPromptRepositoryTest {
         val release = CountDownLatch(1)
         gatedScope.launch {
             started.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(60, TimeUnit.SECONDS)
         }
         assertTrue(started.await(5, TimeUnit.SECONDS))
         return release

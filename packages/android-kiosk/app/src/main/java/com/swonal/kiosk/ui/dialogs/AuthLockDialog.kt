@@ -10,6 +10,7 @@ import android.widget.TextView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.launch
 
 /**
@@ -19,6 +20,7 @@ class AuthLockDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 380
     override val cancelableOnOutside: Boolean = false
+    override val dismissOnWeightEngaged: Boolean = false
 
     private var showServerEditor = false
 
@@ -72,6 +74,22 @@ class AuthLockDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
         }
         root.addView(unlockBtn)
+
+        // Hardware safety invariant: Emergency WEIGHT OFF must always remain reachable even while locked.
+        val d = resources.displayMetrics.density
+        val emergencyWeightOffBtn = makePillButton("Emergency WEIGHT OFF") {
+            repo.disableWeight(reportIfUnanswered = true)
+        }.apply {
+            textSize = 14f
+            typeface = SwonalFonts.interExtraBold(requireContext())
+            setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 12f, interactive = true)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { topMargin = dp(10) }
+        }
+        root.addView(emergencyWeightOffBtn)
 
         // Escape hatch: edit server URL if kiosk was pointed at a locked or unreachable server
         val serverEditorBox = LinearLayout(requireContext()).apply {

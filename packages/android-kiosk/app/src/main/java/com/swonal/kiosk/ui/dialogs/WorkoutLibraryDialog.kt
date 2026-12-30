@@ -776,7 +776,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         private val colors = palette
         private fun line(size: Float, bold: Boolean) = TextView(context).apply {
             textSize = size
-            typeface = if (bold) SwonalFonts.interExtraBold(context) else SwonalFonts.interRegular(context)
+            typeface = if (bold) SwonalFonts.sansExtraBold(context) else SwonalFonts.sansRegular(context)
             setTextColor(if (bold) colors.textPrimary else colors.textMuted)
             if (!bold) setPadding(0, dp(4), 0, 0)
         }
@@ -984,7 +984,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             gravity = Gravity.CENTER
             textSize = 26f
             setTextColor(palette.textPrimary)
-            typeface = SwonalFonts.interExtraBold(context)
+            typeface = SwonalFonts.sansExtraBold(context)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(makePillButton("Workouts") {
             if (ready()) {
@@ -1022,7 +1022,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         catalog.addView(wrapScrollable(chooser, 260))
         val summary = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
         val heading = TextView(requireContext()).apply {
-            typeface = SwonalFonts.interBlack(context)
+            typeface = SwonalFonts.sansBlack(context)
             textSize = 30f
             setTextColor(palette.textPrimary)
             gravity = Gravity.CENTER_VERTICAL
@@ -1032,7 +1032,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         summary.addView(heading, LinearLayout.LayoutParams(0, dp(80), 1f))
         val count = TextView(requireContext()).apply {
             textSize = 19f
-            typeface = SwonalFonts.interBold(context)
+            typeface = SwonalFonts.sansBold(context)
             setTextColor(palette.textMuted)
             gravity = Gravity.CENTER_VERTICAL
         }
@@ -1756,7 +1756,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         contentContainer.addView(TextView(requireContext()).apply {
             text = "Copy \"${tpl.name}\""
             textSize = 16f
-            typeface = SwonalFonts.interExtraBold(requireContext())
+            typeface = SwonalFonts.sansExtraBold(requireContext())
             setTextColor(p.textPrimary)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1958,7 +1958,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 meta.addView(TextView(requireContext()).apply {
                     text = owner.name
                     textSize = 10.5f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(ColorMath.getContrastTextColor(ownerColor))
                     background = GradientDrawable().apply {
                         setColor(ownerColor)
@@ -1971,7 +1971,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 meta.addView(TextView(requireContext()).apply {
                     text = "ARCHIVED"
                     textSize = 9.5f
-                    typeface = SwonalFonts.interExtraBold(requireContext())
+                    typeface = SwonalFonts.sansExtraBold(requireContext())
                     setTextColor(p.textMuted)
                     background = p.elevatedPillDrawable(d, 7f, interactive = false)
                     setPadding(dp(6), dp(2), dp(6), dp(2))
@@ -1985,7 +1985,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 meta.addView(TextView(requireContext()).apply {
                     text = "TODAY"
                     textSize = 9.5f
-                    typeface = SwonalFonts.interExtraBold(requireContext())
+                    typeface = SwonalFonts.sansExtraBold(requireContext())
                     setTextColor(p.successText)
                     background = p.successPillDrawable(d, 7f, interactive = false)
                     setPadding(dp(6), dp(2), dp(6), dp(2))
@@ -2019,7 +2019,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             nameRow.addView(TextView(requireContext()).apply {
                 text = tpl.name
                 textSize = 15f
-                typeface = SwonalFonts.interExtraBold(requireContext())
+                typeface = SwonalFonts.sansExtraBold(requireContext())
                 setTextColor(p.textPrimary)
                 maxLines = 3
                 ellipsize = TextUtils.TruncateAt.END
@@ -2305,7 +2305,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 addView(TextView(requireContext()).apply {
                     text = "$muscle (${list.size})"
                     textSize = 13f
-                    typeface = SwonalFonts.interBold(requireContext())
+                    typeface = SwonalFonts.sansBold(requireContext())
                     setTextColor(p.textPrimary)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
@@ -2361,7 +2361,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             addView(TextView(requireContext()).apply {
                 text = ex.name
                 textSize = 13f
-                typeface = SwonalFonts.interBold(requireContext())
+                typeface = SwonalFonts.sansBold(requireContext())
                 setTextColor(p.textPrimary)
             })
 
