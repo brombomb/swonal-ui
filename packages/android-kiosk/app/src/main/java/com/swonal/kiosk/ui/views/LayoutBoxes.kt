@@ -19,6 +19,9 @@ class LayoutBox(context: Context) : LinearLayout(context) {
         (0 until childCount).any { getChildAt(it).let { c -> if (c is LayoutBox) c.present() else c.visibility != View.GONE } }
     }
 
+    /** Whether there is something to see, where the views' visibility doesn't say (the record line's strip never hides). */
+    var seen: (() -> Boolean)? = null
+
     /** For a row's card: each column's share of the width, given only to the columns with something in them. */
     var shares: List<Float>? = null
 
@@ -47,7 +50,7 @@ class LayoutBox(context: Context) : LinearLayout(context) {
     }
 
     private fun hasSomething(view: View): Boolean = view.visibility != View.GONE &&
-        (view !is LayoutBox || (0 until view.childCount).any { view.hasSomething(view.getChildAt(it)) })
+        (view !is LayoutBox || view.seen?.invoke() ?: (0 until view.childCount).any { view.hasSomething(view.getChildAt(it)) })
 
     /** Not even the card's background for a card with nothing to see (Finish alone, before a workout runs). */
     override fun draw(canvas: Canvas) {

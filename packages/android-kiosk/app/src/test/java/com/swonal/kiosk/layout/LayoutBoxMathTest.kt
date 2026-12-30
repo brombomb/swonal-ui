@@ -40,14 +40,35 @@ class LayoutBoxMathTest {
         }
     }
 
-    /** A column where the dial gets 100 and each unfolded row takes its height from 400. */
-    private fun fold(heights: Map<String, Int>, keep: Set<String> = emptySet(), min: Int = 220): Set<String> {
+    /**
+     * A column where the dial gets what the unfolded rows leave of 400. The rows in [above] share a space that is never
+     * less than [floor], as the rows the warnings float over do.
+     */
+    private fun fold(
+        heights: Map<String, Int>, keep: Set<String> = emptySet(), min: Int = 220, above: Set<String> = emptySet(), floor: Int = 0
+    ): Set<String> {
         var asked = emptySet<String>()
+        fun dial(): Int {
+            val shown = heights.filterKeys { it !in asked }
+            return 400 - shown.filterKeys { it !in above }.values.sum() - maxOf(floor, shown.filterKeys { it in above }.values.sum())
+        }
         return LayoutBoxMath.fold(
             heights.keys.toList(), keep,
-            fits = { asked = it; 400 - heights.filterKeys { row -> row !in asked }.values.sum() >= min },
-            takesRoom = { heights.getValue(it) > 0 }
+            fits = { asked = it; dial() >= min },
+            takesRoom = { heights.getValue(it) > 0 },
+            dialHeight = { dial() }
         )
+    }
+
+    @Test
+    fun `a row that gives the dial nothing isn't folded`() {
+        val rows = mapOf("heart-rate" to 50, "demo" to 100)
+        // Above the dial is as low as it gets already: only the row below helps.
+        assertEquals(setOf("demo"), fold(rows, min = 250, above = setOf("heart-rate"), floor = 160))
+        // It helps once it brings the space above down to the floor, if only in part.
+        assertEquals(setOf("heart-rate", "demo"), fold(mapOf("heart-rate" to 50, "demo" to 100), min = 1000, above = setOf("heart-rate"), floor = 20))
+        // What was folded stays folded while the weight may be on, whatever it gives.
+        assertEquals(setOf("heart-rate", "demo"), fold(rows, keep = setOf("heart-rate"), min = 250, above = setOf("heart-rate"), floor = 160))
     }
 
     @Test

@@ -56,6 +56,8 @@ class StandardLayoutTest {
             val all = above + dial + below
             assertEquals(all.sorted(), all, "order at ${moment.id}")
             assertEquals(listOf(LayoutWidget.CABLE_BARS), widgets(LayoutArea.EDGES))
+            // Today's screen has nothing beside the dial but the cables.
+            assertEquals(emptyList<LayoutWidget>(), widgets(LayoutArea.LEFT) + widgets(LayoutArea.RIGHT))
             assertTrue(position(view("leftCableBar")) < dial && dial < position(view("rightCableBar")))
         }
     }
@@ -63,8 +65,7 @@ class StandardLayoutTest {
     @Test
     fun `widgets in one row sit side by side in one box of the screen, and rows are apart`() {
         /** The box the screen draws a row as: a card, or the row's own strip of the main column. */
-        fun box(widget: LayoutWidget): Element {
-            val view = mainView(widget)
+        fun box(view: Element): Element {
             val cards = setOf("exerciseHeaderCard", "setupCard", "musicPlayerRow", "deviceVolumeRow", "restTimerOverlay", "telemetryStrip")
             return (sequenceOf(view) + view.parents()).firstOrNull { it.id() in cards }
                 ?: (sequenceOf(view) + view.parents()).first { it.parentNode === column || (it.parentNode as? Element)?.id() == "centerLoadStage" }
@@ -73,11 +74,18 @@ class StandardLayoutTest {
             val rows = listOf(LayoutArea.TOP, LayoutArea.UPPER, LayoutArea.LOWER, LayoutArea.BOTTOM)
                 .flatMap { standard.guided.at(moment).rowsIn(it) }
             val boxes = rows.map { row ->
-                row.items.map { box((it as LayoutItem.Widget).widget) }.distinct().also {
+                row.items.map { box(mainView((it as LayoutItem.Widget).widget)) }.distinct().also {
                     assertEquals(1, it.size, "$row is drawn in ${it.map { e -> e.id() }}")
                 }.single()
             }
             assertEquals(boxes.size, boxes.distinct().size, "two rows are one box on the screen at ${moment.id}")
+            // A widget's other views are in the same strip of the column as its main one.
+            fun strip(id: String) = (sequenceOf(view(id)) + view(id).parents()).first { it.parentNode === column }
+            rows.flatMap { it.items }.map { (it as LayoutItem.Widget).widget }.forEach { widget ->
+                // The speaker button is audio's other version, up in the top bar.
+                val drawn = widget.views - "btnAudioControls"
+                assertEquals(1, drawn.map(::strip).distinct().size, "${widget.id} is split over the column")
+            }
         }
     }
 
@@ -121,10 +129,10 @@ class StandardLayoutTest {
     @Test
     fun `the rows today's screen may fold hold only optional widgets, the rest timer apart`() {
         val source = File("src/main/java/com/swonal/kiosk/ui/views/WorkoutColumnLayout.kt").readText()
-        val folding = Regex("""R\.id\.(\w+)""").findAll(source.substringAfter("val YIELDING_ROWS")).map { it.groupValues[1] }.toSet()
+        val folding = Regex("""R\.id\.(\w+)""").findAll(source.substringAfter("val YIELDING_ROWS").substringBefore(")")).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("routineProgressStrip", "footerRow", "telemetrySlot", "musicDock", "programStrip"), folding)
         val required = LayoutWidget.values().filter { it.level != LayoutLevel.Optional }
-            .filter { m -> (sequenceOf(mainView(m)) + mainView(m).parents()).any { it.id() in folding } }
+            .filter { m -> m.views.map { view(it) }.any { v -> (sequenceOf(v) + v.parents()).any { it.id() in folding } } }
         // The telemetry slot keeps the rest timer's height while that runs.
         assertEquals(listOf(LayoutWidget.REST), required)
     }
