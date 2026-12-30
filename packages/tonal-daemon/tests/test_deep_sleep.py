@@ -822,6 +822,25 @@ async def test_a_press_an_app_also_holds_reads_as_asleep_and_wakes_to_turn_off(
     assert writes[0] == "disable_resistance" and "enable_resistance" not in writes
 
 
+async def test_a_press_whose_wake_cannot_confirm_the_weight_off_says_so(tablet, monkeypatch):
+    await tablet.asleep()
+    tablet.second.press_handle()
+    tablet.second.disable_takes_effect = False
+    sent = []
+
+    async def broadcast(payload):
+        sent.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", tablet.bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", broadcast)
+    await daemon_main.handle_ble_event({"type": "handle_event", "action": "toggle_weight"})
+    assert (tablet.bridge.state, tablet.bridge.weight_enabled) == ("FAULT", True)
+    (event,) = [m for m in sent if m["type"] == "safety_event"]
+    assert (event["reason"], event["held_reason"]) == ("HELD_PRESS_NOT_CONFIRMED_OFF", "SLEEPING")
+    assert "may still be on" in event["message"]
+    assert "enable_resistance" not in _writes(tablet.log, "second")
+
+
 async def test_an_engage_asked_for_before_the_sleep_does_not_go_out_after_it(tablet):
     await tablet.bridge.initialize()
     going = asyncio.ensure_future(tablet.switcher.sleep_motor())

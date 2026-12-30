@@ -32,6 +32,7 @@ from src.motor_bridge import (
     HELD_PRESS_NOT_CONFIRMED_OFF,
     LinkLostDuringBringUpError,
     MAX_DECLARATION_OWNER_LEN,
+    MotorAsleepEngageRefused,
     MotorBridge,
     MotorLoadRefused,
     MotorPortReleasedError,
@@ -168,17 +169,23 @@ async def _refuse_press_during_engage_hold(exc: ModeSwitchEngageRefused, note: s
     disengage_after_refused_press().)"""
     logger.warning("Button engage refused: %s%s", exc, note)
     await motor.disengage_after_refused_press()
-    await _broadcast_payload(
-        json.dumps(
-            {
-                "type": "safety_event",
-                "reason": exc.code,
-                "source": "button",
-                "message": str(exc),
-                "timestamp": time.time(),
-            }
+    event = {
+        "type": "safety_event",
+        "reason": exc.code,
+        "source": "button",
+        "message": str(exc),
+        "timestamp": time.time(),
+    }
+    if exc.code == MotorAsleepEngageRefused.code and motor.state == "FAULT" and motor.weight_enabled:
+        # The wake for that disengage failed: "asleep" would hide that the weight may be on.
+        logger.critical("Press while asleep: the weight is NOT confirmed off%s", note)
+        event["reason"] = HELD_PRESS_NOT_CONFIRMED_OFF
+        event["held_reason"] = exc.code
+        event["message"] = (
+            "A handle button press was refused while the motor slept, but the motor board has "
+            "not confirmed the weight off: it may still be on."
         )
-    )
+    await _broadcast_payload(json.dumps(event))
 
 
 async def _report_held_press(exc: ButtonEngageHeld, note: str = "") -> None:
