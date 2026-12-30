@@ -66,6 +66,15 @@ object HrRetryPolicy {
     fun connectUnseen(bondedAddress: String?, userInitiated: Boolean): Boolean =
         userInitiated && bondedAddress != null
 
+    /**
+     * What a failed try means. A bonded watch the scan didn't see ([unseen]) and that didn't answer either isn't
+     * there: "not found" says what to do, and three more tries would take over a minute to say less.
+     */
+    fun outcome(failure: HrFailure, unseen: Boolean, linkUp: Boolean): HrFailure =
+        if (unseen && !linkUp && failure.kind in listOf(HrFailureKind.CONNECT_FAILED, HrFailureKind.TIMEOUT)) {
+            HrFailure(HrFailureKind.NOT_FOUND)
+        } else failure
+
     fun shouldRetry(failedAttempt: Int, failure: HrFailure): Boolean =
         failure.kind.retryable && failedAttempt < MAX_ATTEMPTS
 }

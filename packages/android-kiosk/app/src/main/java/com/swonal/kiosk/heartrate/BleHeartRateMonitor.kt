@@ -131,6 +131,8 @@ class BleHeartRateMonitor(
 
         // Per try (reset by [resetTry]):
         var linkUp = false
+        /** Connecting to a bonded watch the scan didn't see. */
+        var unseen = false
         var bonding = false
         var awaitingBondToSubscribe = false
         var pairingRequestSeen = false
@@ -138,6 +140,7 @@ class BleHeartRateMonitor(
 
         fun resetTry() {
             linkUp = false
+            unseen = false
             bonding = false
             awaitingBondToSubscribe = false
             pairingRequestSeen = false
@@ -193,6 +196,7 @@ class BleHeartRateMonitor(
         val s = seq ?: return@Runnable
         val device = gatt?.device ?: return@Runnable
         if (s.bonding && !s.pairingRequestSeen && promptDevice == null) {
+            s.pairingRequestSeen = true // no longer waited for
             maybeShowPrompt(s, device, HrPairingPromptSpec.VARIANT_CONSENT, null)
         }
     }
@@ -535,7 +539,8 @@ class BleHeartRateMonitor(
         if (device != null && HrRetryPolicy.connectUnseen(bonded, s.userInitiated)) {
             // A bonded device's stored identity can be reached directly even if its adverts were missed.
             activeDeviceAddress = bonded
-            connectTry(s, device)
+            s.unseen = true
+            connectAfter(s, device, HrRetryPolicy.settleMs(scanWasRunning = true))
         } else {
             attemptFailed(s, HrFailure(HrFailureKind.NOT_FOUND))
         }
@@ -568,8 +573,9 @@ class BleHeartRateMonitor(
     }
 
     /** One try failed: close it, then retry after a short backoff, or end the sequence. */
-    private fun attemptFailed(s: Sequence, failure: HrFailure) {
+    private fun attemptFailed(s: Sequence, reported: HrFailure) {
         if (seq !== s) return
+        val failure = HrRetryPolicy.outcome(reported, s.unseen, s.linkUp)
         cancelTryTimers()
         stopScan()
         takeDownPrompt()
@@ -656,6 +662,8 @@ class BleHeartRateMonitor(
     /** Cancels a pairing whose prompt is still up (the dialog then closes) and returns to the kiosk. */
     private fun takeDownPrompt() {
         val device = promptDevice ?: return
+        // Kiosk to the front first, as [weightGuard] does: WEIGHT OFF doesn't wait for the dialog to close
+        bringKioskToFront()
         SettingsPairingPrompt.cancelPairing(device)
         promptResolved()
     }
@@ -742,6 +750,8 @@ class BleHeartRateMonitor(
             attemptFailed(s, HrFailure(HrFailureKind.PAIRING_FAILED))
             return
         }
+        // An earlier prompt's return to the kiosk must not cover this one
+        handler.removeCallbacks(bringFrontAfterPrompt)
         if (SettingsPairingPrompt.launch(appContext, device, variant, key)) {
             val now = SystemClock.elapsedRealtime()
             dialogs.onShown(request, now, kioskCovered = kioskPaused)
@@ -912,7 +922,7 @@ class BleHeartRateMonitor(
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
                     if (s != null) {
                         val kind = if (s.linkUp) HrFailureKind.LINK_LOST else HrFailureKind.CONNECT_FAILED
-                        attemptFailed(s, HrFailure(kind, status))
+                        attemptFailed(s, HrFailure(kind, status.takeIf { it != BluetoothGatt.GATT_SUCCESS }))
                     } else {
                         disconnect("$activeDeviceName disconnected. Tap Reconnect or Scan.")
                     }
@@ -1039,7 +1049,8 @@ class BleHeartRateMonitor(
             if (!subscribed) return@onCurrent
             // The first reading completes the connect sequence. A pairing prompt still up stays
             // (accepting it keeps the bond for next time), guarded by [weightGuard] until it resolves.
-            seq?.let { s -> endSequence(s, null) }
+            // One that has begun but whose request hasn't come yet still needs the sequence to raise the prompt.
+            seq?.let { s -> if (!s.bonding || s.pairingRequestSeen) endSequence(s, null) }
             if (_status.value.connection != HeartRateConnection.STREAMING) {
                 _status.value = _status.value.copy(connection = HeartRateConnection.STREAMING)
             }

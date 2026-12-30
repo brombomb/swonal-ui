@@ -122,6 +122,7 @@ class HeartRateConnectPolicyTest {
             assertEquals(HrMatch.NONE, HrDeviceMatcher.match(watch, "BB:00:00:00:00:02", "Pixel Watch 3", null))
             assertEquals(HrMatch.ADDRESS, HrDeviceMatcher.match(watch, "AA:00:00:00:00:01", "Pixel Watch 3", null))
             assertNull(HrDeviceMatcher.bondedAddressFor(watch, listOf("BB:00:00:00:00:02" to "Pixel Watch 3")))
+            assertEquals("AA:00:00:00:00:01", HrDeviceMatcher.bondedAddressFor(watch, listOf("AA:00:00:00:00:01" to "Pixel Watch 3")))
             assertEquals("Pixel Watch 3", watch.usableName, "still shown by name")
         }
 
@@ -130,6 +131,21 @@ class HeartRateConnectPolicyTest {
             assertTrue(HrRetryPolicy.connectUnseen("AA:00:00:00:00:01", userInitiated = true))
             assertFalse(HrRetryPolicy.connectUnseen("AA:00:00:00:00:01", userInitiated = false))
             assertFalse(HrRetryPolicy.connectUnseen(null, userInitiated = true))
+        }
+
+        @Test
+        fun `a bonded watch neither seen nor answering is not found, and not tried again`() {
+            for (kind in listOf(HrFailureKind.CONNECT_FAILED, HrFailureKind.TIMEOUT)) {
+                val failure = HrFailure(kind, 133)
+                val outcome = HrRetryPolicy.outcome(failure, unseen = true, linkUp = false)
+                assertEquals(HrFailureKind.NOT_FOUND, outcome.kind)
+                assertFalse(HrRetryPolicy.shouldRetry(1, outcome))
+                // Seen by the scan, or connected first: a failure like any other
+                assertEquals(failure, HrRetryPolicy.outcome(failure, unseen = false, linkUp = false))
+                assertEquals(failure, HrRetryPolicy.outcome(failure, unseen = true, linkUp = true))
+            }
+            val pairing = HrFailure(HrFailureKind.PAIRING_FAILED)
+            assertEquals(pairing, HrRetryPolicy.outcome(pairing, unseen = true, linkUp = false))
         }
     }
 
@@ -301,6 +317,7 @@ class HeartRateConnectPolicyTest {
             assertEquals(HrPromptStep.NEXT_STEP, request(consent, 16_502L, pairingsPrompted = 1))
             // The old 35 s from the start of bonding cancelled the pairing at 35.1 s.
             assertEquals(35_000L, HrPairingPolicy.stepTimeoutMs(16_502L))
+            assertEquals(18_605L, dialogs.stepAgeMs(35_107L))
             assertEquals(HrPairingStop.NONE, HrPairingPolicy.stop(true, dialogs.stepAgeMs(35_107L), 45_000L, dialogs.pairingAgeMs(35_107L)))
         }
 
