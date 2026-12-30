@@ -32,9 +32,9 @@ class WakeCoverWeightOffSourceTest {
     @Test
     fun `it is hidden until the cover shows a message, and stays with it`() {
         val message = cover.substring(cover.indexOf("fun showMessage("), cover.indexOf("init {"))
-        assertTrue(message.contains("weightOff.visibility = View.VISIBLE"), message)
-        assertFalse(cover.contains("weightOff.visibility = View.GONE"), cover)
-        val button = cover.substring(cover.indexOf("private val weightOff"), cover.indexOf("fun showMessage("))
+        assertTrue(message.contains("weightOffBase.visibility = View.VISIBLE"), message)
+        assertFalse(cover.contains("weightOffBase.visibility = View.GONE"), cover)
+        val button = cover.substring(cover.indexOf("private val weightOffBase"), cover.indexOf("fun showMessage("))
         assertTrue(button.contains("visibility = View.GONE"), button)
     }
 }

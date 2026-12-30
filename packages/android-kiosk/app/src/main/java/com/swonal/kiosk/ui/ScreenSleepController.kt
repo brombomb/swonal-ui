@@ -5,7 +5,6 @@ import android.app.Dialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
@@ -545,7 +544,7 @@ private class ScreenSleepWarningDialog(
 @SuppressLint("ClickableViewAccessibility")
 private class ScreenBlankOverlay(
     context: Context,
-    palette: SwonalPalette,
+    p: SwonalPalette,
     private val onWeightOff: () -> Unit,
     private val onWake: () -> Unit
 ) : Dialog(context, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen) {
@@ -566,20 +565,23 @@ private class ScreenBlankOverlay(
         gravity = Gravity.CENTER
         includeFontPadding = false
         typeface = SwonalFonts.interExtraBold(context)
-        setTextColor(palette.criticalText)
-        // The banner's fill is see-through: an opaque one under it, so light theme's dark text reads on black.
-        background = LayerDrawable(
-            arrayOf(
-                GradientDrawable().apply { setColor(palette.bgDialog); cornerRadius = 16f * d },
-                palette.criticalBannerDrawable(d, 16f, interactive = true)
-            )
-        )
+        setTextColor(p.criticalText)
+        background = p.criticalBannerDrawable(d, 16f, interactive = true)
         minHeight = dp(96)
         isClickable = true
         isFocusable = true
         setOnClickListener { onWeightOff() }
-        visibility = View.GONE
     }.also { PressFeedback.attachSingle(it) }
+
+    /** Under [weightOff], whose fill is see-through: opaque, so light theme's dark text reads on black. */
+    private val weightOffBase = FrameLayout(context).apply {
+        background = GradientDrawable().apply {
+            setColor(p.bgDialog)
+            cornerRadius = 16f * context.resources.displayMetrics.density
+        }
+        addView(weightOff, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        visibility = View.GONE
+    }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
 
@@ -587,7 +589,7 @@ private class ScreenBlankOverlay(
     fun showMessage(text: String) {
         message.text = text
         message.visibility = View.VISIBLE
-        weightOff.visibility = View.VISIBLE
+        weightOffBase.visibility = View.VISIBLE
         window?.apply {
             attributes = attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
         }
@@ -602,7 +604,7 @@ private class ScreenBlankOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER
             ))
-            addView(weightOff, FrameLayout.LayoutParams(dp(360), dp(96), Gravity.CENTER).apply {
+            addView(weightOffBase, FrameLayout.LayoutParams(dp(360), dp(96), Gravity.CENTER).apply {
                 topMargin = dp(200) // under the message
             })
             setOnTouchListener { _, ev ->
