@@ -24,7 +24,7 @@ enum class ScreenPart(val viewId: String) {
 
 /**
  * How the app draws a layout for now: it puts the parts of today's screen in the layout's order. A layout
- * that needs anything else (a module moved out of its row, left out, or in another version) can't be
+ * that needs anything else (a widget moved out of its row, left out, or in another version) can't be
  * drawn yet, and [Result.NotYet] says why.
  */
 object ScreenArrangement {
@@ -34,29 +34,29 @@ object ScreenArrangement {
         data class NotYet(val reason: String) : Result()
     }
 
-    private fun row(vararg columns: List<LayoutModule>) = LayoutRow(columns.map { c -> c.map { LayoutItem.Module(it) } })
-    private fun row(vararg modules: LayoutModule) = LayoutRow(modules.map { listOf(LayoutItem.Module(it)) })
+    private fun row(vararg columns: List<LayoutWidget>) = LayoutRow(columns.map { c -> c.map { LayoutItem.Widget(it) } })
+    private fun row(vararg widgets: LayoutWidget) = LayoutRow(widgets.map { listOf(LayoutItem.Widget(it)) })
 
-    private val TOP = row(LayoutModule.LIFTER, LayoutModule.MENU, LayoutModule.STATUS)
-    private val EDGES = row(LayoutModule.CABLE_BARS)
-    private val REST = row(LayoutModule.REST)
-    private val TELEMETRY = row(LayoutModule.SYMMETRY, LayoutModule.SPEED)
+    private val TOP = row(LayoutWidget.LIFTER, LayoutWidget.MENU, LayoutWidget.STATUS)
+    private val EDGES = row(LayoutWidget.CABLE_BARS)
+    private val REST = row(LayoutWidget.REST)
+    private val TELEMETRY = row(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
 
     /** The rows each part draws, in its own fixed order. */
     private val ROWS: Map<ScreenPart, List<LayoutRow>> = mapOf(
-        ScreenPart.PROGRAM to listOf(row(LayoutModule.PROGRAM)),
+        ScreenPart.PROGRAM to listOf(row(LayoutWidget.PROGRAM)),
         ScreenPart.EXERCISE_AND_SETUP to listOf(
             row(
-                listOf(LayoutModule.EXERCISE, LayoutModule.LAST_TIME, LayoutModule.UP_NEXT, LayoutModule.NAVIGATE),
-                listOf(LayoutModule.DEMO)
+                listOf(LayoutWidget.EXERCISE, LayoutWidget.LAST_TIME, LayoutWidget.UP_NEXT, LayoutWidget.NAVIGATE),
+                listOf(LayoutWidget.DEMO)
             ),
-            row(listOf(LayoutModule.ARM_SETUP, LayoutModule.ATTACHMENT), listOf(LayoutModule.MODES))
+            row(listOf(LayoutWidget.ARM_SETUP, LayoutWidget.ATTACHMENT), listOf(LayoutWidget.MODES))
         ),
-        ScreenPart.SET_DECK to listOf(row(LayoutModule.REPS, LayoutModule.LOG_SET, LayoutModule.FINISH)),
+        ScreenPart.SET_DECK to listOf(row(LayoutWidget.REPS, LayoutWidget.LOG_SET, LayoutWidget.FINISH)),
         ScreenPart.TELEMETRY to listOf(TELEMETRY),
-        ScreenPart.LOAD_STAGE to listOf(row(LayoutModule.WEIGHT_STEPS), row(LayoutModule.RECORDS)),
-        ScreenPart.FOOTER to listOf(row(LayoutModule.HEART_RATE, LayoutModule.COACH)),
-        ScreenPart.DOCK to listOf(row(LayoutModule.MUSIC), row(LayoutModule.AUDIO))
+        ScreenPart.LOAD_STAGE to listOf(row(LayoutWidget.WEIGHT_STEPS), row(LayoutWidget.RECORDS)),
+        ScreenPart.FOOTER to listOf(row(LayoutWidget.HEART_RATE, LayoutWidget.COACH)),
+        ScreenPart.DOCK to listOf(row(LayoutWidget.MUSIC), row(LayoutWidget.AUDIO))
     )
 
     fun of(layout: ScreenLayout): Result {
@@ -65,7 +65,7 @@ object ScreenArrangement {
         val screens = layout.guided
         for (moment in LayoutMoment.values()) {
             val set = screens.at(moment)
-            if ((set.back ?: BackLayer.DEFAULT) != BackLayer.DEFAULT) return Result.NotYet("something is behind the modules")
+            if ((set.back ?: BackLayer.DEFAULT) != BackLayer.DEFAULT) return Result.NotYet("something is behind the widgets")
             if (set.rowsIn(LayoutArea.TOP) != listOf(TOP)) return Result.NotYet("its top bar is not today's")
             if (set.rowsIn(LayoutArea.EDGES) != listOf(EDGES)) return Result.NotYet("its edges are not today's cable bars")
             if (set.itemsIn(LayoutArea.LEFT).isNotEmpty() || set.itemsIn(LayoutArea.RIGHT).isNotEmpty()) {

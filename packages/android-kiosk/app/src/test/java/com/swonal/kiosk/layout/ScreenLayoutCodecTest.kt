@@ -48,9 +48,9 @@ class ScreenLayoutCodecTest {
         assertEquals(DialStyle.CLASSIC to DialPlace.LOW, layout.dialStyle to layout.dialPlace)
         val upper = layout.guided.areas.rowsIn(LayoutArea.UPPER)
         assertEquals(3, upper.size)
-        assertEquals(listOf(listOf(LayoutItem.Module(LayoutModule.REPS)), listOf(LayoutItem.Module(LayoutModule.LOG_SET))), upper[1].columns)
+        assertEquals(listOf(listOf(LayoutItem.Widget(LayoutWidget.REPS)), listOf(LayoutItem.Widget(LayoutWidget.LOG_SET))), upper[1].columns)
         val panel = layout.guided.areas.itemsIn(LayoutArea.RIGHT).single() as LayoutItem.Panel
-        assertEquals("Modes" to listOf(LayoutModule.MODES, LayoutModule.ATTACHMENT), panel.label to panel.opens.map { it.module })
+        assertEquals("Modes" to listOf(LayoutWidget.MODES, LayoutWidget.ATTACHMENT), panel.label to panel.opens.map { it.widget })
         assertEquals(layout.guided, layout.freeLift)
     }
 
@@ -58,13 +58,13 @@ class ScreenLayoutCodecTest {
     fun `a moment replaces only the areas it names`() {
         val layout = ok(
             file(
-                mapOf("moments" to """{ "rest": { "upper": ["rest", { "module": "up-next", "version": "compact" }], "back": { "show": "demo", "dim": 60 } } }"""),
+                mapOf("moments" to """{ "rest": { "upper": ["rest", { "widget": "up-next", "version": "compact" }], "back": { "show": "demo", "dim": 60 } } }"""),
                 mapOf("upper" to """["exercise", ["reps", "log-set"]]""")
             )
         )
         val rest = layout.guided.at(LayoutMoment.REST)
-        assertEquals(listOf(LayoutModule.REST, LayoutModule.UP_NEXT), rest.itemsIn(LayoutArea.UPPER).map { (it as LayoutItem.Module).module })
-        assertEquals("compact", (rest.itemsIn(LayoutArea.UPPER)[1] as LayoutItem.Module).version.id)
+        assertEquals(listOf(LayoutWidget.REST, LayoutWidget.UP_NEXT), rest.itemsIn(LayoutArea.UPPER).map { (it as LayoutItem.Widget).widget })
+        assertEquals("compact", (rest.itemsIn(LayoutArea.UPPER)[1] as LayoutItem.Widget).version.id)
         assertEquals(BackLayer(BackLayer.Show.DEMO, 60), rest.back)
         assertEquals(layout.guided.areas.rowsIn(LayoutArea.LOWER), rest.rowsIn(LayoutArea.LOWER))
         assertEquals(layout.guided.areas, layout.guided.at(LayoutMoment.LIFTING))
@@ -80,10 +80,10 @@ class ScreenLayoutCodecTest {
                 )
             )
         )
-        fun last(screens: LayoutScreens, m: LayoutMoment) = (screens.at(m).itemsIn(LayoutArea.LOWER).last() as LayoutItem.Module).module
-        assertEquals(LayoutModule.FINISH, last(layout.guided, LayoutMoment.READY))
-        assertEquals(LayoutModule.RECORDS, last(layout.freeLift, LayoutMoment.READY))
-        assertEquals(LayoutModule.HEART_RATE, last(layout.freeLift, LayoutMoment.REST))
+        fun last(screens: LayoutScreens, m: LayoutMoment) = (screens.at(m).itemsIn(LayoutArea.LOWER).last() as LayoutItem.Widget).widget
+        assertEquals(LayoutWidget.FINISH, last(layout.guided, LayoutMoment.READY))
+        assertEquals(LayoutWidget.RECORDS, last(layout.freeLift, LayoutMoment.READY))
+        assertEquals(LayoutWidget.HEART_RATE, last(layout.freeLift, LayoutMoment.REST))
         assertEquals(1, layout.freeLift.at(LayoutMoment.SET).itemsIn(LayoutArea.EDGES).size)
         assertEquals(0, layout.guided.at(LayoutMoment.SET).itemsIn(LayoutArea.EDGES).size)
     }
@@ -127,7 +127,7 @@ class ScreenLayoutCodecTest {
                 "`name` must be 1-40 characters of text.",
                 "`version` must be a whole number of at least 1.",
                 "`dial.style` is \"ring\", which this swonal doesn't have. Use \"classic\".",
-                "`areas`, `upper`: there is no module `exercize`. Did you mean `exercise`?",
+                "`areas`, `upper`: there is no widget `exercize`. Did you mean `exercise`?",
                 "`areas` names the area `uper`, which doesn't exist. Use \"top\", \"upper\", \"left\", \"right\", \"edges\", \"lower\", \"bottom\" or \"back\". Did you mean `upper`?"
             ),
             found
@@ -137,12 +137,12 @@ class ScreenLayoutCodecTest {
     @Test
     fun `names that don't exist`() {
         assertProblem(
-            "`areas`, `bottom`: there is no module `lap-counter`. Check the name in docs/LAYOUTS.md. If it's a new module, update swonal.",
+            "`areas`, `bottom`: there is no widget `lap-counter`. Check the name in docs/LAYOUTS.md. If it's a new widget, update swonal.",
             file(areaChanges = mapOf("bottom" to """["lap-counter"]"""))
         )
         assertProblem(
             "`areas`, `bottom`: the version of `up-next` is \"huge\", which this swonal doesn't have. Use \"card\" or \"compact\".",
-            file(areaChanges = mapOf("bottom" to """[{ "module": "up-next", "version": "huge" }]"""))
+            file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "version": "huge" }]"""))
         )
         assertProblem(
             "There is no moment `resting`. Use \"ready\", \"lifting\", \"set\" or \"rest\".",
@@ -176,7 +176,7 @@ class ScreenLayoutCodecTest {
         val stacked = ok(file(areaChanges = mapOf("bottom" to """[[["last-time", "records"], "demo"]]""")))
         assertEquals(listOf(2, 1), stacked.guided.areas.rowsIn(LayoutArea.BOTTOM).single().columns.map { it.size })
         assertProblem(
-            "`areas`, `bottom` has a list inside the list. A row can hold columns, and a column can hold modules, but no further.",
+            "`areas`, `bottom` has a list inside the list. A row can hold columns, and a column can hold widgets, but no further.",
             file(areaChanges = mapOf("bottom" to """[[["last-time", ["records"]], "demo"]]"""))
         )
         assertProblem(
@@ -184,7 +184,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("top" to """["lifter", "menu", "status", ["audio"]]"""))
         )
         assertProblem(
-            "`areas`, `left` has a list inside the list. Beside the dial there is only room for modules under each other.",
+            "`areas`, `left` has a list inside the list. Beside the dial there is only room for widgets under each other.",
             file(areaChanges = mapOf("left" to """[["finish"]]"""))
         )
         assertProblem("`areas`, `bottom` has an empty row. Remove it.", file(areaChanges = mapOf("bottom" to "[[]]")))
@@ -193,20 +193,20 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("bottom" to """[["last-time", "records", "heart-rate", "coach"]]"""))
         )
         assertProblem(
-            "`areas`, `edges` holds one module, not a list. Write it without the [ ].",
+            "`areas`, `edges` holds one widget, not a list. Write it without the [ ].",
             file(areaChanges = mapOf("edges" to """["cable-bars"]"""))
         )
     }
 
     @Test
-    fun `a module only goes where it fits, and the message says where`() {
+    fun `a widget only goes where it fits, and the message says where`() {
         assertProblem("`areas`, `left`: `speed` can't go there. It fits in `upper`, `lower` or `bottom`.", file(areaChanges = mapOf("left" to """["speed"]""")))
         assertProblem("`areas`, `edges`: `speed` can't go there. It fits in `upper`, `lower` or `bottom`.", file(areaChanges = mapOf("edges" to "\"speed\"")))
         assertProblem(
             "`areas`, `top`: `audio` can't go there. Its version `button` can.",
             file(areaChanges = mapOf("top" to """["lifter", "menu", "status", "audio"]"""))
         )
-        ok(file(areaChanges = mapOf("top" to """["lifter", "menu", "status", { "module": "audio", "version": "button" }]""")))
+        ok(file(areaChanges = mapOf("top" to """["lifter", "menu", "status", { "widget": "audio", "version": "button" }]""")))
     }
 
     @Test
@@ -216,7 +216,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": ["records", { "panel": "Deeper", "opens": ["coach"] }] }]"""))
         )
         assertProblem(
-            "`areas`, `left`: the panel \"More\" needs `opens`, a list of the modules in it.",
+            "`areas`, `left`: the panel \"More\" needs `opens`, a list of the widgets in it.",
             file(areaChanges = mapOf("left" to """[{ "panel": "More" }]"""))
         )
         assertProblem(
@@ -229,7 +229,7 @@ class ScreenLayoutCodecTest {
         )
         assertProblem(
             "`areas`, `left`: `audio` can't go in a panel (\"More\"). Its version `bar` can.",
-            file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": [{ "module": "audio", "version": "button" }] }]"""))
+            file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": [{ "widget": "audio", "version": "button" }] }]"""))
         )
         assertProblem(
             "`rest` can't be in a panel: it has to be on the screen itself.",
@@ -257,21 +257,21 @@ class ScreenLayoutCodecTest {
     }
 
     @Test
-    fun `leaving out any required module is refused at every moment it's needed`() {
-        for (module in LayoutModule.values().filter { it.level != LayoutLevel.Optional }) {
+    fun `leaving out any required widget is refused at every moment it's needed`() {
+        for (widget in LayoutWidget.values().filter { it.level != LayoutLevel.Optional }) {
             val without = areas.mapValues { (_, v) ->
-                v.replace(Regex("\"${module.id}\",? ?"), "").replace(", ]", "]").replace(",  ]", "]").replace("[], ", "")
+                v.replace(Regex("\"${widget.id}\",? ?"), "").replace(", ]", "]").replace(",  ]", "]").replace("[], ", "")
             }.mapValues { it.value.replace(Regex(""", \]"""), "]") }
             val found = problems(file(areaChanges = without))
-            val at = when (val l = module.level) {
+            val at = when (val l = widget.level) {
                 is LayoutLevel.OnScreen -> l.moments
                 is LayoutLevel.Reachable -> l.moments
                 LayoutLevel.Optional -> emptySet()
             }
             assertEquals(1, found.size, found.toString())
-            assertTrue(found.single().startsWith("`${module.id}` "), found.single())
-            val said = found.single().removePrefix("`${module.id}` ")
-            LayoutMoment.values().forEach { assertEquals(it in at, said.contains("`${it.id}`"), "${module.id} at ${it.id}: $said") }
+            assertTrue(found.single().startsWith("`${widget.id}` "), found.single())
+            val said = found.single().removePrefix("`${widget.id}` ")
+            LayoutMoment.values().forEach { assertEquals(it in at, said.contains("`${it.id}`"), "${widget.id} at ${it.id}: $said") }
         }
     }
 
@@ -303,7 +303,7 @@ class ScreenLayoutCodecTest {
     }
 
     @Test
-    fun `a module is on the screen once`() {
+    fun `a widget is on the screen once`() {
         assertProblem(
             "`demo` is in the layout more than once at `ready`, `lifting`, `set` and `rest`. Keep one of them.",
             file(areaChanges = mapOf("bottom" to """["demo"]""", "back" to """{ "show": "demo" }"""))
@@ -324,7 +324,7 @@ class ScreenLayoutCodecTest {
             file(areaChanges = mapOf("lower" to """["weight-steps", [["navigate", "demo", "arm-setup", "symmetry", "speed", "coach"], "finish"], [["last-time", "up-next", "records", "heart-rate", "program"], "exercise"]]""", "upper" to """[["reps", "log-set"], "rest"]"""))
         ).single()
         assertTrue(
-            Regex("The rows with required modules need 1\\d{3} dp of height with the dial at its smallest, and the screen has 1402 dp\\. The most is in `lower`: \\d+ dp, .*").matches(tall),
+            Regex("The rows with required widgets need 1\\d{3} dp of height with the dial at its smallest, and the screen has 1402 dp\\. The most is in `lower`: \\d+ dp, .*").matches(tall),
             tall
         )
     }
@@ -351,7 +351,7 @@ class ScreenLayoutCodecTest {
         )
         ok(with("[$top, [\"attachment\", \"records\"]]", "[\"rest\", $low, \"finish\"]"))
         val found = problems(with("[$top, [\"attachment\", \"records\"], \"up-next\"]", "[\"up-next\", \"rest\", $low, \"finish\"]")).single()
-        assertTrue(found.startsWith("The rows with required modules need"), found)
+        assertTrue(found.startsWith("The rows with required widgets need"), found)
     }
 
     @Test
@@ -362,7 +362,7 @@ class ScreenLayoutCodecTest {
         ok(file(areaChanges = mapOf("left" to panels, "upper" to split)))
         // 570 dp of buttons beside the dial, and rows of 78 (top), 324 (upper), 166 (lower) and 326 (bottom).
         assertProblem(
-            "The rows with required modules need 1464 dp of height with the dial at its smallest, and the screen has 1402 dp. " +
+            "The rows with required widgets need 1464 dp of height with the dial at its smallest, and the screen has 1402 dp. " +
                 "The most is in `left`: 570 dp, with room kept for every moment. Nothing beside the dial folds, so move something out of `left`.",
             file(areaChanges = mapOf("left" to panels, "right" to null, "upper" to split, "bottom" to """["modes", "attachment"]"""))
         )
@@ -387,8 +387,8 @@ class ScreenLayoutCodecTest {
         val layout = ok(
             file(mapOf("moments" to """{ "rest": { "bottom": ["up-next"] } }""", "freeLift" to """{ "moments": { "rest": { "bottom": ["records"] } } }"""))
         )
-        fun bottom(s: LayoutScreens) = (s.at(LayoutMoment.REST).itemsIn(LayoutArea.BOTTOM).single() as LayoutItem.Module).module
-        assertEquals(LayoutModule.UP_NEXT to LayoutModule.RECORDS, bottom(layout.guided) to bottom(layout.freeLift))
+        fun bottom(s: LayoutScreens) = (s.at(LayoutMoment.REST).itemsIn(LayoutArea.BOTTOM).single() as LayoutItem.Widget).widget
+        assertEquals(LayoutWidget.UP_NEXT to LayoutWidget.RECORDS, bottom(layout.guided) to bottom(layout.freeLift))
     }
 
     @Test
@@ -399,6 +399,6 @@ class ScreenLayoutCodecTest {
         ok(file(mapOf("moments" to "{ $rest }")))
         ok(file(mapOf("moments" to "{ $lifting }")))
         val found = problems(file(mapOf("moments" to "{ $rest, $lifting }"))).single()
-        assertTrue(found.startsWith("The rows with required modules need") && found.contains("with room kept for every moment"), found)
+        assertTrue(found.startsWith("The rows with required widgets need") && found.contains("with room kept for every moment"), found)
     }
 }

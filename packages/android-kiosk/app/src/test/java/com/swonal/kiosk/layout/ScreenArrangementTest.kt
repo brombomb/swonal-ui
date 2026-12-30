@@ -54,7 +54,7 @@ class ScreenArrangementTest {
     @Test
     fun `what can't be drawn yet is said, not drawn wrong`() {
         assertNotYet("it has a row today's screen doesn't have", changed("\"last-time\", " to ""))
-        assertNotYet("it has a row today's screen doesn't have", changed(""""up-next"""" to """{ "module": "up-next", "version": "compact" }"""))
+        assertNotYet("it has a row today's screen doesn't have", changed(""""up-next"""" to """{ "widget": "up-next", "version": "compact" }"""))
         assertNotYet("it has a row today's screen doesn't have", changed("""["heart-rate", "coach"], "music", "audio"""" to """["heart-rate", "coach"], "music""""))
         assertNotYet("a part of today's screen is left out", changed("\"program\"," to ""))
         assertNotYet("its dial is not in the middle", changed("\"middle\"" to "\"low\""))
@@ -63,7 +63,7 @@ class ScreenArrangementTest {
         assertNotYet("the weight buttons and records are not right under the dial", changed("""["weight-steps", "records"]""" to """["records", "weight-steps"]""").let {
             it.replace("""["records", "weight-steps"]""", """[["heart-rate", "coach"], "weight-steps", "records"]""").replace("""[["heart-rate", "coach"], "music"""", """["music"""")
         })
-        assertNotYet("something is behind the modules", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))
+        assertNotYet("something is behind the widgets", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))
         assertNotYet("it is different in Free Lift", changed(""""moments": {""" to """"freeLift": { "areas": { "edges": [] } }, "moments": {"""))
     }
 
