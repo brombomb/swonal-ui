@@ -586,6 +586,32 @@ async def test_nothing_engages_while_waking(tablet):
     assert _awake(tablet.bridge)
 
 
+async def test_a_debounced_press_while_waking_reads_as_asleep_too(tablet, monkeypatch):
+    await tablet.asleep()
+    sent = []
+
+    async def broadcast(payload):
+        sent.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", tablet.bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", broadcast)
+
+    def during_handshake():
+        asyncio.run_coroutine_threadsafe(
+            daemon_main.handle_ble_event(
+                {"type": "handle_event", "action": "toggle_weight", "debounced": True}
+            ),
+            loop,
+        ).result(2.0)
+
+    loop = asyncio.get_running_loop()
+    tablet.second.bring_up = during_handshake
+    await tablet.bridge.wake_from_sleep("test")
+    assert [m.get("reason") for m in sent if m["type"] == "safety_event"] == ["SLEEPING"]
+    assert "enable_resistance" not in _writes(tablet.log, "second")
+    assert _awake(tablet.bridge)
+
+
 async def test_weight_off_while_waking_goes_out_at_once_on_the_live_link(tablet):
     await tablet.asleep()
     tablet.bridge._stop_sleep_watch()

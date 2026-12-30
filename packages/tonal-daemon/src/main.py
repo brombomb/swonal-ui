@@ -245,9 +245,12 @@ async def handle_ble_event(event: dict) -> None:
                 return
             await _broadcast_payload(json.dumps(event))
             return
-        await _refuse_press_during_engage_hold(
-            ModeSwitchEngageRefused(reason), " (a press inside the debounce window)"
-        )
+        refusal = ModeSwitchEngageRefused(reason)
+        try:
+            motor._check_engage_block()
+        except ModeSwitchEngageRefused as exc:
+            refusal = exc  # the typed one: SLEEPING while waking
+        await _refuse_press_during_engage_hold(refusal, " (a press inside the debounce window)")
         await _broadcast_payload(json.dumps(event))
         return
     if motor is not None:
