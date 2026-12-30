@@ -52,6 +52,7 @@ import { flattenTemplateBlocks, hasCompleteProgramTargets, useSwonalState } from
 import { LiveRepAnalysis } from './LiveRepAnalysis';
 import { tracksLegs } from '../utils/poseOverlay';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { HealthBanner } from './HealthBanner';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
@@ -1984,6 +1985,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </div>
         )}
 
+        <HealthBanner className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6 pt-3" />
+
         {/* Main Content */}
         <main className="max-w-lg lg:max-w-6xl mx-auto w-full px-4 lg:px-6 py-4 lg:py-6 pb-6 space-y-4 lg:space-y-6">
           {!showInitialBootstrapState && isSyncHub && users.length === 0 && (
@@ -2845,7 +2848,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             className="w-2.5 h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: owner?.accentColor ?? 'var(--accent-primary)' }}
                           />
-                          <p className="font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
+                          <p className="min-w-0 font-extrabold text-sm break-words sm:truncate">{tpl.name}</p>
                         </div>
                         <p className="text-xs opacity-70 truncate mt-0.5">
                           {owner?.name} • {tpl.blocks.length} blocks
@@ -2951,7 +2954,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     style={{ borderColor: 'var(--border-subtle)' }}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <select
                           value={block.blockType}
                           onChange={(e) =>

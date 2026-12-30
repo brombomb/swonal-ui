@@ -221,6 +221,10 @@ The `swonal-data` volume is mounted at `/data` inside the container and stores:
 
 If you prefer a host directory instead of a Docker named volume, replace `swonal-data:/data` in `docker-compose.server.yml` with a bind mount such as `./swonal-data:/data`.
 
+### Sync and Backup Warnings
+
+The dashboard shows a banner on the companion and settings pages when data is at risk: the Tonal saved a workout that has not arrived for 2 hours, its sync has been refused or failing for 2 hours, or the newest backup is over 48 hours old or missing. A Tonal that is switched off with nothing left to send raises nothing. Signed-in callers get the same list, with the last sync and backup times, from `GET /api/health`.
+
 ### Migrating / Restoring a Backup from the Android Kiosk APK
 
 > **Important (SQLite schema difference):** Do **not** replace `/data/swonal.db` directly with a `swonal-backup.db` downloaded from the Android APK (`:53013`). The Android APK stores data in `snake_case` tables (`users`, `workout_sessions`, `set_logs`, etc.), whereas `server-app` uses Prisma `PascalCase` tables (`User`, `WorkoutSession`, `SetLog`, etc.), so dropping an APK `.db` file into `/data/swonal.db` causes `prisma db push` on startup to abort with a data-loss warning.

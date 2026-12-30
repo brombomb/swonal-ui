@@ -35,6 +35,8 @@ class AutoCompleteSetTimerTest {
         /** The caller's set ([SetRepTracker.generation]). */
         var setGeneration = 0L
         var startPointMoved = false
+        /** The set is short of its step's target. */
+        var paused = false
 
         fun frame(leftVel: Double = 0.0, rightVel: Double = 0.0): Boolean {
             val f = TelemetryFrame(
@@ -46,7 +48,7 @@ class AutoCompleteSetTimerTest {
             )
             val result = timer.onFrame(
                 now, f, setKey, context, durationSec,
-                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration
+                repCount = reps, heldReps = reps + handReps, setGeneration = setGeneration, paused = paused
             )
             if (result) fired++
             now += frameMs
@@ -691,6 +693,92 @@ class AutoCompleteSetTimerTest {
         sim.hold(1_500)
         assertNotNull(sim.timer.countdown)
         sim.hold(5_000)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a paused set that goes on learns its rest point again, so a hold at the old bottom isn't rest`() {
+        val sim = Sim(durationSec = 5)
+        sim.paused = true
+        sim.rep()
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "the pause runs the weight-off countdown")
+        // Closer to the arm now: the reps run from 20 to 80, and the old bottom (60) is most of the way up.
+        sim.left = 20.0
+        sim.right = 20.0
+        sim.weightOn = true
+        sim.frame()
+        assertNull(sim.timer.countdown, "turning the weight on ends it")
+        // Bracing at the new bottom, or holding at the old one on the way up, before the first new rep.
+        sim.hold(10_000)
+        sim.moveTo(60.0, 1_000)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        sim.moveTo(80.0, 500)
+        sim.moveTo(20.0, 1_400)
+        sim.reps = 3
+        sim.frame()
+        sim.moveTo(80.0, 1_400)
+        sim.moveTo(60.0, 500)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        // The new bottom is learned: resting there under load starts it.
+        sim.moveTo(20.0, 1_000)
+        sim.reps = 4
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown)
+        // Lifting off again stops it, and the weight off starts it for the whole count.
+        sim.moveTo(60.0, 700)
+        assertNull(sim.timer.countdown)
+        sim.weightOn = false
+        sim.hold(5_500)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a pause that ends with the rep that reaches the target still forgets the old rest point`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.paused = true
+        sim.weightOn = false
+        sim.frame()
+        // The first frame with the weight on already brings the last rep; the reps now run from 20 to 80.
+        sim.left = 20.0
+        sim.right = 20.0
+        sim.weightOn = true
+        sim.reps = 3
+        sim.frame()
+        sim.paused = false
+        sim.moveTo(80.0, 1_400)
+        sim.moveTo(60.0, 500)
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `a ✕ during the pause ends with the first rep after it`() {
+        val sim = Sim(durationSec = 5)
+        sim.paused = true
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        sim.timer.cancel()
+        sim.weightOn = true
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(6_000)
+        assertNull(sim.timer.countdown, "still held off: nothing counted since")
+        sim.weightOn = true
+        sim.frame()
+        sim.reps = 2
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(5_500)
         assertEquals(1, sim.fired)
     }
 

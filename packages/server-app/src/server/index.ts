@@ -50,6 +50,7 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { createThemeRouter, themeBodyErrorHandler } from './routes/themeRoutes';
 import { ThemeLibrary } from './themes/themeLibrary';
 import { startScheduledBackupLoop } from './services/backupService';
+import { createRejectionRecorder, recordKioskPushFailed, recordKioskSessionEvent } from './services/healthService';
 import { getServerConfig } from './config';
 import { isDirectLocalhost, isRequestAuthenticated } from './services/authService';
 import {
@@ -215,13 +216,25 @@ export async function createSwonalServer(
   );
   const jsonParserDefault = express.json({ limit: '2mb' });
   app.use((req, res, next) => {
-    // /api/admin/restore/* uses route-specific larger body parsers mounted after /api auth.
-    const restorePath = req.path.replace(/\/+$/, '').toLowerCase();
-    if (restorePath === '/api/admin/restore/json' || restorePath === '/api/admin/restore/db') {
+    // /api/admin/restore/* and /api/media/upload use route-specific larger body parsers mounted after /api auth.
+    const routePath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (
+      routePath === '/api/admin/restore/json' ||
+      routePath === '/api/admin/restore/db' ||
+      routePath === '/api/media/upload'
+    ) {
       next();
       return;
     }
     jsonParserDefault(req, res, next);
+  });
+  // A push whose body can't be read never reaches its route.
+  app.use('/api/sync/push', (err: { status?: number }, req: Request, _res: Response, next: NextFunction) => {
+    if (isRequestAuthenticated(req)) {
+      const reason = err.status === 413 ? 'The upload is too large for this server.' : 'The upload could not be read.';
+      void recordKioskPushFailed(req.headers, new Error(reason));
+    }
+    next(err);
   });
 
   homeAssistantBus.init();
@@ -237,6 +250,10 @@ export async function createSwonalServer(
     let name: string;
     try { name = path.basename(path.posix.normalize(decodeURIComponent(req.path))); }
     catch { res.status(400).end(); return; }
+    if (path.extname(name).toLowerCase() === '.svg') {
+      res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.set('X-Content-Type-Options', 'nosniff');
+    }
     if (/^program-.*\.mp4$/i.test(name)) {
       res.set('Cache-Control', 'private, no-store');
       if (!isRequestAuthenticated(req)) {
@@ -276,6 +293,7 @@ export async function createSwonalServer(
   });
 
   const stopBackupLoop = startScheduledBackupLoop(prisma);
+  const recordSyncRejected = createRejectionRecorder();
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
@@ -1158,6 +1176,7 @@ export async function createSwonalServer(
 
   syncWss.on('connection', (client, req) => {
     if (!isRequestAuthenticated(req)) {
+      void recordSyncRejected(req.headers);
       client.close(4401, 'Unauthorized');
       return;
     }
@@ -1187,6 +1206,7 @@ export async function createSwonalServer(
           broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
         } else if (type === 'session_event' && typeof msg.eventType === 'string') {
+          void recordKioskSessionEvent(msg.eventType);
           void homeAssistantBus.publishSessionEvent(
             msg.eventType,
             (typeof msg.payload === 'object' && msg.payload !== null ? msg.payload : {}) as Record<string, unknown>
@@ -1263,6 +1283,7 @@ export async function createSwonalServer(
       return;
     }
     if (!isRequestAuthenticated(req)) {
+      if (req.path.startsWith('/sync/')) void recordSyncRejected(req.headers);
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
@@ -1293,9 +1314,23 @@ export async function createSwonalServer(
   );
 
   // Exercise form media manifest & upload for Server -> Kiosk offline media sync
-  const ALLOWED_MEDIA_EXTS = new Set(['.mp4', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp', '.svg']);
+  // Exclude .svg from uploads to prevent stored same-origin XSS if opened directly under /media/.
+  const ALLOWED_MEDIA_EXTS = new Set(['.mp4', '.webm', '.gif', '.png', '.jpg', '.jpeg', '.webp']);
+  const RESERVED_MEDIA_UPLOAD_RE = /^(?:program-|form-demo-).*\.mp4$/i;
   const MAX_MEDIA_FILE_BYTES = 50 * 1024 * 1024;
   const SAFE_MEDIA_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
+  const mediaHashCache = new Map<string, { sizeBytes: number; mtimeMs: number; sha256: string }>();
+  const mediaHashGeneration = new Map<string, number>();
+
+  async function hashFileSha256(fullPath: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const hash = crypto.createHash('sha256');
+      const stream = fs.createReadStream(fullPath);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('error', reject);
+      stream.on('end', () => resolve(hash.digest('hex')));
+    });
+  }
 
   const mediaManifestLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -1311,24 +1346,47 @@ export async function createSwonalServer(
     legacyHeaders: false,
   });
 
-  app.get('/api/media/manifest', mediaManifestLimiter, (_req, res) => {
+  app.get('/api/media/manifest', mediaManifestLimiter, async (_req, res) => {
     try {
-      const entries = fs.existsSync(resolvedMediaDir) ? fs.readdirSync(resolvedMediaDir) : [];
+      const entries = fs.existsSync(resolvedMediaDir)
+        ? await fs.promises.readdir(resolvedMediaDir)
+        : [];
+      const seen = new Set<string>();
       const files: Array<{ path: string; sha256: string; sizeBytes: number; updatedAtMs: number }> = [];
       for (const name of entries) {
         if (!SAFE_MEDIA_FILENAME.test(name) || name.startsWith('.')) continue;
         const ext = path.extname(name).toLowerCase();
         if (!ALLOWED_MEDIA_EXTS.has(ext)) continue;
         const full = path.join(resolvedMediaDir, name);
-        const stat = fs.lstatSync(full);
+        let stat: fs.Stats;
+        try {
+          stat = await fs.promises.lstat(full);
+        } catch {
+          continue;
+        }
         if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0 || stat.size > MAX_MEDIA_FILE_BYTES) continue;
-        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        seen.add(name);
+        const mtimeMs = Math.floor(stat.mtimeMs);
+        const cached = mediaHashCache.get(name);
+        let sha256: string;
+        if (cached && cached.sizeBytes === stat.size && cached.mtimeMs === mtimeMs) {
+          sha256 = cached.sha256;
+        } else {
+          const gen = mediaHashGeneration.get(name) ?? 0;
+          sha256 = await hashFileSha256(full);
+          if ((mediaHashGeneration.get(name) ?? 0) === gen) {
+            mediaHashCache.set(name, { sizeBytes: stat.size, mtimeMs, sha256 });
+          }
+        }
         files.push({
           path: `media/${name}`,
-          sha256: hash,
+          sha256,
           sizeBytes: stat.size,
-          updatedAtMs: Math.floor(stat.mtimeMs),
+          updatedAtMs: mtimeMs,
         });
+      }
+      for (const cachedName of mediaHashCache.keys()) {
+        if (!seen.has(cachedName)) mediaHashCache.delete(cachedName);
       }
       res.json({ files });
     } catch (err) {
@@ -1340,7 +1398,13 @@ export async function createSwonalServer(
     try {
       const rawName = typeof req.body?.filename === 'string' ? path.basename(req.body.filename.trim()) : '';
       const rawB64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64.trim() : '';
-      if (!rawName || !SAFE_MEDIA_FILENAME.test(rawName) || rawName.startsWith('.') || rawName.includes('..')) {
+      if (
+        !rawName ||
+        !SAFE_MEDIA_FILENAME.test(rawName) ||
+        rawName.startsWith('.') ||
+        rawName.includes('..') ||
+        RESERVED_MEDIA_UPLOAD_RE.test(rawName)
+      ) {
         res.status(400).json({ error: 'Invalid media filename' });
         return;
       }
@@ -1359,9 +1423,11 @@ export async function createSwonalServer(
         return;
       }
       const dest = path.join(resolvedMediaDir, rawName);
-      const tmp = path.join(resolvedMediaDir, `.upload-${Date.now()}-${rawName}.tmp`);
+      const tmp = path.join(resolvedMediaDir, `.upload-${crypto.randomUUID()}-${rawName}.tmp`);
       fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, dest);
+      mediaHashCache.delete(rawName);
+      mediaHashGeneration.set(rawName, (mediaHashGeneration.get(rawName) ?? 0) + 1);
       broadcastToSyncClients({ type: 'sync_poke' });
       res.status(201).json({ ok: true, mediaUrl: `/media/${rawName}`, sizeBytes: data.length });
     } catch (err) {
@@ -1397,105 +1463,159 @@ export async function createSwonalServer(
   };
 
   // Built-in MCP SSE Transport
+  const mcpLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
   const sseTransports = new Map<
     string,
     { transport: SSEServerTransport; server: ReturnType<typeof createSwonalMcpServer> }
   >();
 
-  app.get('/mcp/sse', async (req, res) => {
-    if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
+  app.get('/mcp/sse', mcpLimiter, async (req, res, next) => {
+    try {
+      if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      // Disable reverse-proxy (Nginx/Cloudflare/Caddy) buffering and Nagle delay so large
+      // SSE JSON-RPC payloads (e.g. unfiltered 50-exercise catalog) flush immediately.
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      req.socket.setNoDelay(true);
+
+      const transport = new SSEServerTransport('/mcp/messages', res);
+      const mcp = createSwonalMcpServer(mcpOptions);
+      sseTransports.set(transport.sessionId, { transport, server: mcp });
+
+      res.on('close', () => {
+        sseTransports.delete(transport.sessionId);
+        void mcp.close().catch(() => {});
+      });
+
+      await mcp.connect(transport);
+    } catch (err) {
+      if (!res.headersSent) next(err);
     }
-    // Disable reverse-proxy (Nginx/Cloudflare/Caddy) buffering and Nagle delay so large
-    // SSE JSON-RPC payloads (e.g. unfiltered 50-exercise catalog) flush immediately.
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    req.socket.setNoDelay(true);
-
-    const transport = new SSEServerTransport('/mcp/messages', res);
-    const mcp = createSwonalMcpServer(mcpOptions);
-    sseTransports.set(transport.sessionId, { transport, server: mcp });
-
-    res.on('close', () => {
-      sseTransports.delete(transport.sessionId);
-      void mcp.close().catch(() => {});
-    });
-
-    await mcp.connect(transport);
   });
 
-  app.post('/mcp/messages', async (req, res) => {
-    if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
+  app.post('/mcp/messages', mcpLimiter, async (req, res, next) => {
+    try {
+      if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const sessionId = String(req.query.sessionId || '');
+      const entry = sseTransports.get(sessionId);
+      if (!entry) {
+        res.status(404).json({ error: `Unknown MCP SSE sessionId: ${sessionId}` });
+        return;
+      }
+      await entry.transport.handlePostMessage(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) next(err);
     }
-    const sessionId = String(req.query.sessionId || '');
-    const entry = sseTransports.get(sessionId);
-    if (!entry) {
-      res.status(404).json({ error: `Unknown MCP SSE sessionId: ${sessionId}` });
-      return;
-    }
-    await entry.transport.handlePostMessage(req, res, req.body);
   });
 
   // Modern MCP Streamable HTTP Transport (2025-03-26 spec) at /mcp
+  const MAX_STREAMABLE_MCP_SESSIONS = 64;
+  const STREAMABLE_MCP_IDLE_TTL_MS = 60 * 60 * 1000;
   const streamableTransports = new Map<
     string,
-    { transport: StreamableHTTPServerTransport; server: ReturnType<typeof createSwonalMcpServer> }
+    {
+      transport: StreamableHTTPServerTransport;
+      server: ReturnType<typeof createSwonalMcpServer>;
+      lastSeenMs: number;
+    }
   >();
 
-  app.all('/mcp', async (req, res) => {
-    if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
-      res.status(401).json({ error: 'Authentication required' });
-      return;
+  const pruneStreamableSessions = (nowMs: number) => {
+    for (const [sid, entry] of streamableTransports) {
+      if (nowMs - entry.lastSeenMs > STREAMABLE_MCP_IDLE_TTL_MS) {
+        streamableTransports.delete(sid);
+        void entry.transport.close().catch(() => {});
+        void entry.server.close().catch(() => {});
+      }
     }
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    req.socket.setNoDelay(true);
+    while (streamableTransports.size >= MAX_STREAMABLE_MCP_SESSIONS) {
+      let oldestSid: string | null = null;
+      let oldestMs = Infinity;
+      for (const [sid, entry] of streamableTransports) {
+        if (entry.lastSeenMs < oldestMs) {
+          oldestMs = entry.lastSeenMs;
+          oldestSid = sid;
+        }
+      }
+      if (!oldestSid) break;
+      const evicted = streamableTransports.get(oldestSid);
+      streamableTransports.delete(oldestSid);
+      if (evicted) {
+        void evicted.transport.close().catch(() => {});
+        void evicted.server.close().catch(() => {});
+      }
+    }
+  };
 
-    const rawSessionId = req.headers['mcp-session-id'];
-    const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
+  app.all('/mcp', mcpLimiter, async (req, res, next) => {
+    try {
+      if (!isRequestAuthenticated(req, { allowQueryToken: true })) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      req.socket.setNoDelay(true);
 
-    if (sessionId) {
-      const existing = streamableTransports.get(sessionId);
-      if (!existing) {
-        res.status(404).json({
+      const rawSessionId = req.headers['mcp-session-id'];
+      const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
+
+      if (sessionId) {
+        const existing = streamableTransports.get(sessionId);
+        if (!existing) {
+          res.status(404).json({
+            jsonrpc: '2.0',
+            error: { code: -32001, message: `Unknown MCP session: ${sessionId}` },
+            id: null,
+          });
+          return;
+        }
+        existing.lastSeenMs = Date.now();
+        await existing.transport.handleRequest(req, res, req.body);
+        return;
+      }
+
+      if (req.method !== 'POST') {
+        res.status(400).json({
           jsonrpc: '2.0',
-          error: { code: -32001, message: `Unknown MCP session: ${sessionId}` },
+          error: { code: -32000, message: 'Bad Request: Missing mcp-session-id header' },
           id: null,
         });
         return;
       }
-      await existing.transport.handleRequest(req, res, req.body);
-      return;
-    }
 
-    if (req.method !== 'POST') {
-      res.status(400).json({
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Bad Request: Missing mcp-session-id header' },
-        id: null,
+      const mcp = createSwonalMcpServer(mcpOptions);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => crypto.randomUUID(),
+        onsessioninitialized: (sid) => {
+          pruneStreamableSessions(Date.now());
+          streamableTransports.set(sid, { transport, server: mcp, lastSeenMs: Date.now() });
+        },
       });
-      return;
+      transport.onclose = () => {
+        if (transport.sessionId) {
+          streamableTransports.delete(transport.sessionId);
+        }
+        void mcp.close().catch(() => {});
+      };
+
+      await mcp.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) next(err);
     }
-
-    const mcp = createSwonalMcpServer(mcpOptions);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => crypto.randomUUID(),
-      onsessioninitialized: (sid) => {
-        streamableTransports.set(sid, { transport, server: mcp });
-      },
-    });
-    transport.onclose = () => {
-      if (transport.sessionId) {
-        streamableTransports.delete(transport.sessionId);
-      }
-      void mcp.close().catch(() => {});
-    };
-
-    await mcp.connect(transport);
-    await transport.handleRequest(req, res, req.body);
   });
 
   // Serve built Vite portrait kiosk & companion UI when present
@@ -1586,6 +1706,11 @@ export async function createSwonalServer(
         await transport.close().catch(() => {});
       }
       sseTransports.clear();
+      for (const { transport, server: mcpServer } of streamableTransports.values()) {
+        await transport.close().catch(() => {});
+        await mcpServer.close().catch(() => {});
+      }
+      streamableTransports.clear();
       for (const client of wss.clients) {
         client.terminate();
       }
