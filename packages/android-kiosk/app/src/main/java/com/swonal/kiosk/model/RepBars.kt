@@ -10,7 +10,6 @@ import kotlin.math.sqrt
 data class RepBar(val leftWatts: Double?, val rightWatts: Double?, val lighter: Boolean) {
     /** Both cables together, or null with no data. */
     val totalWatts: Double? get() = if (leftWatts == null && rightWatts == null) null else (leftWatts ?: 0.0) + (rightWatts ?: 0.0)
-
 }
 
 /** What one arm's half of a rep's slot shows: its bar, the "no reading" outline, or nothing (that arm didn't do the rep). */
@@ -43,6 +42,10 @@ data class RepBarsState(
 
     val lastRep: RepBar? get() = reps.lastOrNull()
 
+    /** The newest rep's watts, or null with no data or a cable's reading missing: half a rep's isn't its power. */
+    val shownWatts: Double?
+        get() = lastRep?.takeIf { half(it, true) != RepHalf.NO_READING && half(it, false) != RepHalf.NO_READING }?.totalWatts
+
     /** The tallest single bar: the shared scale of both arms. */
     val scaleWatts: Double get() = reps.maxOfOrNull { max(it.leftWatts ?: 0.0, it.rightWatts ?: 0.0) } ?: 0.0
 
@@ -53,8 +56,7 @@ data class RepBarsState(
     val dropPct: Int?
         get() {
             val rep = lastRep?.takeIf { !it.lighter } ?: return null
-            val last = rep.totalWatts ?: return null
-            if (half(rep, true) == RepHalf.NO_READING || half(rep, false) == RepHalf.NO_READING) return null
+            val last = shownWatts ?: return null
             val best = reps
                 .filter { (it.leftWatts == null) == (rep.leftWatts == null) && (it.rightWatts == null) == (rep.rightWatts == null) }
                 .mapNotNull { it.totalWatts }.maxOrNull()?.takeIf { it > 0.0 } ?: return null
@@ -67,7 +69,7 @@ data class RepBarsState(
     fun description(): String {
         if (isEmpty) return "Rep power. Ready."
         val arm = lastRep?.let { soloArm(it) }?.let { ", $it arm," }.orEmpty()
-        val last = lastRep?.totalWatts?.let { "last rep$arm ${it.roundToInt()} watts" } ?: "no power reading for the last rep"
+        val last = shownWatts?.let { "last rep$arm ${it.roundToInt()} watts" } ?: "no power reading for the last rep"
         val drop = dropPct?.let { ", $it percent under the best" }.orEmpty()
         val noun = if (reps.size == 1 && goal == null) "rep" else "reps"
         val count = "${reps.size}" + goal?.let { " of $it" }.orEmpty() + " $noun"
@@ -162,6 +164,8 @@ class RepBarsModel {
         private var size = 0
         private var next = 0
         private var lastFrameMs = 0L
+        /** After a hiccup, the position found then: when it was first shown is unknown, so speed starts after it. */
+        private var skip = Double.NaN
         private var bottom = 0.0
         private var top = 0.0
         var stroke: Stroke? = null
@@ -175,13 +179,14 @@ class RepBarsModel {
         fun restart() {
             finish()
             size = 0
+            skip = Double.NaN
         }
 
         /** A new set: nothing lifted so far is its. */
         fun clear() {
             pending.clear()
             stroke = null
-            if (size > 0) bottom = positions[(next + HISTORY - 1) % HISTORY]
+            if (size > 0) bottom = positions[(next + HISTORY - 1) % HISTORY] else if (!skip.isNaN()) bottom = skip
         }
 
         /**
@@ -189,17 +194,27 @@ class RepBarsModel {
          * way ends the pull out to the start position.
          */
         fun sample(timeMs: Long, position: Double, loadLb: Double, splitAtPause: Boolean): Boolean {
-            val last = (next + HISTORY - 1) % HISTORY
-            if (size > 0 && (timeMs - lastFrameMs !in 0L..MAX_GAP_MS || kotlin.math.abs(position - positions[last]) > MAX_STEP)) restart()
+            if (size > 0 || !skip.isNaN()) {
+                val gap = timeMs - lastFrameMs
+                val before = if (size > 0) positions[(next + HISTORY - 1) % HISTORY] else skip
+                if (gap !in 0L..MAX_STROKE_GAP_MS || kotlin.math.abs(position - before) > MAX_STEP) {
+                    restart()
+                } else if (gap > MAX_GAP_MS) {
+                    // The stroke goes on; only the speed reading starts again
+                    size = 0
+                    skip = position
+                }
+            }
             lastFrameMs = timeMs
-            if (size == 0) {
+            if (size == 0 && skip.isNaN()) {
                 bottom = position
                 top = position
             }
             var speed = 0.0
             var movedOut = false
             // A position the board hasn't updated says nothing about speed
-            if (size == 0 || position != positions[(next + HISTORY - 1) % HISTORY]) {
+            if (position != skip && (size == 0 || position != positions[(next + HISTORY - 1) % HISTORY])) {
+                skip = Double.NaN
                 val held = (next + HISTORY - 1) % HISTORY
                 // After a hold, the old position was there until the board's last update: nothing before counts
                 if (size > 0 && timeMs - times[held] > HOLD_MS) {
@@ -272,7 +287,8 @@ class RepBarsModel {
          */
         fun open(leadingIn: Boolean): ArrayList<Stroke> {
             val strokes = ArrayList<Stroke>(pending)
-            stroke?.takeIf { !it.credited }?.let { strokes.add(it) }
+            // Not yet a rep's length, it says nothing about which stroke was the way out
+            stroke?.takeIf { !it.credited && it.travel >= MIN_STROKE }?.let { strokes.add(it) }
             val newest = strokes.lastOrNull()
             if (leadingIn && newest != null) strokes.removeAll { it.bottom < newest.bottom - max(newest.travel, MIN_STROKE) }
             return strokes
@@ -376,7 +392,10 @@ class RepBarsModel {
             if (counted > 0) leadingIn = false
             dirty = true
         }
-        lighterSeen = lighterReps
+        if (lighterSeen != lighterReps) {
+            lighterSeen = lighterReps
+            dirty = true
+        }
         if (assist != lighterAssist) {
             assist = lighterAssist
             dirty = true
@@ -406,8 +425,13 @@ class RepBarsModel {
             if (travels.isNotEmpty()) repTravel = max(repTravel, travels[minOf(count, travels.size) - 1])
         }
         val shortest = max(MIN_STROKE, repTravel * TWITCH_FRACTION)
-        val lefts = left.open(leadingIn).filter { it.travel >= shortest }
-        val rights = right.open(leadingIn).filter { it.travel >= shortest }
+        var lefts = left.open(leadingIn).filter { it.travel >= shortest }
+        var rights = right.open(leadingIn).filter { it.travel >= shortest }
+        // Counted before it rose a rep's length, with nothing else to take: the stroke under way is the rep's
+        if (lefts.isEmpty() && rights.isEmpty()) {
+            lefts = listOfNotNull(left.stroke?.takeUnless { it.credited })
+            rights = listOfNotNull(right.stroke?.takeUnless { it.credited })
+        }
         // One entry per lift, in time order: a left and a right that rose together, or one arm's stroke
         val lifts = ArrayList<Pair<Stroke?, Stroke?>>(lefts.size + rights.size)
         var l = 0
@@ -438,9 +462,12 @@ class RepBarsModel {
         right.pending.clear()
     }
 
-    /** Whether two cables' strokes are one lift: they were rising together for half of the shorter rise or more. */
+    /**
+     * Whether two cables' strokes are one lift: they were rising together for half of the longer rise or more. Not
+     * the shorter: the other arm's stroke just begun has no length yet.
+     */
     private fun together(a: Stroke, b: Stroke): Boolean =
-        minOf(a.peakMs, b.peakMs) - maxOf(a.startMs, b.startMs) >= minOf(a.peakMs - a.startMs, b.peakMs - b.startMs) / 2
+        2 * (minOf(a.peakMs, b.peakMs) - maxOf(a.startMs, b.startMs)) >= maxOf(a.peakMs - a.startMs, b.peakMs - b.startMs)
 
     private fun isNextLift(before: Pair<Stroke?, Stroke?>, last: Pair<Stroke?, Stroke?>, repTravel: Double): Boolean {
         val (a, b) = last
@@ -463,8 +490,12 @@ class RepBarsModel {
         /** How often the board updates a position; unchanged for longer than [HOLD_MS], the cable was held. */
         const val BOARD_UPDATE_MS = 120L
         const val HOLD_MS = 180L
-        /** A longer pause between frames, or a bigger step (12 in), starts the reading again. */
+        /**
+         * A longer pause between frames starts the speed reading again, a much longer one (or a 12 in step) the
+         * stroke too.
+         */
         const val MAX_GAP_MS = 150L
+        const val MAX_STROKE_GAP_MS = 500L
         const val MAX_STEP = 12.0 * PER_INCH
         /** A stroke starts 0.8 in (2 cm) above its lowest point and ends 1.2 in (3 cm) under its highest. */
         const val STROKE_START = 0.8 * PER_INCH

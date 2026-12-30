@@ -486,6 +486,120 @@ class RepBarsTest {
     }
 
     @Test
+    fun `a short wobble after the rep does not delete it`() {
+        // A shift up after a pause at the top, and a bounce on the way down
+        listOf<Rig.() -> Unit>(
+            { still(16); move(205.0, 205.0, 100.0) },
+            { move(185.0, 185.0, 100.0); move(194.0, 194.0, 100.0) }
+        ).forEach { wobble ->
+            val rig = Rig()
+            rig.still()
+            rig.move(200.0, 200.0, 200.0)
+            rig.wobble()
+            rig.board = 1
+            rig.frame()
+            assertWatts(watts(20.0, 200.0), rig.reps.single().leftWatts)
+        }
+    }
+
+    @Test
+    fun `a rep counted before it has risen a rep's length still reads`() {
+        val rig = Rig()
+        rig.still()
+        rig.move(12.0, 12.0, 50.0)
+        rig.board = 1
+        rig.frame()
+        rig.move(90.0, 90.0, 120.0)
+        assertWatts(watts(20.0, 120.0), rig.reps.single().leftWatts)
+    }
+
+    @Test
+    fun `the other arm's early start is not part of this rep`() {
+        // One update before the count (a stroke of no length yet), and three
+        listOf<Rig.() -> Unit>(
+            {
+                move(60.0, 0.0, 100.0)
+                left = 65.0
+                right = 35.0
+                frame()
+                left = 70.0
+                frame()
+            },
+            {
+                move(50.0, 0.0, 100.0)
+                move(70.0, 30.0, 170.0)
+            }
+        ).forEach { overlap ->
+            val rig = Rig()
+            rig.still()
+            rig.overlap()
+            rig.board = 1
+            rig.frame()
+            rig.move(70.0, 70.0, 100.0)
+            rig.board = 2
+            rig.frame()
+            assertEquals(listOf(true to false, false to true), rig.sides())
+        }
+    }
+
+    @Test
+    fun `both arms counted part way up are one rep`() {
+        for (late in listOf(0, 3)) Rig().let {
+            it.lifts(listOf(0), listOf(late), 100, mapOf(18 to 1))
+            assertEquals(listOf(true to true), it.sides(), "$late frames late")
+        }
+        // 30% late, counted at the first arm's top
+        Rig().let {
+            it.lifts(listOf(0), listOf(8), 100, mapOf(27 to 1))
+            assertEquals(listOf(true to true), it.sides())
+        }
+    }
+
+    @Test
+    fun `a lighter mark on a rep already counted shows`() {
+        val rig = Rig()
+        rig.assist = "burnout"
+        rig.still()
+        rig.rep()
+        assertEquals(0, rig.state.lighterReps)
+        rig.lighter = 1
+        rig.sync()
+        assertEquals(1, rig.state.lighterReps)
+        assertTrue(rig.reps.single().lighter)
+    }
+
+    @Test
+    fun `half a reading shows no watts`() {
+        val missing = state(20.0 to 30.0, 20.0 to 30.0, 19.0 to null)
+        assertNull(missing.shownWatts)
+        assertTrue(missing.description().contains("no power reading"), missing.description())
+        assertEquals(50.0, state(20.0 to 30.0).shownWatts)
+        assertEquals(19.0, state(19.0 to null).shownWatts)
+    }
+
+    @Test
+    fun `a short hiccup in the frames keeps the stroke, and reads no speed across it`() {
+        val rig = Rig()
+        rig.still()
+        rig.move(150.0, 150.0, 150.0)
+        rig.timeMs += 160
+        rig.move(170.0, 170.0, 100.0)
+        rig.board = 1
+        rig.frame()
+        assertWatts(watts(20.0, 150.0), rig.reps.single().leftWatts)
+
+        // The speed read after it starts again from a fresh position, never too high
+        val after = Rig()
+        after.still()
+        after.move(20.0, 20.0, 100.0)
+        after.timeMs += 160
+        after.move(200.0, 200.0, 100.0)
+        after.board = 1
+        after.frame()
+        assertWatts(watts(20.0, 100.0), after.reps.single().leftWatts)
+    }
+
+    @Test
     fun `weight off, a lost link and replayed frames give nothing`() {
         listOf<Rig.() -> Unit>({ weightOn = false }, { stale = true }).forEach { spoil ->
             val rig = Rig()

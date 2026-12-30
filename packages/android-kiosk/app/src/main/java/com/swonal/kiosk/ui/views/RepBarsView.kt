@@ -121,7 +121,7 @@ class RepBarsView @JvmOverloads constructor(
         val after = newState.reps.size
         state = newState
         scale = newState.scaleWatts
-        wattsText = newState.lastRep?.totalWatts?.roundToInt()?.toString()
+        wattsText = newState.shownWatts?.roundToInt()?.toString()
         val drop = newState.dropPct
         noteText = when {
             newState.isEmpty -> "Ready"

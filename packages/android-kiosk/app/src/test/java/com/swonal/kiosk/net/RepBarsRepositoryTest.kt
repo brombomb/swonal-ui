@@ -83,7 +83,7 @@ class RepBarsRepositoryTest {
     private var position = 0.0
     private var reps = 0
 
-    private fun send(on: Boolean = true, snapshot: Boolean = false, repCount: Int = reps) {
+    private fun send(on: Boolean = true, snapshot: Boolean = false, repCount: Int = reps, fromServer: Boolean = snapshot) {
         clockMs += FRAME_MS
         val frame = TelemetryFrame(
                 weightEnabled = on, repCount = repCount, targetWeightLb = 20.0,
@@ -94,7 +94,7 @@ class RepBarsRepositoryTest {
                 snapshot = snapshot
             )
         // A frame the server replays from its cache is shown, never counted
-        if (snapshot) repo.handleServerMessageForTest(WsInboundMessage.Telemetry(frame))
+        if (fromServer) repo.handleServerMessageForTest(WsInboundMessage.Telemetry(frame))
         else repo.handleLocalTelemetryFrame(frame)
     }
 
@@ -120,9 +120,15 @@ class RepBarsRepositoryTest {
 
     @Test
     fun `a replayed frame adds no reading and no rep`() {
-        send()
-        repeat(10) { position += 5.0; send(snapshot = true, repCount = 3) }
+        // No live frame first: a fresh local one would make the repository drop the server's
+        repeat(8) { send(snapshot = true, repCount = 0) }
+        repeat(20) { position += 2.0; send(snapshot = true, repCount = 3) }
         assertTrue(repo.repBarsFlow.value.isEmpty)
+        // A live rep counted with the cables still: nothing of the replayed lift is its. Over the server too, as
+        // a change of telemetry source forgets the strokes by itself
+        send(repCount = 0, fromServer = true)
+        send(repCount = 1, fromServer = true)
+        assertNull(bars().single().totalWatts)
     }
 
     @Test
