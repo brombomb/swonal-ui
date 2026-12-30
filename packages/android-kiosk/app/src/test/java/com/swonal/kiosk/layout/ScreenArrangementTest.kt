@@ -43,7 +43,7 @@ class ScreenArrangementTest {
         assertEquals(
             ScreenArrangement.Result.Parts(
                 listOf(
-                    ScreenPart.PROGRAM, ScreenPart.EXERCISE_AND_SETUP, ScreenPart.TELEMETRY, ScreenPart.LOAD_STAGE,
+                    ScreenPart.PROGRAM, ScreenPart.EXERCISE_AND_SETUP, ScreenPart.PROGRESS, ScreenPart.TELEMETRY, ScreenPart.LOAD_STAGE,
                     ScreenPart.SET_DECK, ScreenPart.FOOTER, ScreenPart.DOCK
                 )
             ),

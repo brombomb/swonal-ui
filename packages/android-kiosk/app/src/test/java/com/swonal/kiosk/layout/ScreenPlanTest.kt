@@ -60,7 +60,7 @@ class ScreenPlanTest {
         assertEquals(listOf(TodayBox.TELEMETRY_SLOT, TodayBox.SET_DECK, null, null, null, null), plan.below.map { it.today })
         assertEquals(listOf(true, false, false, false, false, false), plan.below.map { it.timer })
         assertEquals(RestRule.AS_TODAY, plan.restRule)
-        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
+        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.PROGRESS, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
     }
 
     @Test
@@ -91,6 +91,20 @@ class ScreenPlanTest {
     }
 
     @Test
+    fun `on a built screen the routine progress card folds late, on today's screen first`() {
+        val upper = listOf("\"progress\"", head)
+        val lower = listOf(
+            "\"weight-steps\"", "\"last-time\"", telemetry, deck, "\"modes\"", "\"up-next\"", "\"records\"", "\"heart-rate\"", "\"audio\""
+        )
+        val rest = mapOf("lower" to lower.map { if (it == telemetry) "\"rest\"" else it })
+        val built = plan(file(upper, lower, rest).replace("[\"exercise\", \"last-time\", \"navigate\"]", "[\"exercise\", \"navigate\"]"))
+        assertEquals(TodayBox.PROGRESS, built.upper.first().today)
+        assertEquals(listOf("heart-rate", "symmetry speed", "audio", "up-next", "records", "last-time", "progress"), ids(built.foldOrder))
+        assertEquals("R.id.routineProgressStrip", source("ui/views/WorkoutColumnLayout.kt")
+            .substringAfter("val YIELDING_ROWS = intArrayOf(").substringBefore(","))
+    }
+
+    @Test
     fun `of two rows that fold alike the lower one goes first`() {
         val plan = plan(file(listOf("\"exercise\""), listOf("\"weight-steps\"", deck, "\"modes\"", """["attachment", "navigate"]""", "\"music\"", "\"heart-rate\"", "\"audio\"", "\"rest\"")))
         // Last the rest timer's own spot, which only gives its room while no timer runs.
@@ -100,7 +114,7 @@ class ScreenPlanTest {
     @Test
     fun `a widget left out hides its card on top of the lifter's settings`() {
         val noAudio = plan(classic.replace(", \"audio\"", ""))
-        assertEquals(setOf(WorkoutCard.COACH, WorkoutCard.AUDIO), noAudio.hiddenCards)
+        assertEquals(setOf(WorkoutCard.PROGRESS, WorkoutCard.COACH, WorkoutCard.AUDIO), noAudio.hiddenCards)
         val own = WorkoutLayout.of(mapOf(WorkoutCard.AUDIO to CardMode.BUTTON, WorkoutCard.UP_NEXT to CardMode.COMPACT))
         val shown = noAudio.over(own)
         assertFalse(shown.offersVoiceToggle, "Voice would start with no audio bar")
@@ -266,6 +280,16 @@ class ScreenPlanTest {
         val coach = view("inlineCoachRow").let { 2 * it.dpOf("paddingVertical") + view("btnOpenCoachModal").dpOf("layout_height") }
         assertEquals(coach, tallest(LayoutWidget.COACH))
 
+        // The routine progress card: the view's own sums.
+        val strip = source("ui/views/RoutineProgressStripView.kt")
+        fun dpOf(name: String) = number(strip, """const val $name = (\d+)f""")
+        assertEquals(
+            2 * dpOf("PAD_V") + dpOf("HEADER_H") + 2 * dpOf("GAP") + dpOf("BAR_ROW_H") + dpOf("CHIP_H"),
+            tallest(LayoutWidget.PROGRESS)
+        )
+        assertEquals(2 * dpOf("COMPACT_PAD_V") + dpOf("BAR_ROW_H"), tallest(LayoutWidget.PROGRESS, "compact"))
+        for (version in LayoutWidget.PROGRESS.versions) assertEquals(version.minHeightDp, tallest(LayoutWidget.PROGRESS, version.id))
+
         // The program: every row ProgramWeekView adds, its days at the strip's (larger) height.
         val week = source("ui/ProgramWeekView.kt")
         val rows = Regex("""= row\((?:if \(large\) )?(\d+)(?: else \d+)?(?:, (\d+))?\)""").findAll(week).toList()
@@ -291,8 +315,8 @@ class ScreenPlanTest {
         for (widget in listOf(LayoutWidget.FINISH, LayoutWidget.LOG_SET, LayoutWidget.REPS, LayoutWidget.RECORDS, LayoutWidget.NAVIGATE)) {
             assertEquals(tallest(widget), ScreenArrangement.keptDp(item(widget), true), widget.id)
         }
-        // These only change with another exercise or step, and swonal turns the weight off for that.
-        assertEquals(setOf(LayoutWidget.EXERCISE, LayoutWidget.UP_NEXT, LayoutWidget.MODES),
+        // These only change with another exercise, step or routine, and swonal turns the weight off for that.
+        assertEquals(setOf(LayoutWidget.EXERCISE, LayoutWidget.UP_NEXT, LayoutWidget.PROGRESS, LayoutWidget.MODES),
             LayoutWidget.values().filter { ScreenArrangement.keptDp(item(it), true) < tallest(it) }.toSet())
     }
 

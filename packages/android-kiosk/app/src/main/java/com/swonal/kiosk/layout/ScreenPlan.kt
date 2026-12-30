@@ -9,6 +9,7 @@ enum class TodayBox(val viewId: String) {
     PROGRAM("programStrip"),
     EXERCISE("exerciseHeaderCard"),
     SETUP("setupCard"),
+    PROGRESS("routineProgressStrip"),
     SET_DECK("setControlDeck"),
 
     /** Balance and speed with the rest timer in their place. */
@@ -60,7 +61,7 @@ data class PlanRow(
     private companion object {
         val SELF_FRAMED = setOf(
             LayoutWidget.HEART_RATE, LayoutWidget.COACH, LayoutWidget.PROGRAM, LayoutWidget.SYMMETRY,
-            LayoutWidget.SPEED, LayoutWidget.RECORDS, LayoutWidget.WEIGHT_STEPS
+            LayoutWidget.SPEED, LayoutWidget.RECORDS, LayoutWidget.WEIGHT_STEPS, LayoutWidget.PROGRESS
         )
     }
 }

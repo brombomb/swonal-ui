@@ -14,6 +14,7 @@
           "program",
           [["exercise", "last-time", "up-next", "navigate"], "demo"],
           [["arm-setup", "attachment"], "modes"],
+          "progress",
           ["reps", "log-set", "finish"],
           ["symmetry", "speed"]
         ],
@@ -27,6 +28,7 @@
             "program",
             [["exercise", "last-time", "up-next", "navigate"], "demo"],
             [["arm-setup", "attachment"], "modes"],
+            "progress",
             ["reps", "log-set", "finish"],
             "rest"
           ]
