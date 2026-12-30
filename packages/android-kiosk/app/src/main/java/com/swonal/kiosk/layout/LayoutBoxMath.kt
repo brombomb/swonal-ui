@@ -18,26 +18,29 @@ object LayoutBoxMath {
     /**
      * Which rows to fold, out of [order] (first to fold first). It starts from [keep] (empty while the weight is
      * off, so rows come back; the last answer while it may be on, so nothing comes back) and folds more only while
-     * [fits] says the dial hasn't its room. A row that gives the dial nothing, going by [dialHeight] after [fits],
-     * stays: it would be gone for no gain. [fits] is asked about every set before [takesRoom] is asked about it, and
-     * last about the answer.
+     * [fits] says the dial hasn't its room. Once it has, a row folded here that the dial can do without comes back,
+     * the last to fold first: folding it gave nothing, or too little to matter. [fits] is asked about every set
+     * before [takesRoom] is asked about it, and last about the answer.
      */
-    fun <R> fold(order: List<R>, keep: Set<R>, fits: (Set<R>) -> Boolean, takesRoom: (R) -> Boolean, dialHeight: () -> Int): Set<R> {
-        var folded = keep.filter { it in order }.toSet()
+    fun <R> fold(order: List<R>, keep: Set<R>, fits: (Set<R>) -> Boolean, takesRoom: (R) -> Boolean): Set<R> {
+        val kept = keep.filter { it in order }.toSet()
+        var folded = kept
         var done = fits(folded)
-        var height = dialHeight()
-        var asked = folded
         for (row in order) {
             if (done) break
             if (row in folded || !takesRoom(row)) continue
-            asked = folded + row
-            val fitsNow = fits(asked)
-            if (dialHeight() <= height) continue
-            folded = asked
-            done = fitsNow
-            height = dialHeight()
+            folded = folded + row
+            done = fits(folded)
         }
-        if (asked != folded) fits(folded)
+        // With everything folded and still no room, how much each row gives can't be told: the dial has a smallest size.
+        if (!done) return folded
+        var last = folded
+        for (row in order.asReversed()) {
+            if (row !in folded || row in kept) continue
+            last = folded - row
+            if (fits(last)) folded = last
+        }
+        if (last != folded) fits(folded)
         return folded
     }
 
