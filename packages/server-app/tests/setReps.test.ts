@@ -468,6 +468,18 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       }
     });
 
+    it('goes on in Free Lift until it is logged, one pause or two, at the same load', () => {
+      const t = new SetRepTracker();
+      expect(engagement(t, 12, Infinity)).toBe(12);
+      expect(engagement(t, 3, Infinity)).toBe(15);
+      expect(engagement(t, 2, Infinity)).toBe(17);
+      expect(engagement(t, 2, Infinity, { ...LOAD, target_weight_lb: 45 })).toBe(2);
+      expect(engagement(t, 1, Infinity, { ...LOAD, target_weight_lb: 45, profile_mode: 'chains' })).toBe(1);
+      t.reset();
+      expect(engagement(t, 2, Infinity)).toBe(2);
+      expect(engagement(t, 2, Infinity, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(2);
+    });
+
     it('is replaced at another weight, mode or modifier', () => {
       const ecc = { target_weight_lb: 40, profile_mode: 'eccentric', modifier_pct: 20 };
       for (const change of [{ target_weight_lb: 45 }, { profile_mode: 'chains' }, { modifier_pct: 25 }]) {

@@ -806,6 +806,9 @@ export function useSwonalState() {
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
   repCueTargetRef.current = activeTemplateName && currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null;
+  // Free Lift: a paused set goes on until it is logged. No routine installed, not just hidden.
+  const freeLiftCountsOnRef = useRef(false);
+  freeLiftCountsOnRef.current = installedSteps.length === 0 && !isOffTonal(activeExercise);
   // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
   // reps counted on it get no countdown cues (repCueTarget).
   const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
@@ -1659,13 +1662,10 @@ export function useSwonalState() {
             // of date (the kiosk treats it the same way).
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
-            // A routine set paused before its target goes on from its held count (SetRepTracker).
-            const continueBelow = repCueTarget(
-              repCueTargetRef.current,
-              loggedSetMarkRef.current,
-              setKeyRef.current,
-              generationBefore
-            );
+            // A paused set goes on from its held count (SetRepTracker).
+            const continueBelow = freeLiftCountsOnRef.current
+              ? Infinity
+              : repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore);
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
             intervalFrame.current(frame);

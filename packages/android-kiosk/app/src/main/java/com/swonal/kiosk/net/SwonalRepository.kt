@@ -3468,9 +3468,10 @@ class SwonalRepository(
             // for the rep cue below.
             val repsBefore = setRepTracker.setReps
             val generationBefore = setRepTracker.generation
-            // A routine set paused before its target goes on from its held count at the same load; no target
-            // (Free Lift, or a step already logged), and a later engagement's count replaces it.
-            val continueBelow = repCueTarget(ui)
+            // A paused set goes on from its held count at the same load: in Free Lift until it is logged, on a
+            // routine step while below its target. Off the Tonal a later engagement's count replaces it.
+            val continueBelow = if (ui.currentStep != null) repCueTarget(ui)
+                else Int.MAX_VALUE.takeUnless { OffTonal.isOffTonal(ui.activeExercise) }
             // Before this frame's reps: the one that turns the weight on can bring the rep that reaches the target.
             val paused = continueBelow != null && repsBefore in 1 until continueBelow
             val setReps = if (live) setRepTracker.onFrame(
@@ -3811,7 +3812,7 @@ class SwonalRepository(
      * weight-off countdown as a counted set's would ([AutoCompleteSetTimer.onFrame]'s `heldReps`).
      * And a set taken back to 0 by hand runs no countdown until a +1 brings a rep back.
      * The log the countdown makes stores the corrected count. [paused]: before this frame the set was
-     * short of its step's target, so turning the weight on goes on with it.
+     * one a re-grip goes on with (Free Lift, or short of its step's target).
      */
     private fun updateAutoCompleteTimer(frame: TelemetryFrame, paused: Boolean): AutoCompleteFire? {
         val ui = _uiStateFlow.value
