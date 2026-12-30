@@ -277,6 +277,8 @@ export interface StepLoadStatus {
 export interface SafetyEvent {
   reason: string;
   delta?: number;
+  /** The weight mode it happened in, where the daemon says so (MOTOR_BOARD_WEIGHT_OFF). */
+  profileMode?: string;
   timestamp: number;
 }
 

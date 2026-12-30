@@ -10,7 +10,11 @@ data class SafetyCutoutText(val title: String, val body: String) {
             if (event.reason == "MOTOR_BOARD_WEIGHT_OFF") {
                 return SafetyCutoutText(
                     "The motor turned the weight off",
-                    "It let go by itself. Let the cable in, then turn the weight on again."
+                    if (event.profileMode?.contains("burnout", ignoreCase = true) == true) {
+                        "In Burnout, this happens when the handles nearly stop near the bottom of a rep. Let the cable in, then turn the weight on again."
+                    } else {
+                        "It let go by itself. Let the cable in, then turn the weight on again."
+                    }
                 )
             }
             val delta = event.delta?.let { String.format(Locale.US, " (Bar Δ %.1f)", it) } ?: ""

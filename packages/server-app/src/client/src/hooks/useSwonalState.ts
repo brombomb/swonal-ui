@@ -1933,6 +1933,7 @@ export function useSwonalState() {
             setSafetyEvent({
               reason: String(msg.reason || 'SAFETY_CUTOUT'),
               delta: typeof msg.delta === 'number' ? msg.delta : undefined,
+              profileMode: typeof msg.profile_mode === 'string' ? msg.profile_mode : undefined,
               timestamp: Date.now(),
             });
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);

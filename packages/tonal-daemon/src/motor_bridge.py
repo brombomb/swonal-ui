@@ -7367,6 +7367,7 @@ class MotorBridge:
                 "type": "safety_event",
                 "reason": "MOTOR_BOARD_WEIGHT_OFF",
                 "target_weight_lb": self.target_weight_lb,
+                "profile_mode": self.profile_mode,
                 "timestamp": time.time(),
             }
         )

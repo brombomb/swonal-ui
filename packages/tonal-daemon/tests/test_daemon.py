@@ -17352,6 +17352,7 @@ async def test_dropped_latch_turns_weight_off_and_reports(caplog):
     safety = [e for e in events if e.get("type") == "safety_event"]
     assert [e["reason"] for e in safety] == ["MOTOR_BOARD_WEIGHT_OFF"]
     assert safety[0]["target_weight_lb"] == 20.0
+    assert safety[0]["profile_mode"] == bridge.profile_mode  # the apps explain a Burnout release
     assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
     assert ctrl.calls == [("disable",)]  # a disengage, never an enable
     assert await _run_latch_off(ctrl, bridge) is False  # once

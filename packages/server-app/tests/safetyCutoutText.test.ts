@@ -9,6 +9,16 @@ describe('safetyCutoutText', () => {
     });
   });
 
+  it('says why the motor let go in Burnout', () => {
+    const reason = 'MOTOR_BOARD_WEIGHT_OFF';
+    for (const profileMode of ['burnout', 'eccentric+burnout']) {
+      expect(safetyCutoutText({ reason, profileMode }).body).toBe(
+        'In Burnout, this happens when the handles nearly stop near the bottom of a rep. Let the cable in, then turn the weight on again.',
+      );
+    }
+    expect(safetyCutoutText({ reason, profileMode: 'standard' }).body).toContain('It let go by itself.');
+  });
+
   it('keeps the reason and text of every other cutout', () => {
     expect(safetyCutoutText({ reason: 'BAR_TILT', delta: 12.3 })).toEqual({
       title: 'SAFETY CUTOUT TRIGGERED: BAR_TILT',

@@ -14,6 +14,19 @@ class SafetyCutoutTextTest {
     }
 
     @Test
+    fun `in Burnout it says why the motor let go`() {
+        val why = "In Burnout, this happens when the handles nearly stop near the bottom of a rep. Let the cable in, then turn the weight on again."
+        listOf("burnout", "eccentric+burnout").forEach { mode ->
+            val event = SafetyEvent(reason = "MOTOR_BOARD_WEIGHT_OFF", profileMode = mode)
+            assertEquals(SafetyCutoutText("The motor turned the weight off", why), SafetyCutoutText.of(event), mode)
+        }
+        assertEquals(
+            "It let go by itself. Let the cable in, then turn the weight on again.",
+            SafetyCutoutText.of(SafetyEvent(reason = "MOTOR_BOARD_WEIGHT_OFF", profileMode = "standard")).body
+        )
+    }
+
+    @Test
     fun `every other cutout keeps its reason and text`() {
         assertEquals(
             SafetyCutoutText("SAFETY CUTOUT: BAR_TILT", "Resistance safely disabled (Bar Δ 12.3). Level cables before re-engaging."),
