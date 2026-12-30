@@ -17009,6 +17009,53 @@ async def test_a_weight_off_or_a_new_enable_ends_the_silent_engages_stop():
     assert bridge._engage_silent_stop_at is None and bridge._engage_pending_since is not None
 
 
+async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
+    """A new enable may be on its way: a stop queued behind it would turn that one off."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    async with bridge._cmd_lock:
+        assert await bridge._check_engage_confirmed() is False
+        assert not bridge._loop_stop_busy(time.monotonic())
+    assert await bridge._check_engage_confirmed() is True  # still due
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+
+
+async def test_a_silent_engages_next_stop_counts_from_the_end_of_the_last_one():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    release = asyncio.Event()
+    busy = asyncio.ensure_future(release.wait())
+    bridge._loop_stop_task = busy  # a slow write
+    assert await bridge._check_engage_confirmed() is False
+    release.set()
+    await busy
+    assert await bridge._check_engage_confirmed() is False  # the board gets time to answer
+    assert ctrl.calls == [("disable",)]
+
+
+async def test_a_silent_engage_whose_disengage_fails_is_never_reported_off():
+    """An off reading confirmed for an earlier set's disengage doesn't count for this engage."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.disable_resistance()
+    _board_frame(ctrl)
+    assert bridge._board_disengage_confirmed()
+    await bridge.enable_resistance()
+
+    def fails():
+        raise OSError("write failed")
+
+    ctrl.disable_resistance = fails
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    for _ in range(3):
+        await bridge._check_engage_confirmed()
+        await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is True and bridge.state == "FAULT"
+
+
 @pytest.mark.parametrize("decoded", ["during the enable write", "late, from a read already returned"])
 async def test_engage_not_confirmed_by_a_latch_on_frame_sent_before_the_enable_returned(decoded):
     """A frame the board sent before the enable write returned says nothing about the enable,

@@ -2231,7 +2231,7 @@ class MotorBridge:
         self._engage_mark: Optional[_RxMark] = None
         # When to log the one INFO line with the board's latch and applied weight after an enable.
         self._engage_report_due: Optional[float] = None
-        # When the check last sent its disengage to a board that has sent nothing since the enable:
+        # When the check's last disengage ended, sent to a board that has sent nothing since the enable:
         # the weight counts as on until a sample shows it off (_check_silent_engage_stop).
         self._engage_silent_stop_at: Optional[float] = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
@@ -7145,7 +7145,10 @@ class MotorBridge:
             return False
         now = time.monotonic()
         if self._loop_stop_busy(now):
-            return False  # also until the last one's write is on record
+            self._engage_silent_stop_at = now  # the next one counts from when this one ended
+            return False
+        if self._cmd_lock.locked():
+            return False  # maybe a new enable: a stop queued behind it would turn that one off
         confirmed = self._latest_disengage_write_confirmed()
         if not confirmed and now - self._engage_silent_stop_at < ENGAGE_CONFIRM_GRACE_SEC:
             return False
