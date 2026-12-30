@@ -16,7 +16,8 @@ class HeartRateButtonContentTest {
             zones = HeartRateZones.fromMaxHr(190)
         )
         val content = HeartRateButtonContent.of(live, idle(failed = true))
-        assertEquals("188\n♥Z5", content.text)
+        assertEquals("♥ 188 BPM · Z5", content.text)
+        assertEquals("♥ 188", content.text.take(content.smallFrom), "the number stays large")
         assertEquals("Heart rate 188 BPM, zone 5 Max", content.description)
         assertTrue(!content.alert)
     }
@@ -26,21 +27,25 @@ class HeartRateButtonContentTest {
         val states = HeartRateConnection.values().map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it)) } +
             HeartRateButtonContent.of(null, idle(failed = true))
         assertEquals(states.size, states.map { it.text }.toSet().size)
-        assertEquals("♥\n--", HeartRateButtonContent.of(null, idle()).text)
+        assertEquals("♥ Connect", HeartRateButtonContent.of(null, idle()).text)
     }
 
     @Test
-    fun `no state can wrap, three-digit readings included`() {
-        val readings = listOf(66, 188, 250).map { bpm ->
-            HeartRateButtonContent.of(
-                HeartRateLiveSnapshot(bpm = bpm, zone = 5, zoneName = "Max", updatedAt = ""), idle()
-            )
-        }
-        val states = HeartRateConnection.values().map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it)) }
-        (readings + states + HeartRateButtonContent.of(null, idle(failed = true))).forEach { c ->
-            val lines = c.text.split("\n")
-            assertEquals(2, lines.size, c.text)
-            assertTrue(lines.all { line -> line.length <= 4 && line.none { it.isWhitespace() } }, c.text)
+    fun `every state fits the fixed button, three-digit readings included`() {
+        for ((compact, most) in listOf(false to HeartRateButtonContent.MAX_CHARS, true to HeartRateButtonContent.MAX_CHARS_COMPACT)) {
+            val readings = listOf(66, 188, 250).map { bpm ->
+                HeartRateButtonContent.of(
+                    HeartRateLiveSnapshot(bpm = bpm, zone = 5, zoneName = "Max", updatedAt = ""), idle(), compact
+                )
+            }
+            val states = HeartRateConnection.values()
+                .map { HeartRateButtonContent.of(null, HeartRateStatus(connection = it), compact) } +
+                HeartRateButtonContent.of(null, idle(failed = true), compact)
+            assertEquals(states.size, states.map { it.text }.toSet().size, "told apart")
+            (readings + states).forEach { c ->
+                assertTrue(c.text.length <= most && '\n' !in c.text, c.text)
+                assertTrue(c.smallFrom in 0 until c.text.length, c.text)
+            }
         }
     }
 

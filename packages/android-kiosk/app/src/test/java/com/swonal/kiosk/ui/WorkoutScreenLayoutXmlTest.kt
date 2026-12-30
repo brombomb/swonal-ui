@@ -261,14 +261,19 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
-    fun `the heart rate button is off by default, a fixed 48dp target that keeps the top bar's height`() {
+    fun `the heart rate button is off by default, follows the lifter's name and has a fixed size`() {
         val btn = byId("btnHeartRateTop") ?: error("no btnHeartRateTop")
-        assertEquals("topStatusBar", (btn.parentNode as Element).id())
+        val group = btn.parentNode as Element
+        assertEquals("topStatusBar", (group.parentNode as Element).id())
+        val inGroup = (0 until group.childNodes.length).mapNotNull { (group.childNodes.item(it) as? Element)?.id() }
+        assertEquals(listOf("profilePillsScroll", "btnHeartRateTop"), inGroup)
+        // The chips give way, never the button
+        assertEquals("true", byId("profilePillsScroll")!!.getAttribute("app:layout_constrainedWidth"))
         assertEquals("gone", btn.getAttribute("android:visibility"))
         fun dp(attr: String): Int = btn.getAttribute("android:$attr").ifEmpty { "0dp" }.removeSuffix("dp").toInt()
-        assertEquals(48, dp("layout_width"))
-        assertEquals(48, dp("layout_height"))
-        assertTrue(dp("layout_height") + dp("layout_marginTop") + dp("layout_marginBottom") <= 40)
+        // 14 monospace characters at 17dp and smaller, and the bar keeps its height
+        assertTrue(dp("layout_width") >= 148)
+        assertEquals(40, dp("layout_height"))
         // dp, not sp: the box is fixed, so a larger system font must not grow the text
         assertTrue(btn.getAttribute("android:textSize").endsWith("dp"))
         assertEquals("200dp", byId("tvPartnerLabel")!!.getAttribute("android:maxWidth"))

@@ -1853,7 +1853,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 launch {
-                    repo.uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect {
+                    // The number of lifters too: the top-bar button is shorter with more than one
+                    repo.uiStateFlow.map { it.activeUser?.id to it.users.size }.distinctUntilChanged().collect {
                         renderHeartRatePill(visibleHeartRate(repo.liveHeartRateFlow.value), app.bleHeartRateMonitor.status.value)
                     }
                 }
@@ -4155,7 +4156,12 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
-        renderHeartRateButton(HeartRateButtonContent.of(live, ble), accentHex, p)
+        val compact = app.repository.uiStateFlow.value.users.size > 1
+        renderHeartRateButton(HeartRateButtonContent.of(live, ble, compact), accentHex, p)
+        val width = ((if (compact) HEART_BUTTON_COMPACT_DP else HEART_BUTTON_DP) * d).toInt()
+        if (binding.btnHeartRateTop.layoutParams.width != width) {
+            binding.btnHeartRateTop.layoutParams = binding.btnHeartRateTop.layoutParams.apply { this.width = width }
+        }
         // The corners too: a held style can change them with the colors unchanged.
         val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}_${p.corners}"
         if (binding.btnHeartRatePill.tag != tagKey) {
@@ -4184,9 +4190,9 @@ class MainActivity : AppCompatActivity() {
         val button = binding.btnHeartRateTop
         val d = resources.displayMetrics.density
         if (button.text?.toString() != content.text) {
-            // The second line is smaller, so the BPM reads from a few steps away.
+            // All but the BPM is smaller, so the number reads from a few steps away.
             button.text = SpannableString(content.text).apply {
-                setSpan(RelativeSizeSpan(0.73f), content.text.indexOf('\n'), length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(HEART_BUTTON_SMALL), content.smallFrom, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
         if (button.contentDescription?.toString() != content.description) button.contentDescription = content.description
@@ -4198,8 +4204,7 @@ class MainActivity : AppCompatActivity() {
             content.alert -> p.warningPillDrawable(d, 12f, interactive = true)
             else -> p.elevatedPillDrawable(d, 12f, interactive = true)
         }
-        // Inset like the speaker button: a 48dp target that looks 40dp.
-        button.background = InsetDrawable(bg, (4 * d).toInt())
+        button.background = bg
         button.setTextColor(
             when {
                 accentHex != null -> p.textPrimary
@@ -4232,6 +4237,9 @@ class MainActivity : AppCompatActivity() {
         const val COMPLETE_SET_LABEL = "Complete & Log Set"
         /** How often the Auto-Complete countdown label/drain is redrawn while it shows. */
         const val AUTO_COMPLETE_REFRESH_MS = 100L
+        const val HEART_BUTTON_SMALL = 0.73f
+        const val HEART_BUTTON_DP = 148
+        const val HEART_BUTTON_COMPACT_DP = 94
     }
 }
 
