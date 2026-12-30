@@ -2229,6 +2229,9 @@ class MotorBridge:
         self._engage_mark: Optional[_RxMark] = None
         # When to log the one INFO line with the board's latch and applied weight after an enable.
         self._engage_report_due: Optional[float] = None
+        # When the check last sent its disengage to a board that has sent nothing since the enable:
+        # the weight counts as on until a sample shows it off (_check_silent_engage_stop).
+        self._engage_silent_stop_at: Optional[float] = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
         # The board's profile echo (0x1023) against the latest profile write: report only.
@@ -4655,6 +4658,7 @@ class MotorBridge:
             self._engage_pending_since = sent_at
             self._engage_mark = _rx_mark(self._controller)
             self._engage_report_due = sent_at + ENGAGE_CONFIRM_GRACE_SEC
+            self._engage_silent_stop_at = None  # this enable gets a check of its own
         self.weight_enabled = True
         self.state = "ACTIVE_WEIGHT_ON"
         self._last_cable_activity_ts = time.monotonic()
@@ -7117,6 +7121,27 @@ class MotorBridge:
         self._engage_mark = None
         self._engage_report_due = None
 
+    def _check_silent_engage_stop(self) -> bool:
+        """After _check_engage_confirmed() turned off an engage no telemetry was seen for: report
+        the weight off only once a sample sent after the disengage reads the latch off. Until
+        then it is sent again every ENGAGE_CONFIRM_GRACE_SEC. Returns True when it sent one."""
+        if self._engage_silent_stop_at is None:
+            return False
+        if not self.weight_enabled or self.state != "ACTIVE_WEIGHT_ON":
+            self._engage_silent_stop_at = None  # turned off, or FAULT / STOCK_MODE
+            return False
+        now = time.monotonic()
+        if self._loop_stop_busy(now):
+            return False  # also until the last one's write is on record
+        confirmed = self._latest_disengage_write_confirmed()
+        if not confirmed and now - self._engage_silent_stop_at < ENGAGE_CONFIRM_GRACE_SEC:
+            return False
+        self._engage_silent_stop_at = None if confirmed else now
+        self._dispatch_loop_stop(
+            "Engage-confirm check", now, report_off=confirmed, escalates=False
+        )
+        return True
+
     def _engage_sample_summary(self, sample: Any, fresh: bool) -> str:
         """The board's latch and applied weight in ``sample``, for the engage log lines.
 
@@ -7153,6 +7178,9 @@ class MotorBridge:
         and the next engage starts from off). It does not retry the enable. Returns True when it
         fired.
 
+        With no sample at all since the enable, nothing shows the weight off either: the disengage
+        goes out, but the weight counts as on until a sample does (_check_silent_engage_stop()).
+
         The disengage is a telemetry-loop stop like the uncommanded-engage guard's
         (_dispatch_loop_stop(), not awaited): the loop keeps polling the reader and the heartbeat
         while it waits for _cmd_lock or the write, and a stuck write is supervised
@@ -7168,6 +7196,8 @@ class MotorBridge:
         field is the board's own weight value, and nothing shows it reads ~0 when the board
         latched but holds no force. After that, nothing more is watched for this enable.
         """
+        if self._check_silent_engage_stop():
+            return True
         pending = self._engage_pending_since
         if pending is None and self._engage_report_due is None:
             return False
@@ -7211,12 +7241,14 @@ class MotorBridge:
         self._clear_engage_check()
         logger.critical(
             "Motor board did not engage after enable: no telemetry since the enable showed "
-            "its latch on within %.1f s (%s; target %.1f lb %s). Reporting the weight as "
-            "off; engage again to retry.",
+            "its latch on within %.1f s (%s; target %.1f lb %s). %s",
             now - pending,
             self._engage_sample_summary(sample, fresh),
             self.target_weight_lb,
             self.profile_mode,
+            "Reporting the weight as off; engage again to retry."
+            if fresh
+            else "Turning it off, but counting it as on until the board says it is off.",
         )
         self._emit_event(
             {
@@ -7227,7 +7259,10 @@ class MotorBridge:
                 "timestamp": time.time(),
             }
         )
-        self._dispatch_loop_stop("Engage-confirm check", now, escalates=False)
+        if not fresh:
+            # The board has said nothing since the enable: a returned write doesn't show it off.
+            self._engage_silent_stop_at = now
+        self._dispatch_loop_stop("Engage-confirm check", now, report_off=fresh, escalates=False)
         return True
 
     def _loop_stop_busy(self, now: float) -> bool:
