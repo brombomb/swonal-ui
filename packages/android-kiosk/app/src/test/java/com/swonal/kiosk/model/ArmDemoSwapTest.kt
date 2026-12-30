@@ -1,5 +1,6 @@
 package com.swonal.kiosk.model
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -100,6 +101,52 @@ class ArmDemoSwapTest {
         // A tap still works.
         swap.dismiss()
         assertFalse(at(10_002, weight = true))
+    }
+
+    @Test
+    fun `a wait already running finishes under the weight`() {
+        assertFalse(at(0))
+        assertFalse(at(500, weight = true))
+        assertTrue(at(1_000, weight = true))
+        assertTrue(at(5_000, ArmsAsk.NOT_RIGHT, weight = true))
+    }
+
+    @Test
+    fun `under the weight a wait is neither started nor kept once an arm moves`() {
+        assertFalse(at(0, weight = true))
+        assertFalse(at(5_000, weight = true))
+        assertFalse(at(6_000))
+        assertFalse(at(6_500, ArmsAsk.NOT_RIGHT, weight = true))
+        assertFalse(at(9_000, weight = true))
+        assertFalse(at(9_001))
+        assertTrue(at(10_001))
+    }
+
+    private val curl = Exercise(
+        id = "curl", name = "Biceps Curl", muscleGroup = "Arms", accessory = "HANDLES",
+        recommendedHeight = 1, recommendedRotation = 3, recommendedAngle = 3
+    )
+
+    private fun inPlace(ex: Exercise, left: Boolean, right: Boolean): Boolean {
+        fun axis(target: Int) = ArmAxis(if (left) target else target + 1, if (right) target else target + 1)
+        val frame = TelemetryFrame(accessory = "HANDLES", armPositions = ArmPositions(height = axis(1), rotation = axis(3), angle = axis(3)))
+        return armsInPlace(ArmAlignmentHelper.evaluate(frame, ex), ex.sides)
+    }
+
+    @Test
+    fun `which arms have to be in place`() {
+        val together = curl
+        val oneSide = curl.copy(unilateral = true, sides = ExerciseFields.SIDES_ONE_SIDE)
+        val alternating = curl.copy(unilateral = true, sides = ExerciseFields.SIDES_ALTERNATING)
+        // A row from before `sides`: one-side.
+        val legacy = curl.copy(unilateral = true)
+        for ((ex, one) in listOf(together to false, oneSide to true, alternating to false, legacy to true)) {
+            assertEquals(one, inPlace(ex, left = true, right = false), "${ex.sides} left")
+            assertEquals(one, inPlace(ex, left = false, right = true), "${ex.sides} right")
+            assertTrue(inPlace(ex, left = true, right = true), "${ex.sides} both")
+            assertFalse(inPlace(ex, left = false, right = false), "${ex.sides} neither")
+        }
+        assertFalse(armsInPlace(null, ExerciseFields.SIDES_TOGETHER))
     }
 
     @Test

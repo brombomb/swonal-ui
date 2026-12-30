@@ -13,10 +13,17 @@ enum class ArmsAsk {
 }
 
 /**
+ * Whether every arm the move uses is in place. [ArmAlignmentState.armsMatched] takes one arm for any unilateral move,
+ * but an alternating one ([sides], [Exercise.sides]) uses both.
+ */
+fun armsInPlace(alignment: ArmAlignmentState?, sides: String): Boolean = alignment != null && alignment.armsMatched &&
+    (sides != ExerciseFields.SIDES_ALTERNATING || (alignment.leftMatched && alignment.rightMatched))
+
+/**
  * Which of the two shows in a space that holds the arm diagram and then the demo. The demo comes once the arms have
  * read right for [WAIT_MS], so a reading that hovers at the limit doesn't flicker; anything else brings the diagram
  * back at once. A tap on the demo keeps the diagram until the next exercise (or lifter). With the weight on, what
- * shows stays.
+ * shows stays, except that a wait already running is let finish.
  */
 class ArmDemoSwap {
     private var lifterId: String? = null
@@ -43,7 +50,10 @@ class ArmDemoSwap {
             return false
         }
         if (weightOn) {
-            rightSinceMs = null
+            // Arms that already read right keep their wait, or a quick handle press leaves the diagram for the whole set.
+            val since = rightSinceMs
+            if (arms != ArmsAsk.RIGHT) rightSinceMs = null
+            else if (since != null && nowMs - since >= WAIT_MS) showing = true
             return showing
         }
         if (arms != ArmsAsk.RIGHT) rightSinceMs = null

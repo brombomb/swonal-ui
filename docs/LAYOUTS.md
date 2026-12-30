@@ -84,9 +84,9 @@ You describe the screen once, then only what's different at a moment. A file wit
 
 The two share one space of the arm setup's size, so nothing else on the screen moves. There the demo is its video or picture alone.
 
-- The demo comes once the arms have read right for a second (both arms, or the working one on a one-arm move).
+- The demo comes once the arms have read right for a second (both arms, also on an alternating move, or the working one on a one-arm move).
 - The arm setup comes back at once when an arm leaves its target or unlocks, or when the readings stop.
-- With the weight on, the space keeps what it shows.
+- With the weight on, the space keeps what it shows. One exception: if the arms already read right and only that second is still running, the demo still comes.
 - A tap on the demo brings the arm setup back until the next exercise or lifter.
 - Without a demo for the exercise, or with **Form Demo Video** off in the lifter's settings, the arm setup stays.
 - A move done off the Tonal has no arm target, so its demo shows right away.

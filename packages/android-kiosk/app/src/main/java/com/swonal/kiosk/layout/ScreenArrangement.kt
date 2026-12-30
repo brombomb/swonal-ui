@@ -103,20 +103,9 @@ object ScreenArrangement {
      */
     private data class Spot(val row: LayoutRow?, val timer: Boolean, val timerWhileLifting: Boolean, val demoAfter: Boolean = false)
 
-    /**
-     * The one difference between `setup` and the other moments that can be drawn: the arm diagram in `setup` in the
-     * place the demo has everywhere else. They share that space, at the diagram's size.
-     */
-    private fun armThenDemo(slot: LayoutSlot): Spot? {
-        val setup = slot.rows[LayoutMoment.SETUP] ?: return null
-        val others = LayoutMoment.values().filter { it != LayoutMoment.SETUP }.map { slot.rows[it] }.distinct()
-        val after = others.singleOrNull() ?: return null
-        val swapped = LayoutRow(setup.columns.map { column -> column.map { if (it == ARM_SETUP) DEMO else it } })
-        return if (setup != after && swapped == after) Spot(setup, false, false, demoAfter = true) else null
-    }
-
     private fun spot(slot: LayoutSlot): Spot? {
-        armThenDemo(slot)?.let { return it }
+        // The one difference at `setup` that can be drawn: the arm diagram in the demo's place.
+        LayoutPlan.armThenDemo(slot)?.let { return Spot(it, false, false, demoAfter = true) }
         val shown = LayoutMoment.values().map { slot.rows[it] }
         val standing = LayoutMoment.values().filter { it != LayoutMoment.REST }.map { slot.rows[it] }.distinct()
         val timer = slot.rows[LayoutMoment.REST] == REST && standing.size == 1
@@ -310,9 +299,6 @@ object ScreenArrangement {
 
     /** The one version besides the usual ones that can be built. */
     private val MODES_IN_A_ROW = LayoutItem.Widget(LayoutWidget.MODES, LayoutWidget.MODES.version("row")!!)
-
-    private val ARM_SETUP = LayoutItem.Widget(LayoutWidget.ARM_SETUP)
-    private val DEMO = LayoutItem.Widget(LayoutWidget.DEMO)
 
     private val TELEMETRY_WIDGETS = setOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
     private val MUSIC = row(LayoutWidget.MUSIC)

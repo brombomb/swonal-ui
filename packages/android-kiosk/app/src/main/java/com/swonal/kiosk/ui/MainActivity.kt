@@ -51,6 +51,7 @@ import com.swonal.kiosk.audio.VolumeKeyAdoption
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
+import com.swonal.kiosk.model.ArmAlignmentState
 import com.swonal.kiosk.model.BarTotalNotice
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.db.history.BarHistoryQueries
@@ -61,6 +62,7 @@ import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmDemoSwap
 import com.swonal.kiosk.model.ArmsAsk
+import com.swonal.kiosk.model.armsInPlace
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.OffTonal
@@ -227,6 +229,8 @@ class MainActivity : AppCompatActivity() {
     private var lastArmExerciseId: String? = null
     private var lastArmStatus: ArmAlignmentStatus? = null
     private var lastArmDiagram: ArmSetupDiagramState? = null
+    /** What [lastArmDiagram] was built from. */
+    private var lastArmAlignment: ArmAlignmentState? = null
     private var lastArmDiagramArms: ArmPositions? = null
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
@@ -3042,6 +3046,7 @@ class MainActivity : AppCompatActivity() {
 
         val diagram = ArmSetupDiagram.build(frame, ex, lastArmDiagram)
         lastArmDiagram = diagram
+        lastArmAlignment = alignment
         lastArmDiagramArms = arms
         binding.armSetupDiagram.update(diagram)
 
@@ -3078,7 +3083,7 @@ class MainActivity : AppCompatActivity() {
         val arms = when {
             ex == null -> ArmsAsk.NOT_RIGHT
             OffTonal.isOffTonal(ex) -> ArmsAsk.NOTHING
-            live && lastArmDiagram?.allMatched == true -> ArmsAsk.RIGHT
+            live && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT
             else -> ArmsAsk.NOT_RIGHT
         }
         val url = armDemoUrl?.takeIf { it != armDemoFailedUrl }
