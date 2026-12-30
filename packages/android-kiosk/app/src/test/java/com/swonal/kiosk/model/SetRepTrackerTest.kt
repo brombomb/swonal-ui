@@ -496,6 +496,59 @@ class SetRepTrackerTest {
         assertEquals(2, t.onFrame(2, "k", true, null, 45.0))
     }
 
+    private fun freeLift(t: SetRepTracker, board: Int, lb: Double, on: Boolean = true, firstRep: Boolean = false) =
+        t.onFrame(board, "k", on, Int.MAX_VALUE, lb, firstRep = firstRep)
+
+    @Test
+    fun `in Free Lift it replaces a held count at another load, which is handed over to be saved`() {
+        val t = SetRepTracker()
+        freeLift(t, 3, 15.0)
+        freeLift(t, 0, 15.0, on = false)
+        val heldId = t.countId
+        assertEquals(1, freeLift(t, 0, 16.0, firstRep = true))
+        assertEquals(SetRepTracker.Replaced(3, heldId, t.generation), t.replaced)
+        assertEquals(1, freeLift(t, 0, 16.0))
+        assertNull(t.replaced, "handed over once")
+        assertEquals(1, freeLift(t, 0, 16.0, on = false), "one rep at the new weight is kept")
+        // The board's own count takes over without a second hand-over
+        val b = SetRepTracker()
+        freeLift(b, 3, 15.0)
+        freeLift(b, 0, 15.0, on = false)
+        freeLift(b, 0, 16.0, firstRep = true)
+        assertEquals(2, freeLift(b, 2, 16.0))
+        assertNull(b.replaced)
+    }
+
+    @Test
+    fun `a minus one on it never brings back the reps that were handed over`() {
+        val t = SetRepTracker()
+        freeLift(t, 3, 15.0)
+        freeLift(t, 0, 15.0, on = false)
+        val heldId = t.countId
+        freeLift(t, 0, 16.0, firstRep = true)
+        assertTrue(t.adjust(-1))
+        assertEquals(0, t.setReps)
+        assertNotEquals(heldId, t.countId)
+        assertEquals(0, freeLift(t, 0, 16.0))
+        assertEquals(2, freeLift(t, 2, 16.0))
+        assertNull(t.replaced)
+    }
+
+    @Test
+    fun `reps held by hand alone, or already logged, aren't replaced by it`() {
+        val byHand = SetRepTracker()
+        freeLift(byHand, 0, 15.0)
+        byHand.adjust(3)
+        freeLift(byHand, 0, 15.0, on = false)
+        assertEquals(3, freeLift(byHand, 0, 16.0, firstRep = true))
+        val logged = SetRepTracker()
+        freeLift(logged, 3, 15.0)
+        freeLift(logged, 0, 15.0, on = false)
+        logged.noteLogged()
+        assertEquals(3, freeLift(logged, 0, 16.0, firstRep = true))
+        assertNull(logged.replaced)
+    }
+
     @Test
     fun `corrections apply to it and stay when the board takes over`() {
         val t = SetRepTracker()

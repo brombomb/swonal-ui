@@ -232,9 +232,12 @@ class SetRepTracker {
         val late = !weightOn && !lastWeightOn && heldAcrossRelease && lastCounted <= 0
         lastWeightOn = weightOn
         val fromBoard = if (late) 0 else reps - baseline
-        // Never in place of a held count this engagement doesn't go on from
+        // Never in place of a held count this engagement doesn't go on from, or a false one would lose it. In Free
+        // Lift the count it replaces at another load is saved first ([replaced]), so there it may.
+        val sameLoad = targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
+        val savedFirst = continueBelow == Int.MAX_VALUE && !loggedInPart && countedReps > 0 && !sameLoad
         provisionalJustCounted = firstRep && weightOn && reps == 0 &&
-            (!heldAcrossRelease || setReps == 0 || continuesHeld(continueBelow, targetLb, mode, modifierPct))
+            (!heldAcrossRelease || setReps == 0 || savedFirst || continuesHeld(continueBelow, targetLb, mode, modifierPct))
         if (provisionalJustCounted) {
             provisionalRep = true
             beforeProvisional = BeforeProvisional(
@@ -247,7 +250,6 @@ class SetRepTracker {
         if (counted > 0) {
             // A board that keeps its count at weight off may start the next one without a 0 between them
             if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
-                val sameLoad = targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
                 if (heldAcrossRelease && !loggedInPart && setReps > 0 && !sameLoad) {
                     replaced = Replaced(setReps, countId, generation)
                 }
@@ -270,6 +272,11 @@ class SetRepTracker {
                 }
                 heldAcrossRelease = false
                 countId++
+                // Those reps are being saved: a -1 on the new rep goes back to nothing, never to them, or they
+                // could be logged a second time.
+                if (provisionalJustCounted && replaced != null) {
+                    beforeProvisional = BeforeProvisional(0, 0, false, 0, 0, false, countId)
+                }
             }
             countedReps = carriedReps + counted
             // The board restarted its count below a −1 correction: keep the sum at 0, not below it,

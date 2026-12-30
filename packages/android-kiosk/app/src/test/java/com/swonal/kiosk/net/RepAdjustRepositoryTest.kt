@@ -801,6 +801,45 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
+    fun `one rep at a new weight, seen only in the cables, saves the held reps and is kept itself`() = withRepo {
+        for (takeBack in listOf(false, true)) {
+            freeLift(calfId)
+            val before = sets().size
+            var ms = 0L
+            repo.assistedRepClockForTest = { ms }
+            fun frame(pos: Double, lb: Double, on: Boolean = true, reps: Int = 0) {
+                ms += 40
+                repo.handleLocalTelemetryFrame(
+                    TelemetryFrame(
+                        weightEnabled = on, repCount = reps, targetWeightLb = lb,
+                        leftCable = CableData(position = pos), rightCable = CableData(position = pos)
+                    )
+                )
+            }
+            frame(200.0, 15.0, on = false)
+            for (n in listOf(0, 2, 3)) frame(200.0, 15.0, reps = n)
+            frame(200.0, 15.0, on = false)
+            assertEquals(3, repo.setRepCountFlow.value)
+            frame(200.0, 16.0, on = false)
+            // As the V1 board: 0 all through rep 1
+            for (i in 0..20) frame(200.0 + 11 * i, 16.0)
+            for (i in 0..20) frame(420.0 - 11 * i, 16.0)
+            repeat(15) { frame(200.0, 16.0) }
+            assertEquals(1, repo.setRepCountFlow.value)
+            withTimeout(5_000) { while (sets().size < before + 1) delay(20) }
+            if (takeBack) repo.adjustSetReps(-1)
+            frame(200.0, 16.0, on = false)
+            assertEquals(if (takeBack) 0 else 1, repo.setRepCountFlow.value)
+            if (!takeBack) repo.logCompletedSet()
+            val expected = listOf(3 to 15.0) + if (takeBack) emptyList() else listOf(1 to 16.0)
+            withTimeout(5_000) { while (sets().size < before + expected.size) delay(20) }
+            delay(300)
+            assertEquals(expected, sets().drop(before).map { it.repsCompleted to it.weightLb }, "take back: $takeBack")
+            repo.assistedRepClockForTest = null
+        }
+    }
+
+    @Test
     fun `a mode or modifier change saves the held reps in the mode they were done in`() = withRepo {
         freeLift(calfId)
         set(3, lb = 40.0, mode = "eccentric", pct = 20)
