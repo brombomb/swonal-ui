@@ -61,6 +61,8 @@ class HeartRateAutoReconnect(
     private val lastAttemptAtMs = HashMap<String, Long>()
     /** Failed background reconnects in a row, per lifter and sensor address. */
     private val failures = HashMap<String, Int>()
+    /** The [failures] key each lifter's background try started under: the watch can change its address during it. */
+    private val attemptKeys = HashMap<String, String>()
 
     fun start() {
         if (started) return
@@ -115,7 +117,7 @@ class HeartRateAutoReconnect(
             weightEngaged = runCatching { weightEngaged() }.getOrDefault(true),
             bluetoothReady = monitor.isReadyForBackgroundConnect(),
             userDisconnected = uid != null && userDisconnected(uid),
-            consecutiveFailures = failures["$uid|${remembered?.first}"] ?: 0,
+            consecutiveFailures = failures[failureKey(uid, remembered?.first)] ?: 0,
             lastAttemptAtMs = lastAttemptAtMs[uid],
             nowMs = clock()
         )
@@ -125,25 +127,30 @@ class HeartRateAutoReconnect(
             return
         }
         if (uid == null || remembered == null) return
-        lastAttemptAtMs[uid] = clock()
+        attemptKeys[uid] = failureKey(uid, remembered.first)
         if (monitor.autoConnect(remembered.first, remembered.second, uid)) {
+            lastAttemptAtMs[uid] = clock()
             log("auto-reconnect ($trigger) started")
         }
     }
 
     private fun onSequenceFinished(result: HrSequenceResult) {
         val uid = result.ownerUserId ?: return
-        val key = "$uid|${rememberedSensor(uid)?.first}"
+        val key = failureKey(uid, rememberedSensor(uid)?.first)
+        val startedAs = attemptKeys[uid]?.takeIf { !result.userInitiated } ?: key
         when {
             result.success -> {
                 failures.remove(key)
+                failures.remove(startedAs)
                 // A manual connect is a fresh start for background reconnects.
                 if (result.userInitiated) setUserDisconnected(uid, false)
             }
             // A cancelled sequence (no failure) and a tap that didn't work aren't counted.
-            !result.userInitiated && result.failure != null -> failures[key] = (failures[key] ?: 0) + 1
+            !result.userInitiated && result.failure != null -> failures[key] = (failures.remove(startedAs) ?: 0) + 1
         }
     }
+
+    private fun failureKey(uid: String?, address: String?) = "$uid|$address"
 
     private companion object {
         const val TAG = "HrAutoReconnect"

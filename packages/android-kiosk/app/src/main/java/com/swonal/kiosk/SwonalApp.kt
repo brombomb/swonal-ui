@@ -150,10 +150,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
                     prefs.setHeartRateSensor(uid, address, name)
                 }
             },
-            // A pairing prompt may cover the kiosk only while the weight is confirmed off (unknown
-            // isn't off) and the screen is awake.
+            // A pairing prompt may cover the kiosk only while a fresh frame reads the weight off (unknown
+            // or old isn't off) and the screen is awake.
             pairingPromptAllowed = {
-                repository.isWeightConfirmedOff() && !repository.asleepFlow.value && isScreenOn()
+                repository.workoutScreenMayChange() && !repository.asleepFlow.value && isScreenOn()
             },
             bringKioskToFront = {
                 runCatching {

@@ -18,12 +18,14 @@ class HeartRateAutoReconnectTest {
         override var onSequenceFinished: ((HrSequenceResult) -> Unit)? = null
         override var onUserDisconnected: ((ownerUserId: String?) -> Unit)? = null
         var ready = true
+        var accepts = true
         val connects = mutableListOf<String?>()
         var sleepPauses = 0
         val lifterChanges = mutableListOf<String>()
 
         override fun isReadyForBackgroundConnect() = ready
         override fun autoConnect(address: String?, name: String?, ownerUserId: String?): Boolean {
+            if (!accepts) return false
             connects += ownerUserId
             return true
         }
@@ -163,6 +165,35 @@ class HeartRateAutoReconnectTest {
         assertEquals(emptyList<String?>(), monitor.connects)
         switchTo("sam")
         assertEquals(listOf<String?>("sam"), monitor.connects)
+    }
+
+    @Test
+    fun `a watch that changes its address during a failing try keeps its failure count`() {
+        start()
+        monitor.finish("alex", success = false)
+        sleepAndWake()
+        monitor.finish("alex", success = false)
+        sleepAndWake()
+        sensors["alex"] = "CC" to "Watch A"
+        monitor.finish("alex", success = false)
+        sleepAndWake()
+        assertEquals(3, monitor.connects.size)
+    }
+
+    @Test
+    fun `a try the monitor refused starts no cooldown`() {
+        start()
+        fun quickSleepAndWake() {
+            asleep.value = true
+            pass(100)
+            asleep.value = false
+            pass(2_000)
+        }
+        monitor.accepts = false
+        quickSleepAndWake()
+        monitor.accepts = true
+        quickSleepAndWake()
+        assertEquals(listOf<String?>("alex", "alex"), monitor.connects)
     }
 
     @Test
