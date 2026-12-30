@@ -324,6 +324,8 @@ class LocalNostrSwocialEngine(
     }
 
     suspend fun importRoutine(userId: String, eventId: String): WorkoutTemplate {
+        // A removed lifter is given no routines.
+        require(db.getUserById(userId) != null) { "User not found: $userId" }
         val activity = db.getFriendActivityByEventId(eventId)
             ?: throw IllegalArgumentException("Shared routine not found in activity cache")
         require(activity.kind == KIND_ROUTINE) { "Event is not a shared routine" }
