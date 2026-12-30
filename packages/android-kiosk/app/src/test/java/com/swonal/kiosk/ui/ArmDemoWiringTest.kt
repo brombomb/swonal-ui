@@ -51,6 +51,24 @@ class ArmDemoWiringTest {
     }
 
     @Test
+    fun `nothing of an earlier demo is left to show or blame`() {
+        val stop = function("override fun onStop()")
+        assertTrue("if (screen.armDemo != null) clearArmDemoPicture()" in stop)
+        assertTrue("touching = false" in stop)
+        assertTrue("clearArmDemoPicture()" in update.substringAfter("} else if", ""))
+        assertTrue("binding.ivFormDemo.dispose()" in function("private fun clearArmDemoPicture()"))
+        // The lifter's switch as it is now, not as it was when the address was read.
+        assertTrue("url != null && ui.showDemoPip &&" in update)
+        assertTrue("it.currentMediaItem?.localConfiguration?.uri?.toString() ?: lastMediaUrl" in activity)
+    }
+
+    @Test
+    fun `the video draws as a view, so hiding what holds it hides it on Android 6 too`() {
+        val player = File("src/main/res/layout/activity_kiosk.xml").readText().substringAfter("@+id/pvFormDemo", "").substringBefore("/>")
+        assertTrue("app:surface_type=\"texture_view\"" in player, player)
+    }
+
+    @Test
     fun `the space only changes visibility`() {
         val cell = source("ui/ArmDemoCell.kt")
         assertFalse("GONE" in cell || "layoutParams" in cell)

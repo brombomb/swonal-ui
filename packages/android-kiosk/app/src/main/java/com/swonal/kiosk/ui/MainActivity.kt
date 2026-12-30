@@ -40,6 +40,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import coil.dispose
 import coil.load
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.R
@@ -586,6 +587,9 @@ class MainActivity : AppCompatActivity() {
         // The quiet wait starts over too: a layout must not change just as a lifter comes back.
         rebuildQuietTime.reset()
         screen.armDemo?.show(false)
+        if (screen.armDemo != null) clearArmDemoPicture()
+        // A finger down as the app left may never report lifting.
+        touching = false
         renderTrainerCamera(null)
     }
 
@@ -3096,7 +3100,7 @@ class MainActivity : AppCompatActivity() {
             else -> ArmsAsk.NOT_RIGHT
         }
         val url = armDemoUrl?.takeIf { it != armDemoFailedUrl && armDemoMediaKey.startsWith("${ex?.id}|") }
-        val available = url != null && !screenSleepController.isBlanked && cell.onScreen
+        val available = url != null && ui.showDemoPip && !screenSleepController.isBlanked && cell.onScreen
         val showDemo = armDemoSwap.showsDemo(
             ui.activeUser?.id, ex?.id, arms, available, live && frame.weightEnabled, SystemClock.elapsedRealtime()
         )
@@ -3105,9 +3109,14 @@ class MainActivity : AppCompatActivity() {
             loadFormDemoMedia(url, ui.syncEpoch)
         } else if (lastMediaUrl != null) {
             releaseFormDemoVideo()
-            // Not the last move's picture while the next one loads.
-            binding.ivFormDemo.setImageDrawable(null)
+            clearArmDemoPicture()
         }
+    }
+
+    /** Not the last move's picture while the next one loads: also not one still on its way. */
+    private fun clearArmDemoPicture() {
+        binding.ivFormDemo.dispose()
+        binding.ivFormDemo.setImageDrawable(null)
     }
 
     private fun armDemoFailed(url: String) {
@@ -3793,7 +3802,8 @@ class MainActivity : AppCompatActivity() {
                 it.volume = 0f
                 it.addListener(object : Player.Listener {
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        lastMediaUrl?.let(::armDemoFailed)
+                        // The video that failed, which by now may not be the last one asked for.
+                        (it.currentMediaItem?.localConfiguration?.uri?.toString() ?: lastMediaUrl)?.let(::armDemoFailed)
                     }
                 })
             }
