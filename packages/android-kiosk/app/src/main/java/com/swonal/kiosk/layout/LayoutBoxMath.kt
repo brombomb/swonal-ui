@@ -44,6 +44,9 @@ object LayoutBoxMath {
         return folded
     }
 
+    /** Whether folding a row [measured] tall, which is [folded] tall when folded, gives the column anything. */
+    fun takesRoom(measured: Int, folded: Int): Boolean = measured > folded
+
     /** A folded row's height: nothing, but the rest timer's spot stays, so the timer can come and go in it. */
     fun foldedRowHeight(holdsTimer: Boolean, gap: Int, timer: Int): Int = if (holdsTimer) gap + timer else 0
 }
