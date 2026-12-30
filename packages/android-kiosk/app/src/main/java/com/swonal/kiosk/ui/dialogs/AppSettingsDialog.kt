@@ -904,7 +904,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         screenCard.addView(styleRow)
         screenCard.addView(makeRowNote(
-            "For everyone on this Tonal. Flow puts the routine progress on top and the modes in one row, and has no form demo video. " +
+            "For everyone on this Tonal. Flow puts the routine progress on top and the modes in one row, and shows the form demo video where the arm setup was, once the arms read right. " +
                 "It changes a few seconds after Settings is closed, once the weight is off, no set is in progress and nobody touches the screen, or else when the app next starts."
         ))
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")

@@ -81,4 +81,12 @@ class WorkoutScreenStyleTest {
         assertFalse(wait.isOver(true, touching = false, lastTouchMs = 200_100, nowMs = 200_100), "just let go")
         assertTrue(wait.isOver(true, touching = false, lastTouchMs = 200_100, nowMs = 200_100 + quietMs))
     }
+
+    @Test
+    fun `a reset starts the quiet wait over`() {
+        val wait = RebuildQuietTime()
+        assertFalse(wait.isOver(allowed = true, touching = false, lastTouchMs = 0L, nowMs = 1_000L))
+        wait.reset()
+        assertFalse(wait.isOver(allowed = true, touching = false, lastTouchMs = 0L, nowMs = 1_000L + RebuildQuietTime.QUIET_MS))
+    }
 }

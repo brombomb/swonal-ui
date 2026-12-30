@@ -231,6 +231,7 @@ class MainActivity : AppCompatActivity() {
     private var lastArmDiagram: ArmSetupDiagramState? = null
     /** What [lastArmDiagram] was built from. */
     private var lastArmAlignment: ArmAlignmentState? = null
+    private var lastArmAlignmentExerciseId: String? = null
     private var lastArmDiagramArms: ArmPositions? = null
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
@@ -582,6 +583,8 @@ class MainActivity : AppCompatActivity() {
         }
         releaseFormDemoVideo()
         armDemoSwap.restartWait()
+        // The quiet wait starts over too: a layout must not change just as a lifter comes back.
+        rebuildQuietTime.reset()
         screen.armDemo?.show(false)
         renderTrainerCamera(null)
     }
@@ -872,7 +875,11 @@ class MainActivity : AppCompatActivity() {
      * repository, so they carry on.
      */
     private fun rebuildForScreenLayout() {
-        if (screenRebuildStarted || app.prefs.workoutScreenLayoutId == screenStyle.id) return
+        if (screenRebuildStarted) return
+        if (app.prefs.workoutScreenLayoutId == screenStyle.id) {
+            rebuildQuietTime.reset()
+            return
+        }
         val repo = app.repository
         val ui = repo.uiStateFlow.value
         val conditions = RebuildConditions(
@@ -3047,6 +3054,7 @@ class MainActivity : AppCompatActivity() {
         val diagram = ArmSetupDiagram.build(frame, ex, lastArmDiagram)
         lastArmDiagram = diagram
         lastArmAlignment = alignment
+        lastArmAlignmentExerciseId = ex?.id
         lastArmDiagramArms = arms
         binding.armSetupDiagram.update(diagram)
 
@@ -3083,10 +3091,11 @@ class MainActivity : AppCompatActivity() {
         val arms = when {
             ex == null -> ArmsAsk.NOT_RIGHT
             OffTonal.isOffTonal(ex) -> ArmsAsk.NOTHING
-            live && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT
+            // Both can still be the last exercise's: the screen takes a new one in over more than one call.
+            live && lastArmAlignmentExerciseId == ex.id && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT
             else -> ArmsAsk.NOT_RIGHT
         }
-        val url = armDemoUrl?.takeIf { it != armDemoFailedUrl }
+        val url = armDemoUrl?.takeIf { it != armDemoFailedUrl && armDemoMediaKey.startsWith("${ex?.id}|") }
         val available = url != null && !screenSleepController.isBlanked && cell.onScreen
         val showDemo = armDemoSwap.showsDemo(
             ui.activeUser?.id, ex?.id, arms, available, live && frame.weightEnabled, SystemClock.elapsedRealtime()

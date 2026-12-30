@@ -13,7 +13,7 @@ class WorkoutScreenStyleWiringTest {
     private fun source(path: String) = File("src/main/java/com/swonal/kiosk/$path").readText()
     private val activity = source("ui/MainActivity.kt")
 
-    private fun function(text: String, signature: String) = text.substringAfter(signature).substringBefore("\n    }")
+    private fun function(text: String, signature: String) = text.substringAfter(signature, "").substringBefore("\n    }")
 
     @Test
     fun `the layout is kept on this kiosk, standard unless a built-in one was picked`() {
@@ -73,7 +73,7 @@ class WorkoutScreenStyleWiringTest {
     @Test
     fun `one rebuild is asked for, not one per poll`() {
         val rebuild = function(activity, "private fun rebuildForScreenLayout()")
-        assertTrue("if (screenRebuildStarted || " in rebuild)
+        assertTrue("if (screenRebuildStarted) return" in rebuild)
         assertTrue("if (screenRebuildStarted) recreate()" in rebuild)
     }
 

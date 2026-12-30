@@ -78,6 +78,10 @@ class RebuildQuietTime {
         return nowMs - since >= QUIET_MS
     }
 
+    fun reset() {
+        quietSinceMs = null
+    }
+
     companion object {
         const val QUIET_MS = 3_000L
     }
