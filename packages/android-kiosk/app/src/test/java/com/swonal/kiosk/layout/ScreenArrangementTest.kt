@@ -57,7 +57,10 @@ class ScreenArrangementTest {
         assertNotYet("it has a row today's screen doesn't have", changed(""""up-next"""" to """{ "widget": "up-next", "version": "compact" }"""))
         assertNotYet("it has a row today's screen doesn't have", changed("""["heart-rate", "coach"], "music", "audio"""" to """["heart-rate", "coach"], "music""""))
         assertNotYet("a part of today's screen is left out", changed("\"program\"," to ""))
-        assertNotYet("its dial is not in the middle", changed("\"middle\"" to "\"low\""))
+        assertNotYet("a weight control placed `low` isn't drawn yet", changed("\"middle\"" to "\"low\""))
+        assertNotYet("the weight control style `tap` isn't drawn yet", changed("\"classic\"" to "\"tap\""))
+        assertNotYet("a `translucent` weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"surface\": \"translucent\""))
+        assertNotYet("`symmetry` inside the weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"inside\": \"symmetry\""))
         assertNotYet("its edges are not today's cable bars", changed(""""cable-bars"""" to "[]"))
         assertNotYet("its top bar is not today's", changed("""["lifter", "menu", "status"]""" to """["menu", "lifter", "status"]"""))
         assertNotYet("the weight buttons and records are not right under the dial", changed("""["weight-steps", "records"]""" to """["records", "weight-steps"]""").let {
@@ -76,9 +79,9 @@ class ScreenArrangementTest {
         assertNotYet("it has a row today's screen doesn't have", changed("\"moments\": {" to "\"moments\": { \"lifting\": { \"upper\": $timer },"))
         assertNotYet(
             "it has a row today's screen doesn't have",
-            changed("""        "rest"
-      ]""" to """        ["rest", "heart-rate"]
-      ]""", """["heart-rate", "coach"], """ to "")
+            changed("""            "rest"
+          ]""" to """            ["rest", "heart-rate"]
+          ]""", """["heart-rate", "coach"], """ to "")
         )
     }
 

@@ -21,8 +21,8 @@ object WorkoutScreenArranger {
     fun arrange(binding: ActivityKioskBinding, readFile: () -> String) {
         val problem = try {
             when (val parsed = ScreenLayoutCodec.parse(readFile())) {
-                is LayoutParseResult.Rejected -> parsed.problems.joinToString(" ")
-                is LayoutParseResult.Ok -> when (val drawn = ScreenArrangement.of(parsed.layout)) {
+                is LayoutParseResult.Rejected -> (parsed.problems + parsed.warnings).joinToString(" ")
+                is LayoutParseResult.Ok -> when (val drawn = ScreenArrangement.of(parsed.layout).also { parsed.warnings.forEach { Log.i(TAG, it) } }) {
                     is ScreenArrangement.Result.NotYet -> drawn.reason
                     is ScreenArrangement.Result.Parts -> {
                         binding.mainColumn.arrange(drawn.order.map { binding.view(it) })

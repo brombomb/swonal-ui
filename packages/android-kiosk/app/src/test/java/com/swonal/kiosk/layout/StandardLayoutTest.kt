@@ -215,7 +215,7 @@ class StandardLayoutTest {
 
     @Test
     fun `ids are ones a file can name`() {
-        val ids = LayoutWidget.values().map { it.id } + DialStyle.values().map { it.id }
+        val ids = LayoutWidget.values().map { it.id } + WeightStyle.values().map { it.id }
         assertEquals(ids.distinct(), ids)
         ids.forEach { assertTrue(Regex("^[a-z][a-z-]*$").matches(it), it) }
         LayoutWidget.values().forEach { m ->
