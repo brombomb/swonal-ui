@@ -212,6 +212,8 @@ class MotorUnreachableTest {
                 repo.start()
                 // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
                 withTimeout(15_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+                // The mock daemon's end too: it can open later than the kiosk's, and closing or streaming before then does nothing.
+                withTimeout(15_000) { while (daemonSocket.get() == null) delay(20) }
                 Harness(repo, prefs, messages, wsCommands, paths, streaming, gone, disableUnacknowledged, daemonSocket).body()
             }
         } finally {
