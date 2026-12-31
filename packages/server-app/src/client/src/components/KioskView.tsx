@@ -104,9 +104,10 @@ import {
   modeSupportsModifier,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
+import { sidesOf, sidesTag, upNextLabel } from '../utils/sidesLabel';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
+import { routineSetLine, switchSidesHint, upNextSideSuffix } from '../utils/perSide';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
 import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
@@ -187,6 +188,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     currentStep,
     currentStepIdx,
     restSecondsRemaining,
+    freeLiftSide,
+    toggleFreeLiftSide,
     musicProviders,
     musicConfigured,
     musicState,
@@ -1648,6 +1651,16 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     {sidesTag(sidesOf(activeExercise))}
                   </span>
                 )}
+                {freeLiftSide !== null && (
+                  <button
+                    type="button"
+                    onClick={toggleFreeLiftSide}
+                    className="h-12 px-4 rounded-2xl elevated-pill inline-flex items-center text-base font-bold whitespace-nowrap shrink-0 hover:opacity-90"
+                    aria-label={`Logging side ${freeLiftSide} of a one-side move. Tap to switch sides.`}
+                  >
+                    Side {freeLiftSide} ⇄
+                  </button>
+                )}
               </div>
               <h1 className="text-4xl font-black tracking-tight leading-tight">
                 {activeExercise?.name ?? (missingExerciseId ? 'Exercise not found' : 'Select Movement')}
@@ -1659,10 +1672,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     routine.
                   </span>
                 ) : currentStep ? (
+                  // With the weight on, the live stats take the switch-sides rest's row, so its instruction shows here.
                   <span>
-                    Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
-                    {isTimedOnly(currentStep) ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
-                    {currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}
+                    {(telemetry.weight_enabled && switchSidesHint(currentStep, restSecondsRemaining, true)) ||
+                      routineSetLine(currentStep, sidesOf(activeExercise))}
                   </span>
                 ) : (
                   <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
@@ -1682,7 +1695,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <span className="font-black text-base truncate">{nextExercise.name}</span>
                   <span className="text-xs font-mono font-bold opacity-80 ml-auto truncate">
                     {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}
+                    {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}{upNextSideSuffix(nextStep)}
                   </span>
                 </>
               ) : (
@@ -2040,7 +2053,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             >
               <div>
                 <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                  Rest Timer
+                  {switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled) ?? 'Rest Timer'}
                 </p>
                 <p
                   className="font-mono tabular-nums text-4xl font-black"

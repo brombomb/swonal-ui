@@ -450,6 +450,15 @@ export class OwedStepLoad {
   }
 
   /**
+   * The screen moved from step [fromSeq] to [toSeq] with nothing to change on the motor (side 1 to side 2 of a set):
+   * what was sent or is owed for the one is for the other.
+   */
+  stepKept(fromSeq: number, toSeq: number): void {
+    if (this.lastSent !== null && this.lastSent.stepSeq === fromSeq) this.lastSent.stepSeq = toSeq;
+    if (this.owed !== null && this.owed.stepSeq === fromSeq) this.owed.stepSeq = toSeq;
+  }
+
+  /**
    * A step load went out flagged ([accessory], [load]) for step [stepSeq] at [nowMs]. Owed parts of another step are
    * dropped; for the same step (a lifter switch's weight) only the parts it carries are replaced. A refusal coming
    * back now answers this one, or, for a part it doesn't carry, the same step's load sent before it. Returns whether

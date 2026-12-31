@@ -23,6 +23,8 @@ import {
   suggestedReps,
   trackSetReps,
 } from '../src/client/src/utils/setReps';
+import { setPlanForStep } from '../src/client/src/utils/setPlan';
+import type { RoutineStep } from '../src/client/src/types';
 import {
   COMPLETE_SET_UNCONFIRMED_REPLY,
   executeCoachSuggestedAction,
@@ -541,6 +543,22 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       const t = new SetRepTracker();
       engagement(t, 3, 8);
       expect(engagement(t, 2, 8, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-bench' }))).toBe(2);
+    });
+
+    it('stays on its side of a one-side move, and Side 2 starts at 0', () => {
+      // A per-side set is two steps of one exercise and set number: the step index keeps them apart.
+      const sideStep = (side: 1 | 2): RoutineStep => ({
+        exerciseId: 'ex-pallof', blockIndex: 0, stepIndex: side - 1, setNumber: 1, side,
+        targetReps: 8, targetWeightLb: 40, mode: 'standard', modifierPct: 0,
+      }) as RoutineStep;
+      const keyOf = (stepIdx: number) => setKeyOf({ userId: 'u-alex', stepIdx, exerciseId: 'ex-pallof' });
+      const t = new SetRepTracker();
+      engagement(t, 3, 8, LOAD, keyOf(0));
+      expect(engagement(t, 2, 8, LOAD, keyOf(0))).toBe(5);
+      expect(setPlanForStep(sideStep(1), 'ex-pallof').side).toBe(1);
+      expect(engagement(t, 2, 8, LOAD, keyOf(1))).toBe(2);
+      expect(t.pausedReps).toBe(0);
+      expect(setPlanForStep(sideStep(2), 'ex-pallof').side).toBe(2);
     });
 
     it('goes on through trackSetReps, which reads the weight and load from the frame', () => {

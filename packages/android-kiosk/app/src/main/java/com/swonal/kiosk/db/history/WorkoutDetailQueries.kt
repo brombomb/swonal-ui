@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 
@@ -173,7 +174,7 @@ private fun SwonalDatabase.workoutDetailUnlocked(c: SQLiteConnection, sessionId:
         endMs = times.endMs,
         durationMs = times.durationMs,
         approximate = times.approximate,
-        sets = sets.size,
+        sets = PerSide.setCountPer(sets, { it.exerciseId }, { it.side }),
         reps = sets.sumOf { HistoryRules.totalReps(it.reps, it.assistedReps) },
         volumeLb = sets.sumOf { it.volumeLb },
         exerciseCount = sets.distinctBy { it.exerciseId }.size

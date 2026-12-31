@@ -81,6 +81,16 @@ import { assistAddsToMode, canCombineModes, coachModePick, freeLiftMode, type Mo
 import { parseRoutineModes } from '../utils/routineModes';
 import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
 import {
+  freeLiftSetSide,
+  IsOneSide,
+  isSideSwitch,
+  itemIsPerSide,
+  loggedSetCount,
+  oneSideLookup,
+  otherSide,
+  SWITCH_SIDES_REST_SECONDS,
+} from '../utils/perSide';
+import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
   LastLoadWasApp,
@@ -204,35 +214,46 @@ export function hasCompleteProgramTargets(blocks: WorkoutBlock[]): boolean {
       item.setTargets.every(target => target != null && typeof target === 'object' && !Array.isArray(target)))));
 }
 
-export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
+/**
+ * A routine's steps, in the order the kiosk runs them (Units.flattenTemplateBlocks) and the server
+ * plans them (workoutHistory.flattenPlanSteps): straight sets item by item, supersets and circuits
+ * by round. Each set of a per-side item ([itemIsPerSide]: its perSide, else a one-side move by
+ * [isOneSide]) is two steps back to back, Side 1 then Side 2, with the same target; side 1's rest
+ * is the switch (at most SWITCH_SIDES_REST_SECONDS), side 2's the set's own.
+ */
+export function flattenTemplateBlocks(blocks: WorkoutBlock[], isOneSide: IsOneSide = () => false): RoutineStep[] {
   const steps: RoutineStep[] = [];
   let stepIndex = 0;
 
   blocks.forEach((block, blockIndex) => {
     if (!block.items || block.items.length === 0) return;
-
     const append = (item: WorkoutBlock['items'][number], setNumber: number) => {
       const target = item.setTargets?.length === item.sets ? item.setTargets[setNumber - 1] : undefined;
       const mode = target?.mode ?? item.mode;
-      steps.push({
-        stepIndex: stepIndex++,
-        blockIndex,
-        blockType: block.blockType,
-        restSeconds: target?.restSeconds ?? block.restSeconds,
-        setNumber,
-        totalSetsInItem: item.sets,
-        sourceSet: target?.sourceSet ?? item.sourceSet,
-        note: target?.note ?? item.note,
-        programLoadPct: target?.programLoadPct ?? item.programLoadPct,
-        targetSeconds: target?.seconds ?? (target?.reps != null ? null : item.targetSeconds),
-        targetReps: target?.reps ?? (target?.seconds != null ? 1 : item.targetReps),
-        targetWeightLb: item.targetWeightLb,
-        mode,
-        modifierPct: target?.modifierPct ?? (mode === item.mode ? item.modifierPct : modeSupportsModifier(mode) ? 25 : 0),
-        exerciseId: item.exerciseId,
-        accessory: item.accessory ?? null,
-        autoWeight: item.autoWeight === true,
-      });
+      const restSeconds = target?.restSeconds ?? block.restSeconds;
+      const sides: Array<1 | 2 | null> = itemIsPerSide(item, isOneSide) ? [1, 2] : [null];
+      for (const side of sides) {
+        steps.push({
+          stepIndex: stepIndex++,
+          blockIndex,
+          blockType: block.blockType,
+          restSeconds: side === 1 ? Math.min(restSeconds, SWITCH_SIDES_REST_SECONDS) : restSeconds,
+          setNumber,
+          totalSetsInItem: item.sets,
+          sourceSet: target?.sourceSet ?? item.sourceSet,
+          note: target?.note ?? item.note,
+          programLoadPct: target?.programLoadPct ?? item.programLoadPct,
+          targetSeconds: target?.seconds ?? (target?.reps != null ? null : item.targetSeconds),
+          targetReps: target?.reps ?? (target?.seconds != null ? 1 : item.targetReps),
+          targetWeightLb: item.targetWeightLb,
+          mode,
+          modifierPct: target?.modifierPct ?? (mode === item.mode ? item.modifierPct : modeSupportsModifier(mode) ? 25 : 0),
+          exerciseId: item.exerciseId,
+          accessory: item.accessory ?? null,
+          autoWeight: item.autoWeight === true,
+          side,
+        });
+      }
     };
     if (block.blockType === 'SUPERSET' || block.blockType === 'CIRCUIT') {
       const maxRounds = Math.max(...block.items.map((item) => item.sets));
@@ -269,11 +290,14 @@ function buildWorkoutSummary(
       : null;
 
   const muscleMap = new Map<string, { volumeLb: number; sets: number }>();
+  const muscleLogs = new Map<string, typeof logs>();
   for (const log of logs) {
     const mg = log.exercise?.muscleGroup || 'Full Body';
     const cur = muscleMap.get(mg) ?? { volumeLb: 0, sets: 0 };
     cur.volumeLb += log.volumeLb ?? 0;
-    cur.sets += 1;
+    const mine = [...(muscleLogs.get(mg) ?? []), log];
+    muscleLogs.set(mg, mine);
+    cur.sets = loggedSetCount(mine);
     muscleMap.set(mg, cur);
   }
   const totalVol = Math.max(1, session.totalVolume);
@@ -294,7 +318,7 @@ function buildWorkoutSummary(
     completedAt: completedIso,
     durationSeconds,
     totalVolumeLb: Math.round(session.totalVolume),
-    totalSets: logs.length,
+    totalSets: loggedSetCount(logs),
     totalReps,
     avgRpe,
     prsHit,
@@ -489,6 +513,8 @@ export function useSwonalState() {
   const routineSteps = useMemo(() => showingRoutine ? installedSteps : [], [showingRoutine, installedSteps]);
   const currentStepIdx = showingRoutine ? installedIndex : 0;
   const [restSecondsRemaining, setRestSecondsRemaining] = useState<number>(0);
+  // Free Lift side tag for a one-side move: the side the next set is for (stored as the set's side).
+  const [freeLiftSide, setFreeLiftSide] = useState<1 | 2>(1);
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
   const [repConfirm, setRepConfirm] = useState<RepConfirmRequest | null>(null);
@@ -809,6 +835,15 @@ export function useSwonalState() {
   intervalFrame.current = interval.frame;
 
 
+  // The Free Lift side tag starts at Side 1 for each exercise picked (and when a routine ends), and for each lifter.
+  const freeLiftExerciseId = currentStep ? null : (activeExercise?.id ?? null);
+  useEffect(() => {
+    setFreeLiftSide(1);
+  }, [freeLiftExerciseId, activeUser?.id]);
+  const toggleFreeLiftSide = useCallback(() => setFreeLiftSide((s) => otherSide(s)), []);
+  const freeLiftExerciseRef = useRef(freeLiftExerciseId);
+  freeLiftExerciseRef.current = freeLiftExerciseId;
+
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
   const missingExerciseId = useMemo(
@@ -877,11 +912,17 @@ export function useSwonalState() {
   }, [setKey, resetSetReps]);
   // A provisional session change hides the step without retiring its load.
   // Preserve both pending replies and sticky refusals until the actual step changes.
+  /** The step a side switch just moved to, until its commit ([isSideSwitch]). */
+  const sideSwitchToRef = useRef<number | null>(null);
   const stepKey = `${installedIndex}:${installedSteps[installedIndex]?.exerciseId ?? activeExercise?.id ?? 'none'}`;
   // A layout effect, so it runs in the commit that shows the step: a Next pressed after that commit, whose load goes
   // out before a passive effect would have run, can't have its load counted as this step change's
   // (appLoadSeqAtStepChangeRef), which would drop that load from the next step's list and lose its AUTO_UNKNOWN notice.
   useLayoutEffect(() => {
+    // Side 1 -> side 2 of a set keeps the load, so also what is known about it: a refusal's notice and its records.
+    const sideOnly = sideSwitchToRef.current === installedIndex;
+    sideSwitchToRef.current = null;
+    if (sideOnly) return;
     // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
     // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
     // loads, refused before this effect ran).
@@ -2521,7 +2562,7 @@ export function useSwonalState() {
             : { type: 'clear_queued_workout' }
         );
       }
-      const steps = flattenTemplateBlocks(template.blocks);
+      const steps = flattenTemplateBlocks(template.blocks, oneSideLookup(exercises));
       unverifiedSession.current = null;
       installedSession.current = session?.id ?? null;
       setRoutineSessionId(installedSession.current);
@@ -2734,6 +2775,8 @@ export function useSwonalState() {
       }
       const repsCompleted = decision.reps;
       let sessionId = sessionState.activeSessionId;
+      // The Free Lift side tag's side for this set (null in a routine, or on a move that isn't one-side).
+      const loggedFreeLiftSide = currentStep ? null : freeLiftSetSide(activeExercise, freeLiftSide);
 
       if (!sessionId) {
         const sResp = await fetch('/api/sessions', {
@@ -2778,8 +2821,8 @@ export function useSwonalState() {
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
           ...restFieldForStep(currentStep),
-          // The routine's plan for this set (all null in a free lift).
-          ...setPlanForStep(currentStep, activeExercise.id),
+          // The routine's plan for this set (in a free lift only the side tag, on a one-side move).
+          ...setPlanForStep(currentStep, activeExercise.id, loggedFreeLiftSide),
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
           ...nextStepFieldForLog(currentStep ? routineSteps[currentStepIdx + 1] : null),
           // The AUTO step it was lifted on, for a kiosk's memory of the lifter's AUTO weight (none on a fixed step).
@@ -2796,6 +2839,16 @@ export function useSwonalState() {
       if (resetRepsIfSameSet(isSameCount, resetSetReps)) {
         loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
       }
+      // Free Lift on a one-side move: the next set is for the other side. Not once another move shows, nor, after a
+      // Side 1, another lifter: the tag is theirs. (After a Side 2 it goes back to Side 1, a rotation or not.)
+      if (
+        loggedFreeLiftSide !== null &&
+        freeLiftExerciseRef.current === activeExercise.id &&
+        (loggedFreeLiftSide === 2 || lifterSeq === lifterChangeSeqRef.current)
+      ) {
+        setFreeLiftSide(otherSide(loggedFreeLiftSide));
+      }
+
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
@@ -2846,7 +2899,12 @@ export function useSwonalState() {
           // server-app refuses it and this client owes it until then. On a partner rotation nothing is asked for,
           // as on main: the server already set the next lifter's weight. Also when the response body was unreadable:
           // a rotation can't be ruled out then.
-          if (!result.partnerRotation) {
+          // Nor on a side switch (side 1 -> side 2 of the same set): nothing changes but the side, and the
+          // lifter swaps sides with the weight off. What is still owed for side 1 is owed for side 2.
+          if (isSideSwitch(currentStep, nextStep)) {
+            sideSwitchToRef.current = nextIdx;
+            owedStepLoad.stepKept(workoutStartSeqRef.current - 1, workoutStartSeqRef.current);
+          } else if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
@@ -2890,6 +2948,8 @@ export function useSwonalState() {
       refreshUserHistory,
       resetSetReps,
       setKey,
+      freeLiftSide,
+      owedStepLoad,
     ]
   );
 
@@ -3128,6 +3188,13 @@ export function useSwonalState() {
         workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
         setSelectedExerciseId(step.exerciseId);
+        // Side 1 -> side 2 of the same set changes nothing on the motor: nothing is sent, and what is still owed
+        // for side 1 is owed for side 2.
+        if (isSideSwitch(routineSteps[currentStepIdx], step)) {
+          sideSwitchToRef.current = nextIdx;
+          owedStepLoad.stepKept(workoutStartSeqRef.current - 1, workoutStartSeqRef.current);
+          return 'moved';
+        }
         // Asked for even with the weight on: a kiosk owes it until the weight is off, server-app refuses it (this
         // client then owes it until the weight is off, and the lifter is told). For the lifter shown, so
         // a lifter switch this client hasn't heard of yet drops it rather than loading this step for another.
@@ -3150,7 +3217,7 @@ export function useSwonalState() {
       sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);
       return 'moved';
     },
-    [routineSteps, currentStepIdx, exercises, activeExercise, activeUser?.id, sendStepIntent, showMotorNotice]
+    [routineSteps, currentStepIdx, exercises, activeExercise, activeUser?.id, sendStepIntent, showMotorNotice, owedStepLoad]
   );
 
   const toggleSoundMuted = useCallback(() => {
@@ -3421,6 +3488,9 @@ export function useSwonalState() {
         if (sendWs({ type: 'start_rest_timer', seconds: pausedRest })) rememberRest(0);
       } else if (restSecondsRemaining && sendWs({ type: 'skip_rest_timer' })) rememberRest(restSecondsRemaining);
     },
+    /** Free Lift on a one-side move: the side the next set is for (1 or 2); null otherwise. */
+    freeLiftSide: currentStep ? null : freeLiftSetSide(activeExercise, freeLiftSide),
+    toggleFreeLiftSide,
     musicProviders,
     musicConfigured:
       musicProviders.some((p) => p.configured) || Boolean(musicState.isConnected),
