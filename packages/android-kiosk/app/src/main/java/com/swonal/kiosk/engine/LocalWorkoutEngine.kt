@@ -858,6 +858,7 @@ class LocalWorkoutEngine(
      *   The rotation that is due is still returned, and only if the set was the active lifter's.
      *   A set on Side 1 ([plan]'s side) rotates no one, local or remote: the lifter does Side 2 first
      *   ([PerSide.keepsWorkInTurn]).
+     *   Also a held Free Lift count the kiosk saves while the lifter is already on the next one.
      * @param partnerWeightStillValid whether the set being logged is still the one shown (its
      *   exercise or routine step, session and load), passed to [daemonSetLifterWeight] to be checked
      *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step

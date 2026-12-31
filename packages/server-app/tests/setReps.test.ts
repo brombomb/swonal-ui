@@ -806,6 +806,10 @@ describe('a set logged by another client clears the matching held count', () => 
     expect(isLoggedForCurrentSet(benchSet, null, 'ex-bench')).toBe(true);
   });
 
+  it('keeps the count for a set the kiosk saved from a count already replaced', () => {
+    expect(isLoggedForCurrentSet(benchSet, 'session-1', 'ex-bench', true)).toBe(false);
+  });
+
   it('leaves an unrelated set alone', () => {
     expect(isLoggedForCurrentSet(benchSet, 'session-1', 'ex-row')).toBe(false);
     expect(isLoggedForCurrentSet(benchSet, 'session-2', 'ex-bench')).toBe(false);

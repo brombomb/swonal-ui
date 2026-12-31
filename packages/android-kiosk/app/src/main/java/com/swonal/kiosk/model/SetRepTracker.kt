@@ -22,6 +22,8 @@ package com.swonal.kiosk.model
  *   lifter turned the weight off to reset their stance). Not at another load (the reps would be logged
  *   at a load they weren't lifted at), not for a count that was logged while its set went on
  *   ([noteLogged]), and not when the board restarted its count without the weight going off.
+ * - A held count replaced because the load differs, and never logged, is reported ([replaced]) so the
+ *   caller can save it as its own set.
  * - [reset] (a set was logged, reps were reset, a workout started or ended) and a change of [setKey]
  *   (user, routine step or exercise changed, see [setKeyOf]) start a new set at 0. Whatever the board still shows at that moment (a set
  *   logged with the weight still on) belongs to the previous set: it becomes a baseline that is
@@ -108,6 +110,16 @@ class SetRepTracker {
     val heldFromEarlierEngagement: Boolean
         get() = heldAcrossRelease
 
+    /**
+     * A held count the last frame's rep replaced because the load differs: its [reps] (correction
+     * included) and the [countId] and [generation] they were held under.
+     */
+    data class Replaced(val reps: Int, val countId: Long, val generation: Long)
+
+    /** Set by the [onFrame] whose rep replaced a never-logged held count at another load; null after any other frame. */
+    var replaced: Replaced? = null
+        private set
+
     /** A tap was accepted for the current set (cleared with the correction). */
     private var tapped = false
     /**
@@ -168,6 +180,7 @@ class SetRepTracker {
         modifierPct: Int = 0
     ): Int {
         val reps = boardReps.coerceAtLeast(0)
+        replaced = null
         onSetKey(setKey)
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
@@ -178,9 +191,12 @@ class SetRepTracker {
         if (counted > 0) {
             // A board that keeps its count at weight off may start the next one without a 0 between them
             if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
+                val sameLoad = targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
                 val continues = heldAcrossRelease && !loggedInPart &&
-                    continueBelow != null && setReps > 0 && setReps < continueBelow &&
-                    targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
+                    continueBelow != null && setReps > 0 && setReps < continueBelow && sameLoad
+                if (heldAcrossRelease && !loggedInPart && setReps > 0 && !sameLoad) {
+                    replaced = Replaced(setReps, countId, generation)
+                }
                 if (continues) {
                     // A paused set: count on from what it held, correction included.
                     carriedReps = countedReps
