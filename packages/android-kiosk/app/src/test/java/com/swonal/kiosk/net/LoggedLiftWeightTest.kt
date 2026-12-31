@@ -267,10 +267,11 @@ class LoggedLiftWeightTest {
         // The rep is the 70 lb lift's: logged at the load shown, as with no released lift of its own
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory keeps the 50 lb lift as released, not with the later lift's rep
         assertEquals(50.0, savedBench()?.weightLb)
         assertEquals(8, savedBench()?.lastReps)
-        assertHeldSetSaved()
     }
 
     @Test
@@ -287,10 +288,11 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory has the lift in hand with its rep, as history does
         assertEquals(70.0, savedBench()?.weightLb)
         assertEquals(1, savedBench()?.lastReps)
-        assertHeldSetSaved()
     }
 
     @Test
@@ -307,10 +309,11 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory has the lift in hand with its rep, as history does
         assertEquals(70.0, savedBench()?.weightLb)
         assertEquals(1, savedBench()?.lastReps)
-        assertHeldSetSaved()
     }
 
     @Test

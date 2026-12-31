@@ -3834,9 +3834,13 @@ class SwonalRepository(
             // A log that was running when the count was replaced saved it.
             if (held.countId in savedCountIds) return
             var saved: SwonalDatabase.DbLoggedSetOutcome? = null
+            var newSessionId: String? = null
             try {
                 var ownSessionId: String? = null
-                val sessionId = held.sessionId ?: freeLiftSessionFor(held.userId) { ownSessionId = it }
+                val sessionId = held.sessionId ?: freeLiftSessionFor(held.userId) { id, shown ->
+                    newSessionId = id
+                    if (!shown) ownSessionId = id
+                }
                 localEngine.logSet(
                     sessionId = sessionId,
                     userId = held.userId,
@@ -3862,6 +3866,7 @@ class SwonalRepository(
             }
             val outcome = saved
             if (outcome == null) {
+                newSessionId?.let { dropUnsavedSession(it) }
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't save ${held.label}"))
                 return
             }
@@ -3895,22 +3900,33 @@ class SwonalRepository(
     /**
      * The session for a held set lifted before there was one: the Free Lift session another log has
      * made for [userId] since, else a new one, made active as a first set's is. If a routine or another
-     * lifter has taken over meanwhile, the new one is never shown, and [onOwnSession] has the caller
-     * finish it after the set.
+     * lifter has taken over meanwhile, the new one is not shown. [onNewSession] tells the caller of a
+     * new one: to finish it after the set if not shown, to drop it if the set isn't saved.
      */
-    private suspend fun freeLiftSessionFor(userId: String, onOwnSession: (String) -> Unit): String {
+    private suspend fun freeLiftSessionFor(userId: String, onNewSession: (id: String, shown: Boolean) -> Unit): String {
         val state = localEngine.getSessionState()
         state.activeSessionId?.let { id ->
             if (_uiStateFlow.value.routineSteps.isEmpty() && state.activeUserId == userId) return id
         }
         val prepared = localEngine.prepareSession(userId)
-        if (activateFreeLiftSession(prepared, userId)) {
-            saveAfterPublish("First set session not fully saved") { localEngine.persistActiveUser(prepared) }
-        } else {
-            localEngine.persistActiveUser(prepared)
-            onOwnSession(prepared.session.id)
-        }
+        onNewSession(prepared.session.id, activateFreeLiftSession(prepared, userId))
+        // Saves the engine's current lifter, not this session's. A failure must not cost the reps.
+        saveAfterPublish("Held set session not fully saved") { localEngine.persistActiveUser(prepared) }
         return prepared.session.id
+    }
+
+    /** Drops a session a set log made and then saved nothing to. */
+    private suspend fun dropUnsavedSession(id: String) {
+        localEngine.clearActiveSessionIf(id)
+        _uiStateFlow.update {
+            if (it.sessionState.activeSessionId != id) it
+            else it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+        }
+        // Marked for sync or, if that failed, still only prepared.
+        runCatchingCancellable {
+            localEngine.discardUnusedSession(id)
+            localEngine.discardPreparedSession(id)
+        }
     }
 
     /** Makes a set log's new session active, unless the workout or lifter changed while it was prepared. */
@@ -13597,7 +13613,8 @@ class SwonalRepository(
                 val ui = _uiStateFlow.value
                 val atStart = syncSetRepKey(ui)
                 claimAtLog = atStart.claim
-                countIdAtLog = atStart.countId.takeIf { ui.activeExerciseId == exerciseId && ui.activeUser?.id == lifterId }
+                // Only a log to the session shown: one elsewhere must not drop the reps held here.
+                countIdAtLog = atStart.countId.takeIf { ui.showsSet(sessionId, exerciseId, lifterId, setNumber) }
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 val accessoryAtLog = ui.activeExercise?.takeIf { it.id == exerciseId }?.let { attachmentOwedFor(it, ui) }

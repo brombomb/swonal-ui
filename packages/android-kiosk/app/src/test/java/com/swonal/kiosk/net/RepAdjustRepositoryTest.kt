@@ -242,6 +242,20 @@ class RepAdjustRepositoryTest {
     private suspend fun Harness.loggedReps(): List<Int> =
         repo.localEngine.listSessions("u-alex").flatMap { s -> s.setLogs.map { it.repsCompleted } }
 
+    /** A phone's log of 2 reps to a session of Alex's that the kiosk doesn't show. */
+    private suspend fun Harness.phoneLogsElsewhere(exerciseId: String): String {
+        val prepared = repo.localEngine.prepareSession("u-alex")
+        repo.localEngine.persistActiveUser(prepared)
+        val other = prepared.session.id
+        repo.logRemoteSet(other, exerciseId, "u-alex", setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(
+                sessionId = other, userId = lifterId, exerciseId = exerciseId, setNumber = 1,
+                weightLb = 15.0, repsCompleted = 2, remote = true
+            )
+        }.getOrThrow()
+        return other
+    }
+
     private val Harness.calfId: String
         get() = repo.uiStateFlow.value.exercises.first { it.name == "Resisted Calf Raise" }.id
 
@@ -815,6 +829,7 @@ class RepAdjustRepositoryTest {
         assertEquals(listOf(3), sets().map { it.repsCompleted })
         assertTrue(repo.localEngine.listSessions("u-sam").flatMap { it.setLogs }.isEmpty())
         assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        assertEquals("u-sam", repo.localEngine.db.getSetting("active_user_id"))
     }
 
     @Test
@@ -866,7 +881,74 @@ class RepAdjustRepositoryTest {
         mutex.unlock()
         withTimeout(5_000) { while ("Couldn't save 3 reps at 15 lb" !in messages) delay(20) }
         assertEquals(1, repo.setRepCountFlow.value)
+        // The session made for the set goes again.
+        assertNull(repo.localEngine.getSessionState().activeSessionId)
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertTrue(repo.localEngine.listSessions(null).isEmpty())
         scope.cancel()
+    }
+
+    @Test
+    fun `a held set that can't be saved under a routine leaves no empty session`() = withRepo {
+        freeLift(calfId)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val messages = messages(scope)
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0)
+        startRoutine(targetReps = 10)
+        val routineSession = repo.uiStateFlow.value.sessionState.activeSessionId
+        assertTrue(repo.localEngine.deleteUser("u-alex"))
+        // Alex's routine session goes with them; another one is shown when the save runs.
+        val sams = repo.localEngine.createSession("u-sam").id
+        mutex.unlock()
+        withTimeout(5_000) { while ("Couldn't save 3 reps at 15 lb" !in messages) delay(20) }
+        assertEquals(listOf(sams), repo.localEngine.listSessions(null).map { it.id }.filter { it != routineSession })
+        assertEquals(sams, repo.localEngine.getSessionState().activeSessionId)
+        scope.cancel()
+    }
+
+    @Test
+    fun `a new session that can't be marked for sync still takes the held reps`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        val mutex = logMutex()
+        mutex.take()
+        set(1, lb = 16.0)
+        startRoutine(targetReps = 10)
+        repo.localEngine.db.beforeMarkSessionDirtyForTest = { throw java.io.IOException("disk full") }
+        mutex.unlock()
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        assertEquals(listOf(3), sets().map { it.repsCompleted })
+    }
+
+    @Test
+    fun `a phone's set for another session does not take the held reps`() = withRepo {
+        freeLift(calfId)
+        repo.logCompletedSet(6)
+        withTimeout(5_000) { while (sets().isEmpty()) delay(20) }
+        val shown = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        set(3, lb = 15.0)
+        val other = phoneLogsElsewhere(calfId)
+        set(1, lb = 16.0)
+        withTimeout(5_000) { while (sets().size < 3) delay(20) }
+        delay(200)
+        assertEquals(
+            setOf(shown to 6, shown to 3, other to 2), sets().map { it.sessionId to it.repsCompleted }.toSet()
+        )
+    }
+
+    @Test
+    fun `a phone's set for another session before the first one does not take the held reps`() = withRepo {
+        freeLift(calfId)
+        set(3, lb = 15.0)
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        val other = phoneLogsElsewhere(calfId)
+        set(1, lb = 16.0)
+        withTimeout(5_000) { while (sets().size < 2) delay(20) }
+        delay(200)
+        assertEquals(listOf(3), sets().filter { it.sessionId != other }.map { it.repsCompleted })
     }
 
     @Test
