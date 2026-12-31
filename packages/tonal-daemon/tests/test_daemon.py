@@ -16941,7 +16941,7 @@ async def test_a_repeated_enable_running_when_the_engage_check_fires_does_not_re
 
     ctrl.enable_resistance = slow_enable
     again = asyncio.ensure_future(bridge.enable_resistance())
-    assert await asyncio.to_thread(writing.wait, 5)
+    assert await asyncio.get_running_loop().run_in_executor(None, writing.wait, 5)
     bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
     assert await bridge._check_engage_confirmed() is True
     release.set()
