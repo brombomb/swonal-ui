@@ -35,6 +35,7 @@ import {
   sessionRevisionMs,
   setRevisionMs,
 } from '../services/historyEdits';
+import { storedSetTiming } from '../setTiming';
 import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armPositions';
 import {
   parseMuscleGroups,
@@ -250,6 +251,7 @@ const SyncSetLogSchema = z.object({
   // Bounded when stored (setVolume.ts); a value that isn't a number is stored as null, never failing the push.
   assistedReps: z.number().int().nullable().optional().catch(null),
   assistedVolumeLb: z.number().nullable().optional().catch(null),
+  timingJson: z.string().nullable().optional().catch(null),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
@@ -927,14 +929,13 @@ export async function applySyncBundle(
             timestamp: true,
             assistedReps: true,
             assistedVolumeLb: true,
+            timingJson: true,
           },
         });
         if (exists) {
-          if (
-            editAware &&
-            exists.sessionId === log.sessionId &&
-            isNewerRevision(log.revisionMs, setRevisionMs(exists))
-          ) {
+          const edited =
+            editAware && exists.sessionId === log.sessionId && isNewerRevision(log.revisionMs, setRevisionMs(exists));
+          if (edited) {
             await tx.setLog.update({
               where: { id: log.id },
               data: {
@@ -965,6 +966,16 @@ export async function applySyncBundle(
               data: { userId: lifter },
             });
           }
+          // Its timing too: a set that came through a server without the column has none
+          const timing = exists.timingJson == null && exists.sessionId === log.sessionId ? storedSetTiming(log.timingJson) : null;
+          if (timing) {
+            const filled = await tx.setLog.updateMany({
+              where: { id: log.id, timingJson: null, sessionId: log.sessionId },
+              data: { timingJson: timing },
+            });
+            // Counted once, so connected kiosks are told of it: not again with an edit taken above
+            if (filled.count > 0 && !edited) acceptedCounts.setLogs += 1;
+          }
           continue;
         }
         const mappedExId = exerciseIdRemap[log.exerciseId] ?? log.exerciseId;
@@ -989,6 +1000,7 @@ export async function applySyncBundle(
             repsCompleted: log.repsCompleted,
             volumeLb: log.volumeLb,
             ...syncedAssistedColumns(log),
+            timingJson: storedSetTiming(log.timingJson),
             rpe: log.rpe ?? null,
             ...setPlanColumns(log),
             timestamp: toSafeDate(null, log.timestamp),
@@ -1392,6 +1404,7 @@ export async function buildPullPayload(
       rpe: l.rpe,
       assistedReps: l.assistedReps,
       assistedVolumeLb: l.assistedVolumeLb,
+      timingJson: l.timingJson,
       targetReps: l.targetReps,
       targetWeightLb: l.targetWeightLb,
       blockIndex: l.blockIndex,

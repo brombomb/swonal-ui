@@ -29,6 +29,7 @@ import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SetRepsPolicy
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
@@ -904,6 +905,8 @@ class LocalWorkoutEngine(
          */
         assistedReps: Int? = null,
         assistedVolumeLb: Double? = null,
+        /** How long the set and the break before it took; null = not measured. */
+        timing: SetTiming? = null,
         /** Called once the set transaction commits, before rotation or other follow-up work. */
         onCommitted: (SwonalDatabase.DbLoggedSetOutcome) -> Unit = {}
     ): SetLogResponse {
@@ -951,6 +954,7 @@ class LocalWorkoutEngine(
             plan = plan.sanitized(),
             assistedReps = safeAssistedReps,
             assistedVolumeLb = safeAssistedVolumeLb,
+            timing = timing,
             onCommitted = onCommitted
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId

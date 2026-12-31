@@ -2766,7 +2766,11 @@ class MainActivity : AppCompatActivity() {
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
-            binding.tvRestLabel.text = if (ui.restIsSideSwitch && step?.side != null) PerSide.SWITCH_SIDES_LABEL else PerSide.REST_LABEL
+            binding.tvRestLabel.text = when {
+                ui.restIsSideSwitch && step?.side != null -> PerSide.SWITCH_SIDES_LABEL
+                ui.restIsSetup -> "SETUP"
+                else -> PerSide.REST_LABEL
+            }
         }
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges

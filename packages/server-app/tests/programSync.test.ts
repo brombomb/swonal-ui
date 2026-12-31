@@ -427,3 +427,21 @@ it('preserves legacy session ownership from a deleted active run across later hi
   await push({programs:[{...survivor,run:{...survivor.run,revision:500,favorite:true}}]});
   expect((await listPrograms(user.id)).find(p=>p.id===b)?.completed).toBe(1);
 });
+
+it('tells connected kiosks of a stored set that gets its times, once', async () => {
+  const { id: exerciseId } = await prisma.exercise.findFirstOrThrow({ where: { deletedAt: null } });
+  const sessionId = randomUUID();
+  const timestamp = new Date().toISOString();
+  const set = { id: randomUUID(), sessionId, exerciseId, setNumber: 1, weightLb: 20, repsCompleted: 5, timestamp };
+  await push({ sessions: [{ id: sessionId, userId, startedAt: timestamp }], setLogs: [set] });
+  poke.mockClear();
+  const timed = { ...set, timingJson: JSON.stringify({ workSec: 30 }) };
+  expect((await push({ setLogs: [timed] })).acceptedCounts.setLogs).toBe(1);
+  expect(poke).toHaveBeenCalledTimes(1);
+  expect((await push({ setLogs: [timed] })).acceptedCounts.setLogs).toBe(0);
+  expect(poke).toHaveBeenCalledTimes(1);
+  const other = { ...set, id: randomUUID(), revisionMs: 1 };
+  await push({ setLogs: [other] });
+  expect((await push({ setLogs: [{ ...other, repsCompleted: 6, revisionMs: Date.now() + 1000, timingJson: timed.timingJson }] }))
+    .acceptedCounts.setLogs).toBe(1);
+});

@@ -355,6 +355,8 @@ class OffTonalStepTest {
                     lockCheck.await()
                     while (repo.uiStateFlow.value.authChecking) delay(20)
                 }
+                // Weight On needs a recent one, and the wait can outlast the first
+                repo.markUiHeartbeat(true)
                 // The mock daemon's end too: it can open later than the kiosk's.
                 if (daemonUp) withTimeout(15_000) { while (!repo.localDaemon.connected.value || daemonSocket.get() == null) delay(20) }
                 val harness = Harness(repo, messages, effects, wsCommands, motor, streaming, daemonSocket, daemonRefusing)
