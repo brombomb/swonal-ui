@@ -638,24 +638,21 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
-    fun `a phone log of the other side leaves a Free Lift side's reps`() = withRepo {
+    fun `a phone log on the other side's tag still ends the Free Lift set shown`() = withRepo {
+        // The phone's own side tag doesn't follow the kiosk's: its log is of the set just lifted, whatever it is called.
         repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-pallof" })
         withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != "ex-pallof") delay(20) }
         repo.logCompletedSet(10) // Side 1, on the kiosk: the tag moves to Side 2
         withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 2) delay(20) }
         lift(listOf(1, 2, 3))
         val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
-        suspend fun phoneLogs(side: Int) = repo.logRemoteSet(sessionId, "ex-pallof", "u-alex", setNumber = 1, side = side) { lifterId ->
+        repo.logRemoteSet(sessionId, "ex-pallof", "u-alex", setNumber = 1, side = 1) { lifterId ->
             repo.localEngine.logSet(
                 sessionId = sessionId, userId = lifterId, exerciseId = "ex-pallof", setNumber = 1,
-                weightLb = 20.0, repsCompleted = 9, remote = true, plan = SetPlan(side = side)
+                weightLb = 20.0, repsCompleted = 3, remote = true, plan = SetPlan(side = 1)
             )
         }.getOrThrow()
-        phoneLogs(1)
-        assertEquals(3, repo.setRepCountFlow.value, "Side 2's reps stay")
-        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
-        phoneLogs(2)
-        assertEquals(0, repo.setRepCountFlow.value, "its own side ends the set")
+        assertEquals(0, repo.setRepCountFlow.value, "not left to be logged a second time")
     }
 
     @Test

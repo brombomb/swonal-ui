@@ -13489,8 +13489,6 @@ class SwonalRepository(
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
-        // The Free Lift side shown when the log began, read before the tag moves on with the saved set.
-        var freeSideAtLog: Int? = null
         var remoteNoted: RememberedLift? = null
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
@@ -13515,7 +13513,6 @@ class SwonalRepository(
                 liftFrameAtLog = _telemetryFlow.value
                 val ui = _uiStateFlow.value
                 claimAtLog = syncSetRepKey(ui).claim
-                freeSideAtLog = ui.freeLiftSideShown
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 val accessoryAtLog = ui.activeExercise?.takeIf { it.id == exerciseId }?.let { attachmentOwedFor(it, ui) }
@@ -13563,9 +13560,7 @@ class SwonalRepository(
             }
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
-                // A Free Lift set of the other side than the one shown leaves this one's reps alone.
-                shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side) &&
-                    (side == null || freeSideAtLog == null || side == freeSideAtLog)
+                shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side)
                 // Synced again: a lifter switch published but not yet applied to the tracker counts.
                 // Same generation and same workout session, the rule [isClaimCurrent] applies to
                 // queued logs (not called here, as it skips this sync).
