@@ -9,6 +9,8 @@ import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.receiver.DaemonPresence
+import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
@@ -541,6 +543,26 @@ class RoutineLogAdvanceTest {
         assertEquals(listOf(Triple(1, 1, 0), Triple(1, 2, 1), Triple(2, 1, 2)), sets.map { Triple(it.setNumber, it.side, it.stepIndex) })
         // Free Lift's tag isn't shown in a routine.
         assertNull(repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
+    fun `after an app restart, a motor software that stays silent holds the switch to Side 2`() = withRepo { repo ->
+        // It took the motor over on boot, and may have hung with the weight on.
+        repo.prefs.recordBootMotorOutcome(MotorBootOutcome.TAKEN_OVER, DaemonPresence.INSTALLED)
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = alexId, name = "Core",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(pallof.id, sets = 1, targetReps = 10))))
+            )
+        )
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.setsLoggedFlow.value == 0L) delay(20) }
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
     }
 
     @Test

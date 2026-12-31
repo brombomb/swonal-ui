@@ -3449,6 +3449,16 @@ class SwonalRepository(
     private fun serverExerciseHeldNow(): Boolean =
         motorLinkExpected() && (loadBlockedNow() || heldForBoardLink() || motorFramesStale(monotonicNowMs()))
 
+    /**
+     * Whether Side 1 -> Side 2 waits now: it has the lifter turn around or swap hands, so unlike another step
+     * change it isn't let through once the motor's links have been gone for longer than their grace. With a motor
+     * link seen this run (as for [attachmentChangeUntold]), or a daemon on this Tonal that should answer, it always
+     * takes a current reading that the weight is off ([workoutScreenMayChange]).
+     */
+    private fun sideSwitchHeldNow(): Boolean =
+        loadBlockedNow() || serverExerciseHeldNow() ||
+            ((motorLinkSeenAtMs > 0L || localDaemonExpected()) && !workoutScreenMayChange())
+
     /** For tests: the exercise a server session_state named that waits for the weight to go off, if any. */
     internal fun heldServerExerciseForTest(): String? = synchronized(telemetryLock) { heldServerExercise?.exerciseId }
 
@@ -11988,7 +11998,7 @@ class SwonalRepository(
                 send = send@{
                     if (sideSwitch) {
                         // Only with the weight confirmed off: the lifter turns around or swaps hands.
-                        if (serverExerciseHeldNow()) return@send MotorSend.NO_LINK
+                        if (sideSwitchHeldNow()) return@send MotorSend.NO_LINK
                         if (_uiStateFlow.value.authRequired) return@send MotorSend.REFUSED
                         changeAttachmentSend = null
                         changeWeightSeqAtStart = null
@@ -13274,7 +13284,7 @@ class SwonalRepository(
                         needsOffAtSend = changesAttachment || changesLoadNow
                         stillEngaged = loadBlockedNow()
                         // Confirmed off: also not on a stalled stream or a lost board link
-                        heldForSwitch = sideSwitch && (stillEngaged || serverExerciseHeldNow())
+                        heldForSwitch = sideSwitch && sideSwitchHeldNow()
                         if (!(needsOffAtSend && stillEngaged) && !heldForSwitch && stillOnLoggedStep(_uiStateFlow.value)) {
                             // Engaged but nothing to change (same exercise and load): nothing to send.
                             // Nor anything to hold for if the weight comes on (or the link drops)

@@ -656,6 +656,32 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
+    fun `with the motor's link gone for good the switch to Side 2 waits until the weight reads off again`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.localDaemon.stop()
+        repo.motorLinkGraceMs = -1L // past the time a motor is still expected without a link
+        withTimeout(5_000) { while (repo.uiStateFlow.value.hardwareConnected || repo.localDaemon.connected.value) delay(20) }
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "the last reading says nothing about the weight now")
+        repo.stepRoutine(1)
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "Next waits too")
+
+        repo.localDaemon.start()
+        withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+    }
+
+    @Test
     fun `a tap sends nothing to the motor`() = withRepo {
         startRoutine(targetReps = 12)
         lift(listOf(2, 3, 4))
