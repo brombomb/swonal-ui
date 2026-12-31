@@ -397,6 +397,29 @@ describe('OwedStepLoad: superseded and cancelled', () => {
     expect(owed.current).toBeNull();
   });
 
+  it('Side 1 to Side 2 keeps what is owed for the next step count, and delivers it there once', () => {
+    const owed = owedBoth();
+    owed.stepKept(STEP, STEP + 1);
+    expect(owed.current).toEqual({ accessory: 'BAR', load: LOAD });
+    expect(owed.frame(off(), STEP + 1, true, 0, next())).toBeNull();
+    expect(owed.frame(off(), STEP + 1, true, SETTLE, next())).toMatchObject({
+      deliver: { accessory: 'BAR', load: LOAD },
+    });
+  });
+
+  it('a refusal that arrives after the side switch is still owed', () => {
+    const owed = new OwedStepLoad();
+    owed.sent(null, LOAD, STEP, 0);
+    owed.stepKept(STEP, STEP + 1);
+    expect(owed.refused('set_weight', 'ENGAGED', STEP + 1, 0, next())).toBe('owed');
+  });
+
+  it('the side switch keeps nothing that was for another step', () => {
+    const owed = owedBoth();
+    owed.stepKept(STEP + 4, STEP + 5);
+    expect(owed.frame(off(), STEP + 5, true, 0, next())).toEqual({ dropped: 'step' });
+  });
+
   it("a newer load for the same step (a lifter switch's weight) replaces only the part it carries", () => {
     const owed = owedBoth();
     expect(owed.sent(null, OTHER_LOAD, STEP, 0)).toBe(false);

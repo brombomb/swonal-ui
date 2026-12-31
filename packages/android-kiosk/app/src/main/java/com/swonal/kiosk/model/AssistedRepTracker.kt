@@ -1,5 +1,6 @@
 package com.swonal.kiosk.model
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -8,8 +9,8 @@ import kotlin.math.min
  * and spotted weight on live frames. Only full-weight reps count toward Auto-Adjust's rep goal.
  *
  * - A frame is lighter when the weight is on, its mode has an assist ([ModeCombos.assistPart]), and the base reads at least
- *   max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or the spotted weight reads [MIN_SPOTTED_LB] to
- *   target − [MIN_SPOTTED_LB]. A missing field (an older daemon) is never lighter: every rep counts as full, as before.
+ *   max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or the spotted weight's size reads [MIN_SPOTTED_LB] to
+ *   target − [MIN_SPOTTED_LB], either sign (a V1 in Burnout keeps the base at the target and reads spotted negative). A missing field (an older daemon) is never lighter: every rep counts as full, as before.
  * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
  *   weighs the lowest frame of such runs (base, else target − spotted), within 0 and the target.
  * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An engagement's first
@@ -137,8 +138,9 @@ class AssistedRepTracker {
 
     private fun lighterWeightLb(targetLb: Double, baseLb: Double?, spottedLb: Double?): Double {
         if (baseLb != null && baseLb <= targetLb - max(MIN_DROP_LB, DROP_FRACTION * targetLb)) return baseLb
-        if (spottedLb != null && spottedLb >= MIN_SPOTTED_LB && spottedLb <= targetLb - MIN_SPOTTED_LB) return targetLb - spottedLb
-        return Double.NaN
+        // Either sign is help of that size: a V1 reads it negative while Burnout takes weight off
+        val helpLb = if (spottedLb != null) abs(spottedLb) else return Double.NaN
+        return if (helpLb >= MIN_SPOTTED_LB && helpLb <= targetLb - MIN_SPOTTED_LB) targetLb - helpLb else Double.NaN
     }
 
     private fun clearRep() {

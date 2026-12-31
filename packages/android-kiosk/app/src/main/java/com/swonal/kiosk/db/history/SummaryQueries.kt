@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
@@ -211,14 +212,19 @@ private fun SwonalDatabase.historySetsPerExerciseUnlocked(
     untilMs: Long
 ): List<SummaryRules.ExerciseSets> = c.prepare(
     """
-    SELECT ex.catalog_key, ex.muscle_group, ex.muscle_groups, COUNT(*)
-    FROM set_logs sl
-    JOIN workout_sessions ws ON ws.id = sl.session_id
-    LEFT JOIN exercises ex ON ex.id = sl.exercise_id
-    WHERE COALESCE(sl.user_id, ws.user_id) = ?1
-      AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-      AND $SUMMARY_STARTED_AT >= ?2 AND $SUMMARY_STARTED_AT < ?3
-    GROUP BY sl.exercise_id
+    SELECT catalog_key, muscle_group, muscle_groups, SUM(n_sets)
+    FROM (
+        SELECT sl.exercise_id AS exercise_id, ex.catalog_key AS catalog_key, ex.muscle_group AS muscle_group,
+               ex.muscle_groups AS muscle_groups, ${PerSide.SET_COUNT_SQL} AS n_sets
+        FROM set_logs sl
+        JOIN workout_sessions ws ON ws.id = sl.session_id
+        LEFT JOIN exercises ex ON ex.id = sl.exercise_id
+        WHERE COALESCE(sl.user_id, ws.user_id) = ?1
+          AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
+          AND $SUMMARY_STARTED_AT >= ?2 AND $SUMMARY_STARTED_AT < ?3
+        GROUP BY sl.session_id, sl.exercise_id
+    )
+    GROUP BY exercise_id
     """.trimIndent()
 ).useStmt { s ->
     s.bindText(1, userId)

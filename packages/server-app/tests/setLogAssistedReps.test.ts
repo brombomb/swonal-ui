@@ -321,22 +321,22 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     });
     // Exports show the lighter reps the volume counts.
     const csvRow = (await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text()).split('\n').find((line) => line.includes(sid));
-    expect(csvRow?.endsWith(',5,250')).toBe(true);
+    expect(csvRow?.endsWith(',5,250,')).toBe(true);
     // A peer that knows the columns sends the volume it counted with them: kept as sent.
     await push([syncSet(id, sid, { weightLb: 100, volumeLb: 1759.9, assistedReps: 12, assistedVolumeLb: 960, revisionMs: stamp + 2_000 })], sid);
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id } })).toMatchObject({ weightLb: 100, volumeLb: 1759.9 });
   });
 
-  it('exports add the lighter reps at the end of each set', async () => {
+  it('exports add the lighter reps after the columns each set had before', async () => {
     const sid = await newSession();
     await logSet(sid, { assistedReps: 12, assistedVolumeLb: 960 });
     await logSet(sid, { setNumber: 2, mode: 'standard' });
 
     const csv = (await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text()).split('\n');
-    expect(csv[0].endsWith(',Timestamp,AssistedReps,AssistedVolume(LB)')).toBe(true);
+    expect(csv[0].endsWith(',Timestamp,AssistedReps,AssistedVolume(LB),Side')).toBe(true);
     const rows = csv.filter((line) => line.includes(sid));
-    expect(rows[0].endsWith(',12,960')).toBe(true);
-    expect(rows[1].endsWith('",,')).toBe(true);
+    expect(rows[0].endsWith(',12,960,')).toBe(true);
+    expect(rows[1].endsWith('",,,')).toBe(true);
 
     type Export = { sessions: Array<{ id: string; sets: Array<Record<string, unknown>> }> };
     const json = (await (await fetch(`${baseUrl}/api/export/sessions.json?userId=${userId}`)).json()) as Export;
@@ -348,7 +348,7 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     // After an edit to 50 lb the export shows the lighter volume the set's volume counts (12 x 50).
     await prisma.setLog.updateMany({ where: { sessionId: sid, setNumber: 1 }, data: { weightLb: 50 } });
     const edited = (await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text()).split('\n').filter((line) => line.includes(sid));
-    expect(edited[0].endsWith(',12,600')).toBe(true);
+    expect(edited[0].endsWith(',12,600,')).toBe(true);
     const editedJson = (await (await fetch(`${baseUrl}/api/export/sessions.json?userId=${userId}`)).json()) as Export;
     expect(editedJson.sessions.find((s) => s.id === sid)!.sets[0]).toMatchObject({ assistedVolume: 600 });
   });

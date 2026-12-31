@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoLogReps,
+  continueBelowOf,
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
@@ -22,6 +23,8 @@ import {
   suggestedReps,
   trackSetReps,
 } from '../src/client/src/utils/setReps';
+import { setPlanForStep } from '../src/client/src/utils/setPlan';
+import type { RoutineStep } from '../src/client/src/types';
 import {
   COMPLETE_SET_UNCONFIRMED_REPLY,
   executeCoachSuggestedAction,
@@ -468,6 +471,33 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       }
     });
 
+    it('goes on in Free Lift until it is logged, one pause or two, at the same load', () => {
+      const t = new SetRepTracker();
+      expect(engagement(t, 12, Infinity)).toBe(12);
+      expect(engagement(t, 3, Infinity)).toBe(15);
+      expect(engagement(t, 2, Infinity)).toBe(17);
+      expect(engagement(t, 2, Infinity, { ...LOAD, target_weight_lb: 45 })).toBe(2);
+      expect(engagement(t, 1, Infinity, { ...LOAD, target_weight_lb: 45, profile_mode: 'chains' })).toBe(1);
+      t.reset();
+      expect(engagement(t, 2, Infinity, { ...LOAD, target_weight_lb: 45, profile_mode: 'chains' })).toBe(2);
+      t.reset();
+      expect(engagement(t, 2, Infinity)).toBe(2);
+      expect(engagement(t, 2, Infinity, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(2);
+    });
+
+    it('goes on by the exercise: not off the Tonal, not on a one-side move in Free Lift', () => {
+      const ex = (over: object) => ({ unilateral: false, ...over });
+      expect(continueBelowOf(ex({ sides: 'together' }), false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'alternating', unilateral: true }), false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'one-side', unilateral: true }), false, null)).toBeNull();
+      expect(continueBelowOf(ex({ unilateral: true }), false, null)).toBeNull();
+      expect(continueBelowOf(null, false, null)).toBe(Infinity);
+      expect(continueBelowOf(ex({ sides: 'one-side', unilateral: true }), true, 8)).toBe(8);
+      expect(continueBelowOf(ex({}), true, null)).toBeNull();
+      expect(continueBelowOf(ex({ place: 'off-tonal' }), false, null)).toBeNull();
+      expect(continueBelowOf(ex({ place: 'off-tonal' }), true, 8)).toBeNull();
+    });
+
     it('is replaced at another weight, mode or modifier', () => {
       const ecc = { target_weight_lb: 40, profile_mode: 'eccentric', modifier_pct: 20 };
       for (const change of [{ target_weight_lb: 45 }, { profile_mode: 'chains' }, { modifier_pct: 25 }]) {
@@ -513,6 +543,22 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       const t = new SetRepTracker();
       engagement(t, 3, 8);
       expect(engagement(t, 2, 8, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-bench' }))).toBe(2);
+    });
+
+    it('stays on its side of a one-side move, and Side 2 starts at 0', () => {
+      // A per-side set is two steps of one exercise and set number: the step index keeps them apart.
+      const sideStep = (side: 1 | 2): RoutineStep => ({
+        exerciseId: 'ex-pallof', blockIndex: 0, stepIndex: side - 1, setNumber: 1, side,
+        targetReps: 8, targetWeightLb: 40, mode: 'standard', modifierPct: 0,
+      }) as RoutineStep;
+      const keyOf = (stepIdx: number) => setKeyOf({ userId: 'u-alex', stepIdx, exerciseId: 'ex-pallof' });
+      const t = new SetRepTracker();
+      engagement(t, 3, 8, LOAD, keyOf(0));
+      expect(engagement(t, 2, 8, LOAD, keyOf(0))).toBe(5);
+      expect(setPlanForStep(sideStep(1), 'ex-pallof').side).toBe(1);
+      expect(engagement(t, 2, 8, LOAD, keyOf(1))).toBe(2);
+      expect(t.pausedReps).toBe(0);
+      expect(setPlanForStep(sideStep(2), 'ex-pallof').side).toBe(2);
     });
 
     it('goes on through trackSetReps, which reads the weight and load from the frame', () => {

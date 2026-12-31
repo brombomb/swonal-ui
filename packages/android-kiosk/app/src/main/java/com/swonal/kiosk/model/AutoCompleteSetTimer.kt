@@ -63,7 +63,7 @@ data class AutoCompleteCountdown(
  * - a new rep, the weight being turned back on, or any settings change (routine step, weight,
  *   mode) — the caller encodes those in `contextKey`. The set's cable ranges are kept, so the
  *   rest-zone rule still applies after e.g. a +5 lb tap; turning the weight back on
- *   for a set paused before its target (`paused`) forgets them (the lifter may have moved), so the
+ *   for a paused set (`paused`) forgets them (the lifter may have moved), so the
  *   weight-on countdown then waits for new reps;
  * - a different lifter or exercise (`setKey`): the cable ranges are forgotten and only reps
  *   counted after the change arm the timer, so one lifter's reps never complete another's set;
@@ -315,8 +315,8 @@ class AutoCompleteSetTimer {
      * @param setGeneration the caller's set ([SetRepTracker.generation]): a change (a log, a reset,
      *   a lifter, step or exercise change) is a fresh set, as a drop of [repCount] is, so a set
      *   counted only by hand ends too (a ✕ or a fire no longer holds the next one off).
-     * @param paused the set is short of its routine step's target, so turning the weight back on goes on
-     *   with it ([SetRepTracker.onFrame]'s `continueBelow`).
+     * @param paused turning the weight back on goes on with the set ([SetRepTracker.onFrame]'s
+     *   `continueBelow`).
      * @return `true` exactly once, when the countdown runs out.
      */
     fun onFrame(

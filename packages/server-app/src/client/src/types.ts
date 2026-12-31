@@ -113,6 +113,11 @@ export interface WorkoutBlockItem {
   accessory?: AccessoryType | null;
   /** Kiosk "AUTO" starting weight; the kiosk picks the lifter's first-time weight. */
   autoWeight?: boolean;
+  /**
+   * Each set as two steps, Side 1 then Side 2. null/absent = follow the exercise (one-side moves
+   * do); false = one side only; true = both sides for any move.
+   */
+  perSide?: boolean | null;
 }
 
 export interface WorkoutBlock {
@@ -168,6 +173,8 @@ export interface SetLogEntry {
   /** 0-based block in the routine and position in its flattened steps. */
   blockIndex?: number | null;
   stepIndex?: number | null;
+  /** Which side of a one-side move's set: 1 or 2; null = not a per-side set. */
+  side?: number | null;
   timestamp: string;
   exercise?: {
     name: string;
@@ -371,6 +378,8 @@ export interface RoutineStep {
   accessory?: AccessoryType | null;
   /** An AUTO item: the weight depends on the lifter (Auto-Adjust), so targetWeightLb is not a fixed plan. */
   autoWeight?: boolean;
+  /** 1 or 2: this step is that side of a one-side move's set (see utils/perSide.ts); null otherwise. */
+  side?: 1 | 2 | null;
 }
 
 export interface HomeAssistantEventRecord {

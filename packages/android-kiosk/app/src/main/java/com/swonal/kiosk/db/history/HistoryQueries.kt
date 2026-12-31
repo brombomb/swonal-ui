@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.TimeZone
 
@@ -53,14 +54,18 @@ suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs
 internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> {
     return c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
-               COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0), COALESCE(SUM(sl.volume_lb), 0.0),
-               COUNT(DISTINCT sl.exercise_id),
-               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
-        $OWN_SETS
-          AND $STARTED_AT >= ? AND $STARTED_AT < ?
-        GROUP BY ws.id
-        ORDER BY $STARTED_AT DESC
+        SELECT id, name, started_at, completed_at, SUM(n_sets), SUM(n_reps), SUM(n_volume), COUNT(*),
+               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = per_exercise.id AND a.deleted_at_ms IS NULL)
+        FROM (
+            SELECT ws.id AS id, wt.name AS name, $STARTED_AT AS started_at, ${utcIso("ws.completed_at")} AS completed_at,
+                   ${PerSide.SET_COUNT_SQL} AS n_sets, COALESCE(SUM($TOTAL_REPS_SQL), 0) AS n_reps,
+                   COALESCE(SUM(sl.volume_lb), 0.0) AS n_volume
+            $OWN_SETS
+              AND $STARTED_AT >= ? AND $STARTED_AT < ?
+            GROUP BY ws.id, sl.exercise_id
+        ) AS per_exercise
+        GROUP BY id
+        ORDER BY started_at DESC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -99,7 +104,7 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
                sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")},
-               $LIGHTER_REPS_SQL
+               $LIGHTER_REPS_SQL, sl.side
         $OWN_SETS
           AND sl.session_id = ?
         ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -122,7 +127,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
                 reps = s.getInt(9),
                 volumeLb = s.getDouble(10),
                 timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11)),
-                assistedReps = s.getInt(12)
+                assistedReps = s.getInt(12),
+                side = getNullableInt(s, 13)?.takeIf { it == 1 || it == 2 }
             )
         }
         out
@@ -145,10 +151,14 @@ suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Lon
 internal fun SwonalDatabase.historySetsPerMuscleGroupUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): Map<String, Int> {
     return c.prepare(
         """
-        SELECT ex.muscle_group, COUNT(*)
-        $OWN_SETS
-          AND $STARTED_AT >= ? AND $STARTED_AT < ?
-        GROUP BY ex.muscle_group
+        SELECT muscle_group, SUM(n_sets)
+        FROM (
+            SELECT ex.muscle_group AS muscle_group, ${PerSide.SET_COUNT_SQL} AS n_sets
+            $OWN_SETS
+              AND $STARTED_AT >= ? AND $STARTED_AT < ?
+            GROUP BY sl.session_id, sl.exercise_id
+        )
+        GROUP BY muscle_group
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -200,7 +210,8 @@ private data class ReadinessRow(
     val muscleGroupsJson: String?,
     val inferredLifter: Boolean,
     val volumeLb: Double,
-    val catalogKey: String?
+    val catalogKey: String?,
+    val oneSide: Boolean
 )
 
 /**
@@ -225,7 +236,7 @@ suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleR
                 WHERE user_id IS NULL AND timestamp >= ?2 AND timestamp < ?3 AND deleted_at_ms IS NULL
             )
             SELECT $timestamp, ex.muscle_group, ex.muscle_groups,
-                   sl.user_id IS NULL OR sl.user_id_inferred = 1, sl.volume_lb, ex.catalog_key
+                   sl.user_id IS NULL OR sl.user_id_inferred = 1, sl.volume_lb, ex.catalog_key, sl.side IN (1, 2)
             FROM candidates sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
@@ -247,7 +258,8 @@ suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleR
                         getNullableText(s, 2),
                         s.getInt(3) != 0,
                         s.getDouble(4),
-                        getNullableText(s, 5)
+                        getNullableText(s, 5),
+                        !s.isNull(6) && s.getInt(6) != 0
                     ))
                 }
             }
@@ -264,7 +276,8 @@ suspend fun SwonalDatabase.muscleReadiness(userId: String, nowMs: Long): MuscleR
             groups,
             row.inferredLifter,
             row.volumeLb,
-            profile?.primary?.size ?: 1
+            profile?.primary?.size ?: 1,
+            row.oneSide
         )
     }
     return MuscleReadiness.estimate(sets, nowMs)
