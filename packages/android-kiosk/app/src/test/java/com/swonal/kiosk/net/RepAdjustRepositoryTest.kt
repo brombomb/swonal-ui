@@ -584,7 +584,7 @@ class RepAdjustRepositoryTest {
         weightOff()
         // The switch to Side 2 waits for a fresh reading from the daemon that the weight is off
         daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
-        delay(200)
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
         repo.logCompletedSet()
         withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
         lift(listOf(1, 2))
