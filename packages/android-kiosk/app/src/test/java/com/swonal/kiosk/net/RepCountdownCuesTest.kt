@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.audio.SwonalSoundEngine.Cue
+import com.swonal.kiosk.model.CableData
 import com.swonal.kiosk.model.RepCuePolicy
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -153,6 +154,132 @@ class RepCountdownCuesTest {
     private fun lift(repo: SwonalRepository, counts: List<Int>) {
         repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
         counts.forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+    }
+
+    /** The cables of one engagement at [lb], a frame every 40 ms on a test clock. */
+    private class Cables(val repo: SwonalRepository, val lb: Double = 35.0) {
+        private var ms = 0L
+        private var pos = 200.0
+
+        init {
+            repo.assistedRepClockForTest = { ms }
+            frame(on = false)
+            frame()
+        }
+
+        fun frame(board: Int = 0, on: Boolean = true) {
+            ms += 40
+            repo.handleLocalTelemetryFrame(
+                TelemetryFrame(
+                    weightEnabled = on, repCount = board, targetWeightLb = lb,
+                    leftCable = CableData(position = pos), rightCable = CableData(position = pos)
+                )
+            )
+        }
+
+        private fun to(target: Double) {
+            val from = pos
+            for (i in 1..20) {
+                pos = from + (target - from) * i / 20
+                frame()
+            }
+        }
+
+        /** Out, back, and a moment's stop. */
+        fun rep() {
+            to(420.0)
+            to(200.0)
+            repeat(15) { frame() }
+        }
+    }
+
+    private suspend fun loggedSets(repo: SwonalRepository) =
+        repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }
+
+    private suspend fun freeLiftBench(repo: SwonalRepository) {
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.selectFreeExercise(bench)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != bench.id) delay(20) }
+    }
+
+    @Test
+    fun `a one-rep Free Lift set shows 1, beeps once and logs 1 rep at the load it was lifted at`() = withRepo { repo, played ->
+        freeLiftBench(repo)
+        val cables = Cables(repo)
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.rep()
+        assertEquals(1, repo.setRepCountFlow.value)
+        cables.frame(on = false)
+        assertEquals(1, repo.setRepCountFlow.value)
+        assertEquals(listOf(Cue.REP_COMPLETE), played.repCues())
+
+        // The dial moved for the next set before the tap: the set keeps the load it was released at.
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, targetWeightLb = 60.0))
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedSets(repo).isEmpty()) delay(20) }
+        assertEquals(listOf(1 to 35.0), loggedSets(repo).map { it.repsCompleted to it.weightLb })
+    }
+
+    @Test
+    fun `a one-rep routine step logs itself at weight off with the target cue`() = withRepo { repo, played ->
+        startRoutine(repo, targetReps = 1)
+        val cables = Cables(repo)
+        cables.rep()
+        assertEquals(listOf(Cue.REP_TARGET_REACHED), played.repCues())
+        cables.frame(on = false)
+        withTimeout(5_000) { while (loggedSets(repo).isEmpty()) delay(20) }
+        assertEquals(listOf(1 to 35.0), loggedSets(repo).map { it.repsCompleted to it.weightLb })
+    }
+
+    @Test
+    fun `the board's count of 2 replaces the rep seen in the cables`() = withRepo { repo, played ->
+        startRoutine(repo, targetReps = 5)
+        val cables = Cables(repo)
+        cables.rep()
+        cables.frame(board = 2)
+        assertEquals(2, repo.setRepCountFlow.value)
+        cables.frame(board = 3)
+        assertEquals(3, repo.setRepCountFlow.value)
+        assertEquals(listOf(Cue.REP_COMPLETE, Cue.REP_COMPLETE, Cue.REP_CLOSING_IN), played.repCues())
+    }
+
+    @Test
+    fun `the board's 1 for the rep already seen neither counts nor beeps again`() = withRepo { repo, played ->
+        freeLiftBench(repo)
+        val cables = Cables(repo)
+        cables.rep()
+        cables.frame(board = 1)
+        assertEquals(1, repo.setRepCountFlow.value)
+        assertEquals(listOf(Cue.REP_COMPLETE), played.repCues())
+    }
+
+    @Test
+    fun `a minus one on the rep seen in the cables leaves nothing off the board's count`() = withRepo { repo, _ ->
+        freeLiftBench(repo)
+        val cables = Cables(repo)
+        cables.rep()
+        assertTrue(repo.adjustSetReps(-1))
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.rep()
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.frame(board = 2)
+        assertEquals(2, repo.setRepCountFlow.value)
+        assertEquals(0, repo.setRepAdjustmentFlow.value)
+    }
+
+    @Test
+    fun `a log with the weight on after rep 1 leaves only the later rep to the next set`() = withRepo { repo, _ ->
+        freeLiftBench(repo)
+        val cables = Cables(repo)
+        cables.rep()
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedSets(repo).isEmpty() || repo.setRepCountFlow.value != 0) delay(20) }
+        // The next rep, and no second rep 1 from the cables; the board's 2 includes the logged one.
+        cables.rep()
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.frame(board = 2)
+        assertEquals(1, repo.setRepCountFlow.value)
+        assertEquals(listOf(1), loggedSets(repo).map { it.repsCompleted })
     }
 
     private fun List<Played>.repCues(): List<Cue> =

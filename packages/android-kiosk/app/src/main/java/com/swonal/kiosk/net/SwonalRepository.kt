@@ -1437,7 +1437,8 @@ class SwonalRepository(
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
     private val assistedRepTracker = AssistedRepTracker()
-    /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
+    private val firstRepDetector = FirstRepDetector()
+    /** Tests: the clock [assistedRepTracker] and [firstRepDetector] read instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
     private var prevWeightEnabled = false
     private var prevRepCount = 0
@@ -1975,6 +1976,9 @@ class SwonalRepository(
      * count records the lift's load ([releasedLiftForLogLocked]). Guarded by [telemetryLock].
      */
     private var lastReleasedLiftCountId = NO_COUNT_ID
+
+    /** Counts ([SetRepTracker.countId]) a log has saved, so a held count replaced meanwhile isn't saved twice. */
+    private val savedCountIds: MutableSet<Long> = java.util.Collections.synchronizedSet(HashSet<Long>())
 
     /** Every lifter's remembered settings in memory ([RememberedSettingsCache]). Guarded by [telemetryLock]. */
     private val rememberedCache = RememberedSettingsCache()
@@ -3572,6 +3576,7 @@ class SwonalRepository(
         var shouldAutoLogCount: CountedLift? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
+        var heldSet: HeldSet? = null
         var frameSourceSwitched = false
 
         synchronized(telemetryLock) {
@@ -3604,16 +3609,34 @@ class SwonalRepository(
             }
             // Before this frame's reps: the one that turns the weight on can bring the rep that reaches the target.
             val paused = continueBelow != null && repsBefore in 1 until continueBelow
-            val setReps = if (live) setRepTracker.onFrame(
-                frame.repCount, setKeyOf(ui), frame.weightEnabled, continueBelow,
-                frame.targetWeightLb, frame.profileMode, frame.modifierPct
-            ) else setRepTracker.setReps
+            val clock = assistedRepClockForTest
+            val frameAtMs = if (clock == null || !live) arrivedAtMs else clock()
+            // A lost link reads off whatever the weight is: it starts no engagement
+            if (sourceSwitched || frame.linkLost) firstRepDetector.giveUp()
+            val setReps = if (live) {
+                val setKey = setKeyOf(ui)
+                // A new set's generation before the detector latches it
+                setRepTracker.onSetKey(setKey)
+                // Not off the Tonal, nor for a timed step, whose count is left to the board
+                val firstRep = !frame.linkLost && firstRepDetector.onFrame(
+                    frameAtMs, frame.weightEnabled,
+                    sourceSwitched || frame.startPointMoved || OffTonal.isOffTonal(ui.activeExercise) ||
+                        ui.currentStep?.targetSeconds != null,
+                    frame.repCount, setKey, setRepTracker.generation,
+                    frame.leftCable.position, frame.rightCable.position
+                )
+                setRepTracker.onFrame(
+                    frame.repCount, setKey, frame.weightEnabled, continueBelow,
+                    frame.targetWeightLb, frame.profileMode, frame.modifierPct, firstRep
+                )
+            } else setRepTracker.setReps
+            // Before the lighter-rep tracker moves on to the new count.
+            if (live) heldSet = setRepTracker.replaced?.let { heldSetLocked(ui, it) }
             if (live) {
-                val clock = assistedRepClockForTest
                 assistedRepTracker.onFrame(
                     frame.weightEnabled, frame.linkLost, frame.targetWeightLb, frame.profileMode,
                     frame.motorBaseWeightLb, frame.spottedWeightLb, setRepTracker.countedReps,
-                    setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock(),
+                    setRepTracker.generation, setRepTracker.countId, frameAtMs,
                     setRepTracker.carriedReps
                 )
             }
@@ -3685,7 +3708,10 @@ class SwonalRepository(
                         shouldAutoLogTap = SetTap(setKeyOf(ui), committedSetSeq.get(), null)
                     }
                 }
-                if (frame.repCount > oldReps) {
+                // Rep 1 seen in the cables beeps then, and not again when the board's count is only that rep
+                if (setRepTracker.provisionalJustCounted ||
+                    (frame.repCount > oldReps && !setRepTracker.boardConfirmedProvisional)
+                ) {
                     // This frame may have started a new set: then it counts from 0.
                     val previousReps = if (setRepTracker.generation == generationBefore) repsBefore else 0
                     val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
@@ -3745,6 +3771,8 @@ class SwonalRepository(
         }
         if (!frame.weightEnabled) flushPendingMotorAccessory()
         if (!frame.weightEnabled) scheduleLaunchRestoreIfPending()
+
+        heldSet?.let { held -> scope.launch { logHeldSet(held) } }
 
         val repsToLog = shouldAutoLogReps
         val claimToLog = shouldAutoLogClaim
@@ -3817,6 +3845,162 @@ class SwonalRepository(
             }
         }
     }
+
+    /** A Free Lift count replaced at another load, with all a later save needs: nothing of it is read again. */
+    private data class HeldSet(
+        val countId: Long,
+        val lift: RememberedLift,
+        val split: AssistedRepTracker.Split,
+        val reps: Int,
+        val userId: String,
+        val exerciseId: String,
+        val sessionId: String?,
+        val label: String
+    )
+
+    /**
+     * Under [telemetryLock]: what to save for the held count [replaced]. Free Lift only, and only with the
+     * lift released with that count, whose load it is saved at (never the dial's).
+     */
+    private fun heldSetLocked(ui: KioskUiState, replaced: SetRepTracker.Replaced): HeldSet? {
+        if (ui.currentStep != null || OffTonal.isOffTonal(ui.activeExercise)) return null
+        val user = ui.activeUser ?: return null
+        val exercise = ui.activeExercise ?: return null
+        val lift = lastReleasedLift?.takeIf {
+            lastReleasedLiftCountId == replaced.countId && it.lifterId == user.id && it.exerciseId == exercise.id
+        } ?: return null
+        val split = AssistedRepTracker.split(
+            replaced.reps,
+            assistedRepTracker.lighterRepsFor(replaced.generation),
+            assistedRepTracker.lighterVolumeLbFor(replaced.generation)
+        )
+        val reps = if (replaced.reps == 1) "1 rep" else "${replaced.reps} reps"
+        val weight = ExerciseSettingsPolicy.format(lift.weightLb, ui.activeUnit, ui.activeBarMove)
+        return HeldSet(
+            replaced.countId, lift, split, replaced.reps, user.id, exercise.id,
+            ui.sessionState.activeSessionId, "$reps at $weight"
+        )
+    }
+
+    /**
+     * Saves [held] as its own set while the lifter goes on at the new load. Unlike a tap's log it
+     * leaves the running count, the board, the dial and the rest timer alone and shows nothing but a
+     * message: no celebration over WEIGHT OFF (the workout's summary lists its PRs). Waits for any
+     * other log without a time limit, since these reps are no longer on screen to log again.
+     */
+    private suspend fun logHeldSet(held: HeldSet) {
+        logSetMutex.withLock {
+            // A log that was running when the count was replaced saved it.
+            if (held.countId in savedCountIds) return
+            var saved: SwonalDatabase.DbLoggedSetOutcome? = null
+            var newSessionId: String? = null
+            try {
+                var ownSessionId: String? = null
+                val sessionId = held.sessionId ?: freeLiftSessionFor(held.userId) { id, shown ->
+                    newSessionId = id
+                    if (!shown) ownSessionId = id
+                }
+                localEngine.logSet(
+                    sessionId = sessionId,
+                    userId = held.userId,
+                    exerciseId = held.exerciseId,
+                    setNumber = 1,
+                    mode = held.lift.mode,
+                    modifierPct = held.lift.modifierPct,
+                    weightLb = held.lift.weightLb,
+                    repsCompleted = held.split.fullReps,
+                    // No rest: the lifter is under load.
+                    restSeconds = 0,
+                    // Saves only: no Work-In turn, partner weight or rep reset.
+                    remote = true,
+                    assistedReps = held.split.assistedReps,
+                    assistedVolumeLb = held.split.assistedVolumeLb,
+                    onCommitted = { saved = it }
+                )
+                ownSessionId?.let { localEngine.completeSession(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                runCatching { android.util.Log.w("SwonalRepo", "Saving replaced reps failed", e) }
+            }
+            val outcome = saved
+            if (outcome == null) {
+                newSessionId?.let { dropUnsavedSession(it) }
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't save ${held.label}"))
+                return
+            }
+            savedCountIds += held.countId
+            synchronized(telemetryLock) {
+                if (held.lift.liftId > lastLoggedLiftId) {
+                    rememberLocked(held.lift.copy(reps = held.reps, logged = true, adjustReps = held.split.fullReps))
+                    lastLoggedLiftId = held.lift.liftId
+                }
+            }
+            noteSessionSet(outcome.setLog)
+            _setsLoggedFlow.update { it + 1 }
+            emitLocalBroadcast("set_logged") {
+                put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), outcome.setLog.copy(userId = held.userId)))
+                put("newPr", outcome.newPr)
+                put("totalVolume", outcome.totalVolume)
+                // Other screens keep their running count, which is the next set's.
+                put("keepsCount", true)
+            }
+            notifyDirtySync()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Saved ${held.label}"))
+            runCatchingCancellable { localEngine.getPrs(held.userId) }.onSuccess { publishPrs(held.userId, it) }
+            runCatchingCancellable { localEngine.listSessions(held.userId) }.onSuccess { sessions ->
+                if (_uiStateFlow.value.activeUser?.id == held.userId) {
+                    _uiStateFlow.update { it.copy(recentSessions = sessions) }
+                }
+            }
+        }
+    }
+
+    /**
+     * The session for a held set lifted before there was one: the Free Lift session another log has
+     * made for [userId] since, else a new one, made active as a first set's is. If a routine or another
+     * lifter has taken over meanwhile, the new one is not shown. [onNewSession] tells the caller of a
+     * new one: to finish it after the set if not shown, to drop it if the set isn't saved.
+     */
+    private suspend fun freeLiftSessionFor(userId: String, onNewSession: (id: String, shown: Boolean) -> Unit): String {
+        val state = localEngine.getSessionState()
+        state.activeSessionId?.let { id ->
+            if (_uiStateFlow.value.routineSteps.isEmpty() && state.activeUserId == userId) return id
+        }
+        val prepared = localEngine.prepareSession(userId)
+        onNewSession(prepared.session.id, activateFreeLiftSession(prepared, userId))
+        // Saves the engine's current lifter, not this session's. A failure must not cost the reps.
+        saveAfterPublish("Held set session not fully saved") { localEngine.persistActiveUser(prepared) }
+        return prepared.session.id
+    }
+
+    /** Drops a session a set log made and then saved nothing to. */
+    private suspend fun dropUnsavedSession(id: String) {
+        localEngine.clearActiveSessionIf(id)
+        _uiStateFlow.update {
+            if (it.sessionState.activeSessionId != id) it
+            else it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+        }
+        // Marked for sync or, if that failed, still only prepared.
+        runCatchingCancellable {
+            localEngine.discardUnusedSession(id)
+            localEngine.discardPreparedSession(id)
+        }
+    }
+
+    /** Makes a set log's new session active, unless the workout or lifter changed while it was prepared. */
+    private fun activateFreeLiftSession(prepared: LocalWorkoutEngine.PreparedSession, userId: String): Boolean =
+        synchronized(telemetryLock) {
+            val state = localEngine.getSessionState()
+            // A deleted profile cannot switch lifters on activation. Keep the session
+            // and let logSet report the missing user, as for an existing session.
+            if (state.activeSessionId != null ||
+                (prepared.user != null && state.activeUserId.isNotBlank() && state.activeUserId != userId)
+            ) return@synchronized false
+            activateSessionLocked(prepared)
+            _uiStateFlow.update { it.copy(sessionState = it.sessionState.copy(activeSessionId = prepared.session.id)) }
+            true
+        }
 
     /**
      * The log after a countdown ran out happens a moment later: go ahead only if it is still the
@@ -3933,7 +4117,8 @@ class SwonalRepository(
      * Called under [telemetryLock] for every frame, after [setRepTracker] has seen it. Returns
      * non-null when the countdown just ran out.
      *
-     * The countdown's reps are the board's held count ([SetRepTracker.countedReps]), not the
+     * The countdown's reps are the board's held count ([SetRepTracker.countedReps], less a rep only seen
+     * in the cables while the weight is on: a rest after it must not count down under load), not the
      * lifter's +1 / −1 correction: a tap is not a rep (the timer reads each new rep as the end of a
      * cable cycle, and a drop as a reset), so a +1 never re-arms a countdown held off by a ✕ and a
      * −1 never reads as a reset. A tap restarts a running countdown instead ([adjustSetReps]). One
@@ -3962,7 +4147,7 @@ class SwonalRepository(
         val now = AutoCompleteSetTimer.nowMs()
         val fire = autoCompleteTimer.onFrame(
             now, frame, keys.first, keys.second, seconds,
-            repCount = setRepTracker.countedReps,
+            repCount = setRepTracker.countedReps - if (setRepTracker.provisionalRep) 1 else 0,
             heldReps = setRepTracker.setReps,
             setGeneration = setRepTracker.generation,
             paused = paused
@@ -9179,12 +9364,13 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock], from the frame handler, for each live frame: the board's count rose while
-     * the weight was engaged (or in the frame that releases it), so this lift counted reps of its own
-     * ([repsCountedThisLift]). The held set count can't tell: it keeps the previous lift's reps across
-     * a re-engage that counts nothing. Notes only.
+     * the weight was engaged (or in the frame that releases it), or the first rep was seen in the
+     * cables, so this lift counted reps of its own ([repsCountedThisLift]). The held set count can't
+     * tell: it keeps the previous lift's reps across a re-engage that counts nothing. Notes only.
      */
     private fun noteLiftRepsLocked(frame: TelemetryFrame, oldReps: Int, wasEnabled: Boolean) {
         if ((frame.weightEnabled || wasEnabled) && frame.repCount > oldReps) repsCountedThisLift = true
+        if (setRepTracker.provisionalJustCounted) repsCountedThisLift = true
     }
 
     /**
@@ -12857,18 +13043,7 @@ class SwonalRepository(
                     return
                 }
                 val id = prepared.session.id
-                val activated = synchronized(telemetryLock) {
-                    val state = localEngine.getSessionState()
-                    // A deleted profile cannot switch lifters on activation. Keep the session
-                    // and let logSet report the missing user, as for an existing session.
-                    if (state.activeSessionId != null ||
-                        (prepared.user != null && state.activeUserId.isNotBlank() && state.activeUserId != user.id)
-                    ) return@synchronized false
-                    activateSessionLocked(prepared)
-                    _uiStateFlow.update { it.copy(sessionState = it.sessionState.copy(activeSessionId = id)) }
-                    true
-                }
-                if (!activated) {
+                if (!activateFreeLiftSession(prepared, user.id)) {
                     localEngine.discardPreparedSession(id)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("The workout changed. Nothing was logged."))
                     return
@@ -13025,6 +13200,7 @@ class SwonalRepository(
                     onCommitted = { outcome ->
                         savedOutcome = outcome
                         committed = true
+                        savedCountIds += current.countId
                     }
                 )
             }.getOrElse { err ->
@@ -13661,6 +13837,8 @@ class SwonalRepository(
         // frames, weight on/off and this remote save do not. A null session (no session yet) still
         // matches the one the first log creates, as in [isClaimCurrent].
         var claimAtLog: SetClaim? = null
+        // The held count a phone's log of the set shown saves, read with the claim.
+        var countIdAtLog: Long? = null
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
@@ -13687,7 +13865,10 @@ class SwonalRepository(
                 switchSettledAtLog = settledSwitchSeq == switchSeqAtLog
                 liftFrameAtLog = _telemetryFlow.value
                 val ui = _uiStateFlow.value
-                claimAtLog = syncSetRepKey(ui).claim
+                val atStart = syncSetRepKey(ui)
+                claimAtLog = atStart.claim
+                // Only a log to the session shown: one elsewhere must not drop the reps held here.
+                countIdAtLog = atStart.countId.takeIf { ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side) }
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 val accessoryAtLog = ui.activeExercise?.takeIf { it.id == exerciseId }?.let { attachmentOwedFor(it, ui) }
@@ -13705,6 +13886,7 @@ class SwonalRepository(
             } finally {
                 _setsLoggedFlow.update { it + 1 }
             }
+            countIdAtLog?.let { savedCountIds += it }
             noteSessionSet(saved.setLog)
             lifterId = saved.setLog.userId
             // Newest from its save on: a kiosk set saved before its celebration ([noteSetLoggedElsewhere]) is newer.

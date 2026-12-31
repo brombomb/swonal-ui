@@ -363,6 +363,66 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a held count replaced at another load is reported once, with its correction`() {
+        val tracker = SetRepTracker()
+        fun frame(reps: Int, on: Boolean, lb: Double = 15.0, mode: String = "standard", pct: Int = 0, below: Int? = Int.MAX_VALUE) {
+            tracker.onFrame(reps, KEY, on, below, lb, mode, pct)
+        }
+        frame(3, true)
+        frame(0, false)
+        assertTrue(tracker.adjust(+1))
+        val countId = tracker.countId
+        frame(0, true, lb = 16.0)
+        assertNull(tracker.replaced, "no rep yet at the new load")
+        frame(1, true, lb = 16.0)
+        assertEquals(SetRepTracker.Replaced(4, countId, tracker.generation), tracker.replaced)
+        assertEquals(1, tracker.setReps)
+        frame(2, true, lb = 16.0)
+        assertNull(tracker.replaced)
+
+        for ((mode, pct) in listOf("eccentric" to 0, "standard" to 10)) {
+            tracker.reset()
+            frame(0, false)
+            frame(3, true)
+            frame(0, false)
+            frame(1, true, mode = mode, pct = pct)
+            assertEquals(3, tracker.replaced?.reps, "$mode $pct")
+        }
+        // A one-side move and a routine step past its target never go on: only another load is reported.
+        for (below in listOf(null, 2)) {
+            tracker.reset()
+            frame(0, false)
+            frame(3, true, below = below)
+            frame(0, false, below = below)
+            frame(1, true, below = below)
+            assertNull(tracker.replaced, "same load, below $below")
+            frame(0, false, below = below)
+            frame(1, true, lb = 16.0, below = below)
+            assertEquals(1, tracker.replaced?.reps, "other load, below $below")
+        }
+    }
+
+    @Test
+    fun `a count already logged, taken back to 0 or reset is not reported as replaced`() {
+        val logged = SetRepTracker()
+        logged.engagement(3, 8)
+        logged.noteLogged()
+        logged.onFrame(1, KEY, true, 8, 50.0, "standard", 0)
+        assertNull(logged.replaced)
+
+        val emptied = SetRepTracker()
+        emptied.engagement(2, 8)
+        repeat(2) { assertTrue(emptied.adjust(-1)) }
+        emptied.onFrame(1, KEY, true, 8, 50.0, "standard", 0)
+        assertNull(emptied.replaced)
+
+        val other = SetRepTracker()
+        other.engagement(3, 8)
+        other.onFrame(1, "other", true, 8, 50.0, "standard", 0)
+        assertNull(other.replaced)
+    }
+
+    @Test
     fun `a count logged while its set goes on is never added to`() {
         val tracker = SetRepTracker()
         tracker.engagement(3, 8)
@@ -400,5 +460,274 @@ class SetRepTrackerTest {
 
     private companion object {
         const val KEY = "session-1:0:ex-bench"
+    }
+
+    @Test
+    fun `a rep seen in the cables shows 1 until the board counts, which replaces it`() {
+        val t = SetRepTracker()
+        assertEquals(1, t.onFrame(0, "k", firstRep = true))
+        assertEquals(1, t.onFrame(0, "k"))
+        assertEquals(1, t.onFrame(1, "k"))
+        assertTrue(t.boardConfirmedProvisional)
+        assertEquals(2, t.onFrame(2, "k"))
+
+        val jumped = SetRepTracker()
+        jumped.onFrame(0, "k", firstRep = true)
+        assertEquals(2, jumped.onFrame(2, "k"))
+        assertFalse(jumped.boardConfirmedProvisional)
+    }
+
+    @Test
+    fun `it is held at weight off and a paused set goes on from it`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", true, Int.MAX_VALUE, 30.0, firstRep = true)
+        assertEquals(1, t.onFrame(0, "k", false, Int.MAX_VALUE, 30.0))
+        assertEquals(2, t.onFrame(0, "k", true, Int.MAX_VALUE, 30.0, firstRep = true))
+        assertEquals(3, t.onFrame(2, "k", true, Int.MAX_VALUE, 30.0))
+    }
+
+    @Test
+    fun `it never takes the place of a held count, the board's count does`() {
+        val t = SetRepTracker()
+        t.onFrame(5, "k", true, null, 30.0)
+        t.onFrame(0, "k", false, null, 30.0)
+        assertEquals(5, t.onFrame(0, "k", true, null, 45.0, firstRep = true))
+        assertFalse(t.provisionalRep)
+        assertEquals(2, t.onFrame(2, "k", true, null, 45.0))
+    }
+
+    private fun freeLift(t: SetRepTracker, board: Int, lb: Double, on: Boolean = true, firstRep: Boolean = false) =
+        t.onFrame(board, "k", on, Int.MAX_VALUE, lb, firstRep = firstRep)
+
+    @Test
+    fun `in Free Lift it replaces a held count at another load, which is handed over to be saved`() {
+        val t = SetRepTracker()
+        freeLift(t, 3, 15.0)
+        freeLift(t, 0, 15.0, on = false)
+        val heldId = t.countId
+        assertEquals(1, freeLift(t, 0, 16.0, firstRep = true))
+        assertEquals(SetRepTracker.Replaced(3, heldId, t.generation), t.replaced)
+        assertEquals(1, freeLift(t, 0, 16.0))
+        assertNull(t.replaced, "handed over once")
+        assertEquals(1, freeLift(t, 0, 16.0, on = false), "one rep at the new weight is kept")
+        // The board's own count takes over without a second hand-over
+        val b = SetRepTracker()
+        freeLift(b, 3, 15.0)
+        freeLift(b, 0, 15.0, on = false)
+        freeLift(b, 0, 16.0, firstRep = true)
+        assertEquals(2, freeLift(b, 2, 16.0))
+        assertNull(b.replaced)
+    }
+
+    @Test
+    fun `a minus one on it never brings back the reps that were handed over`() {
+        val t = SetRepTracker()
+        freeLift(t, 3, 15.0)
+        freeLift(t, 0, 15.0, on = false)
+        val heldId = t.countId
+        freeLift(t, 0, 16.0, firstRep = true)
+        assertTrue(t.adjust(-1))
+        assertEquals(0, t.setReps)
+        assertNotEquals(heldId, t.countId)
+        assertEquals(0, freeLift(t, 0, 16.0))
+        assertEquals(2, freeLift(t, 2, 16.0))
+        assertNull(t.replaced)
+    }
+
+    @Test
+    fun `reps held by hand alone, or already logged, aren't replaced by it`() {
+        val byHand = SetRepTracker()
+        freeLift(byHand, 0, 15.0)
+        byHand.adjust(3)
+        freeLift(byHand, 0, 15.0, on = false)
+        assertEquals(3, freeLift(byHand, 0, 16.0, firstRep = true))
+        val logged = SetRepTracker()
+        freeLift(logged, 3, 15.0)
+        freeLift(logged, 0, 15.0, on = false)
+        logged.noteLogged()
+        assertEquals(3, freeLift(logged, 0, 16.0, firstRep = true))
+        assertNull(logged.replaced)
+    }
+
+    @Test
+    fun `corrections apply to it and stay when the board takes over`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertTrue(t.adjust(1))
+        assertEquals(2, t.setReps)
+        assertEquals(3, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `after a log with the weight on the board's next count does not repeat it`() {
+        for ((board, left) in listOf(2 to 1, 1 to 0)) {
+            val t = SetRepTracker()
+            t.onFrame(0, "k", firstRep = true)
+            t.reset()
+            assertEquals(0, t.onFrame(0, "k"))
+            assertEquals(left, t.onFrame(board, "k"), "board $board")
+            assertEquals(2, t.onFrame(3, "k"))
+        }
+        // Not once the weight has been off: the board starts again from nothing
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.reset()
+        t.onFrame(0, "k", false)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `a minus one on the rep seen in the cables takes that rep back, not one of the board's`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertTrue(t.adjust(-1))
+        assertEquals(0, t.onFrame(0, "k"))
+        assertEquals(0, t.adjustment)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `the buttons keep working after it is taken back`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.adjust(-1)
+        assertFalse(t.adjust(-1))
+        assertTrue(t.adjust(1))
+        assertEquals(1, t.onFrame(0, "k"))
+        assertTrue(t.adjust(-1))
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `a plus one on top of it comes off first`() {
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        t.adjust(1)
+        t.adjust(-1)
+        assertEquals(1, t.setReps)
+        assertTrue(t.provisionalRep)
+        t.adjust(-1)
+        assertEquals(0, t.setReps)
+        assertEquals(2, t.onFrame(2, "k"))
+    }
+
+    @Test
+    fun `a paused set goes on from its held count after it is taken back`() {
+        for (correction in listOf(0, -1, 1)) {
+            val t = SetRepTracker()
+            fun frame(board: Int, on: Boolean = true, firstRep: Boolean = false) =
+                t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, firstRep = firstRep)
+            frame(3)
+            frame(0, on = false)
+            if (correction != 0) t.adjust(correction)
+            val held = 3 + correction
+            assertEquals(held + 1, frame(0, firstRep = true))
+            t.adjust(-1)
+            assertEquals(held, frame(0))
+            assertEquals(held + 2, frame(2), "correction $correction")
+        }
+    }
+
+    @Test
+    fun `a board count in the frame that reads off does not repeat a logged rep`() {
+        for ((board, left) in listOf(2 to 1, 1 to 0)) {
+            val t = SetRepTracker()
+            t.onFrame(0, "k", firstRep = true)
+            t.reset()
+            t.onFrame(0, "k")
+            assertEquals(left, t.onFrame(board, "k", false), "board $board")
+        }
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertEquals(1, t.onFrame(1, "k", false))
+        assertTrue(t.boardConfirmedProvisional)
+        assertFalse(t.provisionalRep)
+    }
+
+    @Test
+    fun `a rep seen in the cables adds to reps added by hand, it never replaces them`() {
+        val t = SetRepTracker()
+        repeat(5) { t.adjust(1) }
+        // Tapped with the weight off: held, so the board has to count first
+        t.onFrame(0, "k", false)
+        assertEquals(5, t.onFrame(0, "k", firstRep = true))
+        // Tapped under load
+        val loaded = SetRepTracker()
+        loaded.onFrame(0, "k")
+        repeat(5) { loaded.adjust(1) }
+        assertEquals(6, loaded.onFrame(0, "k", firstRep = true))
+        assertEquals(5, loaded.adjustment)
+    }
+
+    @Test
+    fun `taking back the rep seen in the cables keeps the held lighter reps`() {
+        val t = SetRepTracker()
+        val lighter = AssistedRepTracker()
+        var ms = 0L
+        fun frame(board: Int, on: Boolean = true, assisted: Boolean = false, firstRep: Boolean = false) {
+            ms += 1_000
+            t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, "burnout", 0, firstRep)
+            lighter.onFrame(
+                on, false, 30.0, "burnout", if (assisted) 20.0 else 30.0, 0.0,
+                t.countedReps, t.generation, t.countId, ms, t.carriedReps
+            )
+        }
+        // Three reps, the last two lighter, then a pause
+        for (board in listOf(0, 0, 1)) frame(board)
+        repeat(3) { frame(1, assisted = true) }
+        frame(2, assisted = true)
+        repeat(3) { frame(2, assisted = true) }
+        frame(3, assisted = true)
+        frame(0, on = false)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+        frame(0)
+        frame(0, firstRep = true)
+        assertTrue(t.adjust(-1))
+        frame(0)
+        assertEquals(3, t.setReps)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+        // The board's count goes on from the held one
+        frame(2)
+        assertEquals(5, t.setReps)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+    }
+
+    @Test
+    fun `taking back a lighter rep seen in the cables takes its lightness back too`() {
+        for (heldLighter in listOf(0, 2)) {
+            val t = SetRepTracker()
+            val lighter = AssistedRepTracker()
+            var ms = 0L
+            fun frame(board: Int, on: Boolean = true, assisted: Boolean = false, firstRep: Boolean = false) {
+                ms += 1_000
+                t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, "burnout", 0, firstRep)
+                lighter.onFrame(
+                    on, false, 30.0, "burnout", if (assisted) 20.0 else 30.0, 0.0,
+                    t.countedReps, t.generation, t.countId, ms, t.carriedReps
+                )
+            }
+            // Three reps, the last [heldLighter] lighter, then a pause
+            for (rep in 1..3) {
+                val assisted = rep > 3 - heldLighter
+                repeat(3) { frame(rep - 1, assisted = assisted) }
+                frame(rep, assisted = assisted)
+            }
+            frame(0, on = false)
+            val volume = lighter.lighterVolumeLbFor(t.generation)
+            val assist = lighter.lighterAssist
+            assertEquals(heldLighter, lighter.lighterRepsFor(t.generation))
+            // The weight drops during the rep the cables show, and that rep is taken back
+            frame(0)
+            repeat(3) { frame(0, assisted = true) }
+            frame(0, assisted = true, firstRep = true)
+            assertEquals(heldLighter + 1, lighter.lighterRepsFor(t.generation))
+            assertTrue(t.adjust(-1))
+            lighter.trimTo(t.generation, t.setReps)
+            frame(0)
+            assertEquals(3, t.setReps)
+            assertEquals(heldLighter, lighter.lighterRepsFor(t.generation))
+            assertEquals(volume, lighter.lighterVolumeLbFor(t.generation), 1e-9)
+            assertEquals(assist, lighter.lighterAssist)
+        }
     }
 }

@@ -2061,7 +2061,7 @@ export function useSwonalState() {
             const current = loggedSetMatchRef.current;
             if (
               msg.type === 'set_logged' &&
-              isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId)
+              isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId, msg.keepsCount === true)
             ) {
               // Another client (or this one) logged the current set: its held reps are used up,
               // and an open "No reps counted" prompt for it would log it a second time.

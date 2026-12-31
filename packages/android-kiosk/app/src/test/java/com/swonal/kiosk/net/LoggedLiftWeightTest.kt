@@ -50,6 +50,7 @@ class LoggedLiftWeightTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loggedSets = CopyOnWriteArrayList<JsonObject>()
+    private val heldSets = CopyOnWriteArrayList<JsonObject>()
     private val rotationWeights = CopyOnWriteArrayList<Double>()
     private lateinit var mockDaemon: NanoHTTPD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
@@ -87,7 +88,8 @@ class LoggedLiftWeightTest {
             repo.wsBroadcastFlow.collect { text ->
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 when (obj["type"]?.jsonPrimitive?.content) {
-                    "set_logged" -> loggedSets += obj["setLog"]!!.jsonObject
+                    // Held reps the kiosk saved by itself are kept apart from the logs the tests make.
+                    "set_logged" -> (if ("keepsCount" in obj) heldSets else loggedSets) += obj["setLog"]!!.jsonObject
                     "partner_rotated" -> rotationWeights += obj["targetWeightLb"]!!.jsonPrimitive.double
                 }
             }
@@ -154,6 +156,13 @@ class LoggedLiftWeightTest {
         repo.beforeLogSetFinishForTest = null
         awaitTrue("set_logged broadcast") { loggedSets.size == before + 1 }
         return loggedSets.last()
+    }
+
+    /** The 8 reps at 50 lb, held when the later lift's rep replaced them, are saved as their own set. */
+    private fun assertHeldSetSaved() {
+        awaitTrue("the held set") { heldSets.isNotEmpty() }
+        assertEquals(8, heldSets.single()["repsCompleted"]!!.jsonPrimitive.int)
+        assertEquals(50.0, heldSets.single().weightLb())
     }
 
     private fun JsonObject.weightLb() = this["weightLb"]!!.jsonPrimitive.double
@@ -258,6 +267,8 @@ class LoggedLiftWeightTest {
         // The rep is the 70 lb lift's: logged at the load shown, as with no released lift of its own
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory keeps the 50 lb lift as released, not with the later lift's rep
         assertEquals(50.0, savedBench()?.weightLb)
         assertEquals(8, savedBench()?.lastReps)
@@ -277,6 +288,8 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory has the lift in hand with its rep, as history does
         assertEquals(70.0, savedBench()?.weightLb)
         assertEquals(1, savedBench()?.lastReps)
@@ -296,6 +309,8 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(70.0, set.weightLb())
+        // First: once it is in, its save can no longer change the memory read next
+        assertHeldSetSaved()
         // Memory has the lift in hand with its rep, as history does
         assertEquals(70.0, savedBench()?.weightLb)
         assertEquals(1, savedBench()?.lastReps)
