@@ -524,9 +524,9 @@ class ModeSwitcher:
                 "su -c '"
                 f"pm enable {STOCK_APP_PACKAGE} && "
                 "pm enable com.riptlabs.mcb.service && "
-                "chmod 0666 /dev/ttyACM0 2>/dev/null || true; "
-                f"pm enable {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
-                "appops set com.swonal.kiosk SYSTEM_ALERT_WINDOW allow 2>/dev/null || true; "
+                "{ for p in /dev/ttyACM*; do [ -c \"$p\" ] || continue; chmod 0666 \"$p\" || exit 1; done; } && "
+                f"{{ pm enable {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; }} && "
+                "{ appops set com.swonal.kiosk SYSTEM_ALERT_WINDOW allow 2>/dev/null || true; } && "
                 "am startservice com.swonal.kiosk/.service.StockOverlayService && "
                 f"monkey -p {STOCK_APP_PACKAGE} -c android.intent.category.LAUNCHER 1"
                 "'"
@@ -569,26 +569,30 @@ class ModeSwitcher:
             #    Stock back, and with it the stock motor service): give it a moment.
             earlier = await self._still_running((STOCK_LAUNCH, STOCK_TEARDOWN))
 
-            # 1. Release LockTaskMode (kiosk pinning) via Tonal launcher broadcast and stop stock processes
+            # 1. Release LockTaskMode (kiosk pinning) via Tonal launcher broadcast and stop stock processes.
+            #    Run each teardown step independently (never `&& ... || true;`, which would skip
+            #    stopping/disabling com.riptlabs.mcb.service if an earlier stop exited non-zero),
+            #    and exit non-zero if com.riptlabs.mcb.service still reads enabled afterwards.
             cmd_stop = (
                 "su -c '"
-                "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK && "
-                f"am force-stop {STOCK_APP_PACKAGE} && "
-                f"am force-stop {LAUNCHER_PACKAGE} && "
-                "am force-stop com.riptlabs.mcb.service && "
+                "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK 2>/dev/null || true; "
+                f"am force-stop {STOCK_APP_PACKAGE} 2>/dev/null || true; "
+                f"am force-stop {LAUNCHER_PACKAGE} 2>/dev/null || true; "
+                "am force-stop com.riptlabs.mcb.service 2>/dev/null || true; "
                 "pm disable com.riptlabs.mcb.service 2>/dev/null || true; "
                 f"pm disable {STOCK_APP_PACKAGE} 2>/dev/null || true; "
                 f"am force-stop {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
                 f"pm disable {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
-                "chown 0:0 /dev/ttyACM0 2>/dev/null || true; "
-                "chmod 0600 /dev/ttyACM0 2>/dev/null || true; "
-                "am stopservice com.swonal.kiosk/.service.StockOverlayService"
+                "for p in /dev/ttyACM*; do [ -c \"$p\" ] && chown 0:0 \"$p\" && chmod 0600 \"$p\"; done 2>/dev/null || true; "
+                "am stopservice com.swonal.kiosk/.service.StockOverlayService 2>/dev/null || true; "
+                "if pm list packages -e 2>/dev/null | tr -d \"\\r\" | grep -qx \"package:com.riptlabs.mcb.service\"; then exit 1; fi"
                 "'"
             )
             proc = await asyncio.create_subprocess_shell(
                 cmd_stop, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             teardown_timed_out = False
+            teardown_failed = False
             try:
                 await _communicate_bounded(
                     proc, STOCK_TEARDOWN, STOCK_TEARDOWN_TIMEOUT_SEC, self._unfinished
@@ -597,6 +601,13 @@ class ModeSwitcher:
                 # As with a teardown command that fails: go on, but see step 3.
                 logger.warning("%s; continuing the switch", exc)
                 teardown_timed_out = True
+            else:
+                if proc.returncode != 0:
+                    logger.warning(
+                        "Stock teardown exited with status %s (stock motor service may still be enabled)",
+                        proc.returncode,
+                    )
+                    teardown_failed = True
 
             # 2. Wait for system USB lock release
             await asyncio.sleep(1.0)
@@ -610,7 +621,8 @@ class ModeSwitcher:
             #    first): finish the handoff so the kiosk is back on screen (it can retry), then
             #    report the error.
             #    Don't open the port while Stock may still have it (the serial lock is only
-            #    advisory): while a Stock launch or teardown cut short is still running, or after
+            #    advisory): while a Stock launch or teardown cut short is still running, after a
+            #    teardown that failed (e.g., com.riptlabs.mcb.service still enabled), or after
             #    a teardown that timed out while another process (the stock motor service) still
             #    has the port open or that can't be checked. Skip the motor, still restart BLE
             #    and the kiosk, and report it.
@@ -629,6 +641,16 @@ class ModeSwitcher:
                 )
                 if holder is not None:
                     port_problem = "Stock teardown timed out and the motor port is %s" % holder
+            elif teardown_failed:
+                holder = await _motor_port_still_held(
+                    [getattr(self.motor_bridge, "_configured_port", "/dev/ttyACM0")]
+                )
+                if holder is not None:
+                    port_problem = "Stock teardown failed and the motor port is %s" % holder
+                else:
+                    port_problem = (
+                        "Stock teardown failed (com.riptlabs.mcb.service may still be enabled)"
+                    )
             if port_problem is not None:
                 # No bring-up, so none of its disengage either. A controller still open (Switch
                 # to Custom while already in Custom, or after a bring-up that failed) keeps its

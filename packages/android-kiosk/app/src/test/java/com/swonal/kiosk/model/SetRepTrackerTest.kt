@@ -238,6 +238,132 @@ class SetRepTrackerTest {
         assertEquals(5, tracker.replay(listOf(Frame(0, true), Frame(5, true), Frame(0, false))))
     }
 
+    /** Weight on, [reps] counted one by one, weight off (the V1 board zeroes its counter in that frame). */
+    private fun SetRepTracker.engagement(reps: Int, target: Int?, lb: Double = 40.0, mode: String = "standard", pct: Int = 0): Int {
+        for (r in 0..reps) onFrame(r, KEY, true, target, lb, mode, pct)
+        return onFrame(0, KEY, false, target, lb, mode, pct)
+    }
+
+    @Test
+    fun `a routine set paused before its target goes on from its held count, also twice`() {
+        val tracker = SetRepTracker()
+        assertEquals(3, tracker.engagement(3, target = 8))
+        assertNull(SetRepTracker.autoLogReps(tracker.setReps, 8))
+        val firstCount = tracker.countId
+        assertEquals(3, tracker.onFrame(0, KEY, true, 8, 40.0, "standard", 0), "nothing counted yet: still 3")
+        assertEquals(4, tracker.onFrame(1, KEY, true, 8, 40.0, "standard", 0))
+        assertEquals(3, tracker.carriedReps)
+        assertNotEquals(firstCount, tracker.countId, "the count is this lift's now: a log takes its load, not the earlier lift's")
+        assertEquals(5, tracker.onFrame(2, KEY, true, 8, 40.0, "standard", 0))
+        assertEquals(5, tracker.onFrame(0, KEY, false, 8, 40.0, "standard", 0))
+        assertEquals(8, tracker.engagement(3, target = 8))
+        assertEquals(5, tracker.carriedReps)
+        assertEquals(8, SetRepTracker.autoLogReps(tracker.setReps, 8))
+        tracker.reset()
+        assertEquals(0, tracker.carriedReps)
+        assertEquals(2, tracker.engagement(2, target = 8), "the next set starts at 0")
+    }
+
+    @Test
+    fun `a set at its target, or with no target, is replaced by the next engagement`() {
+        for (target in listOf<Int?>(5, 4, null)) {
+            val tracker = SetRepTracker()
+            tracker.engagement(5, target)
+            assertEquals(2, tracker.engagement(2, target), "target $target")
+            assertEquals(0, tracker.carriedReps)
+        }
+    }
+
+    @Test
+    fun `a paused set does not go on at another weight, mode or modifier`() {
+        val others = listOf(Triple(45.0, "eccentric", 20), Triple(40.0, "chains", 20), Triple(40.0, "eccentric", 25))
+        for ((lb, mode, pct) in others) {
+            val tracker = SetRepTracker()
+            tracker.engagement(3, 8, 40.0, "eccentric", 20)
+            assertEquals(2, tracker.engagement(2, 8, lb, mode, pct), "$lb $mode $pct")
+        }
+        // Dialled away and back before the weight goes on again: the same load, so it goes on.
+        val tracker = SetRepTracker()
+        tracker.engagement(3, 8)
+        tracker.onFrame(0, KEY, false, 8, 50.0, "standard", 0)
+        assertEquals(5, tracker.engagement(2, 8))
+    }
+
+    @Test
+    fun `a board that restarts its count with the weight on replaces the held count`() {
+        val tracker = SetRepTracker()
+        for (r in listOf(0, 1, 2, 3, 0, 1)) tracker.onFrame(r, KEY, true, 8, 40.0, "standard", 0)
+        assertEquals(1, tracker.setReps)
+    }
+
+    @Test
+    fun `a board that keeps its count at weight off and shows no 0 between still starts a new engagement`() {
+        val tracker = SetRepTracker()
+        fun frame(reps: Int, on: Boolean, lb: Double = 40.0) = tracker.onFrame(reps, KEY, on, 8, lb, "standard", 0)
+        frame(3, true)
+        frame(3, false)
+        assertEquals(4, frame(1, true), "the paused set goes on")
+        frame(3, true)
+        frame(3, false)
+        assertEquals(1, frame(1, true, lb = 50.0), "another weight: a set of its own")
+        assertEquals(0, tracker.carriedReps)
+    }
+
+    @Test
+    fun `a late frame with the weight off never adds its reps to the held count`() {
+        val tracker = SetRepTracker()
+        tracker.engagement(5, 8)
+        repeat(3) {
+            assertEquals(5, tracker.onFrame(5, KEY, false, 8, 40.0, "standard", 0))
+            assertEquals(5, tracker.onFrame(0, KEY, false, 8, 40.0, "standard", 0))
+        }
+        assertEquals(7, tracker.engagement(2, 8), "the set still goes on once the weight is on")
+        // Nor does it drop the reps from before the pause.
+        assertEquals(7, tracker.onFrame(2, KEY, false, 8, 40.0, "standard", 0))
+        assertEquals(5, tracker.carriedReps)
+        assertEquals(8, tracker.engagement(1, 8))
+    }
+
+    @Test
+    fun `a correction goes on with the paused set, and a set taken back to 0 starts again`() {
+        val tracker = SetRepTracker()
+        tracker.engagement(3, 8)
+        assertTrue(tracker.adjust(+1))
+        assertEquals(6, tracker.engagement(2, 8))
+        assertEquals(1, tracker.adjustment)
+        assertEquals(3, tracker.carriedReps)
+        assertEquals(4, tracker.pausedReps, "the reps held at the pause, the correction included")
+
+        val byHand = SetRepTracker()
+        byHand.engagement(0, 8)
+        assertTrue(byHand.adjust(+2))
+        byHand.onFrame(0, KEY, false, 8, 40.0, "standard", 0)
+        assertEquals(5, byHand.engagement(3, 8), "a count made by hand goes on too")
+
+        val emptied = SetRepTracker()
+        emptied.engagement(2, 8)
+        repeat(2) { assertTrue(emptied.adjust(-1)) }
+        assertEquals(3, emptied.engagement(3, 8))
+        assertEquals(0, emptied.adjustment)
+    }
+
+    @Test
+    fun `a count logged while its set goes on is never added to`() {
+        val tracker = SetRepTracker()
+        tracker.engagement(3, 8)
+        tracker.noteLogged()
+        assertEquals(2, tracker.engagement(2, 8))
+        assertEquals(4, tracker.engagement(2, 8), "the count that replaced it is a set of its own again")
+    }
+
+    @Test
+    fun `a paused set never goes on for another lifter, step or exercise`() {
+        val tracker = SetRepTracker()
+        tracker.engagement(3, 8)
+        tracker.onFrame(0, "other", true, 8, 40.0, "standard", 0)
+        assertEquals(1, tracker.onFrame(1, "other", true, 8, 40.0, "standard", 0))
+    }
+
     @Test
     fun `a board that keeps the count at weight off works the same`() {
         val tracker = SetRepTracker()

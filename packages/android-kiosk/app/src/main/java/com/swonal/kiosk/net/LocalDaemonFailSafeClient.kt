@@ -41,8 +41,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** Outcome of asking the local daemon to switch back to Custom mode (`/api/mode/custom`). */
+enum class CustomSwitchResult {
+    SUCCESS,
+    REFUSED,
+    TIMEOUT,
+    UNREACHABLE,
+}
 
 /** A local telemetry [frame] paired with its socket receipt time on [System.nanoTime]. */
 internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedNanoTime: Long)
@@ -90,6 +100,13 @@ class LocalDaemonFailSafeClient(
     private val recoveryHttpClient = emergencyHttpClient.newBuilder()
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    // Returning from Stock Tonal tears down machineclient2, disables mcb.service, locks
+    // /dev/ttyACM*, and re-initializes the motor; normal teardown budget can reach 90s.
+    private val customSwitchHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(95, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -353,12 +370,16 @@ class LocalDaemonFailSafeClient(
     fun stop() {
         started.set(false)
         reconnectJob?.cancel()
-        pingJob?.cancel()
         reconnectJob = null
-        pingJob = null
-        webSocket?.close(1000, "Stopped")
-        webSocket = null
-        _connected.value = false
+        val closing = synchronized(socketLock) {
+            pingJob?.cancel()
+            pingJob = null
+            val ws = webSocket
+            webSocket = null
+            _connected.value = false
+            ws
+        }
+        closing?.close(1000, "Stopped")
     }
 
     fun reconnectNow() {
@@ -366,9 +387,15 @@ class LocalDaemonFailSafeClient(
             start()
             return
         }
-        webSocket?.cancel()
-        webSocket = null
-        _connected.value = false
+        val cancelled = synchronized(socketLock) {
+            pingJob?.cancel()
+            pingJob = null
+            val ws = webSocket
+            webSocket = null
+            _connected.value = false
+            ws
+        }
+        cancelled?.cancel()
     }
 
     private fun connectLoop() {
@@ -397,6 +424,7 @@ class LocalDaemonFailSafeClient(
         // waits for webSocket == null and never opened another one. The lock makes the callbacks
         // wait until webSocket points at their socket.
         synchronized(socketLock) {
+            if (!started.get()) return
             webSocket = wsClient.newWebSocket(req, socketListener())
         }
     }
@@ -407,6 +435,11 @@ class LocalDaemonFailSafeClient(
         private val heldPresses = HeldButtonPressMatcher()
 
         override fun onOpen(ws: WebSocket, response: Response) {
+            val current = synchronized(socketLock) { started.get() && webSocket === ws }
+            if (!current) {
+                ws.close(1000, "Stale socket")
+                return
+            }
             lastFrameAtMs = System.currentTimeMillis()
             synchronized(expectationLock) {
                 // Before anything else can go out on this socket (sendIfOpen waits for
@@ -432,9 +465,20 @@ class LocalDaemonFailSafeClient(
                     pings = SocketPings(ws)
                     pendingAck = null
                 }
-                _connected.value = true
+                val stillCurrent = synchronized(socketLock) {
+                    if (!started.get() || webSocket !== ws) {
+                        false
+                    } else {
+                        _connected.value = true
+                        true
+                    }
+                }
+                if (!stillCurrent) {
+                    ws.close(1000, "Stale socket")
+                    return
+                }
             }
-            startPingLoop()
+            startPingLoop(ws)
         }
 
         override fun onMessage(ws: WebSocket, text: String) {
@@ -531,27 +575,37 @@ class LocalDaemonFailSafeClient(
         }
     }
 
-    private fun startPingLoop() {
-        pingJob?.cancel()
-        pingJob = scope.launch(Dispatchers.IO) {
-            while (isActive && _connected.value) {
-                val now = System.currentTimeMillis()
-                // Detect half-open / stalled local socket within 2.5s
-                if (lastFrameAtMs > 0L && now - lastFrameAtMs > 2500L) {
-                    webSocket?.cancel()
-                    webSocket = null
-                    _connected.value = false
-                    break
-                }
-                // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
-                if (uiAliveCheck()) {
-                    webSocket?.let { ws ->
+    private fun startPingLoop(targetWs: WebSocket) {
+        synchronized(socketLock) {
+            if (!started.get() || webSocket !== targetWs) return
+            pingJob?.cancel()
+            pingJob = scope.launch(Dispatchers.IO) {
+                while (isActive && _connected.value) {
+                    val currentWs = synchronized(socketLock) { webSocket }
+                    if (currentWs !== targetWs) break
+                    val now = System.currentTimeMillis()
+                    // Detect half-open / stalled local socket within 2.5s
+                    if (lastFrameAtMs > 0L && now - lastFrameAtMs > 2500L) {
+                        val dropped = synchronized(socketLock) {
+                            if (webSocket === targetWs) {
+                                webSocket = null
+                                _connected.value = false
+                                targetWs
+                            } else {
+                                null
+                            }
+                        }
+                        dropped?.cancel()
+                        break
+                    }
+                    // Only feed daemon's 5s hardware safety watchdog when Main UI thread is alive
+                    if (uiAliveCheck()) {
                         // Counted for WeightAck; uncounted on a socket the count isn't for (its pongs aren't counted
                         // either), so the heartbeat never depends on that bookkeeping.
-                        synchronized(pingLock) { sendPingLocked(ws) ?: sendOn(ws, buildJsonObject { put("type", "ping") }) }
+                        synchronized(pingLock) { sendPingLocked(targetWs) ?: sendOn(targetWs, buildJsonObject { put("type", "ping") }) }
                     }
+                    delay(1500L)
                 }
-                delay(1500L)
             }
         }
     }
@@ -754,16 +808,27 @@ class LocalDaemonFailSafeClient(
             }
         }
 
-    suspend fun switchToCustomModeDirect(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun switchToCustomModeDetailed(): CustomSwitchResult = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/mode/custom"
-        runCatching {
+        try {
             val req = Request.Builder()
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            recoveryHttpClient.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+            customSwitchHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) CustomSwitchResult.SUCCESS else CustomSwitchResult.REFUSED
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: InterruptedIOException) {
+            CustomSwitchResult.TIMEOUT
+        } catch (_: IOException) {
+            CustomSwitchResult.UNREACHABLE
+        }
     }
+
+    suspend fun switchToCustomModeDirect(): Boolean =
+        switchToCustomModeDetailed() == CustomSwitchResult.SUCCESS
 
     /**
      * Requests safe recovery from a motor FAULT state via `/api/motor/clear-fault` (falling back
