@@ -153,9 +153,9 @@ object ScreenLayoutCodec {
         }
 
         /** Keys on one widget or panel that this app doesn't know: a newer swonal's. It is shown as if they weren't there. */
-        private fun ignoredKeys(obj: JsonObject, known: Set<String>, where: String) {
+        private fun ignoredKeys(obj: JsonObject, known: Set<String>, where: String, name: String?) {
             for (key in obj.keys - known) {
-                val on = (obj["widget"].text() ?: obj["panel"].text())?.let { " on `${shown(it)}`" }.orEmpty()
+                val on = name?.let { " on `${shown(it)}`" }.orEmpty()
                 warnings += "$where: `${shown(key)}`$on isn't something this swonal reads, so it was ignored." + closest(key, known)
             }
         }
@@ -349,7 +349,7 @@ object ScreenLayoutCodec {
          */
         private fun widget(element: JsonElement, where: String, area: LayoutArea?): LayoutItem.Widget? {
             val obj = element as? JsonObject
-            if (obj != null) ignoredKeys(obj, setOf("widget", "version"), where)
+            if (obj != null) ignoredKeys(obj, setOf("widget", "version"), where, obj["widget"].text())
             val id = (if (obj != null) obj["widget"] else element).text()
                 ?: return problem("$where: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
             if (id in WEIGHT_NAMES) {
@@ -373,7 +373,7 @@ object ScreenLayoutCodec {
         }
 
         private fun panel(area: LayoutArea, obj: JsonObject, where: String): LayoutItem? {
-            ignoredKeys(obj, setOf("panel", "opens"), where)
+            ignoredKeys(obj, setOf("panel", "opens"), where, obj["panel"].text())
             if (area == LayoutArea.EDGES) return problem("$where: a panel's button can't go there.", null)
             val label = label(obj["panel"], "$where: a panel's name", MAX_LABEL_LENGTH)
             val list = obj["opens"] as? JsonArray

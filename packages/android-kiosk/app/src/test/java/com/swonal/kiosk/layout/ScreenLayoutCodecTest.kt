@@ -304,11 +304,12 @@ class ScreenLayoutCodecTest {
 
         fun left(extra: String, inside: String = "\"records\"") =
             file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": [$inside]$extra }]"""))
-        val panel = left(""", "icon": "x" """, """{ "widget": "records", "when": "data-on" }""")
+        val panel = left(""", "icon": "x", "widget": "summary" """, """{ "widget": "records", "when": "data-on" }""")
         assertEquals(read(left("")), read(panel))
         assertEquals(
             listOf(
                 "`areas`, `left`: `icon` on `More` isn't something this swonal reads, so it was ignored.",
+                "`areas`, `left`: `widget` on `More` isn't something this swonal reads, so it was ignored.",
                 "`areas`, `left`, panel \"More\": `when` on `records` isn't something this swonal reads, so it was ignored."
             ),
             warnings(panel) - warnings(left(""))
