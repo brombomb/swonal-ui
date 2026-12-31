@@ -63,6 +63,7 @@ import {
 } from './resistanceModes';
 import { COMPOSITE_MODES } from '../modeCombos';
 import { ThemeLibrary } from '../themes/themeLibrary';
+import { COACH_SCRIPT_GUIDE } from './coachScriptGuide';
 import { registerThemeTools } from './themeTools';
 
 const percentage = z.number().min(1).max(100).nullish();
@@ -78,7 +79,23 @@ const setTarget = z.strictObject({
   note: z.string().max(500).nullish(),
 });
 
+const line = (max: number, when: string) => z.string().max(max).nullish().describe(when);
+const coachLines = z.object({
+  setup: line(400, 'As the set comes up, before the weight goes on. Usually only a group\'s first set.'),
+  go: line(200, 'As the weight goes on: the movement and reps, never the weight.'),
+  feel: line(300, 'Two reps in: one thing to feel. Usually only a move\'s first set.'),
+  next: line(400, 'At two reps left, so start it with "Two more": what comes after this set.'),
+});
+const coachDay = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().describe('YYYY-MM-DD; left out: any day without its own entry.'),
+  intro: z.array(z.string().max(600)).max(6).nullish().describe('The welcome: the workout, its goal, the equipment. The first setup time starts after it.'),
+  fact: line(800, 'Said in the longest setup time, on this date only.'),
+  spareFact: line(800, 'Said instead when the workout is done on another day.'),
+  finish: z.array(z.string().max(600)).max(4).nullish().describe('After the last set.'),
+});
+
 export const WorkoutItemSchema = z.object({
+  coach: z.array(coachLines).max(100).nullish().describe('What the kiosk\'s spoken coach says, one entry per set in order.'),
   setTargets: z.array(setTarget).min(1).max(100).nullish().describe('One override per set, in order.'),
   note: z.string().max(500).nullish(),
   exerciseId: z.string().uuid(),
@@ -112,6 +129,7 @@ export const WorkoutBlockSchema = z.object({
   restSeconds: z.number().int().min(0).max(3600000).default(60),
   setupSeconds: z.number().int().min(0).max(600).nullish()
     .describe('Time to change equipment before this block\'s first set. Replaces the rest after the block before; restSeconds stays between this block\'s own sets, so a superset can rest 30 seconds inside and take 90 to set up. 0 or null: no setup time.'),
+  coachDays: z.array(coachDay).max(60).nullish().describe('First block only: the spoken welcome, fun fact and finish, by date.'),
   items: z.array(WorkoutItemSchema).min(1),
 });
 
@@ -124,7 +142,7 @@ const WORKOUT_ITEM_TOOL_NOTE =
   'spotter and burnout are motor-firmware assists that ignore modifierPct; one of them can be added to eccentric, chains or smart_flex (e.g. chains+burnout, modifierPct as for chains). Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
   'Read resource swonal://modes for details. ' +
-  'A block\'s setupSeconds is the time to change equipment before it: when you send back blocks you read, keep it.';
+  'setupSeconds, coach and coachDays are the time to change equipment and the script the kiosk\'s coach speaks: when you send back blocks you read, keep them. Before you write a script, call get_coach_script_guide.';
 
 type McpToolTextResult = {
   content: Array<{ type: 'text'; text: string }>;
@@ -1177,6 +1195,12 @@ export function createSwonalMcpServer(options: SwonalMcpServerOptions = {}): Mcp
 
   // Theme tools (mcp/themeTools.ts): the household theme library, as the Companion's Themes page uses it.
   // Without the server's instance (the stdio server) they get their own, and kiosks see changes at their next poll.
+  registerZodTool(server, 'get_coach_script_guide', {
+    title: 'Get Coach Script Guide',
+    description: 'How to write what the kiosk\'s spoken coach says during a routine (setupSeconds, coach and coachDays in its blocks): the moments, lengths, style, checks and a full example. Read it before writing or changing a script.',
+    schema: z.object({}),
+  }, async () => ({ content: [{ type: 'text', text: COACH_SCRIPT_GUIDE }] }));
+
   registerThemeTools(
     server,
     registerZodTool,

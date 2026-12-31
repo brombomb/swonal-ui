@@ -46,6 +46,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         var restSeconds: Int = 60,
         /** Null: none, the block before keeps its rest. 0 (from the API): no break at all. */
         var setupSeconds: Int? = null,
+        /** What the plan wrote for the coach; kept as is ([WorkoutBlock.coachDays]). */
+        var coachDays: List<com.swonal.kiosk.model.CoachDay>? = null,
         val items: MutableList<RoutineStepDraft> = mutableListOf()
     )
 
@@ -100,6 +102,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     blockType = blk.blockType,
                     restSeconds = blk.restSeconds,
                     setupSeconds = blk.setupSeconds?.takeIf { it > 0 },
+                    coachDays = blk.coachDays,
                     items = blk.items.map { RoutineStepDraft.fromSaved(it) }.toMutableList()
                 )
             }
@@ -760,6 +763,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             return
         }
         val uid = repo.uiStateFlow.value.activeUser?.id ?: return
+        // The routine's own lines sit on its first block, whichever that is now
+        val coachDays = draftBlocks.firstNotNullOfOrNull { it.coachDays }
         val blocks = draftBlocks.mapNotNull { blk ->
             // Each step's per-arm lb as it is held: saving never reads the library, so a move that became, or
             // stopped being, a bar move since a weight was shown can't change what is saved ([RoutineStepDraft]).
@@ -767,7 +772,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             if (validItems.isEmpty()) null else WorkoutBlock(
                 blk.blockType, blk.restSeconds, validItems, setupSeconds = blk.setupSeconds
             )
-        }
+        }.mapIndexed { i, b -> if (i == 0) b.copy(coachDays = coachDays) else b }
         if (blocks.isEmpty()) {
             Toast.makeText(requireContext(), "Add at least one exercise", Toast.LENGTH_SHORT).show()
             return

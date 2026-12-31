@@ -676,6 +676,21 @@
                                 android:contentDescription="Close form demo"
                                 android:padding="15dp"
                                 android:src="@drawable/ic_close" />
+
+                            <!-- Reads this exercise's cue aloud; gone when it has none. A tag, not an id: this layout's
+                                 binding constructor has no room for another view (Java allows 255 parameters) -->
+                            <ImageView
+                                android:layout_width="48dp"
+                                android:layout_height="48dp"
+                                android:layout_gravity="top|end"
+                                android:layout_marginTop="48dp"
+                                android:clickable="true"
+                                android:contentDescription="Hear exercise cue"
+                                android:focusable="true"
+                                android:padding="13dp"
+                                android:src="@drawable/ic_volume"
+                                android:tag="hear_cue"
+                                android:visibility="gone" />
                         </FrameLayout>
 
                         <!-- Fallback centered step progress & inline Show Form Demo restore chip -->

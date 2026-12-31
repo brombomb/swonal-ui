@@ -745,6 +745,42 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "On: while this lifter is active, the Tonal's volume stays at 0, so its beeps, music and voice are silent (the safety-cutout alarm still sounds). In Work-In, the Tonal stays silent if any partner has it on."
         ))
 
+        // Spoken Cues (per profile, kiosk-only, Off by default)
+        val (cuesRow, cuesValTv) = makeLargeToggleRow(
+            "Spoken Cues",
+            autoAdjustLabel(repo.isSpokenCues(cardUserId))
+        )
+        cuesRow.setOnClickListener {
+            // Saved for the profile this card shows; refused while locked or once another lifter is active
+            if (!repo.setSpokenCues(!repo.isSpokenCues(cardUserId), cardUserId)) {
+                val now = repo.uiStateFlow.value
+                val reason = when {
+                    now.authRequired -> "Unlock Swonal before changing Spoken Cues"
+                    now.activeUser == null -> "Not saved: no lifter is selected"
+                    else -> "Not saved: another lifter is active now"
+                }
+                Toast.makeText(requireContext(), reason, Toast.LENGTH_SHORT).show()
+            }
+            cuesValTv.text = autoAdjustLabel(repo.isSpokenCues(cardUserId))
+        }
+        prefsCard.addView(cuesRow)
+        prefsCard.addView(makeRowNote(
+            "On: a routine tells you how each part is done (order, rounds, rest) as it starts, and reads each exercise's form cue when its first set comes up. It keeps talking when you turn the weight on. The speaker button on the form demo plays it again, or stops it. Nothing is said in Silent Mode, while muted, or at volume 0."
+        ))
+
+        // Cue Voice (per profile, kiosk-only): recorded ahead by the home server
+        val (voiceRow, voiceValTv) = makeLargeToggleRow("Cue Voice", repo.cueVoice(cardUserId).label)
+        voiceRow.setOnClickListener {
+            if (!repo.setCueVoice(repo.cueVoice(cardUserId).next(), cardUserId)) {
+                Toast.makeText(requireContext(), "Not saved: unlock Swonal with this lifter active", Toast.LENGTH_SHORT).show()
+            }
+            voiceValTv.text = repo.cueVoice(cardUserId).label
+        }
+        prefsCard.addView(voiceRow)
+        prefsCard.addView(makeRowNote(
+            "Female and Male need the cue voice service on your home server. It records your routines' cues ahead of time while Spoken Cues is on. A cue that isn't recorded yet is read by the built-in voice."
+        ))
+
         // Theme Pack (colors only, this kiosk only): light/dark mode and the accent still apply on top
         prefsCard.addView(makeSectionLabel("Theme Pack"))
         val activePackId = ui.activeThemePackId

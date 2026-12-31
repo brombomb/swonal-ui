@@ -37,7 +37,9 @@ internal data class RoutineStepDraft(
     val programLoadPct: Double? = null,
     val targetSeconds: Int? = null,
     /** Each set as Side 1 + Side 2; null = follow the exercise (one-side moves: yes). See [WorkoutBlockItem.perSide]. */
-    var perSide: Boolean? = null
+    var perSide: Boolean? = null,
+    /** What the plan wrote for the coach; kept as is. */
+    val coach: List<com.swonal.kiosk.model.CoachLines>? = null
 ) {
     /** What of a program's prescription this step has, for [Units.perSideByDefault]. */
     fun prescription(): WorkoutBlockItem = WorkoutBlockItem(
@@ -104,7 +106,8 @@ internal data class RoutineStepDraft(
         sourceSet = sourceSet,
         programLoadPct = programLoadPct.takeIf { autoWeight },
         targetSeconds = targetSeconds,
-        perSide = perSide
+        perSide = perSide,
+        coach = coach
     )
 
     companion object {
@@ -124,7 +127,8 @@ internal data class RoutineStepDraft(
             sourceSet = item.sourceSet,
             programLoadPct = item.programLoadPct,
             targetSeconds = item.targetSeconds,
-            perSide = item.perSide
+            perSide = item.perSide,
+            coach = item.coach
         )
     }
 }

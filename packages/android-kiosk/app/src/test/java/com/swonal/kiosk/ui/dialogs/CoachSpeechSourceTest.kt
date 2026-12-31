@@ -59,6 +59,13 @@ class CoachSpeechSourceTest {
     }
 
     @Test
+    fun `cues are spoken only as spoken coach text`() {
+        val speaker = source(File(sourceRoot, "com/swonal/kiosk/audio/CueSpeaker.kt"))
+        assertTrue("tts?.speak(LocalAiCoachEngine.spokenCoachText(text)," in speaker, "a cue's TTS skips spokenCoachText")
+        assertEquals(1, ttsCall.findAll(speaker).count(), "another TTS call for cues")
+    }
+
+    @Test
     fun `no other kiosk source speaks text aloud`() {
         val speakers = sourceRoot.walkTopDown()
             .filter { it.isFile && it.extension == "kt" && ttsCall.containsMatchIn(source(it)) }
@@ -69,7 +76,9 @@ class CoachSpeechSourceTest {
                 "com/swonal/kiosk/ui/dialogs/CoachPromptDialog.kt",
                 // Speaks what AgentCallManager hands it, every sentence through spokenCoachText
                 // (AgentCallManagerTest); the call also stops inline Voice for the whole call.
-                "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt"
+                "com/swonal/kiosk/ui/dialogs/AgentCallDialog.kt",
+                // "Spoken Cues", checked below
+                "com/swonal/kiosk/audio/CueSpeaker.kt"
             ),
             speakers,
             "a new TTS call must speak LocalAiCoachEngine.spokenCoachText"

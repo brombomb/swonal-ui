@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.os.SystemClock
 import com.swonal.kiosk.db.shelf
 import com.swonal.kiosk.db.ShelfEdit
+import com.swonal.kiosk.audio.CueVoice
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.BuiltInExerciseCatalog
@@ -23,6 +24,7 @@ import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
 import com.swonal.kiosk.heartrate.HeartRateRecorder
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
+import com.swonal.kiosk.model.CoachScript
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.CelebrationGuard
 import com.swonal.kiosk.ui.history.PrCelebration
@@ -257,6 +259,10 @@ data class KioskUiState(
     /** Whether the Tonal must be silent now: [SilentMode.isActive] for the active lifter and any Work-In partner. */
     val silentModeActive: Boolean
         get() = SilentMode.isActive(activeUser?.id, sessionState, silentModeByUser)
+
+    /** Whether "Spoken Cues" may be heard: not while locked, sound-muted or in Silent Mode. */
+    val cuesMaySound: Boolean
+        get() = !authRequired && !soundMuted && !silentModeActive
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -1955,6 +1961,10 @@ class SwonalRepository(
      * nothing counted since still remembers nothing. Guarded by [telemetryLock].
      */
     private var repsCountedThisLift = false
+
+    /** Goes up with each set done off the Tonal that this kiosk saved: the coach's sign that such a set is over. */
+    private val offTonalSetsSaved = java.util.concurrent.atomic.AtomicLong()
+    val offTonalSetsLogged: Long get() = offTonalSetsSaved.get()
 
     /** The board counted a rep in this lift ([repsCountedThisLift] can also be one added by hand). Guarded by [telemetryLock]. */
     private var boardRepThisLift = false
@@ -11495,6 +11505,37 @@ class SwonalRepository(
         }
     }
 
+    /** [userId]'s "Spoken Cues" setting (kiosk-only; Off by default and for no lifter). */
+    fun isSpokenCues(userId: String?): Boolean = userId != null && prefs.isSpokenCues(userId)
+
+    /** Saves "Spoken Cues" for [forUserId], refused (false) as [setAutoAdjustFirstSetOnly] is. */
+    fun setSpokenCues(enabled: Boolean, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setSpokenCues(uid, enabled)
+        _cueSettingsFlow.value++
+        return true
+    }
+
+    /** Counts changes of "Spoken Cues" and "Cue Voice". */
+    private val _cueSettingsFlow = MutableStateFlow(0)
+    val cueSettingsFlow: StateFlow<Int> = _cueSettingsFlow.asStateFlow()
+
+    fun cueVoice(userId: String?): CueVoice = userId?.let { prefs.cueVoice(it) } ?: CueVoice.BUILT_IN
+
+    /** Saves "Cue Voice" for [forUserId], refused (false) as [setSpokenCues] is. */
+    fun setCueVoice(voice: CueVoice, forUserId: String?): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return false
+        val uid = ui.activeUser?.id ?: return false
+        if (forUserId != uid) return false
+        prefs.setCueVoice(uid, voice)
+        _cueSettingsFlow.value++
+        return true
+    }
+
     /**
      * Turns [forUserId]'s Silent Mode on or off. Refused (false) while the kiosk is locked, with no active lifter,
      * or when [forUserId] is no longer the active lifter (Settings was opened for a lifter a Work-In rotation or a
@@ -12093,7 +12134,10 @@ class SwonalRepository(
                 }
             }
             refreshOverload(uid, step0.exerciseId)
-            if (initialIndex == 0 && resumeId == null) startFirstSetup(uid, steps)
+            if (initialIndex == 0 && resumeId == null) {
+                // A coach with a script says hello first ([startCoachedSetup])
+                if (isSpokenCues(uid) && CoachScript.has(steps)) setupAfterIntro = steps else startFirstSetup(uid, steps)
+            }
             notifyDirtySync()
             afterWorkoutStartedForTest?.invoke()
         }
@@ -13092,6 +13136,7 @@ class SwonalRepository(
                     onCommitted = { outcome ->
                         savedOutcome = outcome
                         committed = true
+                        if (offTonalLogWeightLb != null) offTonalSetsSaved.incrementAndGet()
                     }
                 )
             }.getOrElse { err ->
@@ -14577,6 +14622,20 @@ class SwonalRepository(
     /** The setup time before the first set of the routine just started ([steps]); the others start as the set before is logged. */
     private suspend fun startFirstSetup(uid: String, steps: List<RoutineStep>) =
         startSetup(uid, steps.first().setupSeconds) { it.routineSteps === steps && it.currentStepIdx == 0 && it.activeUser?.id == uid }
+
+    /** The routine whose first setup time waits for the coach's intro. */
+    @Volatile
+    private var setupAfterIntro: List<RoutineStep>? = null
+
+    /** The coach's intro is over, or it won't be said: [startFirstSetup] of the routine shown, if that still waits for it. */
+    fun startCoachedSetup() {
+        val ui = _uiStateFlow.value
+        val steps = ui.routineSteps
+        if (steps.isEmpty() || steps !== setupAfterIntro) return
+        setupAfterIntro = null
+        val uid = ui.activeUser?.id ?: return
+        scope.launch { startFirstSetup(uid, steps) }
+    }
 
     /** [startFirstSetup] for a routine the Companion runs (the kiosk shows no step of it). */
     fun startCompanionSetup(seconds: Int) {

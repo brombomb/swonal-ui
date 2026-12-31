@@ -12,10 +12,13 @@ import coil.decode.SvgDecoder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.swonal.kiosk.audio.AndroidStreamVolumes
+import com.swonal.kiosk.audio.CueClips
+import com.swonal.kiosk.audio.CueVoice
 import com.swonal.kiosk.audio.DeviceVolumeController
 import com.swonal.kiosk.audio.LibrespotAudioBridge
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.audio.followSilentMode
+import com.swonal.kiosk.audio.prepareCueClips
 import com.swonal.kiosk.audio.undoVolumeRaisesWhileHeld
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
@@ -43,6 +46,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var deviceVolume: DeviceVolumeController
         private set
     lateinit var librespotAudioBridge: LibrespotAudioBridge
+        private set
+    lateinit var cueClips: CueClips
         private set
     var embeddedServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
         private set
@@ -124,6 +129,18 @@ class SwonalApp : Application(), ImageLoaderFactory {
         // Silent Mode: hold the DEVICE volume at 0 while the active lifter (or a Work-In partner) has it on;
         // a lifter without it gets the saved level back. After restore() above, so the hold starts from it.
         appScope.followSilentMode(repository.uiStateFlow) { deviceVolume.setSilentHold(it) }
+        // Record "Spoken Cues" ahead of the workout with the home server's voices, when the lifter picked one
+        cueClips = CueClips(
+            java.io.File(filesDir, "cue-clips"),
+            // A recording can take a while on a small server
+            OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS)
+                .sslSocketFactory(tlsConfig.sslSocketFactory, tlsConfig.trustManager).build()
+        )
+        appScope.prepareCueClips(
+            repository.uiStateFlow, repository.cueSettingsFlow, cueClips,
+            voiceOf = { id -> repository.cueVoice(id).takeIf { it != CueVoice.BUILT_IN && repository.isSpokenCues(id) } },
+            server = { prefs.cueVoiceServer }
+        )
         // ...and keep it there: a raise by a volume key in a window that doesn't consume it, or by another app,
         // is undone as soon as Android reports it.
         undoVolumeRaisesWhileHeld(deviceVolume)

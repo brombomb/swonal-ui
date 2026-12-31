@@ -98,6 +98,8 @@ export interface SetTarget {
 }
 
 export interface WorkoutBlockItem {
+  /** What the kiosk's spoken coach says, per set; kept as is by the builder. */
+  coach?: unknown;
   setTargets?: SetTarget[] | null;
   note?: string | null;
   targetSeconds?: number | null;
@@ -125,6 +127,8 @@ export interface WorkoutBlock {
   restSeconds: number;
   /** Time to change equipment before the block's first set, in place of the rest after the block before. */
   setupSeconds?: number | null;
+  /** The spoken coach's welcome, fact and finish by date (first block); kept as is by the builder. */
+  coachDays?: unknown;
   items: WorkoutBlockItem[];
 }
 
