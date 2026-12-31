@@ -473,8 +473,11 @@ class RepBarsModel {
             val takeRight = pair || !takeLeft
             lifts.add((if (takeLeft) lefts[l++] else null) to (if (takeRight) rights[r++] else null))
         }
-        // More lifts than reps: the other arm, still on its way up, is the next rep's
-        while (lifts.size > count && isNextLift(lifts[lifts.lastIndex - 1], lifts.last(), repTravel)) lifts.removeAt(lifts.lastIndex)
+        // More lifts than reps: the other arm, still on its way up, is the next rep's. A first rep counted alone may
+        // be counted that late: the kiosk can show it from the cables, where the board counts nothing yet.
+        while (lifts.size > count && isNextLift(lifts[lifts.lastIndex - 1], lifts.last(), repTravel, count)) {
+            lifts.removeAt(lifts.lastIndex)
+        }
         val taken = lifts.takeLast(count)
         taken.forEachIndexed { i, (a, b) ->
             val rep = reps[reps.size - taken.size + i]
@@ -498,11 +501,15 @@ class RepBarsModel {
     private fun together(a: Stroke, b: Stroke): Boolean =
         2 * (minOf(a.peakMs, b.peakMs) - maxOf(a.startMs, b.startMs)) >= maxOf(a.peakMs - a.startMs, b.peakMs - b.startMs)
 
-    private fun isNextLift(before: Pair<Stroke?, Stroke?>, last: Pair<Stroke?, Stroke?>, repTravel: Double): Boolean {
+    private fun isNextLift(before: Pair<Stroke?, Stroke?>, last: Pair<Stroke?, Stroke?>, repTravel: Double, count: Int): Boolean {
         val (a, b) = last
         val rising = if (b == null) a?.takeIf { it === left.stroke && before.first == null }
         else b.takeIf { a == null && it === right.stroke && before.second == null }
-        return rising != null && rising.travel < repTravel * NEXT_REP_FRACTION
+        if (rising == null) return false
+        if (rising.travel < repTravel * NEXT_REP_FRACTION) return true
+        // The engagement's first rep alone, with a whole rep of the other arm already back: that one was it
+        val done = before.first?.takeIf { it !== left.stroke } ?: before.second?.takeIf { it !== right.stroke }
+        return leadingIn && count == 1 && done != null && done.travel >= repTravel * NEXT_REP_FRACTION
     }
 
     companion object {

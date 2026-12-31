@@ -434,6 +434,47 @@ class RepBarsTest {
         assertEquals(listOf(0, 0, 1, 1), g.slotOf)
     }
 
+    /**
+     * An alternating curl as the V1 reported it (12-30): L R L R, a pause, L R. The board stayed at 0 until the top
+     * of rep 2, then counted 2, while the kiosk showed rep 1 from the cables once the left arm was back down and the
+     * right one nearly up: a count of 1 at [FIRST_REP_SEEN_MS].
+     */
+    @Test
+    fun `a first rep counted while the other arm is on its way up keeps its own bar`() {
+        val rows = javaClass.getResource("/alternating-curl-12-30.csv")!!.readText().trim().lines().drop(1)
+            .map { line -> line.split(",").map { it.toDouble() } }
+        val rig = Rig()
+        rows.forEach { row ->
+            val (at, on, load, left, right) = row
+            val board = row[5]
+            rig.timeMs = 1_000L + at.toLong() - FRAME_MS
+            rig.weightOn = on > 0
+            rig.loadLb = load
+            rig.left = left
+            rig.right = right
+            rig.board = if (on > 0 && board == 0.0 && at >= FIRST_REP_SEEN_MS) 1 else board.toInt()
+            rig.frame()
+        }
+        val g = rig.state
+        val l = RepHalf.BAR to RepHalf.EMPTY
+        val r = RepHalf.EMPTY to RepHalf.BAR
+        assertEquals(listOf(l, r, l, r, l, r), halves(g), "${g.reps}")
+        assertEquals(listOf(0, 0, 1, 1, 2, 2), g.slotOf)
+    }
+
+    @Test
+    fun `a short move of the other arm before the first counted rep is not that rep`() {
+        val rig = Rig()
+        rig.still()
+        rig.move(toLeft = 100.0)
+        rig.move(toLeft = 0.0)
+        rig.still(2)
+        rig.move(toRight = 200.0)
+        rig.board = 1
+        rig.still(2)
+        assertEquals(listOf(RepHalf.EMPTY to RepHalf.BAR), halves(rig.state), "${rig.reps}")
+    }
+
     @Test
     fun `a slot holds the same rep number of both arms`() {
         val l = 20.0 to null
@@ -905,5 +946,7 @@ class RepBarsTest {
 
     private companion object {
         const val FRAME_MS = 39L
+        /** In alternating-curl-12-30.csv. */
+        const val FIRST_REP_SEEN_MS = 3806L
     }
 }
