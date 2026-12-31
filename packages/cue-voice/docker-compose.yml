@@ -1,0 +1,22 @@
+# Voices for the kiosk's "Spoken Cues". Run it on the machine that runs the Swonal server:
+#   docker compose up -d --build
+services:
+  cue-voice:
+    build: .
+    container_name: swonal-cue-voice
+    restart: unless-stopped
+    ports:
+      - "8880:8880"
+    volumes:
+      - cue-clips:/clips
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Leaves room for the Swonal server on a small machine
+    cpus: 2
+    cpu_shares: 256
+    # Ignored where the kernel has no memory cgroup, as on Raspberry Pi OS by default
+    mem_limit: 1500m
+volumes:
+  cue-clips:
