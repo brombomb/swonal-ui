@@ -618,15 +618,70 @@ class RepAdjustRepositoryTest {
         frame(200.0, on = false)
         for (i in 0..20) frame(200.0 + 11 * i)
         for (i in 0..20) frame(420.0 - 11 * i)
+        // The detector's own stop first, so all of the wait below is with rep 1 counted
+        repeat(10) { frame(200.0) }
+        assertEquals(1, repo.setRepCountFlow.value)
         // Still at the bottom for longer than the countdown's own settle time
         repeat(15) {
             delay(100)
             frame(200.0)
         }
-        assertEquals(1, repo.setRepCountFlow.value)
         assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
         frame(200.0, on = false)
         assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+    }
+
+    /** Local frames with both cables at a position, each 40 ms after the last. */
+    private class Cables(private val repo: SwonalRepository) {
+        private var ms = 0L
+
+        init {
+            repo.assistedRepClockForTest = { ms }
+        }
+
+        fun frame(pos: Double, on: Boolean = true, linkLost: Boolean = false) {
+            ms += 40
+            repo.handleLocalTelemetryFrame(
+                TelemetryFrame(
+                    weightEnabled = on, linkLost = linkLost,
+                    leftCable = CableData(position = pos), rightCable = CableData(position = pos)
+                )
+            )
+        }
+
+        /** One rep out and back from 200, then held. */
+        fun rep() {
+            for (i in 0..20) frame(200.0 + 11 * i)
+            for (i in 0..20) frame(420.0 - 11 * i)
+            repeat(15) { frame(200.0) }
+        }
+    }
+
+    @Test
+    fun `a lost motor board link reading off starts no new engagement`() = withRepo {
+        freeLift(calfId)
+        val cables = Cables(repo)
+        cables.frame(200.0, on = false)
+        cables.frame(200.0)
+        cables.frame(200.0, on = false, linkLost = true)
+        cables.frame(200.0)
+        cables.rep()
+        assertEquals(0, repo.setRepCountFlow.value)
+        cables.frame(200.0, on = false)
+        cables.frame(200.0)
+        cables.rep()
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `rep 1 is seen when the first frame of a new exercise already has the weight on`() = withRepo {
+        freeLift(calfId)
+        val cables = Cables(repo)
+        cables.frame(200.0, on = false)
+        freeLift(repo.uiStateFlow.value.exercises.first { it.id != calfId }.id)
+        cables.frame(200.0)
+        cables.rep()
+        assertEquals(1, repo.setRepCountFlow.value)
     }
 
     private suspend fun Harness.freeLift(id: String) {

@@ -2,7 +2,9 @@ package com.swonal.kiosk.model
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 class FirstRepDetectorTest {
 
@@ -68,6 +70,27 @@ class FirstRepDetectorTest {
     fun `recorded moves that are no rep`() {
         for (name in listOf("pull_to_start_and_hold", "handles_put_back", "slack_only", "slack_then_pull_in")) {
             assertNull(seenAt(name, boardBlind = true), name)
+        }
+    }
+
+    @Test
+    fun `no recorded set ever reads more than the board counted, or 1 before it counts`() {
+        for (file in File(javaClass.getResource("/first-rep")!!.toURI()).listFiles()!!) {
+            val name = file.name.removeSuffix(".csv")
+            val detector = FirstRepDetector()
+            detector.onFrame(0, false, false, 0, "set", 0, 0.0, 0.0)
+            val tracker = SetRepTracker()
+            tracker.onFrame(0, "set", false)
+            var last = 0
+            for (row in recording(name)) {
+                val first = detector.onFrame(row.ms + 100, true, false, row.board, "set", 0, row.left, row.right)
+                val reps = tracker.onFrame(row.board, "set", firstRep = first)
+                assertTrue(reps <= maxOf(row.board, 1), "$name at ${row.ms}")
+                assertTrue(reps >= last, "$name at ${row.ms}")
+                last = reps
+            }
+            // The V1 board reads 0 in the frame that reads the weight off
+            assertEquals(last, tracker.onFrame(0, "set", false), name)
         }
     }
 

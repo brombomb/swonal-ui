@@ -206,12 +206,14 @@ class SetRepTracker {
         onSetKey(setKey)
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
-        if (!weightOn) {
-            provisionalRep = false
-            boardOwesRep = false
-        } else if (boardOwesRep && reps > 0) {
+        // The frame that reads off can still carry the engagement's count
+        if (boardOwesRep && reps > 0 && (weightOn || lastWeightOn)) {
             baseline++
             boardOwesRep = false
+        }
+        if (!weightOn) {
+            boardOwesRep = false
+            if (reps == 0) provisionalRep = false
         }
         // Off on the frame before too, with a released count held: a late frame's reps are no new engagement's.
         val late = !weightOn && !lastWeightOn && heldAcrossRelease && lastCounted <= 0

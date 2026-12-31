@@ -514,4 +514,68 @@ class SetRepTrackerTest {
             assertEquals(held + 2, frame(2), "correction $correction")
         }
     }
+
+    @Test
+    fun `a board count in the frame that reads off does not repeat a logged rep`() {
+        for ((board, left) in listOf(2 to 1, 1 to 0)) {
+            val t = SetRepTracker()
+            t.onFrame(0, "k", firstRep = true)
+            t.reset()
+            t.onFrame(0, "k")
+            assertEquals(left, t.onFrame(board, "k", false), "board $board")
+        }
+        val t = SetRepTracker()
+        t.onFrame(0, "k", firstRep = true)
+        assertEquals(1, t.onFrame(1, "k", false))
+        assertTrue(t.boardConfirmedProvisional)
+        assertFalse(t.provisionalRep)
+    }
+
+    @Test
+    fun `a rep seen in the cables adds to reps added by hand, it never replaces them`() {
+        val t = SetRepTracker()
+        repeat(5) { t.adjust(1) }
+        // Tapped with the weight off: held, so the board has to count first
+        t.onFrame(0, "k", false)
+        assertEquals(5, t.onFrame(0, "k", firstRep = true))
+        // Tapped under load
+        val loaded = SetRepTracker()
+        loaded.onFrame(0, "k")
+        repeat(5) { loaded.adjust(1) }
+        assertEquals(6, loaded.onFrame(0, "k", firstRep = true))
+        assertEquals(5, loaded.adjustment)
+    }
+
+    @Test
+    fun `taking back the rep seen in the cables keeps the held lighter reps`() {
+        val t = SetRepTracker()
+        val lighter = AssistedRepTracker()
+        var ms = 0L
+        fun frame(board: Int, on: Boolean = true, assisted: Boolean = false, firstRep: Boolean = false) {
+            ms += 1_000
+            t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, "burnout", 0, firstRep)
+            lighter.onFrame(
+                on, false, 30.0, "burnout", if (assisted) 20.0 else 30.0, 0.0,
+                t.countedReps, t.generation, t.countId, ms, t.carriedReps
+            )
+        }
+        // Three reps, the last two lighter, then a pause
+        for (board in listOf(0, 0, 1)) frame(board)
+        repeat(3) { frame(1, assisted = true) }
+        frame(2, assisted = true)
+        repeat(3) { frame(2, assisted = true) }
+        frame(3, assisted = true)
+        frame(0, on = false)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+        frame(0)
+        frame(0, firstRep = true)
+        assertTrue(t.adjust(-1))
+        frame(0)
+        assertEquals(3, t.setReps)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+        // The board's count goes on from the held one
+        frame(2)
+        assertEquals(5, t.setReps)
+        assertEquals(2, lighter.lighterRepsFor(t.generation))
+    }
 }

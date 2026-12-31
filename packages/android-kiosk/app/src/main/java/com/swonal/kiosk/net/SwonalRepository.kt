@@ -3568,13 +3568,16 @@ class SwonalRepository(
             val paused = continueBelow != null && repsBefore in 1 until continueBelow
             val clock = assistedRepClockForTest
             val frameAtMs = if (clock == null || !live) arrivedAtMs else clock()
-            if (sourceSwitched) firstRepDetector.giveUp()
+            // A lost link reads off whatever the weight is: it starts no engagement
+            if (sourceSwitched || frame.linkLost) firstRepDetector.giveUp()
             val setReps = if (live) {
                 val setKey = setKeyOf(ui)
+                // A new set's generation before the detector latches it
+                setRepTracker.onSetKey(setKey)
                 // Not off the Tonal, nor for a timed step, whose count is left to the board
-                val firstRep = firstRepDetector.onFrame(
+                val firstRep = !frame.linkLost && firstRepDetector.onFrame(
                     frameAtMs, frame.weightEnabled,
-                    sourceSwitched || frame.linkLost || frame.startPointMoved || OffTonal.isOffTonal(ui.activeExercise) ||
+                    sourceSwitched || frame.startPointMoved || OffTonal.isOffTonal(ui.activeExercise) ||
                         ui.currentStep?.targetSeconds != null,
                     frame.repCount, setKey, setRepTracker.generation,
                     frame.leftCable.position, frame.rightCable.position

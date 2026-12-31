@@ -36,6 +36,8 @@ class AssistedRepTracker {
     var frameAssist: String? = null
         private set
 
+    /** [pausedLighterReps] of the count before this one. */
+    private var pausedLighterBefore = 0
     private var generation = Long.MIN_VALUE
     private var countId = Long.MIN_VALUE
     private var lastCounted = 0
@@ -71,20 +73,27 @@ class AssistedRepTracker {
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
         countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0
     ) {
+        // A -1 took back the rep seen in the cables: the count before it is held again, not a new one
+        val restored = setGeneration == generation && setCountId < countId
         // A paused set counting on: the reps held from before the pause, and the lighter ones among them, stay
-        val continued = setGeneration == generation && setCountId != countId && carriedReps > 0
+        val continued = setGeneration == generation && setCountId > countId && carriedReps > 0
         // A new set or a new count (a later engagement's first rep, or the count after a 0, replaces the held one): nothing held. A count
         // that dropped without 0 keeps them (readers cap at the count; reps counted again only add lighter ones). The rep under way keeps its frames
         if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
-            if (!continued) {
+            if (!continued && !restored) {
                 lighterReps = 0
                 lighterVolumeLb = 0.0
                 lighterAssist = null
             }
-            pausedLighterReps = lighterReps
-            lastCounted = if (continued) carriedReps else 0
+            if (restored) {
+                pausedLighterReps = pausedLighterBefore
+            } else {
+                pausedLighterBefore = pausedLighterReps
+                pausedLighterReps = lighterReps
+            }
+            lastCounted = if (restored) countedReps else if (continued) carriedReps else 0
         }
         val assist = ModeCombos.assistPart(mode)
         frameAssist = assist
