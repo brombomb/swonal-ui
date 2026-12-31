@@ -132,6 +132,8 @@ data class KioskUiState(
     val restSecondsRemaining: Int = 0,
     val intervalSeconds: Int? = null,
     val intervalPaused: Boolean = false,
+    /** When the setup countdown of a routine a phone runs ends ([SwonalRepository.startCompanionSetup]); any other countdown ends at another time. */
+    val companionSetupEndsAt: Long? = null,
     val restPaused: Boolean = false,
     val showDemoPip: Boolean = true,
     /** Each lifter's default attachment (user id -> HANDLES / BAR / ROPE); absent = exercise's own. */
@@ -325,7 +327,8 @@ data class KioskUiState(
 
     /** The break before the set shown is setup time ([RoutineStep.setupSeconds]), not rest. */
     val restIsSetup: Boolean
-        get() = (currentStep?.setupSeconds ?: 0) > 0
+        get() = (currentStep?.setupSeconds ?: 0) > 0 ||
+            companionSetupEndsAt != null && companionSetupEndsAt == sessionState.restTimerEndsAt
 
     val nextStep: RoutineStep?
         get() = routineSteps.getOrNull(currentStepIdx + 1)
@@ -14244,15 +14247,22 @@ class SwonalRepository(
             frozenRest=(frozenRest+extraSec).coerceIn(1,3600)
             return
         }
-        startRest((_uiStateFlow.value.restSecondsRemaining + extraSec).coerceAtLeast(1))
+        val ui = _uiStateFlow.value
+        // A phone's setup made longer or shorter is still setup
+        startRest(
+            (ui.restSecondsRemaining + extraSec).coerceAtLeast(1),
+            companionSetup = ui.companionSetupEndsAt != null && ui.companionSetupEndsAt == ui.sessionState.restTimerEndsAt
+        )
     }
 
     @Synchronized
-    private fun startRest(total: Int) {
+    private fun startRest(total: Int, companionSetup: Boolean = false) {
         if (_uiStateFlow.value.authRequired) return
         frozenRest = 0
         val nextState = localEngine.startRestTimerSeconds(total)
-        _uiStateFlow.update { it.copy(sessionState = nextState) }
+        _uiStateFlow.update {
+            it.copy(sessionState = nextState, companionSetupEndsAt = nextState.restTimerEndsAt.takeIf { companionSetup })
+        }
         sendWs(
             buildJsonObject {
                 put("type", "start_rest_timer")
@@ -14263,7 +14273,7 @@ class SwonalRepository(
 
     /** The setup time before the first set of the routine just started ([steps]); the others start as the set before is logged. */
     private suspend fun startFirstSetup(uid: String, steps: List<RoutineStep>) =
-        startSetup(uid, steps.first().setupSeconds) { it.routineSteps === steps && it.currentStepIdx == 0 }
+        startSetup(uid, steps.first().setupSeconds) { it.routineSteps === steps && it.currentStepIdx == 0 && it.activeUser?.id == uid }
 
     /** [startFirstSetup] for a routine the Companion runs (the kiosk shows no step of it). */
     fun startCompanionSetup(seconds: Int) {
@@ -14271,14 +14281,14 @@ class SwonalRepository(
         val sessionId = _uiStateFlow.value.sessionState.activeSessionId
         val setsLogged = committedSetSeq.get()
         scope.launch {
-            startSetup(uid, seconds) {
+            startSetup(uid, seconds, companion = true) {
                 // Not once a set was logged: that one's rest runs now
                 committedSetSeq.get() == setsLogged && it.routineSteps.isEmpty() && it.activeUser?.id == uid && it.sessionState.activeSessionId == sessionId
             }
         }
     }
 
-    private suspend fun startSetup(uid: String, seconds: Int, stillWanted: (KioskUiState) -> Boolean) {
+    private suspend fun startSetup(uid: String, seconds: Int, companion: Boolean = false, stillWanted: (KioskUiState) -> Boolean) {
         if (seconds <= 0) return
         val on = runCatchingCancellable { localEngine.getRestTimerPrefs(uid).enabled }.getOrDefault(true)
         // One step with the check, so another start or a lift can't come in between. Same lock order as [tickInterval].
@@ -14288,7 +14298,7 @@ class SwonalRepository(
             if (ui.authRequired || !stillWanted(ui) || isWeightCurrentlyEngaged() || setRepCountFlow.value > 0) return
             setTimingTracker.startBreak(monotonicNowMs())
             // In place of a rest still running from before the routine
-            if (on) startRest(seconds)
+            if (on) startRest(seconds, companion)
         } }
     }
 

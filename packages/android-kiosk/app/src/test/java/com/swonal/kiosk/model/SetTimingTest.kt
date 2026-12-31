@@ -83,11 +83,13 @@ class SetTimingTest {
         frame(55, true, 5)
         frame(57, false, 0)
         assertEquals(8, reps.setReps)
-        val whole = SetTiming(workSec = 27.0, pausedSec = 20.0, repsSec = 42.0)
-        assertEquals(whole, taken(58))
-        // A log of the held reps that saves late neither uses up the set nor moves the next break
+        assertEquals(SetTiming(workSec = 27.0, pausedSec = 20.0, repsSec = 42.0), taken(58))
+        // The held reps were being logged from the web all along: only the rest is this set's
         tracker.logged(held, 58_000L)
-        assertEquals(whole, taken(58))
+        val rest = SetTiming(workSec = 15.0, repsSec = 10.0, breakSec = 20.0)
+        assertEquals(rest, taken(58))
+        tracker.logged(held, 59_000L)
+        assertEquals(rest, taken(59))
         reps.reset()
         frame(58, false, 0)
         frame(100, true, 0)

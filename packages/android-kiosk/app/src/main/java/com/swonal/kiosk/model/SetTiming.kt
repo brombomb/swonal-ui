@@ -59,6 +59,9 @@ class SetTimingTracker {
     private var replacedCountId = Long.MIN_VALUE
     private var replaced: SetTiming? = null
     private var replacedEnd = NONE
+    /** The count held goes on from the replaced one after a pause: when that lift's weight came on, and its first rep. */
+    private var resumedOn = NONE
+    private var resumedRep = NONE
     /** When the weight went off after the last set. */
     private var previousEnd = NONE
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
@@ -84,8 +87,9 @@ class SetTimingTracker {
             replacedCountId = countId
             countId = setCountId
             if (carriedReps > 0) {
-                // A paused set goes on: its times stay, and what was held isn't the end of a set
-                replacedEnd = NONE
+                // A paused set goes on: its times stay, unless what was held turns out to be logged ([logged])
+                resumedOn = engagedAt
+                resumedRep = nowMs
             } else {
                 clear(0)
                 // Started over with the weight still on: the new count's work starts here
@@ -121,13 +125,20 @@ class SetTimingTracker {
 
     /**
      * The set counted in [setCountId] was logged by another client, which leaves its reps held: its time is used up.
-     * If the next count started while it saved, that one's break starts where the logged set ended. Not if another
-     * workout started meanwhile (not [sameWorkout]): its first set has no break.
+     * If the next count started while it saved, that one's break starts where the logged set ended, and it keeps none
+     * of that set's time if it went on from it. Not if another workout started meanwhile (not [sameWorkout]): its
+     * first set has no break.
      */
     fun logged(setCountId: Long, nowMs: Long, sameWorkout: Boolean = true) {
         if (setCountId == replacedCountId && setCountId != countId) {
             if (sameWorkout && replacedEnd != NONE) previousEnd = replacedEnd
             replacedEnd = NONE
+            if (resumedOn != NONE) {
+                firstOn = resumedOn
+                firstRep = resumedRep
+                pausedMs = 0L
+                resumedOn = NONE
+            }
             return
         }
         if (setCountId != countId || firstOn == NONE) return
@@ -187,6 +198,7 @@ class SetTimingTracker {
         lastOff = NONE
         firstRep = NONE
         lastRep = NONE
+        resumedOn = NONE
         pausedMs = 0L
         repsThisEngagement = false
         lastCounted = counted

@@ -348,7 +348,9 @@ class LoggedLiftWeightTest {
     fun `a phone's routine starts its setup unless the rest timer is off`() {
         repo.startCompanionSetup(90)
         awaitTrue("setup counts down") { restLeft() in 80..90 }
+        awaitTrue("shown as setup, without the rest's countdown sounds") { repo.uiStateFlow.value.restIsSetup }
         repo.skipRestTimer()
+        awaitTrue("over") { !repo.uiStateFlow.value.restIsSetup }
         runBlocking { repo.localEngine.setRestTimerEnabled("u-alex", false) }
         repo.startCompanionSetup(90)
         Thread.sleep(300)
