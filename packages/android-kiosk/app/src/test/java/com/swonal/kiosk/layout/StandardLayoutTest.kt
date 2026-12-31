@@ -184,9 +184,7 @@ class StandardLayoutTest {
                 LayoutWidget.FINISH to LayoutMoment.WEIGHT_OFF,
                 LayoutWidget.STATUS to LayoutMoment.WEIGHT_OFF,
                 LayoutWidget.LOG_SET to setOf(LayoutMoment.SET),
-                LayoutWidget.REST to setOf(LayoutMoment.REST),
-                // They show travel and control nothing, so a layout file may leave them out.
-                LayoutWidget.CABLE_BARS to emptySet()
+                LayoutWidget.REST to setOf(LayoutMoment.REST)
             ),
             needed
         )

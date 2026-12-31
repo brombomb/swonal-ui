@@ -120,7 +120,7 @@ enum class LayoutWidget(
         "reps", "Reps done, and −1/+1 to correct them after the set",
         LayoutLevel.OnScreen(setOf(LayoutMoment.LIFTING, LayoutMoment.SET)),
         rows("row", 360, 68),
-        listOf("tvCompletedReps", "tvRepsLabel", "tvLighterReps", "btnRepMinus", "btnRepPlus", "tvTargetReps")
+        listOf("tvCompletedReps", "tvRepsLabel", "tvLighterReps", "btnAdjustReps", "tvTargetReps")
     ),
     LOG_SET(
         "log-set", "Complete & Log Set, and stopping the automatic log",
@@ -199,7 +199,8 @@ enum class LayoutWidget(
         "cable-bars", "How far each cable is pulled",
         LayoutLevel.Optional,
         listOf(WidgetVersion("bars", 100, 220, setOf(LayoutArea.EDGES), inPanel = false)),
-        listOf("leftCableBar", "rightCableBar")
+        listOf("leftCableBar", "rightCableBar"),
+        WorkoutCard.CABLE_BARS
     ),
     ARM_SETUP(
         "arm-setup", "Where the arms should be",
