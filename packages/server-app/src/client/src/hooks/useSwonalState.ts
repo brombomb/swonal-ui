@@ -3010,6 +3010,15 @@ export function useSwonalState() {
     }
   }, [sessionState.activeSessionId, activeUser, completeWorkout, refreshUserHistory, showMotorNotice]);
 
+  /** Adjust the current set's rep count by [delta] without touching the motor. */
+  const adjustSetReps = useCallback((delta: number): boolean => {
+    if (!setRepTrackerRef.current.adjust(delta)) return false;
+    const next = setRepTrackerRef.current.setReps;
+    setRepCountRef.current = next;
+    setSetRepCount(next);
+    return true;
+  }, []);
+
   /** Reset the board's rep counter and start the current set's count at 0. */
   const resetReps = useCallback(() => {
     sendWs({ type: 'reset_reps' });
@@ -3532,6 +3541,7 @@ export function useSwonalState() {
     logCompletedSet,
     completeSet,
     setRepCount,
+    adjustSetReps,
     setGeneration,
     resetReps,
     repConfirm,

@@ -1375,152 +1375,154 @@
             android:importantForAccessibility="yes"
             android:visibility="gone" />
 
-        <!-- 3C. SET CONTROL DECK: Completed Reps + Complete & Log Set + Finish -->
+        <!-- 3C. SET CONTROL DECK: Tappable Completed Reps (left) + Centered Complete & Log Set + Finish (right) -->
         <LinearLayout
             android:id="@+id/setControlDeck"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
+            android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp"
             android:paddingVertical="8dp">
 
+            <!-- Left Zone (weight 1): Completed Reps label + tappable rep count pill -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_vertical|start"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvRepsLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.08"
+                        android:text="COMPLETED REPS"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+
+                    <!-- Reps an assist made lighter ("+3 Burnout"): fixed width, kept (invisible) while the mode has an assist, so the deck never moves -->
+                    <TextView
+                        android:id="@+id/tvLighterReps"
+                        android:layout_width="96dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="monospace"
+                        android:maxLines="1"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <!-- Tappable rep count: opens compact RepAdjustDialog when weight is off -->
+                <LinearLayout
+                    android:id="@+id/btnAdjustReps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:clickable="true"
+                    android:contentDescription="Completed reps, tap to adjust"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:minWidth="64dp"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="2dp">
+
+                    <TextView
+                        android:id="@+id/tvCompletedReps"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:includeFontPadding="false"
+                        android:minWidth="44dp"
+                        android:text="0"
+                        android:textSize="48sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvTargetReps"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:maxLines="2"
+                        android:minHeight="48dp"
+                        android:minWidth="48dp"
+                        android:text="/ 10"
+                        android:textSize="22sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Center Zone: Complete & Log Set CTA (mathematically centered in the row) -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:orientation="vertical">
+                android:layout_marginHorizontal="8dp"
+                android:gravity="center"
+                android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tvRepsLabel"
+                    android:id="@+id/btnCompleteSet"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:letterSpacing="0.08"
-                    android:text="COMPLETED REPS"
-                    android:textSize="10.5sp"
+                    android:layout_height="52dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="24dp"
+                    android:text="Complete &amp; Log Set"
+                    android:textSize="14sp"
                     android:textStyle="bold" />
 
-                <!-- Reps an assist made lighter ("+3 Burnout"): fixed width, kept (invisible) while the mode has an assist, so the deck never moves -->
+                <!-- Cancels the Auto-Complete Set countdown (visible only while it runs) -->
+                <ImageView
+                    android:id="@+id/btnCancelAutoComplete"
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:layout_marginStart="8dp"
+                    android:clickable="true"
+                    android:contentDescription="Cancel auto-complete"
+                    android:focusable="true"
+                    android:padding="15dp"
+                    android:src="@drawable/ic_close"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <!-- Right Zone (weight 1): Finish Workout (visible during active session) -->
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_vertical|end"
+                android:orientation="horizontal">
+
                 <TextView
-                    android:id="@+id/tvLighterReps"
-                    android:layout_width="96dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:maxLines="1"
+                    android:id="@+id/btnFinishWorkout"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="16dp"
+                    android:text="Finish"
                     android:textSize="13sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
             </LinearLayout>
-
-            <!-- −1 / +1: correct a rep the board missed (short moves such as calf raises) or miscounted,
-                 while a set is live or its count is held. The count sits between them, and the target's slot
-                 (which takes the spare width) keeps +1 away from Complete & Log Set. -->
-            <TextView
-                android:id="@+id/btnRepMinus"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:layout_marginStart="10dp"
-                android:clickable="true"
-                android:contentDescription="Remove a rep from this set"
-                android:enabled="false"
-                android:focusable="true"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:text="−1"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvCompletedReps"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:minWidth="88dp"
-                android:text="0"
-                android:textSize="52sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/btnRepPlus"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:clickable="true"
-                android:contentDescription="Add a rep the counter missed"
-                android:enabled="false"
-                android:focusable="true"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:text="+1"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <FrameLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1">
-
-                <TextView
-                    android:id="@+id/tvTargetReps"
-                    android:minHeight="48dp"
-                    android:minWidth="48dp"
-                    android:gravity="center"
-                    android:maxLines="2"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical|start"
-                    android:layout_marginStart="8dp"
-                    android:fontFamily="monospace"
-                    android:text="/ 10"
-                    android:textSize="22sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-            </FrameLayout>
-
-            <!-- Complete & Log Set CTA -->
-            <TextView
-                android:id="@+id/btnCompleteSet"
-                android:layout_width="wrap_content"
-                android:layout_height="52dp"
-                android:layout_marginStart="12dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:paddingHorizontal="22dp"
-                android:text="Complete &amp; Log Set"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <!-- Cancels the Auto-Complete Set countdown (visible only while it runs) -->
-            <ImageView
-                android:id="@+id/btnCancelAutoComplete"
-                android:layout_width="52dp"
-                android:layout_height="52dp"
-                android:layout_marginStart="8dp"
-                android:clickable="true"
-                android:contentDescription="Cancel auto-complete"
-                android:focusable="true"
-                android:padding="15dp"
-                android:src="@drawable/ic_close"
-                android:visibility="gone" />
-
-            <!-- Finish Workout (visible during active session) -->
-            <TextView
-                android:id="@+id/btnFinishWorkout"
-                android:layout_width="wrap_content"
-                android:layout_height="52dp"
-                android:layout_marginStart="8dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:paddingHorizontal="14dp"
-                android:text="Finish"
-                android:textSize="13sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
         </LinearLayout>
 
         <!-- 3D. TELEMETRY SLOT: live symmetry & VBT, or the rest timer in the same place between sets. It always
@@ -1842,7 +1844,8 @@
                 <com.swonal.kiosk.ui.views.CableTravelView
                     android:id="@+id/leftCableBar"
                     android:layout_width="@dimen/kiosk_cable_width"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    android:visibility="gone" />
 
                 <FrameLayout
                     android:layout_width="wrap_content"
@@ -1860,7 +1863,8 @@
                 <com.swonal.kiosk.ui.views.CableTravelView
                     android:id="@+id/rightCableBar"
                     android:layout_width="@dimen/kiosk_cable_width"
-                    android:layout_height="wrap_content" />
+                    android:layout_height="wrap_content"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <!-- Direct Weight Stepper Strip (-5 / -1 / center info / +1 / +5) -->

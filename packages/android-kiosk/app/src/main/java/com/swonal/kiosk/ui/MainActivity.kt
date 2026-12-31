@@ -228,8 +228,8 @@ class MainActivity : AppCompatActivity() {
 
     // 30Hz hot-path state caches (eliminates per-frame Drawable allocations & requestLayout() storms!)
     private var lastRepCount: Int = Int.MIN_VALUE
-    /** The −1 / +1 buttons' last rendered state (see [renderRepAdjust]); null forces a render. */
-    private var lastRepAdjustButtons: RepAdjustPolicy.Buttons? = null
+    /** Whether tapping COMPLETED REPS may currently open [RepAdjustDialog]; null forces a render. */
+    private var lastRepAdjustEnabled: Boolean? = null
     private var lastWeightCenterInfo: String = ""
     private var lastArmSyncKey: String = ""
     private var lastArmExerciseId: String? = null
@@ -280,6 +280,7 @@ class MainActivity : AppCompatActivity() {
     private val coachBarGate = WeightOffGate(false)
     private var layoutShowsSymmetry = true
     private var layoutShowsVelocity = true
+    private var layoutShowsCableBars = false
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
     /** The panels of a screen a layout built; null when it has none. */
@@ -1030,8 +1031,6 @@ class MainActivity : AppCompatActivity() {
             binding.tvCompletedReps,
             binding.tvTargetReps,
             binding.tvLighterReps,
-            binding.btnRepMinus,
-            binding.btnRepPlus,
             binding.tvRestCountdown,
             binding.btnStepMinusLarge,
             binding.btnStepMinusSmall,
@@ -1392,9 +1391,19 @@ class MainActivity : AppCompatActivity() {
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
-        // Correct the count by hand (a rep the board missed, or one it miscounted); never touches the motor.
-        binding.btnRepMinus.setOnClickListener { repo.adjustSetReps(-1) }
-        binding.btnRepPlus.setOnClickListener { repo.adjustSetReps(+1) }
+        // Tap completed reps to open compact rep adjuster (only while weight is off).
+        binding.btnAdjustReps.setOnClickListener {
+            val ui = repo.uiStateFlow.value
+            val canOpen = RepAdjustPolicy.canOpenDialog(
+                locked = ui.authRequired || ui.authChecking,
+                weightOn = repo.isWeightCurrentlyEngaged(),
+                releaseLogPending = repo.setRepReleaseLogPendingFlow.value
+            )
+            if (!canOpen) return@setOnClickListener
+            showDialogOnce(com.swonal.kiosk.ui.dialogs.RepAdjustDialog.TAG) {
+                com.swonal.kiosk.ui.dialogs.RepAdjustDialog.newInstance()
+            }
+        }
         binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
         binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
@@ -1620,8 +1629,7 @@ class MainActivity : AppCompatActivity() {
             binding.prBadgePill,
             binding.overloadReadyPill,
             binding.btnEnableSpotterAlert,
-            binding.btnRepMinus,
-            binding.btnRepPlus,
+            binding.btnAdjustReps,
             binding.btnCompleteSet,
             binding.btnCancelAutoComplete,
             binding.btnFinishWorkout,
@@ -2287,7 +2295,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun resetHotPathCaches() {
         lastRepCount = Int.MIN_VALUE
-        lastRepAdjustButtons = null
+        lastRepAdjustEnabled = null
         lastWeightCenterInfo = ""
         lastArmSyncKey = ""
         lastAccessory = ""
@@ -2326,31 +2334,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Enables the −1 / +1 buttons while a set is live or its count is held ([RepAdjustPolicy]). Runs
-     * on every telemetry frame (the weight state) and count change; does nothing unless it changed.
-     * Disabled shows as dimmed text, not view alpha, which PressFeedback animates back to 1.
+     * Enables the tappable COMPLETED REPS pill while weight is off and unlocked ([RepAdjustPolicy.canOpenDialog]).
+     * Runs on every telemetry frame (weight state) and rep state change; does nothing unless it changed.
      */
     private fun renderRepAdjust(weightOn: Boolean = app.repository.telemetryFlow.value.weightEnabled) {
         val repo = app.repository
         val ui = repo.uiStateFlow.value
-        val buttons = RepAdjustPolicy.buttons(
+        val canOpen = RepAdjustPolicy.canOpenDialog(
             locked = ui.authRequired || ui.authChecking,
-            weightOn = weightOn,
-            setReps = repo.setRepCountFlow.value,
-            held = repo.setRepHeldFlow.value,
-            releaseLogPending = repo.setRepReleaseLogPendingFlow.value,
-            offTonal = repo.offTonalShown(ui)
+            weightOn = weightOn || repo.isWeightCurrentlyEngaged(),
+            releaseLogPending = repo.setRepReleaseLogPendingFlow.value
         )
-        if (buttons == lastRepAdjustButtons) return
-        lastRepAdjustButtons = buttons
-        styleRepAdjustButton(binding.btnRepMinus, buttons.minus)
-        styleRepAdjustButton(binding.btnRepPlus, buttons.plus)
-    }
-
-    private fun styleRepAdjustButton(button: TextView, enabled: Boolean) {
-        button.isEnabled = enabled
+        if (canOpen == lastRepAdjustEnabled) return
+        lastRepAdjustEnabled = canOpen
         val p = currentPalette
-        button.setTextColor(if (enabled) p.textPrimary else ColorMath.withAlpha(p.textMuted, 0.45f))
+        val d = resources.displayMetrics.density
+        binding.btnAdjustReps.isEnabled = canOpen
+        binding.btnAdjustReps.isClickable = canOpen
+        binding.btnAdjustReps.background = if (canOpen) {
+            p.elevatedPillDrawable(d, 12f, interactive = true)
+        } else {
+            null
+        }
+        binding.btnAdjustReps.contentDescription = if (canOpen) {
+            "Completed reps, tap to adjust"
+        } else {
+            "Completed reps"
+        }
     }
 
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
@@ -2377,8 +2387,10 @@ class MainActivity : AppCompatActivity() {
             maxLb = BarWeight.perArmLimits(ui.weightLimits, bar).maxLb,
             barTotal = bar
         )
-        binding.leftCableBar.updateCable(frame.leftCable, unit)
-        binding.rightCableBar.updateCable(frame.rightCable, unit)
+        if (layoutShowsCableBars) {
+            binding.leftCableBar.updateCable(frame.leftCable, unit)
+            binding.rightCableBar.updateCable(frame.rightCable, unit)
+        }
 
         val pr1Rm = ui.activeExercisePr?.oneRepMaxEst
         val centerInfo = when {
@@ -2918,6 +2930,9 @@ class MainActivity : AppCompatActivity() {
         audioPopup?.dismiss()
         layoutShowsSymmetry = layout.isShown(WorkoutCard.SYMMETRY)
         layoutShowsVelocity = layout.isShown(WorkoutCard.VELOCITY)
+        layoutShowsCableBars = layout.isShown(WorkoutCard.CABLE_BARS)
+        binding.leftCableBar.visibility = if (layoutShowsCableBars) View.VISIBLE else View.GONE
+        binding.rightCableBar.visibility = if (layoutShowsCableBars) View.VISIBLE else View.GONE
         binding.symmetryColumn.visibility = if (layoutShowsSymmetry) View.VISIBLE else View.GONE
         binding.velocityColumn.visibility = if (layoutShowsVelocity) View.VISIBLE else View.GONE
         binding.telemetryDivider.visibility =
@@ -3708,9 +3723,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
         binding.tvLighterReps.setTextColor(p.textMuted)
-        binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
-        binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
-        lastRepAdjustButtons = null
+        lastRepAdjustEnabled = null
         renderRepAdjust()
         completeSetIdleBg = p.accentPillDrawable(d, 14f)
         completeSetCountdownBg = createCountdownButtonDrawable(p, d, 14f)

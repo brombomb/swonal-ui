@@ -47,7 +47,8 @@ enum class WorkoutCard(
     UP_NEXT("upNext", "Up Next", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("upNextCard")),
     PROGRESS("routineProgress", "Routine progress", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("routineProgressStrip")),
     COACH("coach", "AI coach bar", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("inlineCoachRow")),
-    AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow"));
+    AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow")),
+    CABLE_BARS("cableBars", "Cable travel bars", listOf(CardMode.HIDDEN, CardMode.SHOWN), setOf("leftCableBar", "rightCableBar"));
 
     val defaultMode: CardMode get() = modes.first()
 
@@ -77,8 +78,6 @@ enum class WorkoutCard(
             "startPointBanner",
             "centerLoadStage",
             "loadDialView",
-            "leftCableBar",
-            "rightCableBar",
             "btnStepMinusLarge",
             "btnStepMinusSmall",
             "btnStepPlusSmall",

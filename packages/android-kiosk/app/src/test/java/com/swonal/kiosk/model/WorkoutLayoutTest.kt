@@ -15,8 +15,9 @@ class WorkoutLayoutTest {
         val layout = WorkoutLayout.DEFAULT
         assertTrue(layout.isDefault)
         WorkoutCard.values().forEach { card ->
-            assertEquals(CardMode.SHOWN, card.defaultMode, card.wire)
-            assertEquals(CardMode.SHOWN, layout.modeOf(card), card.wire)
+            val expectedDefault = if (card == WorkoutCard.CABLE_BARS) CardMode.HIDDEN else CardMode.SHOWN
+            assertEquals(expectedDefault, card.defaultMode, card.wire)
+            assertEquals(expectedDefault, layout.modeOf(card), card.wire)
         }
         assertEquals("""{"v":1,"cards":{}}""", WorkoutLayoutCodec.encode(layout))
     }
@@ -24,7 +25,7 @@ class WorkoutLayoutTest {
     @Test
     fun `only the optional cards have a setting`() {
         assertEquals(
-            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "routineProgress", "coach", "audio"),
+            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "routineProgress", "coach", "audio", "cableBars"),
             WorkoutCard.values().map { it.wire }.toSet()
         )
         WorkoutCard.values().forEach { card ->
@@ -39,8 +40,11 @@ class WorkoutLayoutTest {
     @Test
     fun `no mode makes a card bigger than today`() {
         WorkoutCard.values().forEach { card ->
-            card.modes.forEach { mode ->
-                assertTrue(mode.footprint <= card.defaultMode.footprint, "${card.wire}: ${mode.wire}")
+            // Cable bars flank the dial horizontally and take zero vertical height from the dial.
+            if (card != WorkoutCard.CABLE_BARS) {
+                card.modes.forEach { mode ->
+                    assertTrue(mode.footprint <= card.defaultMode.footprint, "${card.wire}: ${mode.wire}")
+                }
             }
             assertEquals(card.modes.size, card.modes.toSet().size, "${card.wire} lists a mode twice")
         }

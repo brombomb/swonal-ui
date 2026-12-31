@@ -90,7 +90,11 @@ import {
 import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
+import { RepAdjustDialog } from './RepAdjustDialog';
+import { ArmSetupDiagram } from './ArmSetupDiagram';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { modeOfCard } from '../utils/workoutScreen';
+import { canOpenRepAdjuster } from '../utils/setReps';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
@@ -175,6 +179,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     toggleSoundMuted,
     showDemoPip,
     setShowDemoPip,
+    activeScreenPrefs,
     activeExercise,
     missingExerciseId,
     activeAccessory,
@@ -228,6 +233,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     confirmRepCount,
     cancelRepConfirm,
     setRepCount,
+    adjustSetReps,
     resetReps,
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
@@ -289,10 +295,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises' | 'programs'>('routines');
   const beginSelection = useWorkoutSelection(activeUser?.id, libraryTab);
   const [libraryOpen, setLibraryOpen] = useState(false);
+  const [repAdjustOpen, setRepAdjustOpen] = useState(false);
+  const showCableBars = modeOfCard(activeScreenPrefs, 'cableBars') === 'shown';
   const libraryEngaged = useRef(telemetry.weight_enabled);
   const closeNonEmergencyModals = (engaged: boolean) => {
     closeLoadedLibrary(libraryDialogRef.current, engaged);
     if (!engaged) return;
+    setRepAdjustOpen(false);
     for (const ref of [
       qrDialogRef,
       friendsDialogRef,
@@ -1809,22 +1818,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       : undefined
                   }
                 >
-                  <div className="flex flex-col items-center gap-1.5">
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 size={18} />
-                      ARMS {armsAligned ? 'ALIGNED' : 'ADJUST'} • {activeAccessory ?? activeExercise.accessory}
-                    </span>
-                    <span className="text-3xl font-black">{formatArmTarget(activeExercise)}</span>
-                    {/* Where each arm is now */}
-                    <span className="flex gap-6 tabular-nums">
-                      {(['left', 'right'] as const).map((side) => (
-                        <span key={side}>
-                          {side === 'left' ? 'L' : 'R'} · H{telemetry.arm_positions?.height?.[side] ?? '–'} R
-                          {telemetry.arm_positions?.rotation?.[side] ?? '–'} A{telemetry.arm_positions?.angle?.[side] ?? '–'}
-                        </span>
-                      ))}
-                    </span>
-                  </div>
+                  <ArmSetupDiagram
+                    exercise={activeExercise}
+                    armPositions={telemetry.arm_positions}
+                    accessoryLabel={activeAccessory ?? activeExercise.accessory}
+                  />
                   <button
                     type="button"
                     onClick={(e) => {
@@ -1994,25 +1992,38 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           )}
         </section>
 
-        {/* 3. Set: completed reps and logging */}
-        <section className="surface-card rounded-3xl px-6 h-[104px] shrink-0 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
+        {/* 3. Set: tappable completed reps (left), centered Complete & Log Set, Finish (right) */}
+        <section className="surface-card rounded-3xl px-6 h-[104px] shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+          <div className="flex items-center gap-4 justify-self-start">
             {!isTimedOnly(currentStep) && (
               <>
                 <p className="text-sm uppercase tracking-widest font-bold opacity-65">Completed Reps</p>
-                <p className="font-mono tabular-nums text-7xl leading-none font-black">
+                <button
+                  type="button"
+                  disabled={!canOpenRepAdjuster(telemetry.weight_enabled)}
+                  onClick={() => {
+                    if (canOpenRepAdjuster(telemetry.weight_enabled)) setRepAdjustOpen(true);
+                  }}
+                  aria-label="Adjust completed reps"
+                  title={telemetry.weight_enabled ? 'Turn weight off to adjust reps' : 'Tap to adjust reps'}
+                  className={`font-mono tabular-nums text-6xl leading-none font-black px-4 py-2 rounded-2xl transition ${
+                    canOpenRepAdjuster(telemetry.weight_enabled)
+                      ? 'elevated-pill hover:opacity-90 cursor-pointer'
+                      : 'cursor-default'
+                  }`}
+                >
                   {setRepCount}
                   {currentStep ? (
                     <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
                   ) : null}
-                </p>
+                </button>
               </>
             )}
             {!!currentStep?.targetSeconds && (
               <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />
             )}
           </div>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="justify-self-center">
             <button
               type="button"
               onClick={() => void completeSet()}
@@ -2027,6 +2038,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             >
               Complete &amp; Log Set
             </button>
+          </div>
+          <div className="justify-self-end">
             {sessionState.activeSessionId && (
               <button
                 type="button"
@@ -2245,16 +2258,17 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         {/* Central 520px Weight Dial flanked closely by Left/Right Cable ROM Bars + Direct Steppers */}
         <section className="relative flex flex-col items-center justify-center shrink-0 gap-3">
 
-          {/* Flanking ROM Bars + 520px Dial Row */}
+          {/* Flanking ROM Bars (hidden by default for clean dial; opt-in via Workout Screen settings) + 520px Dial Row */}
           <div className="flex items-center justify-center gap-10">
-            {/* Left Cable ROM & Velocity Bar */}
-            <KioskCableBar
-              side="left"
-              label="LEFT"
-              activeUnit={activeUnit}
-              initialCable={telemetry.left_cable}
-              subscribeLiveTelemetry={subscribeLiveTelemetry}
-            />
+            {showCableBars && (
+              <KioskCableBar
+                side="left"
+                label="LEFT"
+                activeUnit={activeUnit}
+                initialCable={telemetry.left_cable}
+                subscribeLiveTelemetry={subscribeLiveTelemetry}
+              />
+            )}
 
             {/* 520px Interactive SVG Weight Gauge & Tap Target */}
             <div className="relative flex items-center justify-center">
@@ -2379,14 +2393,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
             </div>
 
-            {/* Right Cable ROM & Velocity Bar */}
-            <KioskCableBar
-              side="right"
-              label="RIGHT"
-              activeUnit={activeUnit}
-              initialCable={telemetry.right_cable}
-              subscribeLiveTelemetry={subscribeLiveTelemetry}
-            />
+            {showCableBars && (
+              <KioskCableBar
+                side="right"
+                label="RIGHT"
+                activeUnit={activeUnit}
+                initialCable={telemetry.right_cable}
+                subscribeLiveTelemetry={subscribeLiveTelemetry}
+              />
+            )}
           </div>
 
           {/* Direct Weight Stepper Strip Directly Below Dial */}
@@ -3558,6 +3573,16 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           Set Weight
         </button>
       </dialog>
+
+      <RepAdjustDialog
+        open={repAdjustOpen}
+        repCount={setRepCount}
+        targetReps={currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null}
+        weightEnabled={telemetry.weight_enabled}
+        accentTextColor={accentTextColor}
+        onAdjust={adjustSetReps}
+        onClose={() => setRepAdjustOpen(false)}
+      />
 
       {/* "NO REPS COUNTED" PROMPT (Complete & Log Set with COMPLETED REPS at 0) */}
       <RepCountDialog

@@ -18,6 +18,7 @@ export const WORKOUT_SCREEN_CARDS = [
     title: 'Audio bar (volume + Voice)',
     modes: [shown(), { id: 'button', label: 'Speaker button' }, hidden()],
   },
+  { id: 'cableBars', title: 'Cable travel bars', modes: [hidden(), shown()] },
 ] as const satisfies ReadonlyArray<WorkoutScreenCard>;
 
 export interface WorkoutScreenCard {

@@ -123,7 +123,30 @@ class WorkoutScreenLayoutXmlTest {
         assertHolds("exerciseHeaderCard", "tvExerciseTitle", "upNextCard", "btnPrevExercise", "btnWorkoutLibrary", "btnNextExercise", "formDemoCard", "btnRestoreFormDemo")
         assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
             "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout", "modifierControlRow")
-        assertHolds("setControlDeck", "btnRepMinus", "tvCompletedReps", "btnRepPlus", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
+        assertHolds("setControlDeck", "btnAdjustReps", "tvCompletedReps", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
+        assertTrue(byId("btnRepMinus") == null, "always-visible -1 button should be removed")
+        assertTrue(byId("btnRepPlus") == null, "always-visible +1 button should be removed")
+    }
+
+    @Test
+    fun `Complete and Log Set is centered in setControlDeck and cable bars default hidden`() {
+        val deck = byId("setControlDeck")!!
+        val zones = deck.children()
+        assertEquals(3, zones.size, "setControlDeck should have left, centered CTA, and right zones")
+        assertEquals("1", zones[0].getAttribute("android:layout_weight"))
+        assertEquals("1", zones[2].getAttribute("android:layout_weight"))
+        assertTrue("btnAdjustReps" in zones[0].descendantIds())
+        assertTrue("btnCompleteSet" in zones[1].descendantIds())
+        assertTrue("btnFinishWorkout" in zones[2].descendantIds())
+        assertEquals("gone", byId("leftCableBar")!!.getAttribute("android:visibility"))
+        assertEquals("gone", byId("rightCableBar")!!.getAttribute("android:visibility"))
+    }
+
+    @Test
+    fun `RepAdjustDialog auto-dismisses when weight engages`() {
+        val src = File("src/main/java/com/swonal/kiosk/ui/dialogs/RepAdjustDialog.kt").readText()
+        assertTrue("class RepAdjustDialog : BaseSwonalDialog()" in src)
+        assertTrue("override val dismissOnWeightEngaged: Boolean = true" in src)
     }
 
     @Test

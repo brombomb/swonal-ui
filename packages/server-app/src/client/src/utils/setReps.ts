@@ -299,6 +299,7 @@ export class SetRepTracker {
   private lastWeightOn = false;
   /** The load the held count was released at; null while nothing held has been released. */
   private released: SetLoad | null = null;
+  private adj = 0;
   private baseline = 0;
   private lastBoardReps = 0;
   private key: string | null = null;
@@ -306,7 +307,12 @@ export class SetRepTracker {
 
   /** Reps of the current set: what COMPLETED REPS shows and what a log without an explicit count stores. */
   get setReps(): number {
-    return this.held;
+    return Math.max(0, this.held + this.adj);
+  }
+
+  /** Manual +1 / -1 rep correction applied to the current set; 0 when none. */
+  get adjustment(): number {
+    return this.adj;
   }
 
   /**
@@ -350,33 +356,81 @@ export class SetRepTracker {
         const continues =
           this.released !== null &&
           continueBelow !== null &&
-          this.held < continueBelow &&
+          this.setReps < continueBelow &&
           sameLoad(this.released, load);
+        if (!continues && (this.held > 0 || this.released !== null)) {
+          this.adj = 0;
+        }
         this.carried = continues ? this.held : 0;
         this.released = null;
       }
       this.held = this.carried + counted;
+      if (this.held + this.adj < 0) this.adj = -this.held;
+      if (this.adj > 0 && this.held + this.adj > MAX_LOGGED_REPS) {
+        this.adj = Math.max(0, MAX_LOGGED_REPS - this.held);
+      }
     }
     this.lastCounted = Math.max(counted, 0);
-    if (!weightOn && this.held > 0 && this.released === null) {
+    if (!weightOn && this.setReps > 0 && this.released === null) {
       this.released = {
         target_weight_lb: load.target_weight_lb,
         profile_mode: load.profile_mode,
         modifier_pct: load.modifier_pct,
       };
     }
-    return this.held;
+    return this.setReps;
+  }
+
+  /** Adjust the current set's rep count by [delta] without touching the motor. */
+  adjust(delta: number, maxReps = MAX_LOGGED_REPS): boolean {
+    if (!Number.isFinite(delta) || delta === 0) return false;
+    const next = this.setReps + Math.trunc(delta);
+    if (next < 0 || next > maxReps) return false;
+    this.adj = next - this.held;
+    return true;
   }
 
   /** Start a new set at 0 (set logged, reps reset, workout ended). */
   reset(): void {
     this.baseline = this.lastBoardReps;
     this.held = 0;
+    this.adj = 0;
     this.carried = 0;
     this.lastCounted = 0;
     this.released = null;
     this.gen += 1;
   }
+}
+
+/** Whether tapping the rep readout may open the compact rep-adjuster popover (only while weight is off). */
+export function canOpenRepAdjuster(weightEnabled: boolean): boolean {
+  return !weightEnabled;
+}
+
+/** Direct-tap preset rep counts; includes [targetReps] when set and within 1..MAX_LOGGED_REPS. */
+export function repAdjustPresets(targetReps: number | null | undefined): number[] {
+  const base = [5, 8, 10, 12, 15];
+  if (
+    targetReps != null &&
+    Number.isFinite(targetReps) &&
+    targetReps >= 1 &&
+    targetReps <= MAX_LOGGED_REPS &&
+    !base.includes(Math.round(targetReps))
+  ) {
+    const t = Math.round(targetReps);
+    let closestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < base.length; i += 1) {
+      const dist = Math.abs(base[i] - t);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closestIdx = i;
+      }
+    }
+    base[closestIdx] = t;
+    base.sort((a, b) => a - b);
+  }
+  return base;
 }
 
 /**

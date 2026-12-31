@@ -75,4 +75,20 @@ class RepAdjustPolicyTest {
         assertEquals("COMPLETED REPS · 2 ADDED", RepAdjustPolicy.label(2))
         assertEquals("COMPLETED REPS · 1 REMOVED", RepAdjustPolicy.label(-1))
     }
+
+    @Test
+    fun `tap-to-adjust dialog opens only while weight is off, unlocked, and no auto-log is pending`() {
+        assertEquals(true, RepAdjustPolicy.canOpenDialog(locked = false, weightOn = false, releaseLogPending = false))
+        assertEquals(false, RepAdjustPolicy.canOpenDialog(locked = false, weightOn = true, releaseLogPending = false))
+        assertEquals(false, RepAdjustPolicy.canOpenDialog(locked = true, weightOn = false, releaseLogPending = false))
+        assertEquals(false, RepAdjustPolicy.canOpenDialog(locked = false, weightOn = false, releaseLogPending = true))
+    }
+
+    @Test
+    fun `quick presets stay compact and include routine target reps`() {
+        assertEquals(listOf(5, 8, 10, 12, 15), com.swonal.kiosk.ui.dialogs.RepAdjustDialog.quickPresets(null))
+        assertEquals(listOf(5, 8, 10, 12, 15), com.swonal.kiosk.ui.dialogs.RepAdjustDialog.quickPresets(10))
+        assertEquals(listOf(5, 8, 10, 12, 20), com.swonal.kiosk.ui.dialogs.RepAdjustDialog.quickPresets(20))
+        assertEquals(listOf(6, 8, 10, 12, 15), com.swonal.kiosk.ui.dialogs.RepAdjustDialog.quickPresets(6))
+    }
 }
