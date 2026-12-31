@@ -16889,6 +16889,15 @@ async def test_fresh_controller_first_enable_configures_min_weight():
     assert ctrl.configured_profile.base_tenths_lb == 50
 
 
+async def _off_once_the_board_says_so(ctrl, bridge) -> None:
+    """After the engage check's disengage: still counted as on, and off with the next sample."""
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+    _board_frame(ctrl)  # sent after the disengage: the latch reads off
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+
+
 async def test_engage_not_confirmed_turns_weight_off_and_reports(caplog):
     ctrl = ProfileFakeController(latches=False)
     bridge = _live_bridge(ctrl)
@@ -16917,9 +16926,9 @@ async def test_engage_not_confirmed_turns_weight_off_and_reports(caplog):
     assert len(safety) == 1
     assert safety[0]["reason"] == "ENGAGE_NOT_CONFIRMED"
     assert safety[0]["target_weight_lb"] == 20.0
-    assert bridge.weight_enabled is False
-    assert bridge.state == "IDLE_WEIGHT_OFF"
     assert ctrl.calls == [("disable",)]  # a disengage, never a retried enable
+    await _off_once_the_board_says_so(ctrl, bridge)
+    assert ("enable",) not in ctrl.calls
 
     # Fires once per enable
     assert await bridge._check_engage_confirmed() is False
@@ -16950,7 +16959,7 @@ async def test_a_repeated_enable_running_when_the_engage_check_fires_does_not_re
         await again
     await bridge._settle_loop_stop()
     assert ctrl.calls[-2:] == [("enable",), ("disable",)]
-    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 async def test_a_load_accepted_at_the_limit_can_be_turned_on():
@@ -17006,6 +17015,26 @@ async def test_engage_not_confirmed_by_a_latch_on_sample_from_before_the_enable(
         bridge._check_disengaged_for_load()  # no attachment or load change on a guess
 
 
+async def test_an_off_reading_from_before_the_disengage_does_not_report_the_weight_off():
+    """CodeRabbit on #422: the board may take the enable after that reading, ignore the disengage and
+    then say nothing more. The weight counts as on, and the disengage is sent again."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert await bridge._check_engage_confirmed() is False  # not sent again at once
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
 async def _silent_engage_stopped(**changes):
     """An engage the board says nothing about at all, after the check sent its disengage."""
     ctrl = ProfileFakeController(latches=False)
@@ -17033,6 +17062,40 @@ async def test_a_silent_engage_is_reported_off_once_the_board_reads_off():
     assert ("enable",) not in ctrl.calls
     assert await bridge._check_engage_confirmed() is False  # done
     assert [e["reason"] for e in events if e.get("type") == "safety_event"] == ["ENGAGE_NOT_CONFIRMED"]
+
+
+async def test_a_late_engage_is_turned_off_again_as_fast_as_an_uncommanded_one():
+    """The board takes the enable after the check gave up, drops the disengage and reads on."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # sent after the disengage
+    assert await bridge._check_engage_confirmed() is False  # not on the same tick
+    bridge._engage_silent_stop_at -= bridge.UNCOMMANDED_LATCH_GRACE_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    assert bridge.weight_enabled is True
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_an_off_reading_while_the_disengage_waits_does_not_report_the_weight_off():
+    """Only a sample sent after the disengage write returned counts, not one from the time it queued."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    await bridge._cmd_lock.acquire()
+    try:
+        assert await bridge._check_engage_confirmed() is True
+        await asyncio.sleep(0.02)
+        _board_frame(ctrl)  # the latch reads off, the disengage isn't written yet
+    finally:
+        bridge._cmd_lock.release()
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    assert await bridge._check_engage_confirmed() is False
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 @pytest.mark.parametrize("board", ["silent", "latch on"])
@@ -17145,7 +17208,7 @@ async def test_repeated_enables_do_not_put_off_the_engage_check():
     assert bridge._engage_pending_since == first
     assert await bridge._check_engage_confirmed() is True
     await bridge._settle_loop_stop()
-    assert bridge.weight_enabled is False
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 @pytest.mark.parametrize("when", ["queued for the command lock", "during its profile write"])
@@ -17180,7 +17243,7 @@ async def test_no_enable_is_sent_after_the_engage_check_fired(monkeypatch, when)
     await bridge._settle_loop_stop()
     assert ("enable",) not in ctrl.calls
     assert ctrl.calls[-1] == ("disable",)
-    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 async def test_an_enable_after_the_weight_went_off_starts_a_new_engage_check():
@@ -17290,7 +17353,7 @@ async def test_engage_not_confirmed_waits_for_a_loop_stop_in_flight_and_never_bl
     assert await bridge._check_engage_confirmed() is True  # the next tick sends it
     await bridge._settle_loop_stop()
     assert ctrl.calls == [("disable",)]
-    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 async def test_engage_not_confirmed_does_not_hold_the_loop_while_the_command_lock_is_held():
@@ -17312,7 +17375,7 @@ async def test_engage_not_confirmed_does_not_hold_the_loop_while_the_command_loc
         bridge._cmd_lock.release()
     await bridge._settle_loop_stop()
     assert ctrl.calls == [("disable",)]
-    assert bridge.weight_enabled is False
+    await _off_once_the_board_says_so(ctrl, bridge)
 
 
 async def test_disengage_writes_are_logged_with_their_sequence(caplog):
