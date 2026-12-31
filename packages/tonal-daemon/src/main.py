@@ -10,7 +10,7 @@ import logging
 import os
 from pathlib import Path
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -501,6 +501,8 @@ async def get_health():
         # Latest motor board thermal sample per location (0x1018: temperatures, fan duty and rpm,
         # read only), each with its age in seconds; null until the board sends one.
         "thermal": motor.get_thermal_status(),
+        # Opt-in rep-detection presets (daemon.rep_detection_config): what the board last got.
+        "rep_detection": motor.rep_detection_state(),
     }
 
 
@@ -551,6 +553,44 @@ def _engage_refused_reply(command: str, exc: ModeSwitchEngageRefused) -> str:
     return json.dumps(
         {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
     )
+
+
+# Side tasks started by the WebSocket loop (set_exercise); kept here so they aren't collected.
+_ws_side_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn_ws_side_task(coro: Any) -> None:
+    task = asyncio.ensure_future(coro)
+    _ws_side_tasks.add(task)
+    task.add_done_callback(_ws_side_tasks.discard)
+
+
+async def _handle_set_exercise(websocket: WebSocket, data: dict) -> None:
+    """set_exercise off the WebSocket loop: MotorBridge.set_exercise() never waits for the
+    command lock, but its one write still runs in a worker thread (bounded by swolectl's 1 s
+    write timeout). The reply comes when it is done; a closed socket just drops it."""
+
+    def _opt_str(key: str) -> Optional[str]:
+        value = data.get(key)
+        return None if value is None else str(value)
+
+    try:
+        try:
+            state = await motor.set_exercise(
+                exercise_id=_opt_str("exercise_id"),
+                catalog_key=_opt_str("catalog_key"),
+                name=_opt_str("name"),
+                sides=_opt_str("sides"),
+                rep_profile=_opt_str("rep_profile"),
+                rep_start=_opt_str("rep_start"),
+            )
+        except ValueError as exc:
+            reply = {"type": "error", "command": "set_exercise", "message": str(exc)}
+        else:
+            reply = dict(state, type="exercise_state")
+        await websocket.send_text(json.dumps(reply))
+    except Exception as exc:  # noqa: BLE001 - e.g. the socket closed meanwhile
+        logger.debug("set_exercise reply not delivered: %s", exc)
 
 
 @app.websocket("/ws")
@@ -699,6 +739,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
                     )
+            elif msg_type == "set_exercise":
+                # The exercise the app shows. Only used (opt-in, daemon.rep_detection_config) to
+                # send the board stock's rep-detection preset for it, weight off only. Handled in
+                # its own task: this loop goes straight back to reading, so a WEIGHT OFF sent
+                # right after it is never held up by it.
+                _spawn_ws_side_task(_handle_set_exercise(websocket, data))
             elif msg_type == "set_arm_positions":
                 if not motor.mock_mode:
                     await websocket.send_text(

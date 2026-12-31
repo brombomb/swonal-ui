@@ -574,6 +574,37 @@ class OffTonalStepTest {
         assertTrue(repo.offTonalShown())
     }
 
+    @Test
+    fun `the daemon is told which exercise shows, once per change and again after it restarts`() = withRepo {
+        fun shown() = commands("set_exercise").map { it["name"]!!.jsonPrimitive.content }
+        startRoutine("Bench Press" to 45.0, "Dumbbell Curl" to 40.0)
+        awaitTrue("the bench is declared") { shown().lastOrNull() == "Bench Press" }
+        val sent = commands("set_exercise").last()
+        assertEquals(exerciseId("Bench Press"), sent["exercise_id"]!!.jsonPrimitive.content)
+        assertEquals("together", sent["sides"]!!.jsonPrimitive.content)
+        clearCommands()
+        repo.stepRoutine(1)
+        awaitTrue("the curl is declared") { shown().isNotEmpty() }
+        delay(400) // some ten frames
+        assertEquals(listOf("Dumbbell Curl"), shown())
+
+        clearCommands()
+        closeDaemonSocket()
+        awaitTrue("declared again on the new socket") { shown().isNotEmpty() }
+        delay(400)
+        assertEquals(listOf("Dumbbell Curl"), shown())
+        assertTrue(commands("enable_weight").isEmpty())
+    }
+
+    @Test
+    fun `a daemon refusing the shown exercise shows no message`() = withRepo {
+        startRoutine("Bench Press" to 45.0)
+        val shown = messagesFrom {
+            daemonSends("""{"type":"error","command":"set_exercise","message":"Unsupported rep_profile"}""")
+        }
+        assertTrue(shown.isEmpty(), "$shown")
+    }
+
     /** The two button holds the daemon received, in order, as "type:held". */
     private fun Harness.holdCommandsInOrder(): List<String> =
         commandsInOrder().filter { it.first == "hold_button_engage" || it.first == "off_tonal_step" }.map { "${it.first}:${it.second}" }

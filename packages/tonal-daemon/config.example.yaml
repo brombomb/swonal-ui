@@ -20,6 +20,12 @@ daemon:
   # can outlive a reboot, still for at most 15 min. Empty: this default file in hardware mode,
   # no file in mock mode.
   # maintenance_lock_path: "/data/local/swonal-maintenance-lock.json"
+  # EXPERIMENTAL, off unless turned on: send the motor board stock Tonal's rep-counting presets
+  # (message 0x0014) when the app declares the exercise, weight off only. Short range for calf
+  # raises and shrugs. Tried on one Tonal V1 with calf raises, not yet with shrugs. On: unquoted true (or env
+  # REP_DETECTION_CONFIG=1). Off wins: false here, or REP_DETECTION_CONFIG=0, turns it off
+  # whatever the other says. A quoted "true" or a number doesn't count.
+  # rep_detection_config: false
 
 serial:
   port: "/dev/ttyACM0"

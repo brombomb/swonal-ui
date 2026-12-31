@@ -59,6 +59,17 @@ internal data class LocalTelemetryFrame(val frame: TelemetryFrame, val receivedN
 /** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
 private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
 private const val OFF_TONAL_STEP = "off_tonal_step"
+private const val SET_EXERCISE = "set_exercise"
+
+/**
+ * The exercise the kiosk shows, as [LocalDaemonFailSafeClient.setShownExercise] tells the daemon: what it needs to pick
+ * how the motor board counts the reps. [NONE] while no exercise is shown.
+ */
+internal data class ShownExercise(val id: String?, val catalogKey: String?, val name: String?, val sides: String?) {
+    companion object {
+        val NONE = ShownExercise(null, null, null, null)
+    }
+}
 
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
@@ -341,6 +352,10 @@ class LocalDaemonFailSafeClient(
     private var offTonalHeld = false
     /** The socket an off-Tonal value last went out on (guarded by [expectationLock]): see [sendHoldOnce]. */
     private var offTonalSentOn: WebSocket? = null
+    /** The exercise last set with [setShownExercise]; null: none was set yet. Sent again on each new socket ([sendHoldOnce]). */
+    private var shownExercise: ShownExercise? = null
+    /** The socket [shownExercise] last went out on (guarded by [expectationLock]). */
+    private var shownExerciseSentOn: WebSocket? = null
 
     /**
      * Whether the kiosk shows an off-Tonal exercise now (set by the repository before [start]; lock-free, it only reads
@@ -514,7 +529,7 @@ class LocalDaemonFailSafeClient(
                     when {
                         // A refused declaration or hold changes nothing on the motor: not worth a message.
                         msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE ||
-                            msg.command == OFF_TONAL_STEP -> Unit
+                            msg.command == OFF_TONAL_STEP || msg.command == SET_EXERCISE -> Unit
                         msg.isLoadRefusal && refused != null ->
                             runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
                         else -> _localErrors.tryEmit(msg.message)
@@ -538,6 +553,8 @@ class LocalDaemonFailSafeClient(
             synchronized(expectationLock) {
                 if (holdSentOn !== ws && sendOn(ws, holdButtonEngagePayload(buttonEngageHeld))) holdSentOn = ws
                 if (offTonalSentOn !== ws && sendOn(ws, offTonalStepPayload(offTonalHeldForReplayLocked()))) offTonalSentOn = ws
+                // After the holds: it only sets how reps are counted.
+                shownExercise?.let { if (shownExerciseSentOn !== ws && sendOn(ws, setExercisePayload(it))) shownExerciseSentOn = ws }
             }
         }
 
@@ -770,6 +787,29 @@ class LocalDaemonFailSafeClient(
     private fun offTonalStepPayload(held: Boolean): JsonObject = buildJsonObject {
         put("type", OFF_TONAL_STEP)
         put("held", held)
+    }
+
+    /**
+     * Tells the daemon which exercise the kiosk shows. Only its opt-in `rep_detection_config` uses it: calf raises and
+     * shrugs move the cable too little for the motor board to count, unless it is told to expect a short range. It
+     * never changes the weight or turns it on. Sent when it changes, and once on every new socket after its first
+     * pong or frame. Fire and forget: nothing waits for the reply, and a daemon without the command ignores it.
+     */
+    internal fun setShownExercise(exercise: ShownExercise) {
+        synchronized(expectationLock) {
+            if (shownExercise == exercise) return
+            shownExercise = exercise
+            val ws = currentSocket() ?: return
+            shownExerciseSentOn = if (sendOn(ws, setExercisePayload(exercise))) ws else null
+        }
+    }
+
+    private fun setExercisePayload(exercise: ShownExercise): JsonObject = buildJsonObject {
+        put("type", SET_EXERCISE)
+        put("exercise_id", exercise.id)
+        put("catalog_key", exercise.catalogKey)
+        put("name", exercise.name)
+        put("sides", exercise.sides)
     }
 
     fun resetRepsDirect(): Boolean =
