@@ -701,4 +701,22 @@ describe('the Free Lift side tag', () => {
     expect(log).toContain('freeLiftExerciseRef.current === activeExercise.id');
     expect(log).toContain('(loggedFreeLiftSide === 2 || lifterSeq === lifterChangeSeqRef.current)');
   });
+
+  it('starts at Side 1 for another move and for another lifter', () => {
+    expect(hook).toContain('setFreeLiftSide(1);\n  }, [freeLiftExerciseId, activeUser?.id]);');
+  });
+});
+
+describe('a switch from Side 1 to Side 2', () => {
+  it('keeps the notice and the records of the load both sides share', () => {
+    for (const path of ['logCompletedSet', 'stepRoutine']) {
+      const body = callback(path);
+      const at = body.indexOf('sideSwitchToRef.current = nextIdx;');
+      expect(at, path).toBeGreaterThan(body.indexOf('if (isSideSwitch('));
+      expect(at, path).toBeLessThan(body.indexOf('owedStepLoad.stepKept('));
+    }
+    const kept = hook.indexOf('if (sideOnly) return;');
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(hook.indexOf('stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current'));
+  });
 });

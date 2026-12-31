@@ -494,6 +494,22 @@ describe('per-side sets through the API, sync, history and MCP', () => {
     expect(Object.fromEntries(setOfRows(rows))).toEqual({ a1: 'a1', a2: 'a1', b1: 'b1', b2: 'b1', c: 'c', a3: 'a3' });
   });
 
+  it('keeps sides left over by skipping steps of a routine apart', () => {
+    const row = (side: number, setNumber: number, blockIndex: number | null) => ({
+      id: `${side}-${setNumber}`, side, setNumber, blockIndex, exerciseId: 'a',
+    });
+    const paired = (rows: ReturnType<typeof row>[]) => new Set(setOfRows(rows).values()).size === 1;
+    expect(paired([row(1, 1, 0), row(2, 2, 0)])).toBe(false);
+    expect(paired([row(1, 1, 0), row(2, 1, 1)])).toBe(false);
+    expect(paired([row(1, 1, 0), row(2, 1, null)])).toBe(false);
+    expect(paired([row(1, 1, 0), row(2, 1, 0)])).toBe(true);
+    // Free Lift pairs by order.
+    expect(paired([row(1, 1, null), row(2, 2, null)])).toBe(true);
+    const lifted = (side: number, setNumber: number) => ({ weightLb: 20, repsCompleted: 12, side, setNumber, blockIndex: 0, sessionId: 's' });
+    expect(computeOverloadSuggestion([lifted(2, 2), lifted(1, 1)], null).ready).toBe(false);
+    expect(computeOverloadSuggestion([lifted(2, 1), lifted(1, 1)], null).ready).toBe(true);
+  });
+
   it('an extra Side 1 never takes the Side 2 step', () => {
     const steps = flattenPlanSteps([{ items: [{ exerciseId: 'a', sets: 1, targetReps: 10, perSide: true }] }]);
     const log = (id: string, side: number, stepIndex: number) => ({ id, exerciseId: 'a', setNumber: 1, side, stepIndex });

@@ -73,7 +73,7 @@ object LastTimeQueries {
 
         val sets = c.prepare(
             """
-            SELECT sl.weight_lb, sl.reps_completed, sl.side, sl.set_number
+            SELECT sl.weight_lb, sl.reps_completed, sl.side, sl.set_number, sl.block_index
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?$live
             ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp), sl.set_number, sl.rowid
@@ -88,7 +88,7 @@ object LastTimeQueries {
                 val set = LastTimeSet(s.getDouble(0), s.getInt(1))
                 val side = if (s.isNull(2)) null else s.getInt(2)
                 rows += set
-                sides += PerSide.SideRow(side, s.getInt(3))
+                sides += PerSide.SideRow(side, s.getInt(3), blockIndex = if (s.isNull(4)) null else s.getInt(4))
             }
             // Rows with no reps take part in the pairing, so no side pairs across sets, and then drop out
             val setOf = PerSide.setOfRows(sides)

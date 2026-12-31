@@ -1915,4 +1915,21 @@ class AutoAdjustRepositoryTest {
         awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
         assertEquals(false, repo.uiStateFlow.value.restIsSideSwitch)
     }
+
+    @Test
+    fun `a Side 1 that saves after the lifter moved on to another set brings no switch-sides label`() {
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.stepRoutine(1)
+            repo.stepRoutine(1)
+        }
+        val before = repo.setsLoggedFlow.value
+        repo.logCompletedSet(10)
+        awaitTrue("the set is logged") { repo.setsLoggedFlow.value > before }
+        assertEquals(2, repo.uiStateFlow.value.currentStepIdx)
+        Thread.sleep(200)
+        assertEquals(false, repo.uiStateFlow.value.restIsSideSwitch)
+    }
 }

@@ -129,12 +129,14 @@ internal data class MuscleSplit(val shares: List<MuscleShare>, val bySets: Boole
 internal fun muscleSplit(sets: List<SetLog>): MuscleSplit? {
     if (sets.isEmpty()) return null
     val volume = LinkedHashMap<String, Double>()
-    val count = LinkedHashMap<String, Double>()
+    val rows = LinkedHashMap<String, MutableList<SetLog>>()
     sets.forEach { set ->
         val group = set.exercise?.muscleGroup?.trim()?.takeIf { it.isNotEmpty() } ?: OTHER_MUSCLE
         volume[group] = (volume[group] ?: 0.0) + setVolumeLb(set).coerceAtLeast(0.0)
-        count[group] = (count[group] ?: 0.0) + 1.0
+        rows.getOrPut(group) { mutableListOf() } += set
     }
+    // The two sides of a one-side set count once, as in the SETS total.
+    val count = rows.mapValues { PerSide.loggedSetCount(it.value).toDouble() }
     val bySets = volume.values.sum() <= 0.0
     // In a split by volume, a group with none (bodyweight or 0-rep sets only) has no share to show.
     val ranked = (if (bySets) count else volume).entries.map { it.key to it.value }

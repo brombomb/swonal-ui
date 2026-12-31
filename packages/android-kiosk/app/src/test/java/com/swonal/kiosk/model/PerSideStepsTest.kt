@@ -236,6 +236,23 @@ class PerSideStepsTest {
     }
 
     @Test
+    fun `sides left over by skipping steps of a routine are not one set`() {
+        fun set(side: Int, number: Int, block: Int?) = SetLog(
+            id = "$side-$number", sessionId = "s", userId = "u", exerciseId = "ex", setNumber = number, weightLb = 20.0,
+            repsCompleted = 12, blockIndex = block, side = side
+        )
+        // Set 1's Side 1, then Next twice, then set 2's Side 2.
+        val skipped = listOf(set(2, 2, 0), set(1, 1, 0))
+        assertEquals(2, PerSide.mergeSides(skipped).size)
+        assertEquals(false, PerSide.latestSetFinished(skipped))
+        // The same set of another block isn't its other side either.
+        assertEquals(false, PerSide.latestSetFinished(listOf(set(2, 1, 1), set(1, 1, 0))))
+        // One set's two sides are, and Free Lift keeps pairing by order.
+        assertEquals(true, PerSide.latestSetFinished(listOf(set(2, 1, 0), set(1, 1, 0))))
+        assertEquals(true, PerSide.latestSetFinished(listOf(set(2, 2, null), set(1, 1, null))))
+    }
+
+    @Test
     fun `sets started on Side 2 are numbered as sets`() {
         assertEquals(listOf(1, 1, 2, 2), PerSide.setNumbers(listOf(2, 1, 2, 1)))
     }
