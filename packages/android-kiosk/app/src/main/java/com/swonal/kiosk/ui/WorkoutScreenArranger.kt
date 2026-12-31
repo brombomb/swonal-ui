@@ -21,10 +21,15 @@ class BuiltScreen(
     val plan: ScreenPlan? = null,
     val cards: List<View> = emptyList(),
     /** The box holding the exercise, for what is laid over it; null for today's card. */
-    val exerciseAnchor: View? = null
+    val exerciseAnchor: View? = null,
+    /** The space the arm diagram and the demo share, when the layout has one. */
+    val armDemo: ArmDemoCell? = null,
+    /** Building it failed part way, so the views may be half moved: inflate the screen again. */
+    val broken: Boolean = false
 ) {
     val restRule: RestRule get() = plan?.restRule ?: RestRule.AS_TODAY
-    val showsDemo: Boolean get() = plan == null || LayoutWidget.DEMO !in plan.omitted
+    /** Whether the demo card shows, as on today's screen; not when the demo only takes over [armDemo]. */
+    val showsDemo: Boolean get() = armDemo == null && (plan == null || LayoutWidget.DEMO !in plan.omitted)
     val hiddenCards: Set<WorkoutCard> get() = plan?.hiddenCards.orEmpty()
 
     /** The lifter's [settings] with the cards this screen has no place for hidden. */
@@ -34,7 +39,7 @@ class BuiltScreen(
 /**
  * Arranges the workout screen as a layout file gives it. It moves the views the activity already has,
  * so everything bound to them keeps working. A file it can't use changes nothing: `activity_kiosk.xml` is
- * a whole workout screen by itself.
+ * a whole workout screen by itself. A failure while moving them is reported as [BuiltScreen.broken].
  */
 object WorkoutScreenArranger {
     const val STANDARD_ASSET = "layouts/standard.json"
@@ -59,6 +64,9 @@ object WorkoutScreenArranger {
                 }
             }
         } catch (e: java.io.IOException) {
+            e.toString()
+        } catch (e: RuntimeException) {
+            screen = BuiltScreen(broken = true)
             e.toString()
         }
         if (problem != null) Log.w(TAG, "Layout not used: $problem")

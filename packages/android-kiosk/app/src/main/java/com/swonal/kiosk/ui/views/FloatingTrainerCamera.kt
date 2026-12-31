@@ -61,6 +61,14 @@ class FloatingTrainerCamera(
         }
     }
 
+    /** Where the lifter dragged the panel to, so a rebuilt screen puts it back; null if they didn't. */
+    var draggedTo: Pair<Float, Float>?
+        get() = savedX?.let { x -> savedY?.let { y -> x to y } }
+        set(value) {
+            savedX = value?.first
+            savedY = value?.second
+        }
+
     fun setShowing(visible: Boolean) {
         desired = visible
         reconcile()
