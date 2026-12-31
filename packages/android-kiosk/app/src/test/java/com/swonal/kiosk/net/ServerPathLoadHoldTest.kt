@@ -1026,14 +1026,16 @@ class ServerPathLoadHoldTest {
         assertNull(held())
         assertEquals(bench, shown())
 
-        // The board link is down: frames reading off with link_lost hold it; the first with the
-        // link back shows it.
+        // The board link is down: frames reading off with link_lost hold it. The first with the link
+        // back keeps it (the reading before it vouches for nothing); the next shows it.
         serverFrame(weightOn = false, linkLost = true)
         serverShows(squat)
         assertEquals(squat, held())
         serverFrame(weightOn = false, linkLost = true)
         assertEquals(squat, held(), "a link_lost frame released the held exercise")
         assertEquals(bench, shown())
+        serverFrame(weightOn = false)
+        assertEquals(squat, held(), "the first frame with the link back released the held exercise")
         serverFrame(weightOn = false)
         assertNull(held())
         assertEquals(squat, shown())

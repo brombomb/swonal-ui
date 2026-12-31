@@ -197,7 +197,7 @@ class WorkoutScreenSettingsRepositoryTest {
             sendFrame(weightEnabled = false, targetLb = 82.0)
             awaitTrue("the late frame handled") { seenOnLateFrame.isNotEmpty() }
             val (stampFresh, mayChange) = seenOnLateFrame.single()
-            assertTrue(stampFresh, "the collector's stamp should read fresh (the case under test)")
+            assertFalse(stampFresh, "a frame as old as its arrival confirmed the weight off")
             assertFalse(mayChange, "a frame that came in over the freshness window ago let the screen change")
 
             // A frame that is fresh when it comes in still does.
@@ -235,13 +235,14 @@ class WorkoutScreenSettingsRepositoryTest {
                 awaitTrue("the local link down") { !daemon.connected.value }
                 Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 200L)
 
-                // Relayed frames reading the weight off now confirm "off" by themselves...
-                awaitTrue("a relayed off frame confirming off") {
+                // Relayed frames reading the weight off don't speak for this Tonal: its "on" stands.
+                awaitTrue("a relayed off frame shown") {
                     server.send(SERVER_OFF)
                     Thread.sleep(50)
-                    !r.isWeightCurrentlyEngaged() && r.isWeightConfirmedOff() && r.weightOffConfirmedForTest()
+                    !r.telemetryFlow.value.weightEnabled
                 }
-                // ...but they don't speak for this Tonal.
+                assertTrue(r.isWeightCurrentlyEngaged(), "a relayed server frame cleared this Tonal's weight on")
+                assertFalse(r.isWeightConfirmedOff() || r.weightOffConfirmedForTest(), "a relayed server frame confirmed off")
                 assertFalse(r.workoutScreenMayChange(), "a relayed server frame let the screen change")
                 assertFalse(r.themeStyleMayChange(), "a relayed server frame let a theme font/corners change")
             }
@@ -275,13 +276,14 @@ class WorkoutScreenSettingsRepositoryTest {
                 sendLocal("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
                 awaitTrue("the engage request noted") { !r.workoutScreenMayChange() }
 
-                // Relayed off frames after the request resolve it for loadBlockedNow once the settle
-                // window passes, while this Tonal's pre-request frame is still inside the freshness window.
-                awaitTrue("a relayed frame resolving the engage request") {
+                // Relayed off frames after the request, past the settle window, while this Tonal's
+                // pre-request frame is still inside the freshness window: the request stays unresolved.
+                val settled = System.currentTimeMillis() + MotorAccessoryGate.ENGAGE_SETTLE_MS + 100L
+                while (System.currentTimeMillis() < settled) {
                     server.send(SERVER_OFF)
                     Thread.sleep(20)
-                    !r.loadBlockedNow() && r.isWeightConfirmedOff()
                 }
+                assertTrue(r.loadBlockedNow(), "a relayed server frame resolved the engage request")
                 val mayChange = r.workoutScreenMayChange()
                 val styleMayChange = r.themeStyleMayChange()
                 // The case needs the pre-request local frame still inside its freshness window (about a
@@ -388,9 +390,10 @@ class WorkoutScreenSettingsRepositoryTest {
         }
         try {
             server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":78}""")
-            awaitTrue("the late frame reconciled") { r.telemetryFlow.value.targetWeightLb == 78.0 && r.workoutScreenMayChange() }
+            awaitTrue("the late frame shown") { r.telemetryFlow.value.targetWeightLb == 78.0 }
             Thread.sleep(200)
             assertEquals(0, signals.get(), "a late frame signalled a recheck")
+            assertFalse(r.workoutScreenMayChange(), "a late frame let the screen change")
 
             // A fresh frame after it still signals.
             r.afterFrameArrivedForTest = null
@@ -414,7 +417,9 @@ class WorkoutScreenSettingsRepositoryTest {
         }
         try {
             server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":78}""")
-            awaitTrue("the late frame reconciled") { r.telemetryFlow.value.targetWeightLb == 78.0 && r.workoutScreenMayChange() }
+            awaitTrue("the late frame shown") { r.telemetryFlow.value.targetWeightLb == 78.0 }
+            Thread.sleep(200)
+            assertFalse(r.workoutScreenMayChange(), "a late frame let the screen change")
             assertFalse(r.themeStyleMayChange(), "a frame that came in over the freshness window ago let the style change")
 
             // A frame that is fresh when it comes in still does.
@@ -433,7 +438,9 @@ class WorkoutScreenSettingsRepositoryTest {
         server.send("""{"type":"telemetry","source":"daemon","weight_enabled":false,"target_weight_lb":81}""")
         awaitTrue("the daemon's own frame lets the style change") { r.themeStyleMayChange() }
         server.send("""{"type":"telemetry","source":"kiosk","weight_enabled":false,"target_weight_lb":82}""")
-        awaitTrue("the paired kiosk's frame reconciled") { r.telemetryFlow.value.targetWeightLb == 82.0 && r.workoutScreenMayChange() }
+        awaitTrue("the paired kiosk's frame shown") { r.telemetryFlow.value.targetWeightLb == 82.0 }
+        Thread.sleep(200)
+        assertFalse(r.workoutScreenMayChange(), "a paired kiosk's frame let the screen change")
         assertFalse(r.themeStyleMayChange(), "a paired kiosk's frame let the style change")
 
         // The daemon's next frame, once that kiosk stops streaming, lets it change again.
@@ -453,9 +460,9 @@ class WorkoutScreenSettingsRepositoryTest {
         server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":83}""")
         awaitTrue("a fresh frame lets the style change") { r.themeStyleMayChange() }
         server.send("""{"type":"telemetry","weight_enabled":false,"link_lost":true,"target_weight_lb":84}""")
-        awaitTrue("the frame without its board link reconciled") {
-            r.telemetryFlow.value.targetWeightLb == 84.0 && r.weightOffConfirmedForTest()
-        }
+        awaitTrue("the frame without its board link shown") { r.telemetryFlow.value.targetWeightLb == 84.0 }
+        Thread.sleep(200)
+        assertFalse(r.weightOffConfirmedForTest(), "an off reading without the motor board link confirmed off")
         assertFalse(r.themeStyleMayChange(), "an off reading without the motor board link let the style change")
     }
 
