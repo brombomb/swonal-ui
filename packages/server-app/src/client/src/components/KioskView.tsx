@@ -1,6 +1,7 @@
 import { isTimedOnly } from '../utils/setPlan';
 import { closeLoadedLibrary } from '../utils/workoutStart';
 import { ProgramInterval } from './ProgramInterval';
+import { timedPhaseLabel } from '../utils/timedSet';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -1994,10 +1995,19 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           )}
         </section>
 
-        {/* 3. Set: completed reps and logging */}
+        {/* 3. Set: completed reps (or circular timed countdown) and logging */}
         <section className="surface-card rounded-3xl px-6 h-[104px] shrink-0 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6">
-            {!isTimedOnly(currentStep) && (
+            {swonal.interval.isActiveTimedSet ? (
+              <ProgramInterval
+                interval={swonal.interval}
+                resting={restSecondsRemaining > 0}
+                weightEngaged={telemetry.weight_enabled}
+                onSkip={swonal.skipTimedSet}
+                freeLiftDuration={currentStep ? undefined : swonal.freeLiftTimedSeconds}
+                onCycleFreeLiftDuration={currentStep ? undefined : swonal.cycleFreeLiftTimedSeconds}
+              />
+            ) : (
               <>
                 <p className="text-sm uppercase tracking-widest font-bold opacity-65">Completed Reps</p>
                 <p className="font-mono tabular-nums text-7xl leading-none font-black">
@@ -2006,10 +2016,16 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
                   ) : null}
                 </p>
+                {!currentStep && (
+                  <button
+                    type="button"
+                    onClick={swonal.cycleFreeLiftTimedSeconds}
+                    className="elevated-pill min-h-12 rounded-xl px-3.5 text-sm font-bold opacity-85 hover:opacity-100 transition"
+                  >
+                    Timed
+                  </button>
+                )}
               </>
-            )}
-            {!!currentStep?.targetSeconds && (
-              <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />
             )}
           </div>
           <div className="flex items-center gap-3 shrink-0">
@@ -2282,17 +2298,41 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   cx="310"
                   cy="310"
                   r={radius}
-                  stroke={telemetry.weight_enabled ? 'var(--accent-primary)' : 'var(--text-muted)'}
-                  strokeOpacity={telemetry.weight_enabled ? 1 : 0.35}
+                  stroke={
+                    telemetry.weight_enabled ||
+                    (!telemetry.weight_enabled &&
+                      swonal.interval.isActiveTimedSet &&
+                      swonal.interval.isOffTonal &&
+                      (swonal.interval.phase === 'count_in' || swonal.interval.phase === 'work'))
+                      ? 'var(--accent-primary)'
+                      : 'var(--text-muted)'
+                  }
+                  strokeOpacity={
+                    telemetry.weight_enabled ||
+                    (!telemetry.weight_enabled &&
+                      swonal.interval.isActiveTimedSet &&
+                      swonal.interval.isOffTonal &&
+                      (swonal.interval.phase === 'count_in' || swonal.interval.phase === 'work'))
+                      ? 1
+                      : 0.35
+                  }
                   strokeWidth="36"
                   strokeDasharray={circumference}
-                  strokeDashoffset={strokeDashoffset}
+                  strokeDashoffset={
+                    !telemetry.weight_enabled && swonal.interval.isActiveTimedSet && swonal.interval.isOffTonal
+                      ? circumference * (1 - Math.max(0.02, Math.min(1, swonal.interval.progress)))
+                      : strokeDashoffset
+                  }
                   strokeLinecap="round"
                   fill="transparent"
                   className="transition-all duration-100"
                 />
               </svg>
 
+              {(() => {
+                const offTonalTimedDial =
+                  !telemetry.weight_enabled && swonal.interval.isActiveTimedSet && swonal.interval.isOffTonal;
+                return (
               <button
                 type="button"
                 onClick={toggleWeight}
@@ -2312,6 +2352,44 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : 'inset 0 1px 0 rgba(255,255,255,0.09), inset 0 -10px 28px rgba(0,0,0,0.35)',
                 }}
               >
+                {offTonalTimedDial ? (
+                  <>
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => {
+                        if (telemetry.weight_enabled) return;
+                        e.stopPropagation();
+                        swonal.interval.toggle();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          if (telemetry.weight_enabled) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          swonal.interval.toggle();
+                        }
+                      }}
+                      className="font-mono tabular-nums text-[7.5rem] leading-none font-black tracking-tighter hover:opacity-80 cursor-pointer select-none"
+                    >
+                      {swonal.interval.formatted}
+                    </span>
+                    <span className="text-xl uppercase tracking-[0.22em] font-extrabold opacity-80 mt-2">
+                      {timedPhaseLabel(swonal.interval.phase, true, false)}
+                    </span>
+                    <div
+                      className="mt-5 px-8 py-3.5 rounded-full font-black text-base tracking-widest uppercase border-2 shadow-lg transition"
+                      style={{
+                        backgroundColor: 'var(--accent-muted)',
+                        borderColor: 'var(--accent-ink)',
+                        color: 'var(--accent-ink)',
+                      }}
+                    >
+                      OFF THE TONAL
+                    </div>
+                  </>
+                ) : (
+                  <>
                 <span
                   role="button"
                   tabIndex={telemetry.weight_enabled ? -1 : 0}
@@ -2375,7 +2453,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 >
                   {telemetry.weight_enabled ? 'WEIGHT ON' : 'WEIGHT OFF'}
                 </div>
+                  </>
+                )}
               </button>
+                );
+              })()}
 
             </div>
 
