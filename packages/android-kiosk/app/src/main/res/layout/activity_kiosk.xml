@@ -1448,7 +1448,7 @@
                         android:includeFontPadding="false"
                         android:minWidth="44dp"
                         android:text="0"
-                        android:textSize="48sp"
+                        android:textSize="52sp"
                         android:textStyle="bold" />
 
                     <TextView
