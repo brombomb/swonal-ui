@@ -218,15 +218,36 @@ class WorkoutScreenLayoutXmlTest {
         val render = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
             .substringAfter("private fun renderRoutineProgress(").substringBefore("\n    }")
         assertTrue("shownLayout.modeOf(WorkoutCard.PROGRESS)" in render, "the card ignores the weight-off gated layout")
-        assertTrue("mode != CardMode.HIDDEN" in render)
+        assertTrue("mode == CardMode.HIDDEN" in render)
+    }
+
+    @Test
+    fun `the header gets the side whether the progress card shows or not`() {
+        val main = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        val card = main.substringAfter("private fun renderRoutineProgress(").substringBefore("\n    }")
+        assertTrue("if (progress == null || mode == CardMode.HIDDEN) {" in card)
+        assertTrue("return progress?.side" in card, "a hidden card must still tell the header the side")
+        assertTrue("val sideStatus = renderRoutineProgress(ui)" in main)
+        assertTrue("binding.tvSidesTag.text = sideStatus?.tag ?: sidesTag" in main)
+        assertTrue("PerSide.SIDE_1_DONE_SHORT" in main)
+    }
+
+    @Test
+    fun `the switch instruction is drawn inside the progress card, whose height stays the same`() {
+        val view = File("src/main/java/com/swonal/kiosk/ui/views/RoutineProgressStripView.kt").readText()
+        assertEquals(2, Regex("""drawBanner\(canvas,""").findAll(view).count(), "full and compact card")
+        val height = view.substringAfter("val preferredHeightPx").substringBefore(".toInt()")
+        assertTrue("side" !in height && "progress" !in height, height)
     }
 
     @Test
     fun `routine progress draws on the card in the accent's ink shade, with text that fits its fixed height`() {
         val view = File("src/main/java/com/swonal/kiosk/ui/views/RoutineProgressStripView.kt").readText()
-        // The raw accent only fills the current move's tint and the logged disc, which has its own tick color
+        // The raw accent only fills the current move's tint, and the switch banner and the logged disc,
+        // which have their own text and tick color
         assertEquals(
             listOf(
+                "fillPaint.color = p.accentPrimary",
                 "fillPaint.color = ColorMath.withAlpha(p.accentPrimary, if (p.isDark) 0.16f else 0.12f)",
                 "fillPaint.color = p.accentPrimary"
             ),
@@ -258,6 +279,14 @@ class WorkoutScreenLayoutXmlTest {
         // The other top-bar buttons are 40dp tall: the extra height must not grow the bar.
         val footprint = dp("android:layout_height") + dp("android:layout_marginTop") + dp("android:layout_marginBottom")
         assertTrue(footprint <= 40, "speaker button makes the top bar taller ($footprint dp)")
+    }
+
+    @Test
+    fun `the Free Lift side tag's padding is one API 23 reads`() {
+        val tag = File("src/main/res/layout/activity_kiosk.xml").readText()
+            .substringAfter("android:id=\"@+id/btnFreeLiftSide\"").substringBefore("/>")
+        // paddingHorizontal is API 26; Android 6 ignores it
+        assertTrue("android:paddingStart=" in tag && "android:paddingEnd=" in tag, tag)
     }
 
     @Test

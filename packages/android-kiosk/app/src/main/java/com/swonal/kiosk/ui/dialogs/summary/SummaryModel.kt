@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.dialogs.summary
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.Units
@@ -203,7 +204,7 @@ internal fun exerciseBreakdown(
         val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: NO_BEST_SET
         val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: "no counted set"
         val pr = name in prNames
-        val setCount = plural(group.size, "set", "sets")
+        val setCount = plural(PerSide.setCount(group.map { it.side }), "set", "sets")
         ExerciseLine(name, setCount, bestText, pr, "$name, $setCount, best $bestSpoken" + if (pr) ", personal record" else "")
     }
 }

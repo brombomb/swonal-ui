@@ -422,7 +422,7 @@ class ScreenPlanTest {
             val body = unit.substring(match.range.last, branches.getOrNull(i + 1)?.range?.first ?: unit.length)
             val moved = Regex("""take\((?:binding\.)?(\w+)|detach\((?:binding\.)?(\w+)\)""").findAll(body)
                 .map { it.groupValues[1] + it.groupValues[2] }.toSet()
-            val names = if ("today" in moved) moved - "today" + "btnTodayRoutine" else moved
+            val names = if ("today" in moved) moved - setOf("today", "side") + setOf("btnTodayRoutine", "btnFreeLiftSide") else moved
             val ids = names.flatMap { (parents[it] ?: view(it)).ids() }.toSet()
             Regex("""LayoutWidget\.(\w+)""").findAll(match.groupValues[1]).map { LayoutWidget.valueOf(it.groupValues[1]) to ids }.toList()
         }.toMap()

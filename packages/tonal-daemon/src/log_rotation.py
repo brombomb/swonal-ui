@@ -5,7 +5,8 @@ daemon.log, and this process writes it while it runs (the supervisor appends onl
 path), so this process rotates it: once the log reaches its cap it becomes LOG.1 (replacing the
 previous one) and a new LOG takes its place (_rename_into_place). librespot's log is not rotated
 here: it is trimmed at boot, as before. The new file is created first; the log is hard-linked as
-LOG.1 and the new file renamed over it, so LOG is never missing (a line the supervisor appends at
+LOG.1 and the new file renamed over it, so LOG is never missing (except on a Python without os.link,
+see _rename_into_place; a line the supervisor appends at
 any moment lands in one of the two files), and links and renames move no data, so nothing written is
 lost and no logging record is split between the two files (text written in pieces outside logging,
 such as a traceback printed to stderr, can be). Nothing outside this process takes part: there is
@@ -248,6 +249,8 @@ def _rename_into_place(path: str, new_path: str) -> None:
        moment both names are the same file, and `path` keeps its name.
     3. `new_path` is renamed over `path`, atomically: `path` is never missing, so a line the
        supervisor appends (`>>`) at any moment lands in the old file (now LOG.1) or the new one.
+    Termux's Python on the Tonal has no os.link: there `path` is renamed to LOG.1 instead, so it is missing
+    until step 3, and a line the supervisor appends in that instant is lost with the file it creates.
     The caller removes LOG.1.prev (also one a daemon killed mid-rotation left) once its writers are
     on the new file.
     On a failure `path` hasn't moved: LOG.1's link to it is dropped, the previous LOG.1 put back and
@@ -271,15 +274,21 @@ def _rename_into_place(path: str, new_path: str) -> None:
         except OSError:
             _remove_quietly(new_path)
             raise
-    linked = False
+    linked = moved = False
     try:
-        os.link(path, link_tmp)
-        os.replace(link_tmp, backup)
-        linked = True
+        if hasattr(os, "link"):
+            os.link(path, link_tmp)
+            os.replace(link_tmp, backup)
+            linked = True
+        else:
+            os.replace(path, backup)
+            moved = True
         os.replace(new_path, path)
     except OSError:
         _remove_quietly(link_tmp)
-        if kept_previous:
+        if moved and not _replace_quietly(backup, path):
+            pass  # LOG.1 is the log in use: LOG.1.prev must not replace it
+        elif kept_previous:
             _replace_quietly(previous, backup)  # over the link, if it was made
         elif linked:
             _remove_quietly(backup)
@@ -287,11 +296,12 @@ def _rename_into_place(path: str, new_path: str) -> None:
         raise
 
 
-def _replace_quietly(src: str, dst: str) -> None:
+def _replace_quietly(src: str, dst: str) -> bool:
     try:
         os.replace(src, dst)
     except OSError:
-        pass
+        return False
+    return True
 
 
 def _remove_quietly(path: str) -> None:

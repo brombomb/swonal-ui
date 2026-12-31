@@ -3,6 +3,7 @@ package com.swonal.kiosk.db
 import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.SetTarget
@@ -88,7 +89,9 @@ private fun groupedLibraryBlocks(rows: List<LibrarySet>, exercises: Map<String, 
                 "Practice".takeIf { row.practice==1 },
                 "Drop Set (V1 Burnout)".takeIf { row.modes?.contains("dropSet")==true }).joinToString(" · ").ifEmpty { null },
             note = row.note, autoWeight = cable, programLoadPct = percent.takeIf { cable },
-            targetWeightLb = Units.MIN_WEIGHT_LB, accessory = Accessories.normalize(ex.accessory)
+            targetWeightLb = Units.MIN_WEIGHT_LB, accessory = Accessories.normalize(ex.accessory),
+            // The library writes each side as its own row, so a one-side move's row is never split again.
+            perSide = false.takeIf { ex.sides == ExerciseFields.SIDES_ONE_SIDE }
         )
         val type = if (row.warmUp == 1) "WARMUP" else "STRAIGHT_SET"
         val last = blocks.lastOrNull()
@@ -113,6 +116,9 @@ private fun groupedLibraryBlocks(rows: List<LibrarySet>, exercises: Map<String, 
     require(blocks.isNotEmpty())
     return blocks
 }
+
+// Blocks as generated before items said how their sides run (WorkoutBlockItem.perSide).
+private fun List<WorkoutBlock>.withoutSides() = map { b -> b.copy(items = b.items.map { it.copy(perSide = null) }) }
 
 internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceId: String, preferred: List<Int> = emptyList(), authorized: () -> Boolean = { true }): TrainingProgram =
     withContext(Dispatchers.IO) {
@@ -180,7 +186,9 @@ internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swon
     val candidates = templates.filter { t ->
         t.archivedAt != null && t.name.startsWith("W") && t.blocks.isNotEmpty() &&
             (t.blocks.any { it.restSeconds > 0 && it.items.size > 1 } ||
-                t.blocks.all { b -> b.items.all { it.setTargets == null && it.targetWeightLb == 5.0 } })
+                t.blocks.all { b -> b.items.all { it.setTargets == null && it.targetWeightLb == 5.0 } } ||
+                // Written before items said how their sides run, with nothing else to show it is the library's
+                t.blocks.any { b -> b.items.any { it.perSide == null && !Units.isProgramPrescription(it) } })
     }.associateBy { it.id }
     if (candidates.isEmpty()) return
     try {
@@ -198,12 +206,12 @@ internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swon
                 if (id !in slots || old.userId != plan.userId) continue
                 val rows = programLibrary.sets(day.workoutId, exercises)
                 val blocks = libraryBlocks(rows, byId)
-                val grouped = groupedLibraryBlocks(rows, byId, compact = false)
                 if (old.blocks == blocks) continue
+                val grouped = groupedLibraryBlocks(rows, byId, compact = false).withoutSides()
                 val legacy = grouped.map { b -> b.copy(items = b.items.map {
                     it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
                 }) }
-                if (old.blocks != grouped.splitTrailingRests() && old.blocks != grouped && old.blocks != legacy && old.blocks != grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) }) continue
+                if (old.blocks != blocks.withoutSides() && old.blocks != grouped.splitTrailingRests() && old.blocks != grouped && old.blocks != legacy && old.blocks != grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) }) continue
                 withTx { c ->
                     c.prepare("""
                         UPDATE workout_templates SET blocks_json=?, native_blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1

@@ -5,6 +5,7 @@ import android.widget.TextView
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.LastTime
 import com.swonal.kiosk.db.history.LastTimeQueries
+import com.swonal.kiosk.db.history.LastTimeSet
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.net.KioskUiState
@@ -127,11 +128,11 @@ object LastTimeFormat {
         val bodyweight = lastTime.bodyweight
         val shown = lastTime.sets.take(MAX_SETS_SHOWN)
         val sets = if (bodyweight) {
-            shown.joinToString(", ") { it.reps.toString() } + " reps"
+            shown.joinToString(", ") { repsOf(it) } + " reps"
         } else {
             shown.joinToString(", ") { s ->
                 val w = if (s.weightLb <= 0.0) "BW" else BarWeight.compact(s.weightLb, unit, barTotal)
-                "$w×${s.reps}"
+                "$w×${repsOf(s)}"
             }
         }
         val more = lastTime.sets.size - shown.size
@@ -147,6 +148,9 @@ object LastTimeFormat {
         val label = if (day != null) "Last time ($day)" else "Last time"
         return "$label: $setsText$pr"
     }
+
+    /** "10", or "10/9" for a set done as Side 1 and Side 2. */
+    private fun repsOf(set: LastTimeSet): String = if (set.side2Reps == null) "${set.reps}" else "${set.reps}/${set.side2Reps}"
 
     /**
      * "Nov 28" in the kiosk's time zone; "Nov 28, 2025" when it isn't this year. Null when

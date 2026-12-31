@@ -3,6 +3,7 @@ package com.swonal.kiosk.achievements
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.PerSide
 import java.util.TimeZone
 
 // Award engine types. Plain data, computed on demand from History data: never stored, synced or
@@ -64,12 +65,14 @@ data class AwardSetRow(
     val bodyweight: Boolean,
     val isPr: Boolean,
     /** Lighter reps an assist gave the set, apart from [reps] (full-weight reps), as [HistoryRules.totalReps] counts them; 0 when none or not measured. */
-    val assistedReps: Int = 0
+    val assistedReps: Int = 0,
+    /** Side 1 or 2 of a one-side move's set, else null: both sides count as one set ([PerSide.setCount]). */
+    val side: Int? = null
 )
 
 /**
  * Builds a workout from its rows (null when [rows] is empty). Every row counts for every total, 0-rep
- * sets included, and the rep total adds each set's lighter reps; only the heaviest set and the top sets
+ * sets included (the two sides of a one-side set count as one set), and the rep total adds each set's lighter reps; only the heaviest set and the top sets
  * ([AwardTopSet]) need full-weight reps ≥ 1 (and read full-weight reps only), and the heaviest set a
  * non-bodyweight exercise. A non-finite weight or volume (corrupt row) is ignored; the
  * row's other fields still count. Modes count as [addExplorerModes] counts them.
@@ -100,7 +103,7 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
         }
     }
     return AwardWorkout(
-        sessionId, startMs, rows.size, reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs,
+        sessionId, startMs, PerSide.setCountPer(rows, { it.exerciseId }, { it.side }), reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs,
         tops.mapValues { it.value.topSet() }
     )
 }

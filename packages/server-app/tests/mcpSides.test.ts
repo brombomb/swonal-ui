@@ -50,7 +50,7 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     const tool = tools.find((t) => t.name === 'list_exercises')!;
     for (const s of SIDES) expect(tool.description, s).toContain(`${s} = `);
     expect(tool.description).toMatch(/alternating = .*total for both sides/);
-    expect(tool.description).toMatch(/one-side = .*one step for ONE side.*targetReps is the reps for that one side/);
+    expect(tool.description).toMatch(/one-side = .*each set runs Side 1, then Side 2.*targetReps is the reps for each side/);
     const sides = (tool.inputSchema as JsonSchema).properties!.sides;
     expect(sides.enum).toEqual([...SIDES]);
     expect(sides.description).toMatch(/sides value/);
@@ -89,22 +89,23 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(bad.isError).toBe(true);
   });
 
-  it('the routine tools say a one-side item is one side per set and how to program both sides', async () => {
+  it('the routine tools say a one-side item runs both sides per set and how to opt out', async () => {
     const { tools } = await client.listTools();
     for (const name of ['create_custom_workout', 'update_workout_template']) {
       const tool = tools.find((t) => t.name === name);
       expect(tool, name).toBeDefined();
       expect(tool!.description).toMatch(/alternating targetReps counts both sides/);
-      expect(tool!.description).toMatch(/one-side item is ONE side per set/);
-      // How to get both sides today: the move twice in a row in a SUPERSET or CIRCUIT block, set for set the same.
-      expect(tool!.description).toMatch(/add it twice in a row in a SUPERSET or CIRCUIT block/);
-      expect(tool!.description).toMatch(/same sets, reps and weight/);
+      // Per-side steps: a one-side move is listed once and runs both sides; the old "add it twice" advice is gone.
+      expect(tool!.description).toMatch(/List a one-side move .* once: each of its sets runs both sides automatically/);
+      expect(tool!.description).toMatch(/Don't add it twice for the two sides/);
+      expect(tool!.description).toMatch(/perSide: false on the item to train one side only/);
+      expect(tool!.description).not.toMatch(/SUPERSET or CIRCUIT block/);
 
       const blocks = (tool!.inputSchema as JsonSchema).properties!.blocks;
       const item = blocks.items!.properties!.items.items!.properties!;
       expect(item.targetReps.description).toMatch(/alternating = total for both sides/);
-      expect(item.targetReps.description).toMatch(/one-side = the reps for ONE side, done in that step/);
-      expect(item.targetReps.description).not.toMatch(/per side,|is per side/);
+      expect(item.targetReps.description).toMatch(/one-side = the reps for EACH side: every set runs Side 1, then Side 2/);
+      expect(item.perSide.description).toMatch(/false = one side only/);
     }
     const catalog = (await client.listResources()).resources.find((r) => r.uri === 'swonal://exercises/catalog');
     expect(catalog?.description).toMatch(/sides: together, alternating/);
@@ -161,6 +162,10 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(likelyBothSides('alternating', 24, 12)).toBe(false);
     expect(likelyBothSides('together', 20, 10)).toBe(false);
     expect(likelyBothSides(undefined, 20, 10)).toBe(false);
+    // A set with a side is one side of a per-side step by definition: never flagged.
+    expect(likelyBothSides('one-side', 20, 10, 1)).toBe(false);
+    expect(likelyBothSides('one-side', 20, 10, 2)).toBe(false);
+    expect(likelyBothSides('one-side', 20, 10, null)).toBe(true);
   });
 
   it('get_workout_history does not read a one-side set at about twice its target as too easy', async () => {

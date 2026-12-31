@@ -43,6 +43,11 @@ data class RememberedLift(
     val stepModifierPct: Int? = null,
     val unit: String = "LB",
     val safetyCutout: Boolean = false,
+    /**
+     * One side of a one-side move's set, the set not finished yet (Side 1, or Side 2 before its log): remembered,
+     * never adjusted. Side 2's log decides for the whole set.
+     */
+    val setUnfinished: Boolean = false,
     val adjustReps: Int? = null,
     val pausedReps: Int = 0,
     /** The motor range's top per cable when the lift was saved: Auto-Adjust's next set never names more. */
@@ -77,13 +82,13 @@ data class RememberedLift(
             reps = counted,
             routineTargetReps = target,
             unit = unit,
-            safetyCutout = safetyCutout,
+            safetyCutout = safetyCutout || setUnfinished,
             stepMode = stepMode,
             stepModifierPct = stepModifierPct,
             maxLb = maxLb
         )
         val full = adjustReps?.coerceIn(0, reps.coerceAtLeast(0)) ?: reps
-        val outcome = outcomeFor(if (pausedReps > 0) minOf(full, maxOf(target, full - pausedReps)) else full)
+        val outcome = outcomeFor(goalReps(full, pausedReps, target))
         val all = outcomeFor(reps)
         return if (all.pref.weightLb < outcome.pref.weightLb) all.copy(pref = all.pref.copy(lastReps = outcome.pref.lastReps)) else outcome
     }
@@ -91,4 +96,13 @@ data class RememberedLift(
     /** The attachment row to save for this lift (Free Lift or routine), or null with no attachment. */
     fun attachmentPref(): ExercisePref? =
         ExerciseSettingsPolicy.attachmentAfterSet(lifterId, exerciseId, weightLb, accessory)
+
+    companion object {
+        /**
+         * The reps of [full] that Auto-Adjust reads against [target] when [paused] of them came before a pause:
+         * those help meet the goal, only the reps after them can beat it.
+         */
+        fun goalReps(full: Int, paused: Int, target: Int): Int =
+            if (paused > 0) minOf(full, maxOf(target, full - paused)) else full
+    }
 }

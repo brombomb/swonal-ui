@@ -79,8 +79,17 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
+import {
+  isOneSideMove,
+  itemIsPerSide,
+  offersSidesPick,
+  oneSideLookup,
+  perSideToStore,
+  routineSetLine,
+  switchSidesHint,
+} from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
+import { sidesOf, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
@@ -211,6 +220,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     activeAccessory,
     currentStep, currentStepIdx,
     restSecondsRemaining,
+    freeLiftSide,
+    toggleFreeLiftSide,
     vbtMetrics,
     symmetryMetrics,
     soundMuted,
@@ -2130,9 +2141,27 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     {(currentStep || !cameraEnabled) && (
                       <p className="text-xs font-semibold opacity-80 mt-0.5">
                         {currentStep
-                          ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${isTimedOnly(currentStep) ? '' : currentStep.targetReps + ' reps' + sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}${currentStep.targetSeconds ? ' ' + currentStep.targetSeconds + ' sec' : ''}`
+                          ? routineSetLine(currentStep, sidesOf(activeExercise))
                           : 'Free Lift Mode'}
                       </p>
+                    )}
+                    {(() => {
+                      const hint = switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled);
+                      return hint ? (
+                        <p className="text-xs font-black mt-0.5" style={{ color: 'var(--accent-ink)' }} role="status">
+                          {hint}
+                        </p>
+                      ) : null;
+                    })()}
+                    {freeLiftSide !== null && (
+                      <button
+                        type="button"
+                        onClick={toggleFreeLiftSide}
+                        className="mt-1 h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center text-xs font-bold hover:opacity-90"
+                        aria-label={`Logging side ${freeLiftSide} of a one-side move. Tap to switch sides.`}
+                      >
+                        Side {freeLiftSide} ⇄
+                      </button>
                     )}
                     {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
                     {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
@@ -2827,9 +2856,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         {nativeTargets && (
                           <details className="mt-2 text-xs break-words">
                             <summary className="cursor-pointer font-bold">View set targets</summary>
-                            {targetsComplete ? flattenTemplateBlocks(tpl.blocks).map(step => (
+                            {targetsComplete ? flattenTemplateBlocks(tpl.blocks, oneSideLookup(exercises)).map(step => (
                               <p key={step.stepIndex} className="mt-1">
-                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber} · {[
+                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber}{step.side ? ` · Side ${step.side}` : ''} · {[
                                   step.targetSeconds && `${step.targetSeconds} sec`,
                                   (!step.targetSeconds || step.targetReps > 1) && `${step.targetReps} reps`,
                                   step.programLoadPct != null && `${step.programLoadPct}%`,
@@ -3030,6 +3059,22 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 {ex?.name ?? 'Exercise'}
                               </span>
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {/* One-side moves run each set on both sides (Side 1, then Side 2) unless set to one side. */}
+                                {ex && offersSidesPick(item, ex) && (() => {
+                                  const bothSides = itemIsPerSide(item, () => isOneSideMove(ex));
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        updateBlockItem(bIdx, iIdx, { perSide: perSideToStore(!bothSides, ex, item) })
+                                      }
+                                      className="elevated-pill px-1.5 py-1 rounded-lg text-xs font-bold"
+                                      aria-label={`${ex.name}: ${bothSides ? 'both sides, each set as Side 1 then Side 2' : 'one side per set'}. Tap to change.`}
+                                    >
+                                      {bothSides ? 'Both sides' : 'One side'}
+                                    </button>
+                                  );
+                                })()}
                                 {/* Bodyweight moves take no attachment (keep a pick that was already saved). */}
                                 {ex && (ex.accessory.toUpperCase() !== 'BODYWEIGHT' || item.accessory) && (
                                   <select
