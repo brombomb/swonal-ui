@@ -7,11 +7,72 @@ export type ProgramHistory = {
   loads?: Record<string, number>;
 };
 export const dayMs = 86_400_000;
+export const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 // Store absolute timestamps. Convert to calendar days in the viewer's timezone, without DST drift.
 export function localDay(ms: number) {
   const d = new Date(ms);
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / dayMs;
+}
+
+/** Weekday index in 0..6 (0 = Sun .. 6 = Sat) for a UTC civil day number. */
+export function weekdayIndex(civilDay: number): number {
+  return (((civilDay + 4) % 7) + 7) % 7;
+}
+
+/** Short weekday name ("Sun".."Sat") for a UTC civil day number. */
+export function weekdayShortName(civilDay: number): (typeof WEEKDAY_NAMES)[number] {
+  return WEEKDAY_NAMES[weekdayIndex(civilDay)];
+}
+
+/** Day of month (1..31) for a UTC civil day number. */
+export function civilDayOfMonth(civilDay: number): number {
+  return new Date(civilDay * dayMs).getUTCDate();
+}
+
+/** Short weekday + day of month, e.g. "Wed 30", "Thu 31", "Fri 1". */
+export function programWeekdayDateLabel(civilDay: number): string {
+  return `${weekdayShortName(civilDay)} ${civilDayOfMonth(civilDay)}`;
+}
+
+/** Full short date label, e.g. "Wed, Dec 30". */
+export function programFullDateLabel(civilDay: number, locale?: string): string {
+  return new Date(civilDay * dayMs).toLocaleDateString(locale, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+/** Human-readable slot date anchored to `today`, e.g. "Today · Wed, Dec 30", "Tomorrow · Thu, Dec 31", or "Fri, Jan 1". */
+export function programSlotDateLabel(civilDay: number, today: number, locale?: string): string {
+  const stamp = programFullDateLabel(civilDay, locale);
+  if (civilDay === today) return `Today · ${stamp}`;
+  if (civilDay === today + 1) return `Tomorrow · ${stamp}`;
+  return stamp;
+}
+
+/** Total 7-day pages covering authored weeks, shifted sessions, and extra workouts. */
+export function programWeekCount(
+  startDay: number,
+  dates: number[],
+  extraDays: number[] = [],
+  authoredWeeks = 1,
+): number {
+  const last = Math.max(startDay, ...dates, ...extraDays);
+  return Math.max(authoredWeeks, Math.floor((last - startDay) / 7) + 1);
+}
+
+/** Clamped 0-based week page index containing `day`. */
+export function programWeekPageForDay(startDay: number, day: number, totalPages: number): number {
+  return Math.max(0, Math.min(Math.max(0, totalPages - 1), Math.floor((day - startDay) / 7)));
+}
+
+/** The 7 civil days belonging to `page` (0-based) anchored at `startDay`. */
+export function programWeekDays(startDay: number, page: number): number[] {
+  const first = startDay + Math.max(0, page) * 7;
+  return Array.from({ length: 7 }, (_, i) => first + i);
 }
 
 export function calendarDays(
