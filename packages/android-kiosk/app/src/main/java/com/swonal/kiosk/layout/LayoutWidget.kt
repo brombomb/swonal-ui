@@ -260,7 +260,8 @@ enum class LayoutWidget(
         "heart-rate", "Heart rate from a wearable",
         LayoutLevel.Optional,
         rows("button", 240, 48),
-        listOf("btnHeartRatePill")
+        listOf("btnHeartRatePill", "btnHeartRateTop"),
+        WorkoutCard.HEART_RATE
     ),
     MUSIC(
         "music", "What's playing, and controls",

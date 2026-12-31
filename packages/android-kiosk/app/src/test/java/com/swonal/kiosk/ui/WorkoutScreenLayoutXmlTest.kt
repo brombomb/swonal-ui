@@ -282,6 +282,42 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the heart rate button is off by default, follows the lifter's name and has a fixed size`() {
+        val btn = byId("btnHeartRateTop") ?: error("no btnHeartRateTop")
+        val group = btn.parentNode as Element
+        assertEquals("topStatusBar", (group.parentNode as Element).id())
+        val inGroup = (0 until group.childNodes.length).mapNotNull { (group.childNodes.item(it) as? Element)?.id() }
+        assertEquals(listOf("profilePillsScroll", "btnHeartRateTop"), inGroup)
+        // The chips give way, never the button
+        assertEquals("true", byId("profilePillsScroll")!!.getAttribute("app:layout_constrainedWidth"))
+        assertEquals("gone", btn.getAttribute("android:visibility"))
+        fun dp(attr: String): Int = btn.getAttribute("android:$attr").ifEmpty { "0dp" }.removeSuffix("dp").toInt()
+        // 14 monospace characters at 17dp and smaller, and the bar keeps its height
+        assertTrue(dp("layout_width") >= 148)
+        assertEquals(40, dp("layout_height"))
+        // dp, not sp: the box is fixed, so a larger system font must not grow the text
+        assertTrue(btn.getAttribute("android:textSize").endsWith("dp"))
+        assertEquals("200dp", byId("tvPartnerLabel")!!.getAttribute("android:maxWidth"))
+    }
+
+    @Test
+    fun `the heart rate button opens what the row opens and follows the layout`() {
+        val activity = File("src/main/java/com/swonal/kiosk/ui/MainActivity.kt").readText()
+        assertTrue("binding.btnHeartRatePill.setOnClickListener(openHeartRate)" in activity)
+        assertTrue("binding.btnHeartRateTop.setOnClickListener(openHeartRate)" in activity)
+        val click = activity.substringAfter("val openHeartRate").substringBefore("binding.btnHeartRatePill.setOnClickListener")
+        // With the weight on it stops there: the dialog must not open over the workout.
+        val engaged = click.substringAfter("isWeightCurrentlyEngaged()", "").substringBefore("HeartRateDialog")
+        assertTrue("return@OnClickListener" in engaged)
+        val apply = activity.substringAfter("private fun applyWorkoutLayout(").substringBefore("\n    }")
+        assertTrue("btnHeartRatePill.visibility = if (heartRate == CardMode.SHOWN) View.VISIBLE else View.GONE" in apply)
+        assertTrue("btnHeartRateTop.visibility = if (heartRate == CardMode.BUTTON) View.VISIBLE else View.GONE" in apply)
+        // Room for it: Phone goes icon-only (and keeps a spoken name)
+        assertTrue("tvCompanionQr.visibility = if (heartButton) View.GONE else View.VISIBLE" in apply)
+        assertEquals("Phone", byId("btnCompanionQr")!!.getAttribute("android:contentDescription"))
+    }
+
+    @Test
     fun `the Free Lift side tag's padding is one API 23 reads`() {
         val tag = File("src/main/res/layout/activity_kiosk.xml").readText()
             .substringAfter("android:id=\"@+id/btnFreeLiftSide\"").substringBefore("/>")

@@ -34,7 +34,7 @@ adb -s <PHONE_SERIAL> install -r mobile/build/outputs/apk/debug/mobile-debug.apk
 #### Option 2: Direct BLE Heart Rate Sharing (`0x180D`)
 Pixel Watch also natively broadcasts standard BLE Heart Rate (`0x180D`):
 1. On your Pixel Watch, open **Connected Fitness** (quick settings or Fitbit Exercise settings) and turn on **Heart rate sharing**.
-2. On the Tonal Kiosk (with weight **OFF**), tap the **♥ Heart Rate** pill → **Scan Wearables**.
+2. On the Tonal Kiosk (with weight **OFF**), tap the **♥ Heart Rate** pill → **Scan Wearables**. (Settings → Workout Screen → **Heart rate** can move the pill to a button beside your name in the top bar, or hide it; a Bluetooth wearable is connected from the pill or button.)
 3. Tap your Pixel Watch in the list. If prompted on the watch to confirm Bluetooth pairing, accept it — Swonal automatically retries subscribing to `0x2A37` once bonded and remembers your watch for one-tap **Reconnect**.
 
 > **Android 6.0 (Tonal V1) Note:** BLE scanning on API 23 requires Android Location to be turned on and the Location permission granted. Swonal uses `BluetoothDevice.TRANSPORT_LE` when connecting so dual-mode watches like Pixel Watch connect reliably without GATT 133 errors.

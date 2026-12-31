@@ -37,13 +37,17 @@ data class HeartRateDevice(
     val rssi: Int = 0
 )
 
+private const val IDLE_HEART_RATE_MESSAGE = "Scan for a watch or heart rate strap"
+
 data class HeartRateStatus(
     val connection: HeartRateConnection = HeartRateConnection.IDLE,
-    val message: String = "Scan for a watch or heart rate strap",
+    val message: String = IDLE_HEART_RATE_MESSAGE,
     val devices: List<HeartRateDevice> = emptyList(),
     val sensorName: String? = null,
     val sensorAddress: String? = null,
-    val bpm: Int? = null
+    val bpm: Int? = null,
+    /** A scan found nothing, or a connection failed or dropped; [message] says which. */
+    val failed: Boolean = false
 )
 
 /**
@@ -90,6 +94,7 @@ class BleHeartRateMonitor(
         autoConnectTargetName = null
         _status.value = _status.value.copy(
             connection = HeartRateConnection.IDLE,
+            failed = found.isEmpty(),
             message = if (found.isEmpty()) {
                 "No sensors found. On Pixel Watch enable Connected Fitness; on Apple Watch start a BLE broadcaster."
             } else {
@@ -99,7 +104,7 @@ class BleHeartRateMonitor(
     }
 
     private val connectTimeout = Runnable {
-        disconnect("Sensor connection timed out. Make sure heart-rate sharing is active and scan again.")
+        fail("Sensor connection timed out. Make sure heart-rate sharing is active and scan again.")
     }
 
     private val staleTimeout = Runnable {
@@ -131,7 +136,7 @@ class BleHeartRateMonitor(
                     BluetoothDevice.BOND_NONE -> {
                         pendingBondAddress = null
                         unregisterBondReceiver()
-                        disconnect("Pairing with $activeDeviceName was cancelled or failed. Try again.")
+                        fail("Pairing with $activeDeviceName was cancelled or failed. Try again.")
                     }
                 }
             }
@@ -156,23 +161,23 @@ class BleHeartRateMonitor(
         disconnect()
         activeOwnerUserId = ownerUserId?.takeIf { it.isNotBlank() }
         if (missingPermissions().isNotEmpty()) {
-            disconnect("Allow Bluetooth scanning permission in Android settings")
+            fail("Allow Bluetooth scanning permission in Android settings")
             return
         }
         val bluetooth = adapter
         if (bluetooth == null || !appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
-            disconnect("Bluetooth Low Energy is unavailable on this device")
+            fail("Bluetooth Low Energy is unavailable on this device")
             return
         }
         val scanner = bluetooth.bluetoothLeScanner
         if (scanner == null) {
-            disconnect("Turn on Bluetooth in Android settings")
+            fail("Turn on Bluetooth in Android settings")
             return
         }
         if (Build.VERSION.SDK_INT < 31 &&
             Settings.Secure.getInt(appContext.contentResolver, Settings.Secure.LOCATION_MODE, 0) == 0
         ) {
-            disconnect("Turn on Location in Android settings to scan BLE sensors on Android 6")
+            fail("Turn on Location in Android settings to scan BLE sensors on Android 6")
             return
         }
 
@@ -214,7 +219,7 @@ class BleHeartRateMonitor(
             override fun onScanFailed(errorCode: Int) {
                 handler.post {
                     if (scan?.second !== this) return@post
-                    disconnect("Bluetooth scan failed (code $errorCode). Try again.")
+                    fail("Bluetooth scan failed (code $errorCode). Try again.")
                 }
             }
         }
@@ -237,7 +242,7 @@ class BleHeartRateMonitor(
             scanner.startScan(listOf(filter), settings, callback)
         }.onFailure {
             scan = null
-            disconnect("Couldn’t start Bluetooth scan: ${it.message ?: "unknown error"}")
+            fail("Couldn’t start Bluetooth scan: ${it.message ?: "unknown error"}")
             return
         }
         handler.postDelayed(scanTimeout, SCAN_TIMEOUT_MS)
@@ -257,7 +262,7 @@ class BleHeartRateMonitor(
     fun connect(device: HeartRateDevice, ownerUserId: String? = activeOwnerUserId) {
         val btDevice = found[device.address] ?: runCatching { adapter?.getRemoteDevice(device.address) }.getOrNull()
         if (btDevice == null) {
-            disconnect("Sensor is no longer available. Scan again.")
+            fail("Sensor is no longer available. Scan again.")
             return
         }
         stopScan()
@@ -285,7 +290,7 @@ class BleHeartRateMonitor(
             btDevice.connectGatt(appContext, false, callback, BluetoothDevice.TRANSPORT_LE)
         }.getOrNull()
         if (connection == null) {
-            disconnect("Couldn’t open BLE connection to ${device.name}")
+            fail("Couldn’t open BLE connection to ${device.name}")
             return
         }
         gatt = connection
@@ -298,7 +303,12 @@ class BleHeartRateMonitor(
         return _status.value.bpm
     }
 
-    fun disconnect(message: String = "Scan for a watch or heart rate strap") {
+    /** The lifter's own disconnect, or a reset before a new scan: not an error. */
+    fun disconnect() = release(IDLE_HEART_RATE_MESSAGE, failed = false)
+
+    private fun fail(message: String) = release(message, failed = true)
+
+    private fun release(message: String, failed: Boolean) {
         stopScan()
         autoConnectTargetAddress = null
         autoConnectTargetName = null
@@ -315,7 +325,7 @@ class BleHeartRateMonitor(
         runCatching { connection?.close() }
         found.clear()
         onGap()
-        _status.value = HeartRateStatus(message = message)
+        _status.value = HeartRateStatus(message = message, failed = failed)
     }
 
     private fun stopScan() {
@@ -344,12 +354,12 @@ class BleHeartRateMonitor(
         val measurement = connection.getService(SERVICE_ID.uuid)?.getCharacteristic(MEASUREMENT_ID)
         val notifications = measurement?.getDescriptor(NOTIFICATION_ID)
         if (measurement == null || notifications == null || !connection.setCharacteristicNotification(measurement, true)) {
-            disconnect("This device did not offer standard Heart Rate notifications (0x2A37)")
+            fail("This device did not offer standard Heart Rate notifications (0x2A37)")
             return
         }
         notifications.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         if (!connection.writeDescriptor(notifications)) {
-            disconnect("Couldn’t subscribe to heart rate notifications")
+            fail("Couldn’t subscribe to heart rate notifications")
         }
     }
 
@@ -357,10 +367,10 @@ class BleHeartRateMonitor(
         override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
             onCurrent(connection) {
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    disconnect("$activeDeviceName disconnected. Tap Reconnect or Scan.")
+                    fail("$activeDeviceName disconnected. Tap Reconnect or Scan.")
                 } else if (newState == BluetoothProfile.STATE_CONNECTED) {
                     if (!connection.discoverServices()) {
-                        disconnect("Couldn’t read services from $activeDeviceName")
+                        fail("Couldn’t read services from $activeDeviceName")
                     }
                 }
             }
@@ -369,7 +379,7 @@ class BleHeartRateMonitor(
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
             onCurrent(connection) {
                 if (status != BluetoothGatt.GATT_SUCCESS) {
-                    disconnect("Couldn’t read heart rate service from $activeDeviceName")
+                    fail("Couldn’t read heart rate service from $activeDeviceName")
                     return@onCurrent
                 }
                 // Give the old bluedroid stack a moment before the first CCCD write.
@@ -407,10 +417,10 @@ class BleHeartRateMonitor(
                             if (!device.createBond()) {
                                 pendingBondAddress = null
                                 unregisterBondReceiver()
-                                disconnect("Couldn’t initiate pairing with $activeDeviceName")
+                                fail("Couldn’t initiate pairing with $activeDeviceName")
                             }
                         } else {
-                            disconnect("$activeDeviceName refused heart rate notifications. Check pairing settings.")
+                            fail("$activeDeviceName refused heart rate notifications. Check pairing settings.")
                         }
                     }
                     else -> {
@@ -429,7 +439,7 @@ class BleHeartRateMonitor(
                                 CCCD_RETRY_DELAY_MS
                             )
                         } else {
-                            disconnect("$activeDeviceName refused heart rate notifications (status $status)")
+                            fail("$activeDeviceName refused heart rate notifications (status $status)")
                         }
                     }
                 }
@@ -474,7 +484,7 @@ class BleHeartRateMonitor(
     private fun onCurrent(connection: BluetoothGatt, block: () -> Unit) {
         handler.post {
             if (gatt !== connection) return@post
-            runCatching(block).onFailure { disconnect("Bluetooth connection interrupted") }
+            runCatching(block).onFailure { fail("Bluetooth connection interrupted") }
         }
     }
 

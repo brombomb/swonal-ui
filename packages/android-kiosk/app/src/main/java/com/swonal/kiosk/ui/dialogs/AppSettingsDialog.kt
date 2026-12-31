@@ -947,6 +947,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO ->
                     "Speaker button: a top-bar button opens the volume, Voice and Call Agent while the weight is off; it closes on its own, on a tap elsewhere or when the weight comes on. Hidden: no volume control on screen."
+                WorkoutCard.HEART_RATE ->
+                    "Top-bar button: a button beside your name shows BPM and zone, and opens the same settings. Hidden: heart rate from a connected wearable is still recorded, but a Bluetooth wearable can only be connected or reconnected from the row or button."
                 else -> null
             }
             if (note != null) screenCard.addView(makeRowNote(note))

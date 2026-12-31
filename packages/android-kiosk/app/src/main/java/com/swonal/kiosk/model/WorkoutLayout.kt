@@ -47,14 +47,15 @@ enum class WorkoutCard(
     UP_NEXT("upNext", "Up Next", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("upNextCard")),
     PROGRESS("routineProgress", "Routine progress", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("routineProgressStrip")),
     COACH("coach", "AI coach bar", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("inlineCoachRow")),
-    AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow"));
+    AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow")),
+    HEART_RATE("heartRate", "Heart rate", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("btnHeartRatePill"));
 
     val defaultMode: CardMode get() = modes.first()
 
     fun label(mode: CardMode): String = when (mode) {
         CardMode.SHOWN -> "Shown"
         CardMode.COMPACT -> "Compact"
-        CardMode.BUTTON -> "Speaker button"
+        CardMode.BUTTON -> if (this == HEART_RATE) "Top-bar button" else "Speaker button"
         CardMode.HIDDEN -> "Hidden"
     }
 

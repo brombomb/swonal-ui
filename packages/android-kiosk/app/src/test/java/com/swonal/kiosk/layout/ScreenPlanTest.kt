@@ -433,8 +433,8 @@ class ScreenPlanTest {
         assertEquals(LayoutWidget.values().toSet() - elsewhere, taken.keys)
         val owned = LayoutWidget.values().flatMap { it.views }.toSet()
         taken.forEach { (widget, ids) ->
-            // The speaker button is the audio widget's other version, in the top bar.
-            assertEquals(emptyList<String>(), widget.views.filter { it !in ids && it != "btnAudioControls" }, "${widget.id} leaves views behind")
+            // The speaker and heart rate buttons are other versions of their widgets, in the top bar.
+            assertEquals(emptyList<String>(), widget.views.filter { it !in ids && it !in setOf("btnAudioControls", "btnHeartRateTop") }, "${widget.id} leaves views behind")
             val others = ids intersect owned - widget.views.toSet() -
                 if (widget in telemetry) telemetry.flatMap { it.views }.toSet() else emptySet()
             assertEquals(emptySet<String>(), others, "${widget.id} takes another widget's views")
