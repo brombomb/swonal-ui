@@ -621,7 +621,9 @@ export async function getWorkoutHistory(params: {
       steps
     );
     const planSources = new Set<PlanSource>();
-    const setOf = setOfRows(sets.map((s) => ({ ...s, side: optionalNumber(s, 'side') })));
+    const setOf = setOfRows(
+      sets.map((s) => ({ ...s, side: optionalNumber(s, 'side'), blockIndex: optionalNumber(s, 'blockIndex') }))
+    );
     /** How many sets have one of [entries]: a set with both of its sides among them is one. */
     const setsIn = (entries: ReadonlyArray<{ row: { id: string } }>): number =>
       new Set(entries.map((p) => setOf.get(p.row.id))).size;

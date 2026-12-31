@@ -61,10 +61,12 @@ export function loggedSetCount(
 
 /**
  * The set each logged row belongs to (row id -> the id of the set's first row), rows in the order lifted: a side
- * and the last unpaired row of the exercise's other side are one set, with the same set number first.
+ * and the last unpaired row of the exercise's other side are one set, with the same set number first. In a routine
+ * (blockIndex set) only the two sides of one block's set pair, so sides left over by skipping steps stay apart.
+ * Same rule as the kiosk's PerSide.setOfRows.
  */
 export function setOfRows(
-  rows: ReadonlyArray<{ id: string; exerciseId: string; setNumber: number; side?: number | null }>
+  rows: ReadonlyArray<{ id: string; exerciseId: string; setNumber: number; side?: number | null; blockIndex?: number | null }>
 ): Map<string, string> {
   const setOf = new Map<string, string>();
   const waiting: Array<(typeof rows)[number]> = [];
@@ -73,7 +75,13 @@ export function setOfRows(
       setOf.set(row.id, row.id);
       continue;
     }
-    const others = waiting.filter((o) => o.exerciseId === row.exerciseId && o.side !== row.side);
+    const block = row.blockIndex ?? null;
+    const others = waiting.filter((o) => {
+      if (o.exerciseId !== row.exerciseId || o.side === row.side) return false;
+      const otherBlock = o.blockIndex ?? null;
+      if (block === null && otherBlock === null) return true;
+      return block === otherBlock && o.setNumber === row.setNumber;
+    });
     const other = others.filter((o) => o.setNumber === row.setNumber).at(-1) ?? others.at(-1);
     if (other) waiting.splice(waiting.indexOf(other), 1);
     else waiting.push(row);
