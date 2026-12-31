@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -85,7 +86,8 @@ class RepAdjustRepositoryTest {
             { "id": "u-sam", "name": "Sam", "avatarColor": "#10B981", "weightUnit": "LB" }
           ],
           "exercises": [
-            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -633,6 +635,27 @@ class RepAdjustRepositoryTest {
         weightOff()
         lift(listOf(1, 2))
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a phone log of the other side leaves a Free Lift side's reps`() = withRepo {
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-pallof" })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != "ex-pallof") delay(20) }
+        repo.logCompletedSet(10) // Side 1, on the kiosk: the tag moves to Side 2
+        withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 2) delay(20) }
+        lift(listOf(1, 2, 3))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        suspend fun phoneLogs(side: Int) = repo.logRemoteSet(sessionId, "ex-pallof", "u-alex", setNumber = 1, side = side) { lifterId ->
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = "ex-pallof", setNumber = 1,
+                weightLb = 20.0, repsCompleted = 9, remote = true, plan = SetPlan(side = side)
+            )
+        }.getOrThrow()
+        phoneLogs(1)
+        assertEquals(3, repo.setRepCountFlow.value, "Side 2's reps stay")
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+        phoneLogs(2)
+        assertEquals(0, repo.setRepCountFlow.value, "its own side ends the set")
     }
 
     @Test

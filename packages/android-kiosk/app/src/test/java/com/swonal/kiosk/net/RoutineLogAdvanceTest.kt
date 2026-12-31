@@ -78,7 +78,8 @@ class RoutineLogAdvanceTest {
           "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
           "exercises": [
             { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
-            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-chop", "name": "Wood Chop", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -540,6 +541,25 @@ class RoutineLogAdvanceTest {
         assertEquals(listOf(Triple(1, 1, 0), Triple(1, 2, 1), Triple(2, 1, 2)), sets.map { Triple(it.setNumber, it.side, it.stepIndex) })
         // Free Lift's tag isn't shown in a routine.
         assertNull(repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
+    fun `a Free Lift save that ends late leaves the side picked for the next move`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        val chop = ui.exercises.first { it.name == "Wood Chop" }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.selectFreeExercise(chop)
+            repo.toggleFreeLiftSide()
+        }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.setsLoggedFlow.value == 0L) delay(20) }
+        delay(200)
+        assertEquals(chop.id, repo.uiStateFlow.value.activeExercise?.id)
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
     }
 
     @Test

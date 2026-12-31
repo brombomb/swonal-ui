@@ -12882,7 +12882,8 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     restIsSideSwitch = step?.side == 1,
-                    freeLiftSide = if (loggedSteps.isEmpty() && loggedSide != null) PerSide.otherSide(exercise.id, loggedSide).copy(userId = resp.setLog.userId) else it.freeLiftSide
+                    // Not over a newer tag: another move picked, and its side tapped, while this set saved.
+                    freeLiftSide = if (loggedSteps.isEmpty() && loggedSide != null && it.freeLiftSide == ui.freeLiftSide) PerSide.otherSide(exercise.id, loggedSide).copy(userId = resp.setLog.userId) else it.freeLiftSide
                 )
             }
             var notedLift: RememberedLift? = null
@@ -13488,6 +13489,8 @@ class SwonalRepository(
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
+        // The Free Lift side shown when the log began, read before the tag moves on with the saved set.
+        var freeSideAtLog: Int? = null
         var remoteNoted: RememberedLift? = null
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
@@ -13512,6 +13515,7 @@ class SwonalRepository(
                 liftFrameAtLog = _telemetryFlow.value
                 val ui = _uiStateFlow.value
                 claimAtLog = syncSetRepKey(ui).claim
+                freeSideAtLog = ui.freeLiftSideShown
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 val accessoryAtLog = ui.activeExercise?.takeIf { it.id == exerciseId }?.let { attachmentOwedFor(it, ui) }
@@ -13559,7 +13563,9 @@ class SwonalRepository(
             }
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
-                shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side)
+                // A Free Lift set of the other side than the one shown leaves this one's reps alone.
+                shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side) &&
+                    (side == null || freeSideAtLog == null || side == freeSideAtLog)
                 // Synced again: a lifter switch published but not yet applied to the tracker counts.
                 // Same generation and same workout session, the rule [isClaimCurrent] applies to
                 // queued logs (not called here, as it skips this sync).
