@@ -255,14 +255,16 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             if (set.id in ex.prSetIds) addView(tag(host, "PR", p.successPillDrawable(d, 8f, interactive = false), p.successText))
             addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
             if (editable) {
-                val label = "${ex.name ?: "Unknown exercise"} · Set $index"
-                addView(actionButton(host, "Edit", destructive = false, description = "Edit set $index") {
+                // A set's two sides share its number: the side tells their buttons and prompts apart.
+                val name = "set $index" + set.side?.let { ", side $it" }.orEmpty()
+                val label = "${ex.name ?: "Unknown exercise"} · Set $index" + set.side?.let { " · Side $it" }.orEmpty()
+                addView(actionButton(host, "Edit", destructive = false, description = "Edit $name") {
                     host.showDialog(
                         SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, editLabel(label, set), barTotal = bar),
                         SetEditDialog.TAG
                     )
                 })
-                addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
+                addView(actionButton(host, "Delete", destructive = true, description = "Delete $name") {
                     host.showDialog(
                         HistoryDeleteDialog.forSet(set.id, "$label · ${oneLine(set, ex.bodyweight, unit, bar)}"),
                         HistoryDeleteDialog.TAG
