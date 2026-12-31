@@ -4092,8 +4092,10 @@ class MotorBridge:
         self.last_interaction = now
 
     async def _set_target_weight_unlocked(
-        self, weight_lb: float, profile: str = "standard", modifier_pct: int = 0
+        self, weight_lb: float, profile: str = "standard", modifier_pct: int = 0, resend: bool = False
     ) -> None:
+        """``resend``: the load already accepted, written again before an enable. Its weight was rounded
+        to 0.1 lb since, so only the peak the motor gets is checked, not the unrounded total."""
         if self._link_lost and not self.mock_mode:
             # ValueError so the WebSocket/REST handlers report it instead of dropping the client.
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
@@ -4127,7 +4129,8 @@ class MotorBridge:
             effective_mod / 100.0 if profile in MODIFIER_PROFILES else 0.0
         )
         total_load = weight_lb * multiplier
-        if not math.isfinite(total_load) or total_load > self.max_weight or weight_lb < self.min_weight:
+        over = total_load > self.max_weight and not resend  # the peak below is checked either way
+        if not math.isfinite(total_load) or over or weight_lb < self.min_weight:
             raise ValueError(
                 f"Requested resistance {total_load:.1f}lb exceeds safety bounds "
                 f"({self.min_weight}-{self.max_weight}lb)"
@@ -4560,7 +4563,7 @@ class MotorBridge:
             no_profile = getattr(self._controller, "configured_profile", None) is None
             if not reverted and (no_profile or not already_on):  # a revert just wrote it
                 await self._set_target_weight_unlocked(
-                    self.target_weight_lb, self.profile_mode, self.modifier_pct
+                    self.target_weight_lb, self.profile_mode, self.modifier_pct, resend=True
                 )
             # The telemetry loop declares link loss without _cmd_lock, so it can happen while the
             # profile write above runs in a worker thread. Don't send the enable after that.
@@ -4653,6 +4656,10 @@ class MotorBridge:
                 raise RuntimeError(
                     "Cannot enable resistance: Motor controller entered FAULT during the enable"
                 )
+            # A repeated enable whose write was running when the engage check fired: the check's
+            # disengage is queued behind this lock and comes after it. Don't report an "on" that is
+            # about to be turned off.
+            self._refuse_engage_during_unconfirmed_stop()
         unconfirmed_already = (
             self._engage_pending_since is not None
             and self.weight_enabled
