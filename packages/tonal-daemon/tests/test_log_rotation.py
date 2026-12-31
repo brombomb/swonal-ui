@@ -67,6 +67,62 @@ def test_a_log_at_its_cap_is_renamed_and_both_descriptors_move_to_a_new_one(log_
     assert log.read_bytes() == b"out\nerr\n"
 
 
+def test_without_hard_links_the_log_is_renamed(log_fds, monkeypatch):
+    """Termux's Python on the Tonal has no os.link."""
+    monkeypatch.delattr(log_rotation.os, "link", raising=False)
+    log, out, err = log_fds
+    old = _ino(log)
+    Path(rotated_path(str(log))).write_bytes(b"older\n")
+
+    assert rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[]) is True
+
+    assert _ino(rotated_path(str(log))) == old
+    assert _ino(out) == _ino(log) == _ino(err) != old
+    assert sorted(p.name for p in log.parent.iterdir()) == ["daemon.log", "daemon.log.1"]
+
+
+def test_without_hard_links_a_failed_rename_puts_both_logs_back(log_fds, monkeypatch):
+    monkeypatch.delattr(log_rotation.os, "link", raising=False)
+    log, out, err = log_fds
+    old = _ino(log)
+    Path(rotated_path(str(log))).write_bytes(b"older\n")
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if src == log_rotation.replacement_path(str(log)):
+            raise OSError("no")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", replace)
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert _ino(log) == _ino(err) == old
+    assert Path(rotated_path(str(log))).read_bytes() == b"older\n"
+    assert sorted(p.name for p in log.parent.iterdir()) == ["daemon.log", "daemon.log.1"]
+
+
+def test_without_hard_links_the_log_in_use_is_never_replaced(log_fds, monkeypatch):
+    """Neither the new log nor the old one can take the path: LOG.1 is then the log the daemon writes to."""
+    monkeypatch.delattr(log_rotation.os, "link", raising=False)
+    log, out, err = log_fds
+    old = _ino(log)
+    Path(rotated_path(str(log))).write_bytes(b"older\n")
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if dst == str(log):
+            raise OSError("no")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(log_rotation.os, "replace", replace)
+    with pytest.raises(OSError):
+        rotate_stdio_log(str(log), CAP, fds=(out, err), streams=[])
+
+    assert _ino(rotated_path(str(log))) == _ino(err) == old
+    assert Path(log_rotation.previous_path(str(log))).read_bytes() == b"older\n"
+
+
 def test_a_log_below_its_cap_is_left_alone(log_fds):
     log, out, err = log_fds
     old = _ino(log)
