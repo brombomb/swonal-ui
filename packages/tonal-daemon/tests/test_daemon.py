@@ -17237,6 +17237,30 @@ async def test_commands_without_a_gap_do_not_hold_off_a_silent_engages_stop(ahea
     await _off_once_the_board_says_so(ctrl, bridge)
 
 
+async def test_a_new_enable_that_got_the_lock_is_not_cut_off_by_what_ran_before_it():
+    """Commands ahead of it used up the wait of the unconfirmed engage's next disengage."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    bridge._engage_stop_held_since = time.monotonic() - 10.0
+    writing, go_on = threading.Event(), threading.Event()
+    configure = ctrl.configure_resistance
+
+    def slow(profile):
+        writing.set()
+        go_on.wait(5.0)
+        return configure(profile)
+
+    ctrl.configure_resistance = slow
+    ctrl.calls.clear()
+    engage = asyncio.ensure_future(bridge.enable_resistance())
+    assert await _wait_for(writing.is_set)
+    assert await bridge._check_engage_confirmed() is False
+    go_on.set()
+    await engage
+    assert ctrl.calls == [("profile", bridge.target_weight_lb), ("enable",)]
+    assert bridge.weight_enabled is True and bridge._engage_silent_stop_at is None
+
+
 async def test_a_silent_engages_stop_waits_afresh_once_the_lock_was_free():
     ctrl, bridge, _ = await _silent_engage_stopped()
     async with bridge._cmd_lock:

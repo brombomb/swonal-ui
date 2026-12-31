@@ -4596,6 +4596,9 @@ class MotorBridge:
                 self.weight_enabled and self._engage_silent_stop_at is None
             ) or self._hardware_reports_engaged()
             no_profile = getattr(self._controller, "configured_profile", None) is None
+            # This is the new enable _check_silent_engage_stop() waits for: it gets the full wait,
+            # not what the commands before it on the lock left of it.
+            self._engage_stop_held_since = None
             if not reverted and (no_profile or not already_on):  # a revert just wrote it
                 await self._set_target_weight_unlocked(
                     self.target_weight_lb, self.profile_mode, self.modifier_pct, resend=True
