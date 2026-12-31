@@ -188,7 +188,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         // Balance and speed are one strip.
         val strip = LayoutWidget.SYMMETRY in widgets && LayoutWidget.SPEED in widgets
         spec.opens.filterNot { strip && it.widget == LayoutWidget.SPEED }.forEach { item ->
-            content.addView(unit(item.widget, fullWidth = true, version = item.version.id), LayoutParams(match, wrap))
+            content.addView(unit(item.widget, fullWidth = true, version = item.version.id, inPanel = true), LayoutParams(match, wrap))
         }
         val button = TextView(context).apply {
             text = spec.label
@@ -245,7 +245,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         widget: LayoutWidget,
         fullWidth: Boolean,
         version: String = widget.defaultVersion.id,
-        demoAfter: Boolean = false
+        demoAfter: Boolean = false,
+        inPanel: Boolean = false
     ): LayoutBox {
         val box = LayoutBox(context).apply { orientation = LinearLayout.VERTICAL }
         fun horizontal() {
@@ -277,7 +278,13 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 val slot = FrameLayout(context)
                 detach(today)
                 val place = FrameLayout.LayoutParams(wrap, dp(34), Gravity.START or if (fullWidth) Gravity.CENTER_VERTICAL else Gravity.BOTTOM)
-                if (fullWidth) {
+                if (inPanel) {
+                    // Under the row, or the row's own words are cut short; and only its room when it shows.
+                    take(navigateRow, margins = noMargins())
+                    place.topMargin = dp(6)
+                    slot.addView(today, place)
+                    box.addView(slot, LayoutParams(match, wrap))
+                } else if (fullWidth) {
                     horizontal()
                     take(navigateRow, width = 0, weight = 1f, margins = noMargins())
                     place.leftMargin = dp(COLUMN_GAP_TODAY)

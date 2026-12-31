@@ -75,7 +75,7 @@ class WidgetPanelWiringTest {
     @Test
     fun `a panel moves the views the rows would, and sends nothing to the motor`() {
         val builder = function(source("ui/WorkoutScreenBuilder.kt"), "private fun panel(")
-        assertTrue("unit(item.widget, fullWidth = true, version = item.version.id)" in builder)
+        assertTrue("unit(item.widget, fullWidth = true, version = item.version.id, inPanel = true)" in builder)
         listOf("repo", "setOnClickListener").forEach {
             assertFalse(it in builder)
         }
