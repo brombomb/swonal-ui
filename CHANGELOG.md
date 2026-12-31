@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.62.0](https://github.com/brombomb/swonal-ui/compare/v2.61.0...v2.62.0) (2026-12-31)
+
+
+### New Features
+
+* **kiosk:** layouts 3/4: build the workout screen from single widgets ([#482](https://github.com/brombomb/swonal-ui/issues/482)) ([bb804e1](https://github.com/brombomb/swonal-ui/commit/bb804e1cb724980727a68e8006aaca48ee5860d7))
+
 ## [2.61.0](https://github.com/brombomb/swonal-ui/compare/v2.60.0...v2.61.0) (2026-12-31)
 
 

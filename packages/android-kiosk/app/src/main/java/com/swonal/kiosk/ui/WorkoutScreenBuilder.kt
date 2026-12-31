@@ -45,6 +45,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
 
     private val cards = mutableListOf<View>()
     private var exerciseAnchor: View? = null
+    private var armDemo: ArmDemoCell? = null
 
     private fun parentOf(view: View) = view.parent as View
 
@@ -75,7 +76,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         return BuiltScreen(
             plan = plan,
             cards = cards,
-            exerciseAnchor = exerciseAnchor
+            exerciseAnchor = exerciseAnchor,
+            armDemo = armDemo
         )
     }
 
@@ -142,7 +144,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             }
             items.map { it as LayoutItem.Widget }.forEach { item ->
                 val widget = item.widget
-                val unit = unit(widget, fullWidth = columns.size == 1, version = item.version.id)
+                val unit = unit(widget, fullWidth = columns.size == 1, version = item.version.id, demoAfter = row.demoAfter)
                 keepHeight(unit, item, columns.size == 1, folds = row.foldRank != null)
                 column.addView(unit, LayoutParams(match, wrap))
                 if (widget == LayoutWidget.EXERCISE) exerciseAnchor = card
@@ -189,7 +191,12 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         if (widget == LayoutWidget.SYMMETRY) binding.symmetryColumn else binding.velocityColumn
 
     /** One widget as one movable box of its own views. */
-    private fun unit(widget: LayoutWidget, fullWidth: Boolean, version: String = widget.defaultVersion.id): LayoutBox {
+    private fun unit(
+        widget: LayoutWidget,
+        fullWidth: Boolean,
+        version: String = widget.defaultVersion.id,
+        demoAfter: Boolean = false
+    ): LayoutBox {
         val box = LayoutBox(context).apply { orientation = LinearLayout.VERTICAL }
         fun horizontal() {
             box.orientation = LinearLayout.HORIZONTAL
@@ -247,7 +254,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                     listOf(binding.formDemoCard, binding.tvCenteredStepStatus, binding.btnRestoreFormDemo).any { it.visibility != View.GONE }
                 }
             }
-            LayoutWidget.ARM_SETUP -> take(binding.btnArmSync, height = dp(ARM_DIAGRAM_HEIGHT))
+            LayoutWidget.ARM_SETUP -> if (!demoAfter) take(binding.btnArmSync, height = dp(ARM_DIAGRAM_HEIGHT))
+                else box.addView(armThenDemo(), LayoutParams(match, dp(ARM_DIAGRAM_HEIGHT)))
             LayoutWidget.ATTACHMENT -> take(attachmentRow, margins = noMargins())
             LayoutWidget.MODES -> {
                 // A fixed head, so a mode with a percentage row never moves the dial.
@@ -315,6 +323,34 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 error("${widget.id} is not a row widget")
         }
         return box
+    }
+
+    /**
+     * The arm diagram and the demo's picture in one space of the diagram's size; [ArmDemoCell] shows one of them.
+     * The demo card's caption and close button stay behind: a tap on the video brings the diagram back.
+     */
+    private fun armThenDemo(): View {
+        fun fill() = FrameLayout.LayoutParams(match, match)
+        val diagram = binding.btnArmSync
+        val media = binding.formDemoMediaFrame
+        val tap = View(context).apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Form demo. Show the arm positions"
+        }
+        detach(diagram)
+        detach(media)
+        val demo = FrameLayout(context).apply {
+            visibility = View.INVISIBLE
+            addView(media, fill())
+            addView(tap, fill())
+        }
+        val space = FrameLayout(context).apply {
+            addView(diagram, fill())
+            addView(demo, fill())
+        }
+        armDemo = ArmDemoCell(space, diagram, demo, tap)
+        return space
     }
 
     /** The six mode buttons side by side, with a "+" before the assists, which add to the mode. */

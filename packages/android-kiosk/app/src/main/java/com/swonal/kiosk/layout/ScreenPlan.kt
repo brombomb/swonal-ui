@@ -45,13 +45,15 @@ enum class RestRule {
 /**
  * One row to draw. [row] is what it shows at every moment (but for the rest timer's), or null for a spot that only
  * the rest timer uses. [timer]: the rest timer shows in this spot. [foldRank]: null for a row that never folds,
- * else the lower ranks fold first.
+ * else the lower ranks fold first. [demoAfter]: the demo takes the arm diagram's space in this row once the arms are
+ * right.
  */
 data class PlanRow(
     val row: LayoutRow?,
     val today: TodayBox? = null,
     val timer: Boolean = false,
-    val foldRank: Int? = null
+    val foldRank: Int? = null,
+    val demoAfter: Boolean = false
 ) {
     val widgets: List<LayoutWidget> get() = row?.items.orEmpty().filterIsInstance<LayoutItem.Widget>().map { it.widget }
 
@@ -61,7 +63,8 @@ data class PlanRow(
     private companion object {
         val SELF_FRAMED = setOf(
             LayoutWidget.HEART_RATE, LayoutWidget.COACH, LayoutWidget.PROGRAM, LayoutWidget.SYMMETRY,
-            LayoutWidget.SPEED, LayoutWidget.RECORDS, LayoutWidget.WEIGHT_STEPS, LayoutWidget.PROGRESS
+            LayoutWidget.SPEED, LayoutWidget.RECORDS, LayoutWidget.WEIGHT_STEPS, LayoutWidget.PROGRESS,
+            LayoutWidget.UP_NEXT
         )
     }
 }

@@ -9,6 +9,7 @@ enum class ScreenPart(val viewId: String) {
 
     /** The exercise card, the setup card under it, and the warnings that float over both. */
     EXERCISE_AND_SETUP("exerciseSetupStage"),
+
     /** The routine progress card. */
     PROGRESS("routineProgressStrip"),
     SET_DECK("setControlDeck"),
@@ -96,10 +97,15 @@ object ScreenArrangement {
         return Result.Parts(order)
     }
 
-    /** What a spot shows: [row] at every moment but while resting, and there the rest timer when [timer]. */
-    private data class Spot(val row: LayoutRow?, val timer: Boolean, val timerWhileLifting: Boolean)
+    /**
+     * What a spot shows: [row] at every moment but while resting, and there the rest timer when [timer]. [demoAfter]:
+     * [row] is the `setup` one, with the arm diagram where the other moments have the demo.
+     */
+    private data class Spot(val row: LayoutRow?, val timer: Boolean, val timerWhileLifting: Boolean, val demoAfter: Boolean = false)
 
     private fun spot(slot: LayoutSlot): Spot? {
+        // The one difference at `setup` that can be drawn: the arm diagram in the demo's place.
+        LayoutPlan.armThenDemo(slot)?.let { return Spot(it, false, false, demoAfter = true) }
         val shown = LayoutMoment.values().map { slot.rows[it] }
         val standing = LayoutMoment.values().filter { it != LayoutMoment.REST }.map { slot.rows[it] }.distinct()
         val timer = slot.rows[LayoutMoment.REST] == REST && standing.size == 1
@@ -126,7 +132,8 @@ object ScreenArrangement {
         if (upperSpots.any { it.has(LayoutWidget.WEIGHT_STEPS) }) {
             return Result.NotYet("the weight buttons are above the dial, where a warning would cover them")
         }
-        val placed = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() }.map { (it as LayoutItem.Widget).widget }.toSet()
+        val placed = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() }.map { (it as LayoutItem.Widget).widget }.toSet() +
+            listOfNotNull(LayoutWidget.DEMO.takeIf { (upperSpots + belowSpots).any { it.demoAfter } })
         if (LayoutWidget.SYMMETRY in placed && LayoutWidget.SPEED in placed && (upperSpots + belowSpots).none { it.row == TELEMETRY }) {
             return Result.NotYet("balance and speed can only be drawn side by side in a row of their own")
         }
@@ -167,12 +174,14 @@ object ScreenArrangement {
             val today = when {
                 dock -> TodayBox.DOCK
                 spot.timer -> TodayBox.TELEMETRY_SLOT.takeIf { row == TELEMETRY }
+                // Today's setup card has no room for the demo.
+                spot.demoAfter -> null
                 else -> TODAY_BOXES[row]
             }
             val widgets = row?.items.orEmpty().map { (it as LayoutItem.Widget).widget }
             val foldRank = if (widgets.any { it.level != LayoutLevel.Optional }) null
             else widgets.maxOfOrNull { FOLD_RANKS.indexOfFirst { rank -> it in rank } } ?: FOLD_RANKS.size
-            out += PlanRow(row, today, spot.timer, foldRank)
+            out += PlanRow(row, today, spot.timer, foldRank, spot.demoAfter)
             i += if (dock) 2 else 1
         }
         return out

@@ -117,6 +117,39 @@ class ScreenPlanTest {
     }
 
     @Test
+    fun `the arm setup in setup, in the demo's place, is one space for both`() {
+        val lower = listOf("\"weight-steps\"", deck, """["attachment", "navigate"]""", "\"modes\"", "\"rest\"")
+        val demo = listOf("\"exercise\"", "\"demo\"")
+        val arms = listOf("\"exercise\"", "\"arm-setup\"")
+        fun setup(rows: List<String>) = file(demo, lower).removeSuffix(" } } }") +
+            """, "moments": { "setup": { "upper": ${rows.joinToString(", ", "[", "]")} } } } } }"""
+        val plan = plan(setup(arms))
+        val row = plan.upper.single { it.demoAfter }
+        assertEquals(listOf(LayoutWidget.ARM_SETUP), row.widgets)
+        assertNull(row.today)
+        assertFalse(LayoutWidget.DEMO in plan.omitted)
+        assertFalse(LayoutWidget.ARM_SETUP in plan.omitted)
+        // Without the moment the demo is a row of its own, as before.
+        assertTrue(plan(file(demo, lower)).upper.none { it.demoAfter })
+        val changes = "its rows change between moments in another way than the rest timer taking a row's place"
+        assertNotYet(changes, setup(listOf("\"exercise\"", "\"up-next\"")))
+        assertNotYet(changes, setup(listOf("\"arm-setup\"", "\"exercise\"")))
+    }
+
+    @Test
+    fun `the checker counts the shared space at the arm setup's size`() {
+        val lower = listOf("\"weight-steps\"", deck, """["attachment", "navigate"]""", "\"modes\"", "\"rest\"")
+        val bottom = """, "bottom": ["music", "audio", "program", ["symmetry", "speed"], "coach", "heart-rate", "up-next", "records"]"""
+        fun warnings(text: String) = ScreenLayoutCodec.parse(text).let { (it as? LayoutParseResult.Ok)?.warnings ?: listOf(it.toString()) }
+        val demo = listOf("\"exercise\"", "\"demo\"")
+        val arms = listOf("\"exercise\"", "\"arm-setup\"")
+        val swap = file(demo, lower, extra = bottom).removeSuffix(" } } }") + """, "moments": { "setup": { "upper": ${arms.joinToString(", ", "[", "]")} } } } } }"""
+        assertTrue(warnings(swap).single().startsWith("Not everything"), warnings(swap).single())
+        assertEquals(warnings(file(arms, lower, extra = bottom)), warnings(swap))
+        assertTrue(warnings(file(demo, lower, extra = bottom)) != warnings(swap))
+    }
+
+    @Test
     fun `of two rows that fold alike the lower one goes first`() {
         val plan = plan(file(listOf("\"exercise\""), listOf("\"weight-steps\"", deck, "\"modes\"", """["attachment", "navigate"]""", "\"music\"", "\"heart-rate\"", "\"audio\"", "\"rest\"")))
         // Last the rest timer's own spot, which only gives its room while no timer runs.

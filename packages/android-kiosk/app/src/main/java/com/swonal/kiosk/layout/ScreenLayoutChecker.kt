@@ -134,9 +134,14 @@ object ScreenLayoutChecker {
     private fun rowHeight(row: LayoutRow): Int =
         row.columns.maxOf { column -> column.sumOf { it.minHeightDp } + COLUMN_GAP_DP * (column.size - 1) }
 
-    /** What each spot of [area] needs for the rows [counted]; a spot with none of them needs nothing. */
+    /**
+     * What each spot of [area] needs for the rows [counted]; a spot with none of them needs nothing. A space the arm
+     * setup and the demo share is drawn at the arm setup's size, so that row alone counts.
+     */
     private fun spotHeights(screens: LayoutScreens, area: LayoutArea, counted: (LayoutRow) -> Boolean): List<Int> =
-        LayoutPlan.slots(screens, area).mapNotNull { slot -> slot.rows.values.filter(counted).maxOfOrNull(::rowHeight) }
+        LayoutPlan.slots(screens, area).mapNotNull { slot ->
+            (LayoutPlan.armThenDemo(slot)?.let(::listOf) ?: slot.rows.values).filter(counted).maxOfOrNull(::rowHeight)
+        }
 
     /** What is beside the dial has no card around it. */
     private fun besideHeight(screens: LayoutScreens, area: LayoutArea): Int =
