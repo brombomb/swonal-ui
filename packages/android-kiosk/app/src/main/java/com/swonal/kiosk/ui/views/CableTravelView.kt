@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -33,6 +34,11 @@ class CableTravelView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr) {
 
+    private companion object {
+        /** The share of the way to a new scale covered per drawn frame (about a third of a second). */
+        const val GLIDE = 0.18
+    }
+
     var label: String = "LEFT"
         set(value) {
             field = value
@@ -40,7 +46,12 @@ class CableTravelView @JvmOverloads constructor(
         }
 
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
-    private var travelFraction: Float = 0f
+    private var position = 0.0
+    /** The scale asked for, and the one drawn: it glides there, so the bar never jumps. */
+    private var targetZero = 0.0
+    private var targetSpan = Units.MAX_CABLE_POSITION
+    private var shownZero = 0.0
+    private var shownSpan = Units.MAX_CABLE_POSITION
     private var cachedVelStr: String = "0.0 in/s"
     private var cachedRomStr: String = "ROM 0"
     private var lastVelTenth: Int = Int.MIN_VALUE
@@ -97,25 +108,42 @@ class CableTravelView @JvmOverloads constructor(
         invalidate()
     }
 
+    /** What the bar's bottom ([zero]) and top ([zero] + [span]) stand for, in cable position. */
+    fun setScale(zero: Double, span: Double) {
+        if (zero == targetZero && span == targetSpan) return
+        targetZero = zero
+        targetSpan = span
+        updateRom()
+        invalidate()
+    }
+
+    /** ROM counts from the bar's bottom, so an empty bar reads 0. */
+    private fun updateRom() {
+        val romInt = (position - targetZero).roundToInt().coerceAtLeast(0)
+        if (romInt != lastRomInt) {
+            lastRomInt = romInt
+            cachedRomStr = "ROM $romInt"
+        }
+    }
+
     fun updateCable(newCable: CableData, unit: String) {
-        travelFraction = Units.cableTravelPercent(newCable.position) / 100f
+        position = newCable.position
 
         val velTenth = (newCable.velocity * 10.0).roundToInt()
-        val romInt = newCable.position.roundToInt()
         val unitChanged = unit != lastUnit
 
         if (unitChanged || velTenth != lastVelTenth) {
             lastVelTenth = velTenth
             cachedVelStr = Units.formatVelocity(newCable.velocity, unit)
         }
-        if (romInt != lastRomInt) {
-            lastRomInt = romInt
-            cachedRomStr = "ROM $romInt"
-        }
+        updateRom()
         lastUnit = unit
 
         invalidate()
     }
+
+    private fun glide(from: Double, to: Double): Double =
+        if (abs(to - from) < 1.0) to else from + (to - from) * GLIDE
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val maxH = resources.getDimensionPixelSize(com.swonal.kiosk.R.dimen.kiosk_cable_height)
@@ -196,6 +224,12 @@ class CableTravelView @JvmOverloads constructor(
         canvas.drawRoundRect(outerRect, cachedOuterRadius, cachedOuterRadius, trackBorderPaint)
 
         // Traveling puck geometry
+        if (shownZero != targetZero || shownSpan != targetSpan) {
+            shownZero = glide(shownZero, targetZero)
+            shownSpan = glide(shownSpan, targetSpan)
+            postInvalidateOnAnimation()
+        }
+        val travelFraction = Units.cableTravelPercent(position, shownZero, shownSpan) / 100f
         val availableTravel = (innerRect.height() - cachedPuckH).coerceAtLeast(0f)
         val puckBottom = innerRect.bottom - travelFraction * availableTravel
         val puckTop = puckBottom - cachedPuckH

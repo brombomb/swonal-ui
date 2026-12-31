@@ -1791,6 +1791,12 @@ class MainActivity : AppCompatActivity() {
                 // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
+                launch {
+                    repo.cableScaleFlow.collect {
+                        binding.leftCableBar.setScale(it.leftZero, it.span)
+                        binding.rightCableBar.setScale(it.rightZero, it.span)
+                    }
+                }
 
                 // 1b*. COMPLETED REPS: the count's full reps, and beside them the reps an assist made lighter
                 // ("+3 Burnout"). The repository publishes the correction first, so the label never names

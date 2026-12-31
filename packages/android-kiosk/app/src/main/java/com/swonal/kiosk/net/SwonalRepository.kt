@@ -1326,6 +1326,9 @@ class SwonalRepository(
      */
     private val _setRepCountFlow = MutableStateFlow(0)
     val setRepCountFlow: StateFlow<Int> = _setRepCountFlow.asStateFlow()
+    private val _cableScaleFlow = MutableStateFlow(CableScale.ARM)
+    /** What the cable bars' bottom and top stand for ([CableRangeModel]); display only. */
+    val cableScaleFlow: StateFlow<CableScale> = _cableScaleFlow.asStateFlow()
 
     /**
      * The lifter's +1 / −1 correction included in [setRepCountFlow] ([SetRepTracker.adjustment]),
@@ -1410,6 +1413,7 @@ class SwonalRepository(
     private val telemetryLock = Any()
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
+    private val cableRange = CableRangeModel()
     private val assistedRepTracker = AssistedRepTracker()
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
@@ -3581,6 +3585,13 @@ class SwonalRepository(
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
             publishSetRepsLocked()
+            if (live) {
+                cableRange.onFrame(
+                    frame.weightEnabled && !frame.linkLost, frame.leftCable.position, frame.rightCable.position,
+                    setRepTracker.generation, arrivedAtMs
+                )
+                _cableScaleFlow.value = cableRange.scale
+            }
             if (frame.weightEnabled) weightOnFramesSeen.incrementAndGet()
             _telemetryFlow.value = frame
             // The daemon's own mode is shown now, not a pick no link carried.
