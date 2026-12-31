@@ -199,6 +199,10 @@ class CloudSyncManager(
         }
     }
 
+    /** The server URL whose time [SwonalDatabase.noteServerTime] holds. */
+    @Volatile
+    private var serverTimeBase: String? = null
+
     fun startOrReconfigure() {
         stop()
         if (!isEnabled()) {
@@ -257,6 +261,9 @@ class CloudSyncManager(
         syncWs?.cancel()
         syncWs = null
         warnedProtocolVersion = null
+        // Standalone mode or a new server URL: layout revisions go back to this clock until the next pull.
+        db.clearServerTime()
+        serverTimeBase = null
     }
 
     fun requestDebouncedSync() {
@@ -281,6 +288,11 @@ class CloudSyncManager(
         }
         val peer = capturePeer()
         val base = peer.base
+        // Another server's time doesn't apply to this one.
+        if (serverTimeBase != null && serverTimeBase != base) {
+            db.clearServerTime()
+            serverTimeBase = null
+        }
         val res = runCatching {
             val programTargets = checkRemoteHealthProtocol(peer)
             peer.verify()
@@ -313,7 +325,13 @@ class CloudSyncManager(
             } else {
                 db.getSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS)?.toLongOrNull() ?: 0L
             }
-            val pulled = fetchPullBundle(peer, sinceMs = cursor)
+            var pulled = fetchPullBundle(peer, sinceMs = cursor)
+            // The first pull from a server that keeps Workout Screen layouts is a full one: a delta pull would
+            // never list a layout set there before this kiosk could read the field, as the cursor passed it.
+            val newLayoutPeer = pulled.screenPrefsSync && db.getSetting(SETTING_SCREEN_PREFS_SERVER) != base
+            if (newLayoutPeer && cursor != 0L) pulled = fetchPullBundle(peer, sinceMs = 0L)
+            // When the pull came in (applying it takes time), for the server's time (layout revisions).
+            val pulledAtElapsed = db.elapsedClock()
             val protectedIds = if (programTargets) emptySet() else db.programTargetTemplateIds()
             val pull = pulled.copy(templates = pulled.templates.filterNot { it.id in protectedIds })
             // Stopping the scheduler alone does not invalidate a full pull already
@@ -322,6 +340,8 @@ class CloudSyncManager(
                 authorized = peer::sameConfiguration, inProgress = ::inProgressSessionIds)
             check(peer.sameConfiguration()) { "Sync settings changed" }
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, pull.serverTimeMs.toString())
+            db.noteServerTime(pull.serverTimeMs, pulledAtElapsed)
+            serverTimeBase = base
             if (fullProgramPull) db.setSetting("program_targets_sync_base", base)
             if (isInitialSync) {
                 db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
@@ -334,6 +354,7 @@ class CloudSyncManager(
                 runCatching { syncMediaFromServer(base, dir) }
             }
             onDataPulled()
+            resendScreenPrefsOnceKept(peer, pull, programTargets)
             if (peer.current()) scheduleCatalogSync(peer, pull.programCatalogSha256)
         }
 
@@ -534,6 +555,26 @@ class CloudSyncManager(
         object Missing : ThemeFetch()
         object Failed : ThemeFetch()
         class Library(val revision: Long, val themes: List<LibraryThemeRecord>, val etag: String?) : ThemeFetch()
+    }
+
+    /**
+     * The first time this server is seen keeping Workout Screen layouts ([com.swonal.kiosk.db.SyncPullResponse.screenPrefsSync]),
+     * every layout here is sent again: an older server dropped them from earlier pushes yet answered 200, so
+     * they were marked clean (a layout moved from SharedPreferences included), and a pull only carries what
+     * the server has. The server keeps the newer layout revision, so this never overwrites a newer change. Once
+     * per server URL, until a pull comes without the flag (the server went back to an older version): then it is
+     * done again the next time the flag is seen.
+     */
+    private suspend fun resendScreenPrefsOnceKept(
+        peer: Peer, pull: com.swonal.kiosk.db.SyncPullResponse, programTargets: Boolean
+    ) {
+        if (!pull.screenPrefsSync) {
+            if (db.getSetting(SETTING_SCREEN_PREFS_SERVER) != null) db.deleteSetting(SETTING_SCREEN_PREFS_SERVER)
+            return
+        }
+        if (db.getSetting(SETTING_SCREEN_PREFS_SERVER) == peer.base) return
+        if (db.markScreenPrefsForResend() > 0) pushDirtyRows(peer, programTargets, mutableMapOf())
+        db.setSetting(SETTING_SCREEN_PREFS_SERVER, peer.base)
     }
 
     /** Pushes dirty rows, retaining native templates until the peer can preserve their targets. */
@@ -1153,6 +1194,9 @@ class CloudSyncManager(
             }.distinctBy { it.id }
             return revision to records
         }
+
+        /** The server URL the Workout Screen layouts were last all sent to ([resendScreenPrefsOnceKept]). */
+        const val SETTING_SCREEN_PREFS_SERVER = "screen_prefs_resent_to_server"
 
         /**
          * Monotonic sync wire protocol version shared with `packages/server-app` (`SYNC_PROTOCOL_VERSION`).

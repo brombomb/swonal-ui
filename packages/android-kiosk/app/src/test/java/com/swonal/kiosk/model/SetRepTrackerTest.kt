@@ -265,6 +265,21 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a Free Lift set goes on until it is logged, one pause or two, its correction kept`() {
+        val tracker = SetRepTracker()
+        val free = Int.MAX_VALUE
+        assertEquals(12, tracker.engagement(12, free))
+        assertEquals(15, tracker.engagement(3, free))
+        assertTrue(tracker.adjust(-1))
+        assertEquals(16, tracker.engagement(2, free))
+        assertEquals(14, tracker.pausedReps, "the reps held at the last pause, the correction included")
+        assertEquals(2, tracker.engagement(2, free, lb = 45.0), "another weight: a set of its own")
+        assertEquals(1, tracker.engagement(1, free, lb = 45.0, mode = "chains"), "another mode")
+        tracker.reset()
+        assertEquals(2, tracker.engagement(2, free, lb = 45.0, mode = "chains"), "logged: the next starts at 0")
+    }
+
+    @Test
     fun `a set at its target, or with no target, is replaced by the next engagement`() {
         for (target in listOf<Int?>(5, 4, null)) {
             val tracker = SetRepTracker()

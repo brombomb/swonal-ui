@@ -31,6 +31,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
+import { isWorkoutScreenPrefs, WorkoutScreenPrefs, WorkoutScreenSaver } from '../utils/workoutScreen';
 import {
   AccessoryDeclaration,
   heldButtonEngageNotice,
@@ -164,6 +165,7 @@ import {
   takeSessionPrs,
   totalRepsOf,
   trackSetReps,
+  continueBelowOf,
 } from '../utils/setReps';
 
 interface SpotifySdkPlayer {
@@ -474,6 +476,9 @@ export function useSwonalState() {
   const [demoPipMap, setDemoPipMap] = useState<Record<string, boolean>>({});
   // Bumped on every `themes_updated` broadcast, so the Themes page refetches the household theme library.
   const [themesRevision, setThemesRevision] = useState(0);
+  // Each lifter's Workout Screen layout as the server has it: null = never set (today's screen), absent = not loaded.
+  const [screenPrefsMap, setScreenPrefsMap] = useState<Record<string, WorkoutScreenPrefs | null>>({});
+  const screenPrefsSaversRef = useRef<Record<string, WorkoutScreenSaver>>({});
   const [overloadSuggestion, setOverloadSuggestion] = useState<OverloadSuggestion | null>(null);
   const [vbtMetrics, setVbtMetrics] = useState<VbtMetrics>({
     currentVelocity: 0,
@@ -748,6 +753,41 @@ export function useSwonalState() {
   activeUnitRef.current = activeUnit;
   const activeProviderId = activeUser?.preferredMusicProvider || 'spotify';
   const showDemoPip = activeUser ? (demoPipMap[activeUser.id] ?? true) : true;
+  /** The lifter's Workout Screen saver (WorkoutScreenSaver): saves, echoes and stale fetches. */
+  const screenPrefsSaverFor = useCallback((uid: string): WorkoutScreenSaver => {
+    const savers = screenPrefsSaversRef.current;
+    savers[uid] ??= new WorkoutScreenSaver(
+      (next, signal) =>
+        fetch(`/api/users/${encodeURIComponent(uid)}/screen-prefs`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ screenPrefs: next }),
+          signal,
+        })
+          .then((r) => r.ok)
+          .catch(() => false),
+      () => loadScreenPrefsRef.current(uid)
+    );
+    return savers[uid];
+  }, []);
+  /** Reads a lifter's stored Workout Screen layout (null = never set); a choice made meanwhile wins. */
+  const loadScreenPrefs = useCallback(
+    (uid: string) => {
+      const stillCurrent = screenPrefsSaverFor(uid).beginLoad();
+      void fetch(`/api/users/${encodeURIComponent(uid)}/screen-prefs`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { screenPrefs?: unknown } | null) => {
+          if (!data || !stillCurrent()) return;
+          const prefs = isWorkoutScreenPrefs(data.screenPrefs) ? data.screenPrefs : null;
+          setScreenPrefsMap((prev) => ({ ...prev, [uid]: prefs }));
+        })
+        .catch(() => {});
+    },
+    [screenPrefsSaverFor]
+  );
+  const loadScreenPrefsRef = useRef(loadScreenPrefs);
+  loadScreenPrefsRef.current = loadScreenPrefs;
+  const activeScreenPrefs: WorkoutScreenPrefs | null | undefined = activeUser ? screenPrefsMap[activeUser.id] : undefined;
 
   const currentStep: RoutineStep | null = useMemo(() => {
     if (routineSteps.length === 0) return null;
@@ -841,6 +881,9 @@ export function useSwonalState() {
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
   repCueTargetRef.current = activeTemplateName && currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null;
+  // Whether a paused set goes on (continueBelowOf). In a routine: one is installed, not just shown.
+  const pausedSetRef = useRef<{ exercise: typeof activeExercise; inRoutine: boolean }>({ exercise: activeExercise, inRoutine: false });
+  pausedSetRef.current = { exercise: activeExercise, inRoutine: installedSteps.length > 0 };
   // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
   // reps counted on it get no countdown cues (repCueTarget).
   const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
@@ -1503,8 +1546,9 @@ export function useSwonalState() {
           }
         })
         .catch(() => {});
+      loadScreenPrefs(uid);
     }
-  }, [activeUser?.id, activeProviderId, refreshUserHistory, refreshMusic]);
+  }, [activeUser?.id, activeProviderId, refreshUserHistory, refreshMusic, loadScreenPrefs]);
 
   // Both hosts send session and telemetry snapshots separately on connection.
   // Until both arrive, the previous socket's timer and weight are stale.
@@ -1694,12 +1738,11 @@ export function useSwonalState() {
             // of date (the kiosk treats it the same way).
             const repsBefore = setRepTrackerRef.current.setReps;
             const generationBefore = setRepTrackerRef.current.generation;
-            // A routine set paused before its target goes on from its held count (SetRepTracker).
-            const continueBelow = repCueTarget(
-              repCueTargetRef.current,
-              loggedSetMarkRef.current,
-              setKeyRef.current,
-              generationBefore
+            // A paused set goes on from its held count (SetRepTracker).
+            const continueBelow = continueBelowOf(
+              pausedSetRef.current.exercise,
+              pausedSetRef.current.inRoutine,
+              repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore)
             );
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
@@ -1997,6 +2040,17 @@ export function useSwonalState() {
               ...prev,
               [msg.userId as string]: Boolean(msg.enabled),
             }));
+          } else if (
+            msg.type === 'screen_prefs_updated' &&
+            typeof msg.userId === 'string' &&
+            isWorkoutScreenPrefs(msg.screenPrefs)
+          ) {
+            const prefs = msg.screenPrefs;
+            const uid = msg.userId as string;
+            // An echo of this Companion's own save in progress would jump the buttons back: skipped.
+            if (screenPrefsSaversRef.current[uid]?.onRemote(prefs) ?? true) {
+              setScreenPrefsMap((prev) => ({ ...prev, [uid]: prefs }));
+            }
           } else if (msg.type === 'set_logged' || msg.type === 'partner_rotated') {
             const current = loggedSetMatchRef.current;
             if (
@@ -3178,6 +3232,21 @@ export function useSwonalState() {
     [activeUser?.id]
   );
 
+  /**
+   * Saves the active lifter's Workout Screen layout. Shown here at once; saves run one at a time and the
+   * latest choice wins (WorkoutScreenSaver). The kiosk applies it once the weight is off. A failed save
+   * shows the stored layout again.
+   */
+  const setActiveScreenPrefs = useCallback(
+    (prefs: WorkoutScreenPrefs): Promise<boolean> => {
+      if (!activeUser?.id) return Promise.resolve(false);
+      const uid = activeUser.id;
+      setScreenPrefsMap((prev) => ({ ...prev, [uid]: prefs }));
+      return screenPrefsSaverFor(uid).save(prefs);
+    },
+    [activeUser?.id, screenPrefsSaverFor]
+  );
+
   const deleteUser = useCallback(
     async (userId: string): Promise<{ ok: boolean; error?: string }> => {
       const resp = await fetch(`/api/users/${encodeURIComponent(userId)}`, {
@@ -3392,6 +3461,8 @@ export function useSwonalState() {
     toggleSoundMuted,
     showDemoPip,
     setShowDemoPip,
+    activeScreenPrefs,
+    setActiveScreenPrefs,
     activeExercise,
     missingExerciseId,
     activeExercisePr,

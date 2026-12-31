@@ -163,8 +163,10 @@ describe('runStartupSchemaUpgrades', () => {
       $queryRawUnsafe: async (sql: string) => {
         if (!sql.includes('"User"')) return [{ name: 'id' }];
         pragmaCalls++;
-        // First look: missing. After the failed ALTER: the other process has added it.
-        return pragmaCalls === 1 ? [{ name: 'id' }] : [{ name: 'id' }, { name: 'weekStart' }];
+        // First look: missing. After the failed ALTER: the other process has added them.
+        return pragmaCalls === 1
+          ? [{ name: 'id' }]
+          : [{ name: 'id' }, { name: 'weekStart' }, { name: 'screenPrefsJson' }, { name: 'screenPrefsUpdatedAtMs' }, { name: 'screenPrefsChangedAt' }];
       },
       $executeRaw: async () => 0,
       $executeRawUnsafe: async (sql: string) => {

@@ -58,6 +58,7 @@ import {
   getExperimentalModesEnabled,
   setExperimentalModesEnabled,
 } from './services/runtimeSettings';
+import { sweepOrphanedLifterRows } from './services/lifterRows';
 import { sessionCoordinator } from './services/sessionState';
 import { ACCESSORIES, declarationOwnerOf, declarationRequestOf, expectedAccessoryOf } from './accessories';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
@@ -157,6 +158,17 @@ export async function createSwonalServer(
     await upgradeLibrarySlots();
   } catch {
     console.warn('[programs] Could not refresh legacy library workouts. Keeping saved templates.');
+  }
+
+  // Routines and friends a removed lifter left live (before removal flagged them). A failure is
+  // logged, not fatal: the lists already skip them.
+  try {
+    const swept = await sweepOrphanedLifterRows(prisma);
+    if (swept.templates + swept.friends > 0) {
+      console.log(`[users] removed ${swept.templates} routine(s) and ${swept.friends} friend(s) of deleted lifters`);
+    }
+  } catch (err) {
+    console.error('[users] orphaned routine sweep failed:', err);
   }
 
   // Never auto-seed dummy profiles (Alex & Taylor) on startup. Built-in exercises are already
@@ -398,6 +410,8 @@ export async function createSwonalServer(
       payload.type === 'program_shelf_updated' ||
       payload.type === 'users_updated' ||
       payload.type === 'user_updated' ||
+      // A Workout Screen layout changed (Companion): stored with a new profile revision, which a pull brings in.
+      payload.type === 'screen_prefs_updated' ||
       payload.type === 'templates_updated' ||
       payload.type === 'exercises_updated'
     ) {
