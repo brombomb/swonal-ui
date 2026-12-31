@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isBarTilt } from '../src/client/src/types';
+import { shownCutout, withoutBarTilt } from '../src/client/src/utils/safetyNotice';
 import { assistAddsToMode, pillModePick } from '../src/client/src/utils/modePicks';
 
 // No React test harness: pin the web kiosk's order, and what must not reach its load dial, from the source.
 const view = fs
   .readFileSync(path.resolve(__dirname, '../src/client/src/components/KioskView.tsx'), 'utf8')
   .replace(/\r\n/g, '\n');
+const hook = fs.readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8');
 const stage = view.slice(view.indexOf('<main '), view.indexOf('</main>'));
 const at = (text: string): number => {
   const i = stage.indexOf(text);
@@ -77,5 +80,29 @@ describe('SAFETY nothing covers or moves the web kiosk WEIGHT OFF', () => {
     expect(cutout).toBeGreaterThanOrEqual(0);
     expect(cutout).toBeLessThan(view.indexOf('<main '));
     expect(view.slice(cutout - 200, cutout)).toContain('absolute inset-x-0 top-4');
+  });
+
+  it('shows a bar tilt as a plain notice that goes once the weight is back on, and any other cutout in red', () => {
+    expect(isBarTilt({ reason: 'BAR_TILT_CUTOUT', timestamp: 1 })).toBe(true);
+    expect(isBarTilt({ reason: 'WATCHDOG_TIMEOUT', timestamp: 1 })).toBe(false);
+    expect(isBarTilt(null)).toBe(false);
+    expect(view).toContain("tilt ? 'surface-card' : `border-2 border-red-500");
+    expect(hook).toContain('setSafetyEvent((shown) => shownCutout(shown, cutout));');
+  });
+
+  it('ends a bar tilt as a live frame shows the weight back on, and no other cutout', () => {
+    const live = hook.slice(hook.indexOf('if (!frame.snapshot) {'));
+    expect(live).toMatch(/if \(frame\.weight_enabled && !prevWeightEnabledRef\.current\) \{[^}]*setSafetyEvent\(withoutBarTilt\);\s*\}/);
+    expect(withoutBarTilt({ reason: 'BAR_TILT_CUTOUT', timestamp: 1 })).toBeNull();
+    const other = { reason: 'WATCHDOG_TIMEOUT', timestamp: 1 };
+    expect(withoutBarTilt(other)).toBe(other);
+  });
+
+  it('keeps a cutout that still has to be acknowledged when a bar tilt follows it', () => {
+    const tilt = { reason: 'BAR_TILT_CUTOUT', timestamp: 2 };
+    const other = { reason: 'WATCHDOG_TIMEOUT', timestamp: 1 };
+    expect(shownCutout(other, tilt)).toBe(other);
+    expect(shownCutout(tilt, other)).toBe(other);
+    expect(shownCutout(null, tilt)).toBe(tilt);
   });
 });

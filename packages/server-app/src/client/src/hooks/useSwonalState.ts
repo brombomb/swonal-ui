@@ -167,6 +167,7 @@ import {
   trackSetReps,
   continueBelowOf,
 } from '../utils/setReps';
+import { shownCutout, withoutBarTilt } from '../utils/safetyNotice';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -1760,6 +1761,8 @@ export function useSwonalState() {
               if (isCommandDaemonReading(frame, daemonLinkIdRef.current)) owedLoadReading(frame, messageSeq);
               if (frame.weight_enabled && !prevWeightEnabledRef.current) {
                 soundEngine.playWeightEngage();
+                // However the weight came back on (here, the machine, a handle): the bar tilt before it is over.
+                setSafetyEvent(withoutBarTilt);
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
                 soundEngine.playWeightDisengage();
                 weightOffCueAtRef.current = performance.now();
@@ -2014,11 +2017,12 @@ export function useSwonalState() {
               showMotorNotice(held);
               return;
             }
-            setSafetyEvent({
+            const cutout = {
               reason: String(msg.reason || 'SAFETY_CUTOUT'),
               delta: typeof msg.delta === 'number' ? msg.delta : undefined,
               timestamp: Date.now(),
-            });
+            };
+            setSafetyEvent((shown) => shownCutout(shown, cutout));
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
           } else if (msg.type === 'experimental_modes_updated') {
             if (typeof msg.enabled === 'boolean') {

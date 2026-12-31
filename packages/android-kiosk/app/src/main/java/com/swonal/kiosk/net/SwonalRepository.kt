@@ -128,6 +128,7 @@ data class KioskUiState(
     val prsUserId: String? = null,
     val overloadSuggestion: OverloadSuggestion? = null,
     val lastPrBanner: String? = null,
+    /** The last safety cutout, until acknowledged; a bar tilt also ends as the weight comes back on. */
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
     val intervalSeconds: Int? = null,
@@ -323,6 +324,10 @@ data class KioskUiState(
             remembered = userId?.let { rememberedAccessories[ExerciseSettingsPolicy.rememberedAccessoryKey(it, exercise.id)] },
             userDefault = userId?.let { preferredAccessories[it] }
         )
+
+    /** Whether turning the weight on waits for [safetyEvent] to be acknowledged. */
+    val cutoutHoldsEngage: Boolean
+        get() = safetyEvent != null && !safetyEvent.isBarTilt
 
     val currentStep: RoutineStep?
         get() = routineSteps.getOrNull(currentStepIdx)
@@ -4477,7 +4482,8 @@ class SwonalRepository(
         }
         // A countdown that ran out just before the cutout is never logged (re-armed for after it).
         synchronized(telemetryLock) {
-            _uiStateFlow.update { it.copy(safetyEvent = event) }
+            // A bar tilt never replaces a cutout that still has to be acknowledged
+            _uiStateFlow.update { if (event.isBarTilt && it.cutoutHoldsEngage) it else it.copy(safetyEvent = event) }
             dropPendingAutoCompleteFire()
             // Auto-Adjust: the lift this cutout counts for is never adjusted, also one already noted
             cutouts.onCutout(liftSeq.get(), monotonicNowMs())
@@ -4861,7 +4867,7 @@ class SwonalRepository(
      * Explicit idempotent engage/disengage:
      * - If either server or local telemetry reports engaged, or the motor software isn't answering
      *   ([isMotorSoftwareUnreachable]) -> ALWAYS disengage immediately (zero debounce), as a WEIGHT OFF press
-     * - If idle -> requires unlocked auth, acknowledged safetyEvent, and 350ms enable debounce, then sends `enable_weight`
+     * - If idle -> requires unlocked auth, acknowledged safetyEvent (not for a bar tilt), and 350ms enable debounce, then sends `enable_weight`
      */
     fun toggleWeight() = toggleWeight(motorUnreachable = isMotorSoftwareUnreachable())
 
@@ -4924,7 +4930,7 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unlock Swonal before engaging weight"))
             return
         }
-        if (ui.safetyEvent != null) {
+        if (ui.cutoutHoldsEngage) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Acknowledge safety cutout banner before re-engaging"))
             return
         }
@@ -9175,6 +9181,11 @@ class SwonalRepository(
         // target): a logged lift's reps no longer in it
         consumedRepsGeneration = -1L
         if (launchRestoreSawWeightOff) markLaunchRestoreTakenOver()
+        // However the weight came back on (the dial, a handle, a phone): the bar tilt before it is over. Only here, as
+        // the weight goes from off to on: its off frame can come in before or after the cutout itself
+        if (_uiStateFlow.value.safetyEvent?.isBarTilt == true) {
+            _uiStateFlow.update { if (it.safetyEvent?.isBarTilt == true) it.copy(safetyEvent = null) else it }
+        }
     }
 
     /**

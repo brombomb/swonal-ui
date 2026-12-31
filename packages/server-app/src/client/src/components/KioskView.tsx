@@ -102,6 +102,7 @@ import {
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
   modeSupportsModifier,
+  isBarTilt,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesTag, upNextLabel } from '../utils/sidesLabel';
@@ -1072,6 +1073,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     }
   };
 
+  const tilt = isBarTilt(safetyEvent);
   const isLightTheme =
     activeUser?.themeMode === 'light' ||
     (activeUser?.themeMode === 'system' &&
@@ -1543,34 +1545,35 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         <div className="absolute inset-x-0 top-4 space-y-3">
         {safetyEvent && (
           <div
-            className={`border-2 border-red-500 rounded-2xl px-6 py-4 flex items-center justify-between ${
-              isLightTheme ? 'text-red-800' : 'text-red-300'
+            className={`rounded-2xl px-6 py-4 flex items-center justify-between ${
+              tilt ? 'surface-card' : `border-2 border-red-500 ${isLightTheme ? 'text-red-800' : 'text-red-300'}`
             }`}
             style={{
-              background: 'linear-gradient(rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.15)), var(--bg-canvas)',
+              background: tilt ? 'var(--bg-canvas)' : 'linear-gradient(rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.15)), var(--bg-canvas)',
             }}
           >
             <div className="flex items-center gap-3">
-              <AlertTriangle size={28} className="text-red-400 shrink-0" />
+              {tilt ? <Info size={28} className="shrink-0" style={{ color: 'var(--accent-ink)' }} /> : <AlertTriangle size={28} className="text-red-400 shrink-0" />}
               <div>
                 <p className="text-lg font-black tracking-wide">
-                  SAFETY CUTOUT TRIGGERED: {safetyEvent.reason}
+                  {tilt ? 'Bar tilted' : `SAFETY CUTOUT TRIGGERED: ${safetyEvent.reason}`}
                 </p>
                 <p className="text-sm opacity-90">
-                  Resistance safely disabled
-                  {safetyEvent.delta !== undefined
-                    ? ` (Bar cable imbalance Δ ${safetyEvent.delta})`
-                    : ''}
-                  . Level the bar before re-engaging weight.
+                  {!tilt
+                    ? 'Resistance safely disabled. Check the cables before re-engaging weight.'
+                    : telemetry.weight_enabled
+                      ? "The bar wasn't level, so the weight is turning off."
+                      : "The bar wasn't level, so the weight turned off. Level it and turn the weight back on."}
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={clearSafetyEvent}
-              className="px-4 py-2 rounded-xl bg-red-500/30 hover:bg-red-500/40 font-bold text-sm"
+              className={`px-4 py-2 rounded-xl font-bold text-sm ${tilt ? '' : 'bg-red-500/30 hover:bg-red-500/40'}`}
+              style={tilt ? { background: 'var(--bg-elevated)' } : undefined}
             >
-              Acknowledge
+              {tilt ? 'OK' : 'Acknowledge'}
             </button>
           </div>
         )}

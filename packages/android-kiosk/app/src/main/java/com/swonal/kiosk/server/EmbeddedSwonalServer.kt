@@ -983,14 +983,14 @@ class EmbeddedSwonalServer(
                     }
                 }
                 "enable_weight" -> {
-                    if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
+                    if (repo.isUiAliveForWatchdog() && !repo.uiStateFlow.value.cutoutHoldsEngage) {
                         repo.setWeightEnabled(true)
                     }
                 }
                 "toggle_weight" -> {
                     if (repo.isWeightCurrentlyEngaged()) {
                         repo.disableWeight()
-                    } else if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
+                    } else if (repo.isUiAliveForWatchdog() && !repo.uiStateFlow.value.cutoutHoldsEngage) {
                         repo.setWeightEnabled(true)
                     }
                 }
