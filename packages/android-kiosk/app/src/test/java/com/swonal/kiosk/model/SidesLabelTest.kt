@@ -69,6 +69,8 @@ class SidesLabelTest {
     @Test
     fun `the Up next heading carries the sides word, so a cut-off meta line can't hide it`() {
         assertEquals("UP NEXT · ONE SIDE", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE))
+        // A per-side step names its side in the heading, not at the end of the line that gets cut off.
+        assertEquals("UP NEXT · SIDE 2", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE, 2))
         assertEquals("UP NEXT · ALTERNATING", SidesLabel.upNextLabel(ExerciseFields.SIDES_ALTERNATING))
         assertEquals("UP NEXT", SidesLabel.upNextLabel(ExerciseFields.SIDES_TOGETHER))
         assertEquals("UP NEXT", SidesLabel.upNextLabel(null))
@@ -89,6 +91,16 @@ class SidesLabelTest {
         assertEquals(today, SidesLabel.setLine(step(), ExerciseFields.SIDES_TOGETHER))
         assertEquals(today, SidesLabel.setLine(step(), null))
         assertEquals(today, SidesLabel.setLine(step(), "both"))
+    }
+
+    @Test
+    fun `a per-side step names its side instead of the one-side suffix`() {
+        val side1 = step(setNumber = 1, totalSets = 2, targetReps = 10).copy(side = 1)
+        val side2 = side1.copy(side = 2)
+        assertEquals("Set 1 of 2 • Side 1 of 2 • Target 10 reps", SidesLabel.setLine(side1, ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals("Set 1 of 2 • Side 2 of 2 • Target 10 reps", SidesLabel.setLine(side2, ExerciseFields.SIDES_ONE_SIDE))
+        // A one-side move run one step per set (perSide: false) keeps "· one side".
+        assertEquals("Set 1 of 2 • Target 10 reps · one side", SidesLabel.setLine(side1.copy(side = null), ExerciseFields.SIDES_ONE_SIDE))
     }
 
     @Test

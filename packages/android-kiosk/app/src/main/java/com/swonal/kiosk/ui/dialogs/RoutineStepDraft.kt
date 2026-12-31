@@ -35,8 +35,17 @@ internal data class RoutineStepDraft(
     val sourceSet: String? = null,
     /** A program step's load as a % of the lifter's working weight (kept only on AUTO steps). */
     val programLoadPct: Double? = null,
-    val targetSeconds: Int? = null
+    val targetSeconds: Int? = null,
+    /** Each set as Side 1 + Side 2; null = follow the exercise (one-side moves: yes). See [WorkoutBlockItem.perSide]. */
+    var perSide: Boolean? = null
 ) {
+    /** What of a program's prescription this step has, for [Units.perSideByDefault]. */
+    fun prescription(): WorkoutBlockItem = WorkoutBlockItem(
+        exerciseId = exerciseId, setTargets = setTargets, sourceSet = sourceSet,
+        // As saved: a load % goes when the lifter types a weight
+        programLoadPct = programLoadPct.takeIf { autoWeight }, targetSeconds = targetSeconds
+    )
+
     /** Whether the step's move is a Smart Bar move in [exercises] (the library now). */
     fun isBarMove(exercises: List<Exercise>): Boolean = BarWeight.isBarMove(exerciseId, exercises)
 
@@ -94,7 +103,8 @@ internal data class RoutineStepDraft(
         autoWeight = autoWeight,
         sourceSet = sourceSet,
         programLoadPct = programLoadPct.takeIf { autoWeight },
-        targetSeconds = targetSeconds
+        targetSeconds = targetSeconds,
+        perSide = perSide
     )
 
     companion object {
@@ -113,7 +123,8 @@ internal data class RoutineStepDraft(
             setTargets = item.setTargets, note = item.note,
             sourceSet = item.sourceSet,
             programLoadPct = item.programLoadPct,
-            targetSeconds = item.targetSeconds
+            targetSeconds = item.targetSeconds,
+            perSide = item.perSide
         )
     }
 }

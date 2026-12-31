@@ -19,6 +19,7 @@ import com.swonal.kiosk.db.history.WorkoutDetailExercise
 import com.swonal.kiosk.db.history.WorkoutDetailRules
 import com.swonal.kiosk.db.history.workoutDetail
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
@@ -182,7 +183,8 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             // A Smart Bar move's sets show the bar total ([BarWeight]); they are stored per arm.
             val bar = BarWeight.isBarMove(ex.exerciseId, host.repo.uiStateFlow.value.exercises)
             ex.comparison?.let { cmp -> ex.best?.let { addView(comparisonLine(host, cmp, it.weightLb, it.reps, ex.bodyweight, unit, bar)) } }
-            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit, editable, bar)) }
+            val setNumbers = PerSide.setNumbers(ex.sets.map { it.side })
+            ex.sets.forEachIndexed { i, set -> addView(setRow(host, setNumbers[i], set, ex, unit, editable, bar)) }
         }
     }
 
@@ -247,19 +249,22 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                     addView(text(ctx, line, 13f, SwonalFonts.monoMedium(ctx), p.textMuted).apply { fontFeatureSettings = "tnum" })
                 }
             })
+            set.side?.let { addView(tag(host, "SIDE $it", p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
             if (set.id in ex.prSetIds) addView(tag(host, "PR", p.successPillDrawable(d, 8f, interactive = false), p.successText))
             addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
             if (editable) {
-                val label = "${ex.name ?: "Unknown exercise"} · Set $index"
-                addView(actionButton(host, "Edit", destructive = false, description = "Edit set $index") {
+                // A set's two sides share its number: the side tells their buttons and prompts apart.
+                val name = "set $index" + set.side?.let { ", side $it" }.orEmpty()
+                val label = "${ex.name ?: "Unknown exercise"} · Set $index" + set.side?.let { " · Side $it" }.orEmpty()
+                addView(actionButton(host, "Edit", destructive = false, description = "Edit $name") {
                     host.showDialog(
                         SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, editLabel(label, set), barTotal = bar),
                         SetEditDialog.TAG
                     )
                 })
-                addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
+                addView(actionButton(host, "Delete", destructive = true, description = "Delete $name") {
                     host.showDialog(
                         HistoryDeleteDialog.forSet(set.id, "$label · ${oneLine(set, ex.bodyweight, unit, bar)}"),
                         HistoryDeleteDialog.TAG

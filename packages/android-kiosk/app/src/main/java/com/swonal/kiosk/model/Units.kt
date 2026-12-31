@@ -328,14 +328,55 @@ object Units {
 
     private fun validProgramLoad(pct: Double?) = pct == null || pct.isFinite() && pct in 1.0..100.0
 
-    fun flattenTemplateBlocks(blocks: List<WorkoutBlock>): List<RoutineStep> {
+    /**
+     * The rest after the first side of a per-side set: the short "Switch sides" pause, never longer
+     * than the set's own rest (0 = no timer). Same value in server-app's workoutHistory and the web's
+     * utils/perSide (packages/catalog/fixtures/per-side-steps.json checks all three).
+     */
+    const val SWITCH_SIDES_REST_SECONDS = 10
+
+    /** Whether each exercise (by id) is a one-side move, by its effective sides; unknown ids are not. */
+    fun oneSideLookup(exercises: List<Exercise>): (String) -> Boolean {
+        val oneSide = exercises.filter { it.sides == ExerciseFields.SIDES_ONE_SIDE }.mapTo(HashSet()) { it.id }
+        return { id -> id in oneSide }
+    }
+
+    /**
+     * Whether [item] is a program's prescription (its source set, load %, per-set targets or seconds say
+     * so; only a program writes those). A program writes each side of a one-side move as its own set
+     * (docs/PROGRAM_UPLOAD.md), so its sets run as written and never split by themselves.
+     */
+    fun isProgramPrescription(item: WorkoutBlockItem): Boolean =
+        item.sourceSet != null || item.programLoadPct != null || item.setTargets != null || item.targetSeconds != null
+
+    /** Whether [item]'s sets split into sides when it doesn't say: a [oneSideMove] outside a library program. */
+    fun perSideByDefault(item: WorkoutBlockItem, oneSideMove: Boolean): Boolean =
+        oneSideMove && !isProgramPrescription(item)
+
+    /** Whether [item] runs each set as two steps: its own [WorkoutBlockItem.perSide], else [perSideByDefault]. */
+    fun runsPerSide(item: WorkoutBlockItem, isOneSide: (String) -> Boolean): Boolean =
+        item.perSide ?: perSideByDefault(item, isOneSide(item.exerciseId))
+
+    /**
+     * A routine's steps in the order they run: STRAIGHT_SET (and WARMUP) blocks item by item, SUPERSET
+     * and CIRCUIT blocks round by round. Each set of a per-side item ([runsPerSide]) is two steps back
+     * to back, side 1 then side 2, with the same target (that set's own reps, seconds, mode, load % and
+     * note included); side 1 rests only [SWITCH_SIDES_REST_SECONDS] (or the set's rest, if shorter),
+     * side 2 the set's rest. Must match server-app's `flattenPlanSteps` and the web's
+     * `flattenTemplateBlocks` step for step: set logs store the step index, and history matches sets to
+     * the plan with it.
+     */
+    fun flattenTemplateBlocks(
+        blocks: List<WorkoutBlock>,
+        isOneSide: (String) -> Boolean = { false }
+    ): List<RoutineStep> {
         if (!validProgramTargets(blocks)) return emptyList()
         val result = mutableListOf<RoutineStep>()
         blocks.forEachIndexed { bIdx, block ->
             fun append(iIdx: Int, item: WorkoutBlockItem, s: Int) {
                 val target = item.setTargets?.takeIf { it.size == item.sets }?.get(s - 1)
                 val mode = target?.mode ?: item.mode
-                result += RoutineStep(
+                val step = RoutineStep(
                     blockIndex = bIdx, blockType = block.blockType, itemIndex = iIdx,
                     exerciseId = item.exerciseId, setNumber = s, totalSetsInItem = item.sets,
                     targetSeconds = target?.seconds ?: item.targetSeconds.takeIf { target?.reps == null },
@@ -348,6 +389,12 @@ object Units {
                     programLoadPct = target?.programLoadPct ?: item.programLoadPct,
                     note = target?.note ?: item.note
                 )
+                if (runsPerSide(item, isOneSide)) {
+                    result += step.copy(side = 1, restSeconds = minOf(step.restSeconds, SWITCH_SIDES_REST_SECONDS))
+                    result += step.copy(side = 2)
+                } else {
+                    result += step
+                }
             }
             if (block.blockType == "SUPERSET" || block.blockType == "CIRCUIT") {
                 for (s in 1..(block.items.maxOfOrNull { it.sets } ?: 0)) {

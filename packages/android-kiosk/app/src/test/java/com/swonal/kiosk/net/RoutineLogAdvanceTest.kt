@@ -9,6 +9,8 @@ import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.receiver.DaemonPresence
+import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
@@ -26,6 +28,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -76,7 +79,9 @@ class RoutineLogAdvanceTest {
         {
           "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
           "exercises": [
-            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-chop", "name": "Wood Chop", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -505,5 +510,148 @@ class RoutineLogAdvanceTest {
 
     private companion object {
         const val WEIGHT_OFF_FRAME = """{"type":"telemetry","weight_enabled":false,"rep_count":0}"""
+    }
+
+    @Test
+    fun `a one-side move in a routine runs each set as Side 1 then Side 2, each logged as its own set`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        assertEquals("one-side", pallof.sides)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = alexId, name = "Core",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET", restSeconds = 60,
+                        // No perSide: a one-side move follows its catalog sides.
+                        items = listOf(WorkoutBlockItem(exerciseId = pallof.id, sets = 2, targetReps = 10, targetWeightLb = 20.0))
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.sessionState.activeSessionId == null || repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20)
+        }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        assertEquals(listOf(1 to 1, 1 to 2, 2 to 1, 2 to 2), repo.uiStateFlow.value.routineSteps.map { it.setNumber to it.side })
+        for (expectedIdx in 1..3) {
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != expectedIdx) delay(20) }
+        }
+        val sets = repo.localEngine.listSessions(alexId).first { it.id == sessionId }.setLogs.sortedBy { it.stepIndex }
+        assertEquals(listOf(Triple(1, 1, 0), Triple(1, 2, 1), Triple(2, 1, 2)), sets.map { Triple(it.setNumber, it.side, it.stepIndex) })
+        // Free Lift's tag isn't shown in a routine.
+        assertNull(repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
+    fun `after an app restart, a motor software that stays silent holds the switch to Side 2`() = withRepo { repo ->
+        // It took the motor over on boot, and may have hung with the weight on.
+        repo.prefs.recordBootMotorOutcome(MotorBootOutcome.TAKEN_OVER, DaemonPresence.INSTALLED)
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = alexId, name = "Core",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(pallof.id, sets = 1, targetReps = 10))))
+            )
+        )
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.setsLoggedFlow.value == 0L) delay(20) }
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
+    }
+
+    @Test
+    fun `a Free Lift save that ends late leaves the side picked for the next move`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        val chop = ui.exercises.first { it.name == "Wood Chop" }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.selectFreeExercise(chop)
+            repo.toggleFreeLiftSide()
+        }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.setsLoggedFlow.value == 0L) delay(20) }
+        delay(200)
+        assertEquals(chop.id, repo.uiStateFlow.value.activeExercise?.id)
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
+    fun `the Free Lift side tag starts over after a routine`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        repo.toggleFreeLiftSide()
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "", userId = alexId, name = "Core",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(pallof.id, sets = 1, targetReps = 10))))
+            )
+        )
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isNotEmpty()) delay(20) }
+        assertEquals(1, repo.uiStateFlow.value.freeLiftSideShown)
+    }
+
+    @Test
+    fun `a Free Lift set of a one-side move logs the side tag, which then flips and can be tapped back`() = withRepo { repo ->
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val pallof = ui.exercises.first { it.name == "Pallof Press" }
+        val bench = ui.exercises.first { it.name == "Bench Press" }
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        assertEquals(1, repo.uiStateFlow.value.freeLiftSideShown)
+
+        suspend fun logAndWait(count: Int) {
+            repo.logCompletedSet(10)
+            withTimeout(5_000) {
+                while (repo.localEngine.listSessions(alexId).sumOf { it.setLogs.size } < count) delay(20)
+            }
+        }
+        logAndWait(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 2) delay(20) }
+        // Tapped twice: back on Side 2.
+        repo.toggleFreeLiftSide()
+        assertEquals(1, repo.uiStateFlow.value.freeLiftSideShown)
+        repo.toggleFreeLiftSide()
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+        logAndWait(2)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 1) delay(20) }
+
+        // A together move has no tag and logs no side; back on the Pallof it starts at Side 1.
+        repo.toggleFreeLiftSide()
+        assertEquals(2, repo.uiStateFlow.value.freeLiftSideShown)
+        repo.selectFreeExercise(bench)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != bench.id) delay(20) }
+        assertNull(repo.uiStateFlow.value.freeLiftSideShown)
+        repo.toggleFreeLiftSide()
+        assertNull(repo.uiStateFlow.value.freeLiftSideShown)
+        logAndWait(3)
+        repo.selectFreeExercise(pallof)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.id != pallof.id) delay(20) }
+        assertEquals(1, repo.uiStateFlow.value.freeLiftSideShown)
+        // Another lifter's next set starts at Side 1, whatever side this one is on.
+        repo.toggleFreeLiftSide()
+        val shown = repo.uiStateFlow.value
+        assertEquals(2, shown.freeLiftSideShown)
+        assertEquals(1, shown.copy(freeLiftSide = shown.freeLiftSide.copy(userId = "someone-else")).freeLiftSideShown)
+
+        val sets = repo.localEngine.listSessions(alexId).flatMap { it.setLogs }.sortedBy { it.timestamp }
+        assertEquals(listOf(pallof.id to 1, pallof.id to 2, bench.id to null), sets.map { it.exerciseId to it.side })
+        // Free Lift sets have no routine plan apart from the side.
+        assertTrue(sets.all { it.stepIndex == null && it.targetReps == null })
     }
 }

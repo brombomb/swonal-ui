@@ -25,13 +25,14 @@ class WorkoutLayoutGateWiringSourceTest {
     fun `MainActivity offers the state's layout to the gate with the repository's weight-off check`() {
         listOf(
             "syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())",
-            "if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return coachChanged",
+            "if (!layoutGate.offer(screen.over(ui.workoutLayout), weightEngaged = !mayChange)) return coachChanged",
             "applyWorkoutLayout(layoutGate.applied)",
             "if (!repo.workoutScreenMayChange()) return",
             "private val shownLayout: WorkoutLayout get() = layoutGate.applied"
         ).forEach { line -> assertTrue(text.contains(line), "MainActivity.kt no longer has: $line") }
-        // The layout is applied in one place only, and only from the gate.
-        assertTrue(Regex("""applyWorkoutLayout\(""").findAll(text).count() == 2, "applyWorkoutLayout is called from elsewhere")
+        // The layout is applied when the gate let it change and once at startup, and only ever the gate's.
+        val calls = Regex("""(?<!fun )applyWorkoutLayout\(([^)]*)\)""").findAll(text).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("layoutGate.applied", "layoutGate.applied"), calls)
     }
 
     @Test
