@@ -19,15 +19,19 @@ import com.swonal.kiosk.model.ArmGuideState
 import com.swonal.kiosk.model.ArmGuideVisibility
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.CardMode
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.OffTonal
 import com.swonal.kiosk.model.RepAdjustPolicy
+import com.swonal.kiosk.model.RoutineProgress
+import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SidesLabel
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
+import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.ui.LastTimeLine
@@ -105,6 +109,10 @@ internal class WorkoutLook(
     private lateinit var lift: FrameLayout
     private lateinit var header: FrameLayout
     private lateinit var progress: LookProgress
+    private lateinit var moves: LookMoves
+    private lateinit var movesLine: TextView
+    /** Where the lifter is in the routine, and its [LookMoves] names; null without one, or hidden in the settings. */
+    private var routine: RoutineProgress? = null
     private lateinit var title: TextView
     private lateinit var sub: TextView
     private lateinit var sub2: TextView
@@ -287,6 +295,10 @@ internal class WorkoutLook(
         card.addView(cardGraphs.view, k.lp(LookKit.MATCH, LookKit.WRAP))
         k.place(lift, card, 26f, 206f, 388f, LookKit.WRAP)
 
+        // Which block and round this is, and its moves: while the weight is off, where nothing else needs the room.
+        movesLine = k.place(lift, k.text(12.5f, 600, c.soft), 30f, 241f, 380f, 16f)
+        moves = k.place(lift, LookMoves(k), 26f, 260f, 388f, 38f)
+
         // The arm guides' room beside the dial; a tap there shows or hides them, as on the classic cable bars.
         guideTaps = listOf(0f, 356f).map { x ->
             k.place(lift, View(activity), x, 332f, 84f, 236f).also {
@@ -406,6 +418,7 @@ internal class WorkoutLook(
         dial.setOffTonal(
             OffTonal.dialTarget(next.activeExercise, next.currentStep, next.activeExercise?.let { repo.shownAttachmentFor(it, next) }, next.activeUnit, next.activeAutoAdjustSetting)
         )
+        readRoutine()
         drawHeader()
         drawTitle()
         drawBig()
@@ -414,6 +427,7 @@ internal class WorkoutLook(
         home.render()
         strip.render()
         refresh()
+        drawMoves()
     }
 
     /** Every telemetry frame (30 Hz): allocates nothing unless something on screen changed. */
@@ -669,7 +683,35 @@ internal class WorkoutLook(
         }
         sub.text = if (rest && ex != null) "Next: ${ex.name}" + (step?.let { ", set ${it.setNumber} of ${it.totalSetsInItem}" } ?: "") else line
         sub2.text = if (on || rest || seen.moment == Moment.SET) "" else lastTime.orEmpty()
-        progress.set(ui.currentStepIdx, ui.routineSteps.size)
+        val below = !on && (rest || seen.moment == Moment.SET)
+        if (below) routine?.let { sub2.text = it.lookLine }
+        // Clear of the big timer or count under them
+        sub.translationY = if (below) -kit.u(4f).toFloat() else 0f
+        sub2.translationY = if (below) -kit.u(6f).toFloat() else 0f
+        progress.set(ui.currentStepIdx, ui.routineSteps)
+    }
+
+    /** The routine's progress, as the classic screen's card has it: read again only when the routine or its sets change. */
+    private fun readRoutine() {
+        val mode = ui.workoutLayout.modeOf(WorkoutCard.PROGRESS)
+        val steps = ui.routineSteps
+        routine = if (steps.isEmpty() || mode == CardMode.HIDDEN) null
+        else RoutineProgress.from(steps, ui.currentStepIdx, ui.activeSessionSets?.let { RoutineProgress.loggedStepIndices(steps, it) })
+        val r = routine ?: return
+        movesLine.text = r.lookLine
+        moves.show(r, r.moves.map { m -> ui.exercises.firstOrNull { it.id == m.exerciseId }?.name ?: "Unknown move" })
+    }
+
+    private fun drawMoves() {
+        val r = routine
+        val ready = seen.moment == Moment.READY
+        // The last set's graphs reach down to the dial: the line under the title says it alone then.
+        val graphs = card.visibility == View.VISIBLE && cardGraphs.view.visibility == View.VISIBLE
+        val room = r != null && !on && !graphs
+        val full = room && ui.workoutLayout.modeOf(WorkoutCard.PROGRESS) == CardMode.SHOWN
+        moves.visibility = if (full) View.VISIBLE else View.GONE
+        movesLine.visibility = if (room && ready) View.VISIBLE else View.GONE
+        movesLine.translationY = if (full) 0f else kit.u(38f).toFloat()
     }
 
     private fun drawBig() {
@@ -734,6 +776,7 @@ internal class WorkoutLook(
         drawTitle()
         drawBig()
         drawCard()
+        drawMoves()
         if (s.on != lastHeaderOn) {
             lastHeaderOn = s.on
             drawHeader()
@@ -1075,25 +1118,30 @@ internal class WorkoutLook(
 /** A thin line per set of the routine: done, now, to come. */
 internal class LookProgress(ctx: android.content.Context, private val k: LookKit) : View(ctx) {
     private var at = 0
-    private var of = 0
+    private var steps: List<RoutineStep> = emptyList()
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val rect = android.graphics.RectF()
 
-    fun set(index: Int, total: Int) {
-        if (index == at && total == of) return
+    fun set(index: Int, next: List<RoutineStep>) {
+        if (index == at && next == steps) return
         at = index
-        of = total
-        contentDescription = if (total > 0) "Set ${index + 1} of $total in this workout" else null
+        steps = next
+        contentDescription = if (next.isNotEmpty()) "Set ${index + 1} of ${next.size} in this workout" else null
         invalidate()
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {
-        if (of <= 0) return
-        val gap = k.s * if (of > 24) 2f else 5f
-        val w = (width - gap * (of - 1)) / of
+        val of = steps.size
+        if (of == 0) return
+        // Wider between blocks, so the bar shows how the workout is divided
+        val gap = k.s * if (of > 24) 1.5f else 3f
+        val blockGap = k.s * if (of > 24) 6f else 9f
+        val blocks = (1 until of).count { steps[it].blockIndex != steps[it - 1].blockIndex }
+        val w = (width - gap * (of - 1 - blocks) - blockGap * blocks) / of
+        var x = 0f
         for (i in 0 until of) {
+            if (i > 0) x += w + if (steps[i].blockIndex != steps[i - 1].blockIndex) blockGap else gap
             paint.color = if (i < at) k.c.accent else if (i == at) ColorMath.withAlpha(k.c.accent, 0.5f) else k.c.over(0.14f)
-            val x = i * (w + gap)
             rect.set(x, 0f, x + w, height.toFloat())
             canvas.drawRoundRect(rect, height / 2f, height / 2f, paint)
         }

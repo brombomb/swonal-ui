@@ -335,4 +335,17 @@ class LookLogicTest {
         assertEquals(0, rest.see(0, 3_000L))
         assertEquals(-1, rest.see(60, 9_000L))
     }
+
+    @Test
+    fun `the progress line names the block, its type and the round, or the set of a straight block`() {
+        fun step(block: Int, type: String, ex: String, set: Int) = com.swonal.kiosk.model.RoutineStep(block, type, if (ex == "b") 1 else 0, ex, set, 2, 8, 40.0, "standard", 0, 60)
+        val steps = listOf(
+            step(0, "WARMUP", "w", 1), step(0, "WARMUP", "w", 2),
+            step(1, "SUPERSET", "a", 1), step(1, "SUPERSET", "b", 1), step(1, "SUPERSET", "a", 2), step(1, "SUPERSET", "b", 2)
+        )
+        fun line(at: Int) = com.swonal.kiosk.model.RoutineProgress.from(steps, at)?.lookLine
+        assertEquals("Block 1 of 2 · Warm-up · Set 2 of 2", line(1))
+        assertEquals("Block 2 of 2 · Superset · Round 1 of 2", line(3))
+        assertEquals("Block 2 of 2 · Superset · Round 2 of 2", line(4))
+    }
 }

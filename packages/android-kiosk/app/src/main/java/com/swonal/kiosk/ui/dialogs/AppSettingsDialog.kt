@@ -906,7 +906,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             host.window.decorView.post { if (!host.isFinishing && !host.isDestroyed) host.recreate() }
         }
         screenCard.addView(lookRow)
-        screenCard.addView(makeRowNote("One screen for each part of a workout, around a dial that never moves. With it on, the cards below don't apply. For everyone on this Tonal."))
+        screenCard.addView(makeRowNote("One screen for each part of a workout, around a dial that never moves. With it on, only Routine progress applies of the cards below. For everyone on this Tonal."))
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")
         demoRow.setOnClickListener {
             localDemoPip = !localDemoPip

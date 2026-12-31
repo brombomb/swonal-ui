@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.look
 
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.RoutineProgress
 import com.swonal.kiosk.model.SidesLabel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -424,3 +425,10 @@ class RestOver {
         const val LAST_SECONDS = 2
     }
 }
+
+/** "Block 2 of 3 · Superset · Round 2 of 3" */
+internal val RoutineProgress.lookLine: String
+    get() {
+        val type = RoutineProgress.blockTypeLabel(blockType).lowercase(java.util.Locale.US).replaceFirstChar { it.uppercase(java.util.Locale.US) }
+        return "Block $blockNumber of $blockCount · $type · ${if (roundIsSet) "Set" else "Round"} $roundNumber of $roundCount"
+    }
