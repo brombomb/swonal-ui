@@ -21,11 +21,12 @@ import kotlin.math.min
  * - The cable stays at least [HOME] out all the way. A pull from the arm and back reads the same as
  *   putting the handle back, so such a rep is left to the board. The zero the board measures from is
  *   never short of the arm, so a reading of [HOME] is at least that far out.
- * - One exception, for a lifter seated close to the machine, whose start position is only 3 to 5 in
- *   out: a rep out and back from where the weight came on, if the cable was held there for
- *   [NEAR_HOLD_MS] first, stays at least [NEAR] out all the way, ends within [SLOP] of it, and then
- *   stays there for [NEAR_HOLD_MS] or pulls out [MIN_TRAVEL] again. A handle going back into the arm
- *   does neither. One held still there for that long on its way in reads as a rep.
+ * - One exception, for a lifter seated close to the machine, whose start position is only 2 to 5 in
+ *   out: a rep out and back from where the weight came on, if the cable was still there for
+ *   [NEAR_START_MS] first, stays at least [NEAR] out all the way, ends within [SLOP] of it (before or
+ *   after the slack was drawn in), and then stays there for [NEAR_HOLD_MS] or pulls out [MIN_TRAVEL]
+ *   again. A handle going back into the arm does neither. One held still short of it for that long
+ *   on its way in reads as a rep.
  *
  * At most one rep per engagement, and none once the board counts. Anything that makes the positions
  * or the set doubtful ([onFrame]'s `blocked`, a frame gap, a set that changed) gives up until the
@@ -112,13 +113,15 @@ class FirstRepDetector {
             low = min(low, pos)
             high = max(high, pos)
             if (!leftStart) {
-                if (abs(pos - startPos) <= TURN) startHeld = nowMs - startMs >= NEAR_HOLD_MS
+                if (abs(pos - startPos) <= TURN) startHeld = nowMs - startMs >= NEAR_START_MS
                 else leftStart = true
             }
             if (!startHeld || startPos >= HOME + SLOP || low < NEAR || startPos - low > SLOP) return false
             if (pos - backAt >= MIN_TRAVEL) return true
             val travel = high - startPos
-            if (travel < MIN_TRAVEL || abs(pos - startPos) > SLOP || high - pos < travel * MIN_RETURN) return false
+            if (travel < MIN_TRAVEL || pos < startPos - SLOP || pos > engagedAt + SLOP ||
+                high - pos < travel * MIN_RETURN
+            ) return false
             backAt = if (backAt.isNaN()) pos else min(backAt, pos)
             return nowMs - stillSinceMs >= NEAR_HOLD_MS
         }
@@ -214,7 +217,10 @@ class FirstRepDetector {
         const val SLOP = 15.0
         const val MIN_RETURN = 0.75
         const val HOME = 60.0
-        const val NEAR = 25.0
+        /** Seated sets began at 1.85 in and came back to 2.2 in; a handle put back in the arm read up to 0.9 in. */
+        const val NEAR = 15.0
+        /** Lifters pull 0.35 to 0.7 s after the slack is in. */
+        const val NEAR_START_MS = 250L
         const val NEAR_HOLD_MS = 1_000L
         const val TURN = 5.0
         const val STOP_MS = 400L
