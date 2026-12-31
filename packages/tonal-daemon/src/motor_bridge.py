@@ -966,6 +966,9 @@ class _RxOrder:
         self._last_issue_quiet = True  # nothing read yet: the tty was just opened
         self._latest: tuple = (None, None)  # (newest motor sample, its position)
         self._positions: Dict[int, tuple] = {}  # id(sample) -> (sample, position), recent ones
+        # When each sample of the current run reading the latch off arrived (monotonic), the
+        # latest ones; emptied by a sample that reads it on or unknown.
+        self._latch_off_times: collections.deque = collections.deque(maxlen=256)
 
     def mark(self) -> _RxMark:
         with self._lock:
@@ -1013,11 +1016,23 @@ class _RxOrder:
             if sample is None:
                 return
             self._latest = (sample, position)
+            if getattr(sample, "device_enabled", None) is False:
+                self._latch_off_times.append(time.monotonic())
+            else:
+                self._latch_off_times.clear()
             self._positions[id(sample)] = (sample, position)
             if len(self._positions) > 256:
                 # Keep the newest: dicts keep insertion order.
                 for key in list(self._positions)[:128]:
                     del self._positions[key]
+
+    def latch_off_run(self, after: float) -> Tuple[int, float]:
+        """How many samples in a row have read the latch off since `after`, up to the newest, and
+        the seconds from the first of them to the last, by when each arrived. Every sample counts,
+        also one replaced before the telemetry loop looked."""
+        with self._lock:
+            times = [at for at in self._latch_off_times if at > after]
+        return len(times), (times[-1] - times[0] if times else 0.0)
 
     def position_of(self, sample: Any) -> Optional[tuple]:
         """Where `sample` was decoded in the stream, if this record saw it decoded, or, for the
@@ -2240,12 +2255,12 @@ class MotorBridge:
         # The controller whose latch confirmed the current engage (None: not confirmed), and the
         # run of off samples seen on it since (_check_dropped_latch()).
         self._latched_ctrl: Any = None
-        self._latch_off_since: Optional[float] = None
-        self._latch_off_samples = 0
-        self._latch_off_sample: Any = None
+        self._latch_off_after = 0.0  # only samples that arrived later count (monotonic)
         # When the check's last disengage ended: the weight counts as on until a sample sent after it
         # shows it off (_check_silent_engage_stop).
         self._engage_silent_stop_at: Optional[float] = None
+        # Since when every look at that disengage found _cmd_lock held.
+        self._engage_stop_held_since: Optional[float] = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
         # The board's profile echo (0x1023) against the latest profile write: report only.
@@ -4571,7 +4586,11 @@ class MotorBridge:
             # Read the echo verdict first: the resend starts a new write, which
             # resets it.
             echo_mismatched = self._profile_echo.state == PROFILE_ECHO_MISMATCH
-            already_on = self.weight_enabled or self._hardware_reports_engaged()
+            # Not on after an engage the board never confirmed: it was turned off again, and counts
+            # as on only until the board says so (_check_silent_engage_stop()).
+            already_on = (
+                self.weight_enabled and self._engage_silent_stop_at is None
+            ) or self._hardware_reports_engaged()
             no_profile = getattr(self._controller, "configured_profile", None) is None
             if not reverted and (no_profile or not already_on):  # a revert just wrote it
                 await self._set_target_weight_unlocked(
@@ -7081,6 +7100,8 @@ class MotorBridge:
             await self._try_reconnect()
 
     UNCOMMANDED_LATCH_GRACE_SEC = 0.5
+    # How long the next disengage of an unconfirmed engage lets commands on _cmd_lock go first.
+    ENGAGE_STOP_LOCK_WAIT_SEC = 0.5
     ENABLE_CMD_SETTLE_SEC = 1.5
 
     async def _check_uncommanded_engage(self, hw_enabled: bool) -> bool:
@@ -7140,10 +7161,18 @@ class MotorBridge:
         return True
 
     def _refuse_engage_during_unconfirmed_stop(self) -> None:
-        """Raise while the disengage of an unconfirmed engage is still on its way: an enable that
-        was queued or running when the check fired must not engage after the safety_event."""
+        """Raise while the disengage of an unconfirmed engage, or of one the board ended by itself,
+        is still on its way: an enable that was queued or running when the check fired must not
+        engage after the safety_event, only to be turned off by that disengage."""
         task = self._loop_stop_task
-        if task is not None and not task.done() and self._loop_stop_kind == "Engage-confirm check":
+        if task is None or task.done():
+            return
+        if self._loop_stop_kind == "Dropped-latch check":
+            raise RuntimeError(
+                "Cannot enable resistance: the motor board turned the weight off by itself, and it "
+                "is being turned off here too; engage again"
+            )
+        if self._loop_stop_kind == "Engage-confirm check":
             raise RuntimeError(
                 "Cannot enable resistance: the last engage was not confirmed and is being turned "
                 "off; engage again"
@@ -7153,24 +7182,38 @@ class MotorBridge:
         self._engage_pending_since = None
         self._engage_mark = None
         self._engage_report_due = None
+        self._forget_latch()  # it confirmed the engage that is over
 
     def _check_silent_engage_stop(self) -> bool:
         """After _check_engage_confirmed() turned off an engage the board never confirmed: report
         the weight off only once a sample sent after the disengage reads the latch off. Until
         then it is sent again every ENGAGE_CONFIRM_GRACE_SEC, and as soon as the uncommanded-engage
         guard would when such a sample reads the latch on (the board took the enable late).
-        Returns True when it sent one."""
+        Returns True when it sent one.
+
+        While _cmd_lock is held it waits, as that may be a new enable, but for no longer than
+        ENGAGE_STOP_LOCK_WAIT_SEC: commands that follow each other without a gap hand the lock on
+        and never leave it free. Then it takes its place in the queue. An enable still ahead of it
+        there is refused (_refuse_engage_during_unconfirmed_stop()), not turned off unseen."""
         if self._engage_silent_stop_at is None:
+            self._engage_stop_held_since = None
             return False
         if not self.weight_enabled or self.state != "ACTIVE_WEIGHT_ON":
             self._engage_silent_stop_at = None  # turned off, or FAULT / STOCK_MODE
+            self._engage_stop_held_since = None
             return False
         now = time.monotonic()
         if self._loop_stop_busy(now):
             self._engage_silent_stop_at = now  # the next one counts from when this one ended
+            self._engage_stop_held_since = None
             return False
-        if self._cmd_lock.locked():
-            return False  # maybe a new enable: a stop queued behind it would turn that one off
+        if not self._cmd_lock.locked():
+            self._engage_stop_held_since = None
+        else:
+            if self._engage_stop_held_since is None:
+                self._engage_stop_held_since = now
+            if now - self._engage_stop_held_since < self.ENGAGE_STOP_LOCK_WAIT_SEC:
+                return False
         confirmed = self._latest_disengage_write_confirmed()
         wait = ENGAGE_CONFIRM_GRACE_SEC
         sample = getattr(self._controller, "telemetry", None)
@@ -7182,6 +7225,7 @@ class MotorBridge:
         if not confirmed and now - self._engage_silent_stop_at < wait:
             return False
         self._engage_silent_stop_at = None if confirmed else now
+        self._engage_stop_held_since = None
         self._dispatch_loop_stop(
             "Engage-confirm check", now, report_off=confirmed, escalates=False
         )
@@ -7265,7 +7309,7 @@ class MotorBridge:
                 return False
             if latch:
                 self._latched_ctrl = ctrl  # watched from now on (_check_dropped_latch)
-                self._latch_off_since = None
+                self._latch_off_after = now
                 self._engage_pending_since = None
                 logger.info("Board latched on %.2f s after enable", now - pending)
                 pending = None
@@ -7312,8 +7356,6 @@ class MotorBridge:
 
     def _forget_latch(self) -> None:
         self._latched_ctrl = None
-        self._latch_off_since = None
-        self._latch_off_sample = None
 
     async def _check_dropped_latch(self) -> bool:
         """Turn the weight off in the daemon's state if the board turned it off by itself.
@@ -7324,7 +7366,8 @@ class MotorBridge:
         taken for a WEIGHT OFF although the board turns its latch on for it.
 
         The latch must read off for LATCH_DROP_DEBOUNCE_SEC in at least LATCH_DROP_SAMPLES new
-        samples. A latch that reads on or unknown starts that over, and so do a command holding
+        samples in a row, timed by when they arrived (_RxOrder.latch_off_run()), so neither a slow
+        tick nor silence counts. A latch that reads on or unknown starts that over, and so do a command holding
         _cmd_lock, a disengage write still running and a button press within that time: a handle
         press turns the latch off before the daemon handles it, and is left to its own toggle.
         Then it logs WARNING, broadcasts a safety_event and sends a disengage, a telemetry-loop
@@ -7343,27 +7386,17 @@ class MotorBridge:
         ):
             self._forget_latch()
             return False
-        sample = getattr(ctrl, "telemetry", None)
         now = time.monotonic()
         if (
-            getattr(sample, "device_enabled", None) is not False
-            or self._cmd_lock.locked()
+            self._cmd_lock.locked()
             or self._off_writes_running_on(ctrl)
             or now - self._last_mcb_button_ts < LATCH_DROP_DEBOUNCE_SEC
         ):
-            self._latch_off_since = None
-            self._latch_off_sample = sample  # so it can't start a run once this has passed
+            self._latch_off_after = now  # a sample from before this has passed starts nothing
             return False
-        if sample is self._latch_off_sample:
-            return False  # no new sample: silence is no proof the latch stayed off
-        self._latch_off_sample = sample
-        if self._latch_off_since is None:
-            self._latch_off_since = now
-            self._latch_off_samples = 1
-            return False
-        self._latch_off_samples += 1
-        off_for = now - self._latch_off_since
-        if off_for < LATCH_DROP_DEBOUNCE_SEC or self._latch_off_samples < LATCH_DROP_SAMPLES:
+        rx = _rx_order_of(ctrl)
+        samples, off_for = (0, 0.0) if rx is None else rx.latch_off_run(self._latch_off_after)
+        if off_for < LATCH_DROP_DEBOUNCE_SEC or samples < LATCH_DROP_SAMPLES:
             return False
         if self._loop_stop_busy(now):
             return False  # not handled: decided again once that stop has ended

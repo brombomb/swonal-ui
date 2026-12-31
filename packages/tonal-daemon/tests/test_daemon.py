@@ -17179,6 +17179,19 @@ async def test_a_weight_off_or_a_new_enable_ends_the_silent_engages_stop():
     assert bridge._engage_silent_stop_at is None and bridge._engage_pending_since is not None
 
 
+@pytest.mark.parametrize("latched_late", [False, True])
+async def test_engaging_again_after_an_unconfirmed_engage_sends_the_profile_again(latched_late):
+    """Reviewed on #422: the weight still counts as on then, but it was turned off. Only a board that
+    reads on gets no profile write."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    if latched_late:
+        _board_frame(ctrl, device_enabled=True)
+    ctrl.calls.clear()
+    await bridge.enable_resistance()
+    profile = [] if latched_late else [("profile", bridge.target_weight_lb)]
+    assert ctrl.calls == profile + [("enable",)]
+
+
 async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
     """A new enable may be on its way: a stop queued behind it would turn that one off."""
     ctrl, bridge, _ = await _silent_engage_stopped()
@@ -17189,6 +17202,48 @@ async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
     assert await bridge._check_engage_confirmed() is True  # still due
     await bridge._settle_loop_stop()
     assert ctrl.calls == [("disable",), ("disable",)]
+
+
+@pytest.mark.parametrize("ahead", ["load changes", "a new enable"])
+async def test_commands_without_a_gap_do_not_hold_off_a_silent_engages_stop(ahead):
+    """CodeRabbit on #422: each command hands the lock to the next, so no tick finds it free."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # the board took the enable late
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    await bridge._cmd_lock.acquire()  # the command running now
+    if ahead == "load changes":
+        queued = asyncio.ensure_future(bridge.set_target_weight(12.0))
+    else:
+        queued = asyncio.ensure_future(bridge.enable_resistance())
+    await asyncio.sleep(0)
+    assert await bridge._check_engage_confirmed() is False  # they go first
+    bridge._engage_stop_held_since -= bridge.ENGAGE_STOP_LOCK_WAIT_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True  # now it has its place in the queue
+    await asyncio.sleep(0)
+    behind = asyncio.ensure_future(bridge.set_target_weight(14.0))
+    await asyncio.sleep(0)
+    assert bridge._cmd_lock.locked() and ctrl.calls == [("disable",)]
+    bridge._cmd_lock.release()
+    results = await asyncio.gather(queued, behind, return_exceptions=True)
+    await bridge._settle_loop_stop()
+    names = [call[0] for call in ctrl.calls]
+    assert names.count("disable") == 2 and "enable" not in names
+    if ahead == "load changes":
+        assert results[0] is None or not isinstance(results[0], Exception)
+        assert names.index("disable", 1) < len(names) - 1  # ahead of the change that came later
+    else:
+        assert "was not confirmed" in str(results[0])  # refused, not turned off unseen
+    assert bridge.weight_enabled is True  # until the board reads off
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_a_silent_engages_stop_waits_afresh_once_the_lock_was_free():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    async with bridge._cmd_lock:
+        assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_stop_held_since is not None
+    assert await bridge._check_engage_confirmed() is False  # not due yet, and the lock is free
+    assert bridge._engage_stop_held_since is None
 
 
 async def test_a_silent_engages_next_stop_counts_from_the_end_of_the_last_one():
@@ -17496,10 +17551,12 @@ async def _run_latch_off(ctrl, bridge, samples=None, age=None) -> bool:
     age = motor_bridge_mod.LATCH_DROP_DEBOUNCE_SEC + 0.1 if age is None else age
     fired = False
     for i in range(samples):
-        ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+        _board_frame(ctrl, device_enabled=False, applied_resistance_lb=0.0)
+        counts_from = bridge._latch_off_after
         fired = await bridge._check_dropped_latch() or fired
-        if i == 0 and bridge._latch_off_since is not None:
-            bridge._latch_off_since -= age
+        if i == 0 and bridge._latch_off_after == counts_from:  # it counts: nothing of ours running
+            _rx_record(ctrl)._latch_off_times[-1] -= age
+            bridge._latch_off_after = min(counts_from, counts_from - age)
     return fired
 
 
@@ -17545,12 +17602,57 @@ async def test_dropped_latch_needs_the_debounce_in_new_samples(short_of):
 async def test_dropped_latch_starts_over_when_the_latch_reads_on_or_unknown(latch):
     ctrl, bridge, events = await _latched_bridge()
     assert await _run_latch_off(ctrl, bridge, samples=2) is False
-    ctrl.telemetry = SimpleNamespace(device_enabled=latch, applied_resistance_lb=0.0)
+    _board_frame(ctrl, device_enabled=latch)
     assert await bridge._check_dropped_latch() is False
-    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    _board_frame(ctrl, device_enabled=False)
     assert await bridge._check_dropped_latch() is False
-    assert bridge._latch_off_samples == 1
+    assert _rx_record(ctrl).latch_off_run(0.0) == (1, 0.0)
     assert bridge.weight_enabled is True and events == []
+
+
+@pytest.mark.parametrize("latch", [True, None])
+async def test_dropped_latch_starts_over_for_a_sample_the_loop_never_saw(latch):
+    """CodeRabbit on #468: an off frame replaced it before the next tick."""
+    ctrl, bridge, events = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    _board_frame(ctrl, device_enabled=latch)
+    for _ in range(motor_bridge_mod.LATCH_DROP_SAMPLES):
+        _board_frame(ctrl, device_enabled=False)
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_timed_by_the_samples_not_by_the_ticks():
+    """CodeRabbit on #468: off samples close together, looked at only after a slow tick."""
+    ctrl, bridge, events = await _latched_bridge()
+    for _ in range(motor_bridge_mod.LATCH_DROP_SAMPLES):
+        _board_frame(ctrl, device_enabled=False)
+        assert await bridge._check_dropped_latch() is False
+    times = _rx_record(ctrl)._latch_off_times
+    for i in range(len(times)):  # all of them long ago
+        times[i] -= 10.0
+    bridge._latch_off_after -= 20.0
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == []
+
+
+async def test_no_engage_slips_in_before_a_dropped_latchs_disengage():
+    """Reviewed on #468: it would report the weight on, just to be turned off by that disengage."""
+    ctrl, bridge, _ = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge) is True  # its disengage is a task not yet started
+    with pytest.raises(RuntimeError, match="turned the weight off by itself"):
+        await bridge.enable_resistance()
+    await bridge._settle_loop_stop()
+    assert ("enable",) not in ctrl.calls and bridge.weight_enabled is False
+    await bridge.enable_resistance()  # after it, as usual
+    assert bridge.weight_enabled is True
+
+
+async def test_a_weight_off_forgets_the_confirmed_latch_at_once():
+    ctrl, bridge, _ = await _latched_bridge()
+    assert bridge._latched_ctrl is ctrl
+    await bridge.disable_resistance()
+    assert bridge._latched_ctrl is None
 
 
 async def test_dropped_latch_is_not_judged_before_the_latch_confirmed_the_engage():
@@ -17654,7 +17756,6 @@ async def test_dropped_latch_waits_for_a_loop_stop_in_flight():
     finally:
         other.cancel()
     bridge._loop_stop_task = None
-    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
     assert await bridge._check_dropped_latch() is True
     await bridge._settle_loop_stop()
     assert bridge.weight_enabled is False
@@ -17703,12 +17804,13 @@ async def test_telemetry_loop_notices_a_dropped_latch():
 async def test_dropped_latch_is_not_counted_from_a_sample_that_came_during_a_button_press():
     ctrl, bridge, events = await _latched_bridge()
     _button_press(bridge)
-    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    _board_frame(ctrl, device_enabled=False)
     assert await bridge._check_dropped_latch() is False
     bridge._last_mcb_button_ts -= 10.0  # the press is long over, the telemetry stalled
     assert await bridge._check_dropped_latch() is False
-    assert bridge._latch_off_since is None  # that old sample starts nothing
-    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    rx = _rx_record(ctrl)
+    assert rx.latch_off_run(bridge._latch_off_after) == (0, 0.0)  # that old sample starts nothing
+    _board_frame(ctrl, device_enabled=False)
     assert await bridge._check_dropped_latch() is False
-    assert bridge._latch_off_samples == 1
+    assert rx.latch_off_run(bridge._latch_off_after)[0] == 1
     assert bridge.weight_enabled is True and events == []
