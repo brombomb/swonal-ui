@@ -501,6 +501,16 @@ describe('per-side sets through the API, sync, history and MCP', () => {
     expect([matched.get('x')?.stepIndex, matched.get('redo'), matched.get('y')?.stepIndex]).toEqual([0, undefined, 1]);
   });
 
+  it('never pairs a lone side with one of another exercise, lifter or workout', () => {
+    const row = (side: number, exerciseId: string, userId = 'u', sessionId = 's') => ({ side, exerciseId, userId, sessionId });
+    for (const count of [loggedSetCount, webLoggedSetCount]) {
+      expect(count([row(1, 'a'), row(2, 'b')])).toBe(2);
+      expect(count([row(1, 'a'), row(2, 'a', 'v')])).toBe(2);
+      expect(count([row(1, 'a'), row(2, 'a', 'u', 't')])).toBe(2);
+      expect(count([row(1, 'a'), row(1, 'b'), row(2, 'b'), row(2, 'a')])).toBe(2);
+    }
+  });
+
   it('counts two sides as one set, and suggests more weight by the weaker side', () => {
     const set = (side: number | null, repsCompleted: number, weightLb = 30) => ({ side, repsCompleted, weightLb, sessionId: 's' });
     expect(loggedSetCount([set(1, 10), set(2, 10), set(null, 10), set(1, 10)])).toBe(3);

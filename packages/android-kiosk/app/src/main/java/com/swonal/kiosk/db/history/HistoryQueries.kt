@@ -54,14 +54,18 @@ suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs
 internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> {
     return c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
-               ${PerSide.SET_COUNT_SQL}, COALESCE(SUM($TOTAL_REPS_SQL), 0), COALESCE(SUM(sl.volume_lb), 0.0),
-               COUNT(DISTINCT sl.exercise_id),
-               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
-        $OWN_SETS
-          AND $STARTED_AT >= ? AND $STARTED_AT < ?
-        GROUP BY ws.id
-        ORDER BY $STARTED_AT DESC
+        SELECT id, name, started_at, completed_at, SUM(n_sets), SUM(n_reps), SUM(n_volume), COUNT(*),
+               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = per_exercise.id AND a.deleted_at_ms IS NULL)
+        FROM (
+            SELECT ws.id AS id, wt.name AS name, $STARTED_AT AS started_at, ${utcIso("ws.completed_at")} AS completed_at,
+                   ${PerSide.SET_COUNT_SQL} AS n_sets, COALESCE(SUM($TOTAL_REPS_SQL), 0) AS n_reps,
+                   COALESCE(SUM(sl.volume_lb), 0.0) AS n_volume
+            $OWN_SETS
+              AND $STARTED_AT >= ? AND $STARTED_AT < ?
+            GROUP BY ws.id, sl.exercise_id
+        ) AS per_exercise
+        GROUP BY id
+        ORDER BY started_at DESC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -147,10 +151,14 @@ suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Lon
 internal fun SwonalDatabase.historySetsPerMuscleGroupUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): Map<String, Int> {
     return c.prepare(
         """
-        SELECT ex.muscle_group, ${PerSide.SET_COUNT_SQL}
-        $OWN_SETS
-          AND $STARTED_AT >= ? AND $STARTED_AT < ?
-        GROUP BY ex.muscle_group
+        SELECT muscle_group, SUM(n_sets)
+        FROM (
+            SELECT ex.muscle_group AS muscle_group, ${PerSide.SET_COUNT_SQL} AS n_sets
+            $OWN_SETS
+              AND $STARTED_AT >= ? AND $STARTED_AT < ?
+            GROUP BY sl.session_id, sl.exercise_id
+        )
+        GROUP BY muscle_group
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)

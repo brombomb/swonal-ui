@@ -174,7 +174,7 @@ private fun SwonalDatabase.workoutDetailUnlocked(c: SQLiteConnection, sessionId:
         endMs = times.endMs,
         durationMs = times.durationMs,
         approximate = times.approximate,
-        sets = PerSide.setCount(sets.map { it.side }),
+        sets = PerSide.setCountPer(sets, { it.exerciseId }, { it.side }),
         reps = sets.sumOf { HistoryRules.totalReps(it.reps, it.assistedReps) },
         volumeLb = sets.sumOf { it.volumeLb },
         exerciseCount = sets.distinctBy { it.exerciseId }.size

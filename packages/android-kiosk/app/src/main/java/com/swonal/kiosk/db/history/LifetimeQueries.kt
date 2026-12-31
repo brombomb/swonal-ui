@@ -154,11 +154,15 @@ suspend fun SwonalDatabase.historyMostDoneExercise(
 private fun SwonalDatabase.historyMostDoneExerciseUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): MostDoneExercise? {
     return c.prepare(
         """
-        SELECT sl.exercise_id, ex.name, COUNT(DISTINCT ws.id) AS n_workouts, ${PerSide.SET_COUNT_SQL} AS n_sets
-        $LIFETIME_OWN_SETS
-          AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
-        GROUP BY sl.exercise_id
-        ORDER BY n_workouts DESC, n_sets DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
+        SELECT exercise_id, name, COUNT(*) AS n_workouts, SUM(n_sets) AS n_sets
+        FROM (
+            SELECT sl.exercise_id AS exercise_id, ex.name AS name, ${PerSide.SET_COUNT_SQL} AS n_sets
+            $LIFETIME_OWN_SETS
+              AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
+            GROUP BY sl.exercise_id, ws.id
+        )
+        GROUP BY exercise_id
+        ORDER BY n_workouts DESC, n_sets DESC, name COLLATE NOCASE ASC, exercise_id ASC
         LIMIT 1
         """.trimIndent()
     ).useStmt { s ->

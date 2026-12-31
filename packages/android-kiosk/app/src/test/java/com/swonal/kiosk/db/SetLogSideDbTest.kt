@@ -7,6 +7,7 @@ import com.swonal.kiosk.db.achievements.exercisesUnlocked
 import com.swonal.kiosk.db.history.LastTimeQueries
 import com.swonal.kiosk.db.history.LastTimeSet
 import com.swonal.kiosk.db.history.exerciseChartPoints
+import com.swonal.kiosk.db.history.historyMostDoneExercise
 import com.swonal.kiosk.db.history.historySetsPerMuscleGroup
 import com.swonal.kiosk.db.history.historyTotals
 import com.swonal.kiosk.db.history.historyWorkoutSets
@@ -14,6 +15,7 @@ import com.swonal.kiosk.db.history.historyWorkouts
 import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.db.history.workoutDetail
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -213,6 +215,39 @@ class SetLogSideDbTest {
             assertNull(pulled.getValue("srv-old").side)
             assertEquals(2, pulled.getValue("srv-new").side)
             assertNull(pulled.getValue("srv-bad").side)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a lone side of one exercise or workout never pairs with another's`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            suspend fun log(session: String, exercise: String, side: Int) {
+                engine.logSet(session, "u-1", exercise, 1, "standard", 0, 20.0, 10, restSeconds = 0, plan = SetPlan(side = side))
+                delay(5)
+            }
+            // Side 1 of one move and Side 2 of another: two sets, each with a side skipped.
+            val first = engine.createSession("u-1").id
+            log(first, "ex-pallof", 1)
+            log(first, "ex-row", 2)
+            val done = engine.completeSession(first)!!
+            val until = Long.MAX_VALUE / 4
+            assertEquals(2, db.historyWorkouts("u-1", 0, until).single().sets)
+            assertEquals(2, db.historyWorkouts("u-1", 0, until).single().exerciseCount)
+            assertEquals(2, db.workoutDetail(first, "u-1")!!.summary.sets)
+            assertEquals(2, db.withDb { c -> awardWorkoutsUnlocked(c, "u-1", exercisesUnlocked(c)) }.single().sets)
+            assertEquals(2, PerSide.loggedSetCount(done.setLogs))
+
+            // Side 2 of the Pallof alone in a later workout doesn't complete the first one's Side 1.
+            val second = engine.createSession("u-1").id
+            log(second, "ex-pallof", 2)
+            engine.completeSession(second)
+            assertEquals(mapOf("Core" to 2, "Back" to 1), db.historySetsPerMuscleGroup("u-1", 0, until))
+            assertEquals(2, db.historyMostDoneExercise("u-1")!!.sets)
         } finally {
             db.close()
         }

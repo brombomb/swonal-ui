@@ -103,7 +103,7 @@ fun awardWorkoutOf(sessionId: String, startMs: Long, rows: List<AwardSetRow>, pa
         }
     }
     return AwardWorkout(
-        sessionId, startMs, PerSide.setCount(rows.map { it.side }), reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs,
+        sessionId, startMs, PerSide.setCountPer(rows, { it.exerciseId }, { it.side }), reps, volume, prs, heaviest, exercises, groups, modes, partnerJoinMs,
         tops.mapValues { it.value.topSet() }
     )
 }

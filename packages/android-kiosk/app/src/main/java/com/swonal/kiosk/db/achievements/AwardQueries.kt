@@ -349,9 +349,10 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
             val exerciseId = s.getText(2)
             val exercise = exercises[exerciseId]
             val lifted = if (s.isNull(4)) null else s.getDouble(4)
-            w.setRows += s.getInt(5)
-            w.side1Rows += s.getInt(10)
-            w.side2Rows += s.getInt(11)
+            val rows = w.setRows.getOrPut(exerciseId) { IntArray(3) }
+            rows[0] += s.getInt(5)
+            rows[1] += s.getInt(10)
+            rows[2] += s.getInt(11)
             w.reps += s.getLong(6)
             w.volumeLb += s.getDouble(7)
             val bodyweight = exercise?.bodyweight == true
@@ -504,9 +505,8 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
 
 /** Running aggregates of one workout's grouped rows. */
 private class WorkoutBuilder(val sessionId: String, val startMs: Long) {
-    var setRows = 0
-    var side1Rows = 0
-    var side2Rows = 0
+    /** Per exercise: rows, Side 1 rows, Side 2 rows ([PerSide.setCount]'s arguments). */
+    val setRows = HashMap<String, IntArray>()
     var reps = 0L
     var volumeLb = 0.0
     var prs = 0
@@ -517,7 +517,7 @@ private class WorkoutBuilder(val sessionId: String, val startMs: Long) {
     val topSets = HashMap<String, TopSetTally>()
 
     fun build(partnerJoinMs: Long?) = AwardWorkout(
-        sessionId, startMs, PerSide.setCount(setRows, side1Rows, side2Rows), reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs,
+        sessionId, startMs, setRows.values.sumOf { (rows, side1, side2) -> PerSide.setCount(rows, side1, side2) }, reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs,
         topSets.mapValues { it.value.topSet() }
     )
 }

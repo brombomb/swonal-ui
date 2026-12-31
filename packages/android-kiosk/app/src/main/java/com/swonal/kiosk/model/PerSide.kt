@@ -86,6 +86,14 @@ object PerSide {
 
     fun setCount(rows: Int, side1: Int, side2: Int): Int = rows - minOf(side1, side2)
 
+    /** [setCount] of rows that span more than one [group]: a lone side never pairs with another group's. */
+    fun <T> setCountPer(rows: Collection<T>, group: (T) -> Any?, side: (T) -> Int?): Int =
+        rows.groupBy(group).values.sumOf { g -> setCount(g.map(side)) }
+
+    /** [setCountPer] workout, lifter and exercise. Server twin: loggedSetCount. */
+    fun loggedSetCount(logs: Collection<SetLog>): Int =
+        setCountPer(logs, { Triple(it.sessionId, it.userId, it.exerciseId.ifBlank { it.exercise?.name.orEmpty() }) }, SetLog::side)
+
     /** A logged row as far as pairing sides goes. Only rows of the same [group] pair. */
     data class SideRow(val side: Int?, val setNumber: Int = 0, val group: Any? = null)
 
@@ -156,6 +164,6 @@ object PerSide {
     const val SIDE_1_ROWS_SQL = "COALESCE(SUM(sl.side = 1), 0)"
     const val SIDE_2_ROWS_SQL = "COALESCE(SUM(sl.side = 2), 0)"
 
-    /** [setCount] of a grouped query's set_logs rows, aliased `sl`. */
+    /** [setCount] of a grouped query's set_logs rows, aliased `sl`; group by workout and exercise, then add up. */
     const val SET_COUNT_SQL = "(COUNT(*) - MIN($SIDE_1_ROWS_SQL, $SIDE_2_ROWS_SQL))"
 }

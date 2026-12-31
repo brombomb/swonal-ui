@@ -1236,7 +1236,7 @@ class LocalWorkoutEngine(
                 put("sessionId", completed.id)
                 put("routineName", completed.template?.name ?: "Free Lift")
                 put("totalVolumeLb", completed.totalVolume)
-                put("setsCount", PerSide.setCount(completed.setLogs.map { it.side }))
+                put("setsCount", PerSide.loggedSetCount(completed.setLogs))
             }
         )
         onSessionCompletedHook(completed, wasActive)

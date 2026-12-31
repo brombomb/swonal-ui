@@ -41,10 +41,22 @@ export function setPlanColumns(p: SetPlan) {
  * How many sets logged rows are: Side 1 and Side 2 of a set are two rows but one set, a side logged alone is a set.
  * Same as the kiosk's PerSide.setCount.
  */
-export function loggedSetCount(rows: ReadonlyArray<{ side?: number | null }>): number {
-  const side1 = rows.filter((r) => r.side === 1).length;
-  const side2 = rows.filter((r) => r.side === 2).length;
-  return rows.length - Math.min(side1, side2);
+export function loggedSetCount(
+  rows: ReadonlyArray<{ side?: number | null; sessionId?: string; userId?: string | null; exerciseId?: string }>
+): number {
+  // A lone side never pairs with one of another workout, lifter or exercise.
+  const groups = new Map<string, Array<number | null | undefined>>();
+  for (const r of rows) {
+    const key = `${r.sessionId ?? ''}|${r.userId ?? ''}|${r.exerciseId ?? ''}`;
+    const sides = groups.get(key);
+    if (sides) sides.push(r.side);
+    else groups.set(key, [r.side]);
+  }
+  let count = 0;
+  for (const sides of groups.values()) {
+    count += sides.length - Math.min(sides.filter((s) => s === 1).length, sides.filter((s) => s === 2).length);
+  }
+  return count;
 }
 
 /**

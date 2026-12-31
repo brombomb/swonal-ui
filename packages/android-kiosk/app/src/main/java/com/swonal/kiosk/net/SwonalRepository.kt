@@ -15270,7 +15270,7 @@ class SwonalRepository(
             put("userId", completed.userId)
             put("routineName", completed.template?.name ?: "Free Lift")
             put("totalVolumeLb", round(completed.totalVolume).toInt())
-            put("setsCount", PerSide.setCount(completed.setLogs.map { it.side }))
+            put("setsCount", PerSide.loggedSetCount(completed.setLogs))
             put("prCount", sessionPrHits.size)
         }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */

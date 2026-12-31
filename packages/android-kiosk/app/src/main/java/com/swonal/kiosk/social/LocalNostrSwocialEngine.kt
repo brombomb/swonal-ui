@@ -245,7 +245,7 @@ class LocalNostrSwocialEngine(
 
         // Partner mode: share only this lifter's sets (no lifter = older peer, counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
-        val setsCount = PerSide.setCount(ownSets.map { it.side })
+        val setsCount = PerSide.loggedSetCount(ownSets)
         val repsCount = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val ownVolumeLb = if (ownSets.size == session.setLogs.size) session.totalVolume else ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         val startedMs = IsoTime.parseUtcMs(session.startedAt, System.currentTimeMillis())

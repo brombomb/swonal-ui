@@ -94,7 +94,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         // Compute KPIs (preferring server-computed volumeLb when present). Partner mode: only the
         // starter's own sets (a set with no lifter came from an older peer and counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
-        val totalSets = PerSide.setCount(ownSets.map { it.side })
+        val totalSets = PerSide.loggedSetCount(ownSets)
         val totalReps = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val totalVolLb = if (session.totalVolume > 0 && ownSets.size == session.setLogs.size) {
             session.totalVolume
