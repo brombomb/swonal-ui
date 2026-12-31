@@ -280,6 +280,7 @@ class MainActivity : AppCompatActivity() {
     private val coachBarGate = WeightOffGate(false)
     private var layoutShowsSymmetry = true
     private var layoutShowsVelocity = true
+    private lateinit var coachQuestions: CoachQuestions
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
     /** The panels of a screen a layout built; null when it has none. */
@@ -326,6 +327,7 @@ class MainActivity : AppCompatActivity() {
         app = application as SwonalApp
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        coachQuestions = CoachQuestions(app.repository, binding.coachQuestion)
         screenStyle = WorkoutScreenStyle.of(app.prefs.workoutScreenLayoutId)
         screen = WorkoutScreenArranger.arrange(binding) {
             assets.open(screenStyle.asset).bufferedReader().use { it.readText() }
@@ -333,6 +335,7 @@ class MainActivity : AppCompatActivity() {
         if (screen.broken) {
             // activity_kiosk.xml as it is: the standard screen.
             binding = ActivityKioskBinding.inflate(layoutInflater)
+            coachQuestions = CoachQuestions(app.repository, binding.coachQuestion)
             screen = BuiltScreen()
         }
         // Cards the layout has no place for are hidden from the start (Voice must not start without its bar).
@@ -1150,6 +1153,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvTrackTitle.typeface = sansExtraBold
         binding.tvActiveSpeaker.typeface = sansBold
         binding.tvSymmetryHeader.typeface = sansBlack
+        binding.coachQuestion.setTypeface(sansBold)
         binding.tvVelocityHeader.typeface = sansBlack
         listOf(
             binding.btnModeStandard,
@@ -1979,6 +1983,9 @@ class MainActivity : AppCompatActivity() {
                 // 1b-off. A move done off the Tonal keeps −1 / +1 usable; with no motor no frame redraws them.
                 launch { repo.uiStateFlow.map { repo.offTonalShown(it) }.distinctUntilChanged().collect { renderRepAdjust() } }
 
+                // For the coach: how hard an exercise was, and how the lifter feels
+                coachQuestions.observe(this)
+
                 // 1c. "Last time" line under the exercise: looked up off the main thread when the
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
                 launch {
@@ -2766,7 +2773,11 @@ class MainActivity : AppCompatActivity() {
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
-            binding.tvRestLabel.text = if (ui.restIsSideSwitch && step?.side != null) PerSide.SWITCH_SIDES_LABEL else PerSide.REST_LABEL
+            binding.tvRestLabel.text = when {
+                ui.restIsSideSwitch && step?.side != null -> PerSide.SWITCH_SIDES_LABEL
+                ui.restIsSetup -> "SETUP"
+                else -> PerSide.REST_LABEL
+            }
         }
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
@@ -2901,6 +2912,7 @@ class MainActivity : AppCompatActivity() {
         if (screen.plan != null) binding.mainColumn.holdFolds = engagedNow || !app.repository.workoutScreenMayChange()
         // A theme pack font / corner style held back while the weight was on (gated on its own signal).
         if (!engagedNow) applyHeldThemeStyle()
+        coachQuestions.onWeight(engagedNow)
         if (!engagedNow && programStrip.pending) programStrip.applyDeferred()
         if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
@@ -3509,6 +3521,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
         binding.symmetrySliderView.applyPalette(p)
+        binding.coachQuestion.applyPalette(p)
         binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
         binding.routineProgressStrip.applyPalette(p)

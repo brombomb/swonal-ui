@@ -374,6 +374,8 @@ suspend fun SwonalDatabase.updateFriendLastSeen(userId: String, pubkeyHex: Strin
 
 // --- Sync Outbox Collection, Merge & Restore ---
 
+private const val MAX_TRACES_PER_PUSH = 1_000_000
+
 /**
  * set_logs columns for a [StoredSetLogSyncRecord], in [readSetLogSyncRecord]'s order. An inferred
  * lifter (the session owner filled in for a set that had none) goes out as NULL, so a fallback is
@@ -382,7 +384,7 @@ suspend fun SwonalDatabase.updateFriendLastSeen(userId: String, pubkeyHex: Strin
 private const val SET_LOG_SYNC_COLUMNS =
     "id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, " +
         "timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index, side, " +
-        "CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END, deleted_at_ms, assisted_reps, assisted_volume_lb"
+        "CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END, deleted_at_ms, assisted_reps, assisted_volume_lb, timing_json, reps_json"
 
 private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLogSyncRecord {
     val plan = readSetPlan(s, 12)
@@ -393,7 +395,8 @@ private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLo
         targetReps = plan.targetReps, targetWeightLb = plan.targetWeightLb,
         blockIndex = plan.blockIndex, stepIndex = plan.stepIndex, side = plan.side,
         userId = getNullableText(s, 17), deletedAtMs = getNullableLong(s, 18), revisionMs = s.getLong(11),
-        assistedReps = getNullableInt(s, 19), assistedVolumeLb = getNullableDouble(s, 20)
+        assistedReps = getNullableInt(s, 19), assistedVolumeLb = getNullableDouble(s, 20),
+        timingJson = getNullableText(s, 21), repsJson = getNullableText(s, 22)
     )
 }
 
@@ -487,7 +490,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val sessions = mutableListOf<StoredSessionSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE $outgoingSessions"
+        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks, check_in_json FROM workout_sessions WHERE $outgoingSessions"
     ).useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
@@ -495,17 +498,23 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4),
                 totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
-                heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
+                heartRateSummaryJson = getNullableText(s, 8), checkInJson = getNullableText(s, 10), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
             )
         }
     }
 
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
     c.prepare(
-        "SELECT $SET_LOG_SYNC_COLUMNS FROM set_logs WHERE dirty_sync = 1"
+        "SELECT $SET_LOG_SYNC_COLUMNS, (SELECT trace_json FROM set_traces WHERE set_id = set_logs.id) FROM set_logs WHERE dirty_sync = 1"
     ).useStmt { s ->
+        // The server takes 2 MB at once: after a long time offline some sets' traces stay on this kiosk only.
+        var room = MAX_TRACES_PER_PUSH
         while (s.step()) {
-            setLogs += readSetLogSyncRecord(s)
+            val log = readSetLogSyncRecord(s)
+            room -= log.repsJson?.length ?: 0
+            val trace = getNullableText(s, 23)?.takeIf { it.length <= room }
+            room -= trace?.length ?: 0
+            setLogs += log.copy(traceJson = trace)
         }
     }
 
@@ -683,6 +692,13 @@ suspend fun SwonalDatabase.markPushedClean(
     clearDirty("workout_templates", pushed.templates.map { it.id }, pushed.templates.associate { it.id to it.updatedAtMs })
     clearDirty("workout_sessions", pushed.sessions.map { it.id }, pushed.sessions.associate { it.id to it.updatedAtMs })
     clearDirty("set_logs", pushed.setLogs.map { it.id }, pushed.setLogs.associate { it.id to it.updatedAtMs })
+    // A rating doesn't move the set's revision (it is no History edit): one given while this push ran still has to go out.
+    for (sl in pushed.setLogs) if (sl.rpe == null) {
+        c.prepare("UPDATE set_logs SET dirty_sync = 1 WHERE id = ? AND rpe IS NOT NULL").useStmt { s ->
+            s.bindText(1, sl.id)
+            s.step()
+        }
+    }
     clearDirty("personal_records", pushed.personalRecords.map { it.id }, pushed.personalRecords.associate { it.id to it.updatedAtMs })
     clearDirty("friends", pushed.friends.map { it.id }, pushed.friends.associate { it.id to it.updatedAtMs })
     check(current()) { "Sync settings changed" }
@@ -1337,8 +1353,8 @@ suspend fun SwonalDatabase.applyPulledSync(
         val before = if (sess.revisionMs != null) HistoryEditSync.sessionStateUnlocked(c, sess.id) else null
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json, program_clocks)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json, program_clocks, check_in_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 program_clocks = CASE WHEN workout_sessions.user_id = excluded.user_id
                     AND workout_sessions.prepared=0
@@ -1352,7 +1368,8 @@ suspend fun SwonalDatabase.applyPulledSync(
                 completed_at = COALESCE(workout_sessions.completed_at, excluded.completed_at),
                 total_volume = MAX(workout_sessions.total_volume, excluded.total_volume),
                 updated_at_ms = MAX(workout_sessions.updated_at_ms, excluded.updated_at_ms),
-                heart_rate_summary_json = COALESCE(workout_sessions.heart_rate_summary_json, excluded.heart_rate_summary_json)
+                heart_rate_summary_json = COALESCE(workout_sessions.heart_rate_summary_json, excluded.heart_rate_summary_json),
+                check_in_json = COALESCE(excluded.check_in_json, workout_sessions.check_in_json)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sess.id); s.bindText(2, sess.userId); bindNullableText(s, 3, sess.templateId)
@@ -1361,6 +1378,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 8, if (sess.revisionMs != null && !sess.deletedAtMs.isOmittedMark()) sess.deletedAtMs else null)
             bindNullableText(s, 9, sess.heartRateSummaryJson)
             s.bindText(10, SwonalJson.encodeToString(sess.programClocks))
+            // With what is stored here, whose answers stay
+            bindNullableText(s, 11, com.swonal.kiosk.model.CheckIn.parse(sess.checkInJson)?.addedTo(storedCheckIn(c, sess.id))?.toJson())
             s.step()
         }
         HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
@@ -1399,17 +1418,21 @@ suspend fun SwonalDatabase.applyPulledSync(
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id, user_id_inferred,
-                deleted_at_ms, target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb
+                deleted_at_ms, target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb, timing_json, reps_json
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
                 COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)), ?13 IS NULL,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
             ON CONFLICT(id) DO UPDATE SET
                 user_id = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
                         AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
                     THEN ?13 ELSE set_logs.user_id END,
                 user_id_inferred = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
                         AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
-                    THEN 0 ELSE set_logs.user_id_inferred END
+                    THEN 0 ELSE set_logs.user_id_inferred END,
+                timing_json = COALESCE(set_logs.timing_json, CASE WHEN set_logs.session_id = ?2 THEN excluded.timing_json END),
+                reps_json = COALESCE(set_logs.reps_json, CASE WHEN set_logs.session_id = ?2 THEN excluded.reps_json END),
+                -- Rated after it was logged: this kiosk may hold it without
+                rpe = COALESCE(set_logs.rpe, CASE WHEN set_logs.session_id = ?2 THEN excluded.rpe END)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)
@@ -1424,6 +1447,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             if (assistedReps != null) s.bindInt(20, assistedReps) else s.bindNull(20)
             val assistedVolumeLb = SetVolume.storedAssistedVolumeLb(assistedReps, sl.assistedVolumeLb)
             if (assistedVolumeLb != null) s.bindDouble(21, assistedVolumeLb) else s.bindNull(21)
+            bindNullableText(s, 22, com.swonal.kiosk.model.SetTiming.parse(sl.timingJson)?.toJson())
+            bindNullableText(s, 23, com.swonal.kiosk.model.RepRow.toJson(com.swonal.kiosk.model.RepRow.parse(sl.repsJson)))
             s.step()
         }
         HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
@@ -1564,13 +1589,13 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE prepared = 0").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks, check_in_json FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4), totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
-                heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
+                heartRateSummaryJson = getNullableText(s, 8), checkInJson = getNullableText(s, 10), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
             )
         }
     }

@@ -438,6 +438,7 @@ async function readAndroidKioskDb(
           ? { deletedAtMs: toNullableEpochMs(r.deleted_at_ms), revisionMs: updatedAtMs }
           : {}),
         heartRateSummaryJson: toNullableStr(r.heart_rate_summary_json),
+        checkInJson: toNullableStr(r.check_in_json),
       });
     }
   }
@@ -467,6 +468,8 @@ async function readAndroidKioskDb(
         rpe: toNullableNum(r.rpe),
         assistedReps: toNullableInt(r.assisted_reps),
         assistedVolumeLb: toNullableNum(r.assisted_volume_lb),
+        timingJson: toNullableStr(r.timing_json),
+        repsJson: toNullableStr(r.reps_json),
         targetReps: toNullableInt(r.target_reps),
         targetWeightLb: toNullableNum(r.target_weight_lb),
         blockIndex: toNullableInt(r.block_index),
@@ -671,6 +674,7 @@ async function readServerPrismaDb(
             }
           : {}),
         heartRateSummaryJson: toNullableStr(r.heartRateSummaryJson),
+        checkInJson: toNullableStr(r.checkInJson),
       });
     }
   }
@@ -700,6 +704,8 @@ async function readServerPrismaDb(
         rpe: toNullableNum(r.rpe),
         assistedReps: toNullableInt(r.assistedReps),
         assistedVolumeLb: toNullableNum(r.assistedVolumeLb),
+        timingJson: toNullableStr(r.timingJson),
+        repsJson: toNullableStr(r.repsJson),
         targetReps: toNullableInt(r.targetReps),
         targetWeightLb: toNullableNum(r.targetWeightLb),
         blockIndex: toNullableInt(r.blockIndex),

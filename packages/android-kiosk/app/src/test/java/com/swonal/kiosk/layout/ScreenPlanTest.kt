@@ -60,7 +60,7 @@ class ScreenPlanTest {
         assertEquals(listOf(TodayBox.TELEMETRY_SLOT, TodayBox.SET_DECK, null, null, null, null), plan.below.map { it.today })
         assertEquals(listOf(true, false, false, false, false, false), plan.below.map { it.timer })
         assertEquals(RestRule.AS_TODAY, plan.restRule)
-        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.PROGRESS, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
+        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.QUESTION, LayoutWidget.PROGRESS, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
     }
 
     @Test

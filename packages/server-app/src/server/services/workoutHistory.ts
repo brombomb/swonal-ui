@@ -9,6 +9,10 @@ import {
 export { setOfRows };
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
+import { parseSetTiming } from '../setTiming';
+import { lagsOf, parseSetReps, REP_CSV_HEADER, repCsvLines, summarizeReps } from '../setReps';
+import { parseSetTrace } from '../setTrace';
+import { parseCheckIn } from '../checkIn';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
 import {
   computeOverloadSuggestion,
@@ -88,6 +92,10 @@ export const WorkoutHistoryArgsSchema = z.object({
     .string()
     .refine((s) => parseSinceDate(s) !== null, SINCE_DATE_FORMS)
     .optional(),
+  repData: z
+    .enum(['latest', 'all', 'none'])
+    .default('latest')
+    .describe('Which workouts carry repCsv, the rep-by-rep table (about 1 KB a set): the newest one, all or none.'),
 });
 
 export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
@@ -95,14 +103,29 @@ export const WORKOUT_HISTORY_TOOL_DESCRIPTION =
   'routine name, start/finish, duration, volume, every set (weight, reps, lighter reps as assistedReps, mode, ' +
   'target reps/weight from the routine), new personal records set in that workout (old vs new), the app\'s ' +
   'simple next-weight rule per exercise, extra reps on the last set (the lifter does extra reps when a weight ' +
-  'is too easy), and a plain-English effortSummary. Effort is inferred from the data; the lifter does not rate ' +
-  'it. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default). ' +
+  'is too easy), and a plain-English effortSummary. When measured or told, sets also carry lift (speed, range and ' +
+  'left/right balance over the set) and rpe (how hard it felt), and a workout checkIn (sleep, soreness, back) and ' +
+  'repCsv, a CSV with one line per rep: use it to tell a bad rep in mid-set from fatigue at the end. Only workouts with at least one logged set are listed. Weights are in `unit` (the lifter\'s by default). ' +
   PER_ARM_READ_NOTE;
 
 const NOTES = {
   effort:
-    'No lifter-reported effort rating exists; effort is inferred from reps and weights vs the routine plan. ' +
-    'RPE appears only on sets where a client recorded it (none do today).',
+    'effortSummary is inferred from reps and weights vs the routine plan. rpe is the lifter\'s own rating, asked once ' +
+    'after the last set of an exercise: 6 easy, 7 moderate, 8 hard, 9 very hard, 10 all out. No rpe = not asked or skipped.',
+  checkIn:
+    'checkIn is what the lifter tapped before a routine: sleep (bad, ok, good), soreness (none, some, very), back ' +
+    '(loose, a bit tight, tight). Missing = not asked or skipped.',
+  lift:
+    'lift on a set is measured from the cables, unsmoothed. Speeds are the average of a rep\'s way up in cm/s, ranges ' +
+    'cable travel in cm (of the arm that lifted, or both averaged); compare them within an exercise, not between ' +
+    'exercises. speedLossPct = the last rep against the fastest. balance, only when both arms lift together: how much ' +
+    'less the shorter side moved, on average and at worst. lag, for the same lifts: how far one arm was ahead of the other ' +
+    'at the same moment (gap, cm) and how much later it set off, reached the top and came down (delays, seconds, good to ' +
+    'about 0.1; in repCsv + = the right arm later). Arms can travel equally far and still lag. No lag = not recorded, ' +
+    'as in sets from an older kiosk app. repCsv holds every rep measured: side 1 or 2 as in sides (empty = no side), start_s is from the start ' +
+    'of the set, lower_s the way down (before the lift in a move that starts at the top, else after it), empty = not ' +
+    'seen. Speed or range falling rep by rep to the end = fatigue; a dip that recovers = that rep went wrong. A rep ' +
+    'added by hand has no line.',
   extraReps:
     'A routine set logs the counted reps, including reps past the target. Extra reps on the last set of an ' +
     'exercise are the lifter\'s "this was too easy" signal; short reps mean it was too hard (or the set was cut).',
@@ -118,7 +141,11 @@ const NOTES = {
     'routine-unreadable (the stored routine is not valid or too large to expand), none (Free Lift).',
   timing:
     'medianSecondsBetweenSetLogs is the time from one logged set to the next, so it includes the set itself ' +
-    'and any setup, not just rest. plannedRestSeconds is the routine\'s rest.',
+    'and any setup, not just rest. plannedRestSeconds is the routine\'s rest. ' +
+    'timing on a set is what the machine measured, in seconds: workSec (weight on to off, without pausedSec, the weight ' +
+    'off mid-set), repsSec (first counted rep to last), breakSec (weight off after the set before to weight on), ' +
+    'plannedBreakSec and breakKind (setup = equipment change before a new group, else rest). ' +
+    'No timing = not measured.',
   repsInReserve:
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
   sides:
@@ -170,6 +197,7 @@ interface RawItem {
 interface RawBlock {
   blockType?: unknown;
   restSeconds?: unknown;
+  setupSeconds?: unknown;
   items?: unknown;
 }
 
@@ -252,6 +280,9 @@ export function flattenPlanSteps(blocks: unknown, isOneSide: IsOneSide = () => f
   blocks.forEach((rawBlock: RawBlock, blockIndex) => {
     const items = itemsOf(rawBlock);
     if (items.length === 0) return;
+    // A block's setup time takes the place of the rest after the block before
+    const setup = Math.min(600, Math.max(0, num(rawBlock.setupSeconds) ?? 0));
+    const start = steps.length;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
     const blockRest = num(rawBlock.restSeconds);
     const step = (item: RawItem, sets: number, setNumber: number, side: 1 | 2 | null): PlanStep => {
@@ -294,6 +325,7 @@ export function flattenPlanSteps(blocks: unknown, isOneSide: IsOneSide = () => f
     } else {
       for (const c of counted) for (let s = 1; s <= c.sets; s += 1) pushSet(c, s);
     }
+    if (setup > 0 && start > 0 && steps.length > start) steps[start - 1].restSeconds = setup;
   });
   return steps;
 }
@@ -520,6 +552,7 @@ export async function getWorkoutHistory(params: {
   limit?: number;
   unit?: WeightUnit;
   sinceDate?: string;
+  repData?: 'latest' | 'all' | 'none';
 }) {
   const user = await prisma.user.findFirst({ where: { id: params.userId, deletedAt: null } });
   if (!user) throw new Error(`User not found: ${params.userId}`);
@@ -573,6 +606,9 @@ export async function getWorkoutHistory(params: {
         })
       ).filter((r) => isLifters(r, user.id))
     : [];
+  const traces = new Map(
+    (await prisma.setTrace.findMany({ where: { setLog: { sessionId: { in: sessions.map((s) => s.id) } } } })).map((t) => [t.setLogId, t.json])
+  );
   const historyByExercise = new Map<string, SetRow[]>();
   for (const row of history.sort(byTime)) {
     const list = historyByExercise.get(row.exerciseId) ?? [];
@@ -593,9 +629,11 @@ export async function getWorkoutHistory(params: {
   const w = (lb: number) => formatWeight(lb, unit);
   const e = (lb: number) => formatWeight(lb, unit, true);
 
-  const out = sessions.map((session) => {
+  const out = sessions.map((session, newest) => {
     const sets = session.setLogs.filter((l) => isLifters(l, user.id)).sort(byTime);
     const setIds = new Set(sets.map((s) => s.id));
+    // The owner's own, never a partner's
+    const checkIn = parseCheckIn(session.checkInJson);
     const nameOf = new Map(session.setLogs.map((l) => [l.exerciseId, l.exercise.name]));
     const sidesOf = new Map(session.setLogs.map((l) => [l.exerciseId, effectiveSides(l.exercise)]));
     const barMoves = new Set(session.setLogs.filter((l) => isBarMove(l.exercise)).map((l) => l.exerciseId));
@@ -643,7 +681,11 @@ export async function getWorkoutHistory(params: {
       rpe?: number;
       rir?: number;
       likelyBothSides?: true;
+      timing?: Record<string, unknown>;
+      lift?: Record<string, unknown>;
     };
+    const csv: string[] = [];
+    const withCsv = params.repData === 'all' || (params.repData !== 'none' && newest === 0);
     const perSet = sets.map((s) => {
       const step = matches.get(s.id);
       const { targetReps, targetWeightLb, fromSet } = targetsForSet(s, step);
@@ -664,6 +706,15 @@ export async function getWorkoutHistory(params: {
       if (rir !== null) o.rir = rir;
       const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps, side);
       if (bothSides) o.likelyBothSides = true;
+      const timing = parseSetTiming(s.timingJson);
+      if (timing) o.timing = Object.fromEntries(Object.entries(timing).filter(([, v]) => v != null));
+      const reps = parseSetReps(s.repsJson);
+      if (reps) {
+        const together = barMoves.has(s.exerciseId) || (sidesOf.get(s.exerciseId) ?? 'together') === 'together';
+        const lags = lagsOf(reps, together ? parseSetTrace(traces.get(s.id)) : null);
+        o.lift = summarizeReps(reps, together, lags);
+        if (withCsv) csv.push(...repCsvLines(s.exercise.name, s.setNumber, s.side === 1 || s.side === 2 ? s.side : null, reps, w, lags));
+      }
       return { row: s, step, targetReps, targetWeightLb, bothSides, out: o };
     });
     const planSource: PlanSource | 'mixed' =
@@ -905,7 +956,9 @@ export async function getWorkoutHistory(params: {
         rpe: rpes.length ? { sets: rpes.length, average: round1(rpes.reduce((a, b) => a + b, 0) / rpes.length) } : null,
         lifterRating: null,
       },
+      ...(checkIn ? { checkIn } : {}),
       exercises,
+      ...(csv.length ? { repCsv: [REP_CSV_HEADER, ...csv].join('\n') } : {}),
     };
   });
 

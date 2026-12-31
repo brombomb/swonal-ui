@@ -32,7 +32,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
     for (const c of SET_LOG_ADDED) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
-    for (const c of ['deletedAtMs', 'revisionMs']) {
+    for (const c of ['deletedAtMs', 'revisionMs', 'checkInJson']) {
       await db.$executeRawUnsafe(`ALTER TABLE "WorkoutSession" DROP COLUMN "${c}"`);
     }
     await db.$executeRawUnsafe(
@@ -67,7 +67,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   });
 
   it('adds the WorkoutSession history-edit columns once', async () => {
-    expect(await ensureWorkoutSessionColumns(db)).toEqual(['deletedAtMs', 'revisionMs']);
+    expect(await ensureWorkoutSessionColumns(db)).toEqual(['deletedAtMs', 'revisionMs', 'checkInJson']);
     expect(await ensureWorkoutSessionColumns(db)).toEqual([]);
   });
 

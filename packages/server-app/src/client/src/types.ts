@@ -123,6 +123,8 @@ export interface WorkoutBlockItem {
 export interface WorkoutBlock {
   blockType: BlockType;
   restSeconds: number;
+  /** Time to change equipment before the block's first set, in place of the rest after the block before. */
+  setupSeconds?: number | null;
   items: WorkoutBlockItem[];
 }
 
@@ -363,6 +365,8 @@ export interface RoutineStep {
   targetSeconds?: number | null;
   sourceSet?: string | null;
   programLoadPct?: number | null;
+  /** The block's setup time, on its first step only. */
+  setupSeconds?: number;
   stepIndex: number;
   blockIndex: number;
   blockType: BlockType;

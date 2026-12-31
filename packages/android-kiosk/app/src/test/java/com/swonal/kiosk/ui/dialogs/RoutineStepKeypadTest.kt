@@ -80,7 +80,7 @@ class RoutineStepKeypadTest {
 
     @Test
     fun `a step value goes into its step only while it holds the same exercise in the same unit`() {
-        RoutineStepField.entries.filter { it != RoutineStepField.REST }.forEach { field ->
+        RoutineStepField.entries.filter { !it.ofBlock }.forEach { field ->
             assertEquals(
                 listOf(true, false, false, false, false),
                 listOf(

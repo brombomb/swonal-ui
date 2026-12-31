@@ -9,11 +9,17 @@ import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.exportRestoreBundle
+import com.swonal.kiosk.db.markPushedClean
+import com.swonal.kiosk.db.rateSet
+import com.swonal.kiosk.db.saveCheckIn
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.engine.deleteHistorySet
 import com.swonal.kiosk.engine.deleteHistoryWorkout
 import com.swonal.kiosk.engine.editHistorySet
 import com.swonal.kiosk.engine.undoHistoryEdit
+import com.swonal.kiosk.model.CheckIn
+import com.swonal.kiosk.model.RepRow
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
@@ -136,6 +142,66 @@ class HistoryEditSyncDbTest {
         assertEquals(90.0, f.weight(pr))
         assertEquals(100.0, f.weight(first))
         f.db.close()
+    }
+
+    @Test
+    fun `a pulled set's timing fills one stored without, and never replaces one`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val rec = f.records().second.getValue(set)
+        fun work() = f.db.double("SELECT json_extract(timing_json, '$.workSec') FROM set_logs WHERE id = ?", set)
+        f.pull(sets = listOf(rec.copy(timingJson = """{"workSec":32.0}""")))
+        assertEquals(32.0, work())
+        f.pull(sets = listOf(rec.copy(timingJson = """{"workSec":20.0}""")))
+        f.pull(sets = listOf(rec.copy(timingJson = null)))
+        assertEquals(32.0, work())
+        f.db.close()
+    }
+
+    @Test
+    fun `a set rated after it was synced goes out again without becoming an edit, also when rated during the push`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        fun revision() = f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)
+        fun dirty() = f.db.long("SELECT dirty_sync FROM set_logs WHERE id = ?", set)
+        val logged = revision()
+        val push = f.db.collectSyncPushRequest()
+        assertTrue(f.db.rateSet(set, 8.0))
+        f.db.markPushedClean(push)
+        assertEquals(1L, dirty())
+        val again = f.db.collectSyncPushRequest()
+        assertEquals(8.0, again.setLogs.single().rpe)
+        f.db.markPushedClean(again)
+        assertEquals(0L, dirty())
+        assertEquals(logged, revision())
+        // The first answer stays
+        assertEquals(false, f.db.rateSet(set, 6.0))
+        f.pull(sets = listOf(again.setLogs.single().copy(rpe = 6.0)))
+        assertEquals(8.0, f.db.double("SELECT rpe FROM set_logs WHERE id = ?", set))
+    }
+
+    @Test
+    fun `reps, a rating and the check-in travel with a push, and a pull fills them in`() = runBlocking {
+        val f = fixture()
+        val rows = listOf(RepRow(1, 0.0, 1.2, 1.5, null, 0.3, 40.0, 60.0, 58.0, 90.0, 88.0))
+        val set = f.db.insertSetAndEvaluatePr(f.workout, f.alex, f.ex, 1, "standard", 0, 40.0, 1, 40.0, null, 41.0, timing = SetTiming(workSec = 3.0, reps = rows, trace = "[1,0,1,2,12,30,29]"))!!.setLog.id
+        f.db.saveCheckIn(f.workout, CheckIn(sleep = "good"))
+        f.db.saveCheckIn(f.workout, CheckIn(sleep = "good", soreness = "some", back = "tight"))
+        val push = f.db.collectSyncPushRequest()
+        assertEquals(rows, RepRow.parse(push.setLogs.single().repsJson))
+        assertEquals("[1,0,1,2,12,30,29]", push.setLogs.single().traceJson)
+        assertEquals(CheckIn("good", "some", "tight"), CheckIn.parse(push.sessions.single().checkInJson))
+        f.db.exec("UPDATE set_logs SET reps_json = NULL")
+        f.db.exec("UPDATE workout_sessions SET check_in_json = '{\"sleep\":\"bad\"}'")
+        f.pull(push.sessions, listOf(push.setLogs.single().copy(rpe = 9.0)))
+        val (sessions, sets) = f.records()
+        assertEquals(rows, RepRow.parse(sets.getValue(set).repsJson))
+        assertEquals(9.0, sets.getValue(set).rpe)
+        assertEquals(CheckIn("bad", "some", "tight"), CheckIn.parse(sessions.getValue(f.workout).checkInJson))
+        // Not sent while the workout is only prepared
+        f.db.exec("UPDATE workout_sessions SET prepared = 1, dirty_sync = 0, check_in_json = NULL")
+        f.db.saveCheckIn(f.workout, CheckIn(sleep = "ok"))
+        assertEquals(0L, f.db.long("SELECT dirty_sync FROM workout_sessions WHERE id = ?", f.workout))
     }
 
     @Test

@@ -527,7 +527,7 @@ describe('MCP workout history (get_workout_history)', () => {
       const json = JSON.parse((res.content as Array<{ text: string }>)[0].text) as History;
       expect(json.unit).toBe('KG');
       expect(json.sessions[0].routine?.name).toBe('Kg Routine');
-      expect(json.notes.effort).toContain('No lifter-reported effort rating exists');
+      expect(json.notes.effort).toContain('own rating, asked once');
       const bad = await client.callTool({ name: 'get_workout_history', arguments: { userId: u, sinceDate: 'yesterday-ish' } });
       expect(bad.isError).toBe(true);
     } finally {

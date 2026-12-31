@@ -237,6 +237,8 @@ data class StoredSessionSyncRecord(
      */
     val revisionMs: Long? = null,
     val heartRateSummaryJson: String? = null,
+    /** How the lifter felt before it ([com.swonal.kiosk.model.CheckIn]), as JSON; absent from older peers = null. */
+    val checkInJson: String? = null,
     val programClocks: Map<String, Long>? = null
 )
 
@@ -262,6 +264,12 @@ data class StoredSetLogSyncRecord(
     /** Lighter reps an assist gave the set ([com.swonal.kiosk.model.SetVolume]); absent from older peers = null. */
     val assistedReps: Int? = null,
     val assistedVolumeLb: Double? = null,
+    /** How long the set took ([com.swonal.kiosk.model.SetTiming]), as JSON; absent from older peers = null. */
+    val timingJson: String? = null,
+    /** Each rep as the cables moved ([com.swonal.kiosk.model.RepRow]), as JSON; absent from older peers = null. */
+    val repsJson: String? = null,
+    /** Both cables through the set ([com.swonal.kiosk.model.CableTrace]). Only ever sent up: a pull and a restore leave it out. */
+    val traceJson: String? = null,
     val timestamp: String = "",
     val updatedAtMs: Long = 0L,
     /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
