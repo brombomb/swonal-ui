@@ -372,7 +372,8 @@ class MainActivity : AppCompatActivity() {
                 ),
                 below = binding.authLockScrim,
                 beforeOpen = { audioPopup?.dismiss() },
-                onNoRoom = { Toast.makeText(this, "No room to open this while a banner is showing", Toast.LENGTH_SHORT).show() }
+                onNoRoom = { Toast.makeText(this, "No room to open this while a banner is showing", Toast.LENGTH_SHORT).show() },
+                onEmpty = { Toast.makeText(this, "Nothing in here right now", Toast.LENGTH_SHORT).show() }
             )
         }
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
@@ -2929,6 +2930,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnAudioControls.visibility = if (showAudioButton) View.VISIBLE else View.GONE
         if (!showAudioButton) audioPopup?.dismiss()
         val showRow = audioMode == CardMode.SHOWN
+        // As a button in the top bar the volume row opens there, not in a panel.
+        panelHost?.hide(WorkoutCard.values().filter { if (it == WorkoutCard.AUDIO) !showRow else shownLayout.isHidden(it) }.toSet())
         val nativeMedia = app.mediaStageController.stateFlow.value
         val hasNativeMedia = nativeMedia.isActive || !nativeMedia.error.isNullOrBlank()
         val hasError = (ui.musicConfigured && !ui.musicError.isNullOrBlank()) || !nativeMedia.error.isNullOrBlank()

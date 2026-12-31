@@ -13,6 +13,7 @@ import com.swonal.kiosk.layout.LayoutItem
 import com.swonal.kiosk.layout.PanelBox
 import com.swonal.kiosk.layout.PanelPlacement
 import com.swonal.kiosk.layout.PanelText
+import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.theme.SwonalPalette
 
 /** One of a built screen's panels: its button on the screen, and the card with its widgets, hidden until opened. */
@@ -29,7 +30,8 @@ internal class PanelHost(
     private val keepClear: List<View>,
     below: View,
     private val beforeOpen: () -> Unit,
-    private val onNoRoom: () -> Unit
+    private val onNoRoom: () -> Unit,
+    private val onEmpty: () -> Unit
 ) {
     private val density = root.resources.displayMetrics.density
     private fun dp(value: Int) = (value * density).toInt()
@@ -74,6 +76,17 @@ internal class PanelHost(
         root.viewTreeObserver.addOnPreDrawListener(watcher)
     }
 
+    /**
+     * [cards] are what the lifter hides: a panel with nothing but those has no button. Its room stays, so nothing
+     * moves with it.
+     */
+    fun hide(cards: Set<WorkoutCard>) = panels.forEach { panel ->
+        val shown = panel.spec.shownWithout(cards)
+        if (!shown && open === panel) close()
+        val visibility = if (shown) View.VISIBLE else View.INVISIBLE
+        if (panel.button.visibility != visibility) panel.button.visibility = visibility
+    }
+
     /** Whether there was one to close. */
     fun close(): Boolean {
         val panel = open ?: return false
@@ -103,6 +116,12 @@ internal class PanelHost(
         val card = panel.card
         val content = card.getChildAt(0)
         if (content.width == 0 && !placed) return true
+        // Nothing in it has anything to show now, such as music without a player.
+        if (content.height == 0) {
+            close()
+            onEmpty()
+            return true
+        }
         val origin = IntArray(2)
         root.getLocationInWindow(origin)
         fun box(view: View): PanelBox {
@@ -179,7 +198,7 @@ internal class PanelHost(
             it.button.background =
                 if (it === open) p.accentMutedDrawable(density, 12f, 1.8f) else p.elevatedPillDrawable(density, 12f)
             it.button.setTextColor(p.textPrimary)
-            it.card.background = p.solidSurfaceDrawable(density, 16f, p.borderTopHighlight)
+            it.card.background = p.panelCardDrawable(density, 16f)
         }
     }
 

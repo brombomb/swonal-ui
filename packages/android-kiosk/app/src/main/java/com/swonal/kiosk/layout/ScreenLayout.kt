@@ -1,5 +1,7 @@
 package com.swonal.kiosk.layout
 
+import com.swonal.kiosk.model.WorkoutCard
+
 /** Something a layout puts in an area: a widget, or a panel's button. */
 sealed class LayoutItem {
     abstract val minWidthDp: Int
@@ -14,6 +16,9 @@ sealed class LayoutItem {
     data class Panel(val label: String, val opens: List<Widget>) : LayoutItem() {
         override val minWidthDp: Int get() = BUTTON_WIDTH_DP
         override val minHeightDp: Int get() = BUTTON_HEIGHT_DP
+
+        /** Whether anything in it is left when the lifter hides [cards]. Required widgets have no card. */
+        fun shownWithout(cards: Set<WorkoutCard>): Boolean = opens.any { it.widget.card !in cards }
     }
 
     companion object {

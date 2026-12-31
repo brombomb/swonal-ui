@@ -48,6 +48,13 @@ class WidgetPanelWiringTest {
     }
 
     @Test
+    fun `a panel the lifter hid everything of has no button, and its room stays`() {
+        val dock = function(activity, "private fun renderMusicDock(")
+        assertTrue("panelHost?.hide(WorkoutCard.values().filter { if (it == WorkoutCard.AUDIO) !showRow else shownLayout.isHidden(it) }.toSet())" in dock)
+        assertTrue("if (shown) View.VISIBLE else View.INVISIBLE" in function(host, "fun hide("))
+    }
+
+    @Test
     fun `the buttons follow the mode and attachment the screen shows, and the theme`() {
         assertTrue("panelHost?.showMode(norm)" in function(activity, "private fun renderDynamicModeButtonsIfChanged("))
         assertTrue("panelHost?.showAccessory(norm)" in function(activity, "private fun renderAccessoryButtonsIfChanged("))

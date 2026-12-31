@@ -256,6 +256,7 @@ A `panel` is a button that opens other widgets, for example a "Modes" button abo
 - The button shows the panel's name. A panel that opens `modes` or `attachment`, but not both, also shows what is picked: "Mode: Standard + Spotter".
 - The panel opens above or below its button, clear of the weight control and the warnings. If a warning appears, it moves or closes. With too little room for all of it, it scrolls. With hardly any room, it doesn't open.
 - One panel is open at a time. A tap outside it, the button again, Back or a dialog closes it. A tap on WEIGHT OFF turns the weight off and closes the panel, with that one tap.
+- When a lifter hides everything a panel opens in Settings, its button is hidden too. The room stays, so nothing moves.
 - Like the rows themselves, a panel above the dial can't hold `weight-steps`. One that starts where the warnings float can't hold the rest timer, reps, log set or finish.
 
 **Not drawn yet:** panels in `left` and `right`, and any other top bar.

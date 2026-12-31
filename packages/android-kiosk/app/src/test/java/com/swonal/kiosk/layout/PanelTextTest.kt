@@ -1,6 +1,9 @@
 package com.swonal.kiosk.layout
 
+import com.swonal.kiosk.model.WorkoutCard
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PanelTextTest {
@@ -23,6 +26,16 @@ class PanelTextTest {
         assertEquals("Attachment: Handles", PanelText.button(attachment, "chains", "HANDLES"))
         assertEquals("Attachment: Straps", PanelText.button(attachment, "chains", "ANKLE_STRAPS"))
         assertEquals("Attachment: Rope", PanelText.button(attachment, null, "rope"))
+    }
+
+    @Test
+    fun `a panel goes only when the lifter hides everything in it`() {
+        val numbers = panel("Numbers", LayoutWidget.SPEED, LayoutWidget.SYMMETRY)
+        assertTrue(numbers.shownWithout(emptySet()))
+        assertTrue(numbers.shownWithout(setOf(WorkoutCard.VELOCITY)))
+        assertFalse(numbers.shownWithout(setOf(WorkoutCard.VELOCITY, WorkoutCard.SYMMETRY)))
+        // What a lifter needs has no such setting.
+        assertTrue(panel("Setup", LayoutWidget.MODES, LayoutWidget.SPEED).shownWithout(WorkoutCard.values().toSet()))
     }
 
     @Test
