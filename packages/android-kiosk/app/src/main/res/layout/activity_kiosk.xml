@@ -1641,9 +1641,11 @@
                     android:layout_weight="1"
                     android:orientation="vertical">
 
+                    <!-- As high as the spotter alert, which takes the peak's place during a set: the dial below must not move. -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:minHeight="24dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
@@ -1659,6 +1661,8 @@
                             android:layout_height="wrap_content"
                             android:layout_marginStart="6dp"
                             android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
                             android:text="VELOCITY &amp; FATIGUE (VBT)"
                             android:textSize="11sp"
                             android:textStyle="bold" />
