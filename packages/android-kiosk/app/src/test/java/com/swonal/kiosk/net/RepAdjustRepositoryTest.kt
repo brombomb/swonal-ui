@@ -283,6 +283,51 @@ class RepAdjustRepositoryTest {
         assertNotNull(repo.localEngine.getSessionState().restTimerEndsAt)
     }
 
+    private suspend fun Harness.restAfterASet(seconds: Int) {
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == calfId })
+        withTimeout(5000) { while (repo.uiStateFlow.value.activeExerciseId != calfId) delay(20) }
+        repo.logCompletedSet(6)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
+        repo.addRestSeconds(seconds - repo.uiStateFlow.value.restSecondsRemaining)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restSecondsRemaining !in 1..seconds) delay(20) }
+    }
+
+    @Test
+    fun `a rest that runs out counts up until Done or the next lift`() = withRepo {
+        restAfterASet(1)
+        withTimeout(5000) { while ((repo.uiStateFlow.value.restOverSeconds ?: 0) < 1) delay(20) }
+        repo.skipRestTimer()
+        delay(400)
+        assertNotNull(repo.uiStateFlow.value.restOverSeconds, "the web page skips every rest that ends")
+        repo.endRestOver()
+        delay(400)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
+
+        repo.addRestSeconds(1)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds == null) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":true,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds != null) delay(20) }
+    }
+
+    @Test
+    fun `a rest skipped in its last second doesn't count up`() = withRepo {
+        restAfterASet(1)
+        repo.skipRestTimer()
+        delay(1_600) // past when it would have run out
+        assertEquals(0, repo.uiStateFlow.value.restSecondsRemaining)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
+    }
+
+    @Test
+    fun `a rest that ran out counts up also when a Companion's skip for it comes first`() = withRepo {
+        restAfterASet(1)
+        val endsAt = repo.uiStateFlow.value.sessionState.restTimerEndsAt!!
+        while (System.currentTimeMillis() < endsAt) delay(1)
+        repo.skipRestTimer()
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds == null) delay(20) }
+    }
+
     @Test
     fun `intervalExpiryWaitsForFreshRelease`() = withRepo {
         startRoutine(targetReps = 1, duration = 1)

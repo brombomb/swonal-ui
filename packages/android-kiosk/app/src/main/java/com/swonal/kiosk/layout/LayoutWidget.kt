@@ -129,7 +129,7 @@ enum class LayoutWidget(
         listOf("btnCompleteSet", "btnCancelAutoComplete")
     ),
     REST(
-        "rest", "Rest countdown, +15 s, skip",
+        "rest", "Rest countdown, then the time over it, skip",
         LayoutLevel.OnScreen(setOf(LayoutMoment.REST)),
         rows("bar", 360, 56),
         listOf("restTimerOverlay")

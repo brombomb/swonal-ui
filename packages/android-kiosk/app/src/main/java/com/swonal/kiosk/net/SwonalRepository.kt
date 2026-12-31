@@ -130,6 +130,8 @@ data class KioskUiState(
     val lastPrBanner: String? = null,
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
+    /** Seconds since the rest ran out, counting up until the next lift ([com.swonal.kiosk.model.RestOver]); null otherwise. */
+    val restOverSeconds: Int? = null,
     val intervalSeconds: Int? = null,
     val intervalPaused: Boolean = false,
     val restPaused: Boolean = false,
@@ -2142,6 +2144,11 @@ class SwonalRepository(
     private var prBannerJob: Job? = null
     @Volatile
     private var prevRestCountdown: Int = 0
+    private val restOver = com.swonal.kiosk.model.RestOver()
+    /** The workout [restOver] counts in. */
+    private var restOverSessionId: String? = null
+    /** The end of the rest last seen running (not paused), for the timer loop. */
+    private var seenRestEndsAt: Long? = null
 
     private val managedJobs = mutableListOf<Job>()
 
@@ -4618,22 +4625,51 @@ class SwonalRepository(
                     0
                 }
                 if (endsAt == null) {
+                    // It ran out since the last look, and a Companion's skip for it came in first
+                    seenRestEndsAt?.takeIf { it <= System.currentTimeMillis() }?.let(::noteRestRanOut)
                     prevRestCountdown = 0
                 }
+                seenRestEndsAt = endsAt.takeIf { frozenRest == 0 && remaining > 0 }
                 if (remaining != _uiStateFlow.value.restSecondsRemaining) {
                     _uiStateFlow.update { it.copy(restSecondsRemaining = remaining) }
                     if (remaining in 1..3 && remaining < prevRestCountdown) {
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
                     } else if (remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
+                        noteRestRanOut(endsAt)
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
                         localEngine.setRestTimer(null)
                         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
                     }
                     prevRestCountdown = remaining
                 }
+                tickRestOver()
                 delay(250L)
             }
         }
+    }
+
+    @Synchronized
+    private fun noteRestRanOut(endsAt: Long) {
+        restOver.ranOut(System.currentTimeMillis() - endsAt, monotonicNowMs())
+        restOverSessionId = _uiStateFlow.value.sessionState.activeSessionId
+    }
+
+    /** Over with once the next lift, timed set or rest begins, or the workout ends or gives way to another. */
+    @Synchronized
+    private fun tickRestOver() {
+        val ui = _uiStateFlow.value
+        if (ui.restSecondsRemaining > 0 || ui.intervalSeconds != null || ui.sessionState.activeSessionId == null ||
+            ui.sessionState.activeSessionId != restOverSessionId || isWeightCurrentlyEngaged()
+        ) restOver.end()
+        val over = restOver.seconds(monotonicNowMs())
+        if (over != ui.restOverSeconds) _uiStateFlow.update { it.copy(restOverSeconds = over) }
+    }
+
+    /** "Done" on a rest that ran out. A Companion's skip doesn't do this: the web page sends one for every rest that ends. */
+    @Synchronized
+    fun endRestOver() {
+        restOver.end()
+        _uiStateFlow.update { it.copy(restOverSeconds = null) }
     }
 
     private fun startMusicPollLoop() {

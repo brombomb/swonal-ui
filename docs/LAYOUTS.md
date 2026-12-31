@@ -176,7 +176,7 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 | `exercise` | Exercise name, set number, target | On screen: `setup`, `ready`, `lifting`, `set` | `upper`, `lower`, `bottom` | 300 x 110 |
 | `reps` | Reps done, and −1/+1 to correct them after the set | On screen: `lifting`, `set` | `upper`, `lower`, `bottom` | 360 x 68 |
 | `log-set` | Complete & Log Set, and stopping the automatic log | On screen: `set` | `upper`, `lower`, `bottom` | 244 x 52 |
-| `rest` | Rest countdown, +15 s, skip | On screen: `rest` | `upper`, `lower`, `bottom` | 360 x 56 |
+| `rest` | Rest countdown, then the time over it, skip | On screen: `rest` | `upper`, `lower`, `bottom` | 360 x 56 |
 | `weight-steps` | −5, −1, +1, +5 | Reachable: always | `upper`, `lower`, `bottom` | 440 x 54 |
 | `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218, 490 x 114 |
 | `attachment` | Bar, Handles, Rope, Straps | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 280 x 48 |

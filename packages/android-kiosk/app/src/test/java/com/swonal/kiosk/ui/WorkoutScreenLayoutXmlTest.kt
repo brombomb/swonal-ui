@@ -155,7 +155,7 @@ class WorkoutScreenLayoutXmlTest {
         val timer = byId("restTimerOverlay")!!
         assertEquals("horizontal", timer.getAttribute("android:orientation"))
         fun Element.dp(attr: String): Float = getAttribute("android:$attr").removeSuffix("dp").toFloatOrNull() ?: 0f
-        listOf("tvRestCountdown", "btnRestAdd15", "btnRestSkip").forEach {
+        listOf("tvRestCountdown", "btnRestSkip").forEach {
             assertEquals(48f, byId(it)!!.dp("layout_height"), "$it is a 48dp target")
         }
         val dimens = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(File("src/main/res/values/dimens.xml"))
