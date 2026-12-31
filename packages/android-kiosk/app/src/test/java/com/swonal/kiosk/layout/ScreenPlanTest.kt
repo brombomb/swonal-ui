@@ -354,6 +354,16 @@ class ScreenPlanTest {
     }
 
     @Test
+    fun `the spotter alert in the speed heading takes no more room than the heading has`() {
+        // It takes the peak's place during a set: a heading that grew would move the dial, on today's screen too.
+        val heading = parentView("tvVelocityPeak")
+        assertEquals(heading, parentView("btnEnableSpotterAlert"))
+        assertEquals(view("btnEnableSpotterAlert").dpOf("layout_height"), heading.dpOf("minHeight"))
+        // The alert is wider than the peak: the title must not wrap to a second line for it.
+        assertEquals("1", view("tvVelocityHeader").getAttribute("android:maxLines"))
+    }
+
+    @Test
     fun `widgets keep room for what can appear with the weight on, and no more`() {
         fun item(widget: LayoutWidget) = LayoutItem.Widget(widget)
         for (widget in LayoutWidget.values()) {

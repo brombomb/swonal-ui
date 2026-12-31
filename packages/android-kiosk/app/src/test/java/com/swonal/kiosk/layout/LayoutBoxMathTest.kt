@@ -49,7 +49,7 @@ class LayoutBoxMathTest {
         heights: Map<String, Int>, keep: Set<String> = emptySet(), min: Int = 220, above: Set<String> = emptySet(), floor: Int = 0
     ): Set<String> {
         var asked = emptySet<String>()
-        return LayoutBoxMath.fold(
+        val folded = LayoutBoxMath.fold(
             heights.keys.toList(), keep,
             fits = {
                 asked = it
@@ -59,6 +59,9 @@ class LayoutBoxMathTest {
             },
             takesRoom = { heights.getValue(it) > 0 }
         )
+        // What was measured last is what stays on screen.
+        assertEquals(folded, asked)
+        return folded
     }
 
     @Test
