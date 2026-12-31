@@ -304,6 +304,14 @@ class MainActivity : AppCompatActivity() {
         }
         // A summary closed: the next waiting one (if any) may show now.
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentStarted(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (f is androidx.fragment.app.DialogFragment && f !is RepCountDialog && overDial.add(f)) syncDialOnScreen()
+            }
+
+            override fun onFragmentStopped(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (overDial.remove(f)) syncDialOnScreen()
+            }
+
             override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
                 if (f is WorkoutLibraryDialog && !isFinishing && !isDestroyed) programStrip.invalidate()
                 if (f.tag == SUMMARY_TAG && !isFinishing && !isDestroyed && !isChangingConfigurations) {
@@ -591,8 +599,17 @@ class MainActivity : AppCompatActivity() {
         return handled
     }
 
+    /** Dialogs over the workout screen now. Not "No reps counted": the next lift closes it by itself. */
+    private val overDial = HashSet<androidx.fragment.app.Fragment>()
+    private var onScreen = false
+
+    /** Where the weight may come on ([com.swonal.kiosk.net.SwonalRepository.setDialOnScreen]). */
+    private fun syncDialOnScreen() = app.repository.setDialOnScreen(onScreen && overDial.isEmpty())
+
     override fun onStart() {
         super.onStart()
+        onScreen = true
+        syncDialOnScreen()
         app.repository.trainerCamera.start()
         app.repository.markUiHeartbeat(true)
         // Re-sync video player if Form Demo card was active before backgrounding
@@ -607,6 +624,8 @@ class MainActivity : AppCompatActivity() {
         profileMenu?.dismiss()
         quickPrefsMenu?.dismiss()
         super.onStop()
+        onScreen = false
+        syncDialOnScreen()
         audioPopup?.dismiss()
         panelHost?.close()
         app.repository.markUiHeartbeat(false)
