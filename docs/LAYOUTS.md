@@ -217,7 +217,7 @@ You can't use these in a file yet. *PR* means someone has built it. *Idea* means
 | `muscle-map` | Muscles worked today | Idea |
 | `compare` | This set next to last time's | Idea |
 
-A file that names one of these still loads: the widget is skipped, with a warning. `arm-setup` in `edges` is refused as not drawn yet.
+A file that names a widget this swonal doesn't have still loads: the widget is skipped, with a warning. For a version it doesn't have, see [What the checker says](#what-the-checker-says). `arm-setup` in `edges` is refused as not drawn yet.
 
 ### Panels
 
@@ -295,7 +295,7 @@ It lists every mistake it finds: first those in the names and the shape of the f
 
 - an unknown key at the top of the file is ignored
 - a widget this swonal doesn't have is skipped. A row that ends up empty goes too. A misspelled required widget is then reported as missing, and the warning names what you typed.
-- a version this swonal doesn't have is drawn as the widget's usual one
+- a version this swonal doesn't have is drawn as one that fits the area. If the widget has none that does, the file is refused.
 
 Any other unknown name or key refuses the file, so typing mistakes are found.
 
