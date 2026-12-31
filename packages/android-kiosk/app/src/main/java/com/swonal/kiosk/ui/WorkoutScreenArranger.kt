@@ -15,7 +15,7 @@ import com.swonal.kiosk.layout.ScreenPart
 
 /**
  * What the activity has to know about the screen it was given. [plan] is null when the screen is today's, moved or
- * not; [cards] are the rows' cards, which it paints with the theme.
+ * not; [cards] are the rows' cards, which it paints with the theme; [panels] are opened by a [PanelHost].
  */
 class BuiltScreen(
     val plan: ScreenPlan? = null,
@@ -24,6 +24,7 @@ class BuiltScreen(
     val exerciseAnchor: View? = null,
     /** The space the arm diagram and the demo share, when the layout has one. */
     val armDemo: ArmDemoCell? = null,
+    val panels: List<WidgetPanel> = emptyList(),
     /** Building it failed part way, so the views may be half moved: inflate the screen again. */
     val broken: Boolean = false
 ) {

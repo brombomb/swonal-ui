@@ -1,6 +1,6 @@
 # Layouts
 
-> **Work in progress.** The app arranges the workout screen from a layout file: rows of widgets above and below the dial, in columns, with optional widgets left out. It doesn't draw panels, the sides of the weight control, a layer behind it, a weight control that isn't `classic` and `middle`, other versions of a widget (except the `modes` row) or Free Lift differences yet, and there is no way to load your own yet; you can pick one of the two built-in layouts in Settings. Names and details can still change. Tell us what's missing or wrong.
+> **Work in progress.** The app arranges the workout screen from a layout file: rows of widgets and [panels](#panels) above and below the dial, in columns, with optional widgets left out. It doesn't draw the sides of the weight control, a layer behind it, a weight control that isn't `classic` and `middle`, other versions of a widget (except the `modes` row) or Free Lift differences yet, and there is no way to load your own yet; you can pick one of the two built-in layouts in Settings. Names and details can still change. Tell us what's missing or wrong.
 >
 > In this guide, **Today** means the workout screen has it now. **Planned** means it doesn't yet.
 
@@ -237,12 +237,29 @@ A file that names a widget this swonal doesn't have still loads: the widget is s
 
 ### Panels
 
-A `panel` is a button that opens other widgets, for example a "Modes" button next to the weight control. Any Reachable or Optional widget can go in one.
+A `panel` is a button that opens other widgets, for example a "Modes" button above the weight control. Any Reachable or Optional widget can go in one.
+
+```text
+"lower": [[{ "panel": "Mode", "opens": ["modes"] }, { "panel": "Attachment", "opens": ["attachment"] }]]
+"top":   ["lifter", { "panel": "Menu", "opens": ["menu"] }, "status"]
+```
 
 - A panel **never covers the weight control or a warning**. That way a panel can stay usable mid-set. Today you can change the weight and the mode while the weight is on.
 - It's one tap, never two: no panel inside a panel.
 - A button can go in any area except `edges`.
 - `cable-bars` and the `audio` button can't go in a panel.
+
+**What the app draws:**
+
+- Panels in `upper`, `lower` and `bottom`, alone or as a column beside widgets and other panels.
+- In `top`, one panel in place of the menu, between `lifter` and `status`. It can also open `finish` and `navigate`. The same top bar at every moment.
+- The button shows the panel's name. A panel that opens `modes` or `attachment`, but not both, also shows what is picked: "Mode: Standard + Spotter".
+- The panel opens above or below its button, clear of the weight control and the warnings. If a warning appears, it moves or closes. With too little room for all of it, it scrolls. With hardly any room, it doesn't open.
+- One panel is open at a time. A tap outside it, the button again, Back or a dialog closes it. A tap on WEIGHT OFF turns the weight off and closes the panel, with that one tap.
+- When a lifter hides everything a panel opens in Settings, its button is hidden too. The room stays, so nothing moves.
+- Like the rows themselves, a panel above the dial can't hold `weight-steps`. One that starts where the warnings float can't hold the rest timer, reps, log set or finish.
+
+**Not drawn yet:** panels in `left` and `right`, and any other top bar.
 
 ## The file
 

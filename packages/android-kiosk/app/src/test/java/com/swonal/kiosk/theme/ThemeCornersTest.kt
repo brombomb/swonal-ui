@@ -80,7 +80,8 @@ class ThemeCornersTest {
         }
         val themed = listOf(
             "surfaceCardDrawable", "solidSurfaceDrawable", "secondaryBarDrawable", "elevatedPillDrawable",
-            "accentPillDrawable", "accentMutedDrawable", "successPillDrawable", "recessedStripDrawable", "dialogCardDrawable"
+            "accentPillDrawable", "accentMutedDrawable", "successPillDrawable", "recessedStripDrawable", "dialogCardDrawable",
+            "panelCardDrawable"
         )
         for (fn in themed) {
             val b = body(fn)

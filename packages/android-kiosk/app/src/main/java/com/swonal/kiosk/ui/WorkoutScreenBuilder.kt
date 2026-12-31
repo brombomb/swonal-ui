@@ -1,11 +1,14 @@
 package com.swonal.kiosk.ui
 
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.LinearLayout.LayoutParams
+import android.widget.ScrollView
+import android.widget.TextView
 import com.swonal.kiosk.R
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.layout.LayoutWidget
@@ -46,6 +49,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     private val cards = mutableListOf<View>()
     private var exerciseAnchor: View? = null
     private var armDemo: ArmDemoCell? = null
+    private val panels = mutableListOf<WidgetPanel>()
 
     private fun parentOf(view: View) = view.parent as View
 
@@ -65,6 +69,13 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         var index = column.indexOfChild(binding.centerLoadStage) + 1
         plan.below.forEach { row -> rows[row] = rowBox(row, boxes).also { column.addView(it, index++, LayoutParams(match, wrap)) } }
 
+        // In the menu's place, before the lifter's partner button.
+        plan.topPanel?.let {
+            val bar = binding.topStatusBar
+            val at = bar.indexOfChild(binding.btnCalendar)
+            bar.addView(panel(it, buttonWidth = wrap), at, LayoutParams(wrap, wrap))
+        }
+
         // What no row used: the steppers and record line that aren't under the dial have their own rows by now.
         plan.omitted.forEach { widget -> parts(widget)?.let { hidden.addView(it, FrameLayout.LayoutParams(wrap, wrap)) } }
         boxes.filterKeys { it !in used }.values.filter { it.parent == null }.forEach { hidden.addView(it) }
@@ -77,7 +88,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             plan = plan,
             cards = cards,
             exerciseAnchor = exerciseAnchor,
-            armDemo = armDemo
+            armDemo = armDemo,
+            panels = panels
         )
     }
 
@@ -142,7 +154,11 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 orientation = LinearLayout.VERTICAL
                 gapPx = dp(ScreenArrangement.STACK_GAP_DP)
             }
-            items.map { it as LayoutItem.Widget }.forEach { item ->
+            items.forEach { item ->
+                if (item !is LayoutItem.Widget) {
+                    column.addView(panel(item as LayoutItem.Panel, buttonWidth = match), LayoutParams(match, wrap))
+                    return@forEach
+                }
                 val widget = item.widget
                 val unit = unit(widget, fullWidth = columns.size == 1, version = item.version.id, demoAfter = row.demoAfter)
                 keepHeight(unit, item, columns.size == 1, folds = row.foldRank != null)
@@ -160,6 +176,40 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     }
 
     /**
+     * A panel's button, in a box like a widget's. Its widgets move into a card of their own, under each other, as
+     * rows build them; [PanelHost] puts the card on the screen.
+     */
+    private fun panel(spec: LayoutItem.Panel, buttonWidth: Int): LayoutBox {
+        val content = LayoutBox(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gapPx = dp(ScreenArrangement.STACK_GAP_DP)
+        }
+        val widgets = spec.opens.map { it.widget }
+        // Balance and speed are one strip.
+        val strip = LayoutWidget.SYMMETRY in widgets && LayoutWidget.SPEED in widgets
+        spec.opens.filterNot { strip && it.widget == LayoutWidget.SPEED }.forEach { item ->
+            content.addView(unit(item.widget, fullWidth = true, version = item.version.id, inPanel = true), LayoutParams(match, wrap))
+        }
+        val button = TextView(context).apply {
+            text = spec.label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minWidth = dp(LayoutItem.BUTTON_WIDTH_DP)
+            setPadding(dp(12), 0, dp(12), 0)
+            isClickable = true
+            isFocusable = true
+        }
+        val card = ScrollView(context).apply { addView(content, FrameLayout.LayoutParams(match, wrap)) }
+        panels += WidgetPanel(spec, button, card)
+        return LayoutBox(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(button, LayoutParams(buttonWidth, dp(LayoutItem.BUTTON_HEIGHT_DP)))
+        }
+    }
+
+    /**
      * What comes or goes inside a widget with the weight on must not move the dial, so the widget keeps room for it
      * ([ScreenArrangement.keptDp]). In a row that never folds it also keeps it with nothing to show. In a folding row music, the program and balance/speed come and go
      * with their height, as on today's screen.
@@ -173,7 +223,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     }
 
     private fun isTelemetry(row: LayoutRow) =
-        row.items.map { (it as LayoutItem.Widget).widget } == listOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
+        row.items.map { (it as? LayoutItem.Widget)?.widget } == listOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
 
     /** A widget left out: its views in a box of their own, or null when they stay where they are. */
     private fun parts(widget: LayoutWidget): View? = when (widget) {
@@ -195,7 +245,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         widget: LayoutWidget,
         fullWidth: Boolean,
         version: String = widget.defaultVersion.id,
-        demoAfter: Boolean = false
+        demoAfter: Boolean = false,
+        inPanel: Boolean = false
     ): LayoutBox {
         val box = LayoutBox(context).apply { orientation = LinearLayout.VERTICAL }
         fun horizontal() {
@@ -235,7 +286,13 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                     addView(side, LayoutParams(wrap, dp(34)).apply { marginStart = dp(8) })
                 }
                 val place = FrameLayout.LayoutParams(wrap, dp(34), Gravity.START or if (fullWidth) Gravity.CENTER_VERTICAL else Gravity.BOTTOM)
-                if (fullWidth) {
+                if (inPanel) {
+                    // Under the row, or the row's own words are cut short; and only its room when it shows.
+                    take(navigateRow, margins = noMargins())
+                    place.topMargin = dp(6)
+                    slot.addView(buttons, place)
+                    box.addView(slot, LayoutParams(match, wrap))
+                } else if (fullWidth) {
                     horizontal()
                     take(navigateRow, width = 0, weight = 1f, margins = noMargins())
                     place.leftMargin = dp(COLUMN_GAP_TODAY)
@@ -318,8 +375,18 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 // The speaker-button popup borrows the row.
                 box.present = { row.parent === box && row.visibility != View.GONE }
             }
+            // Only in the top bar's panel; in the bar itself the buttons stay where they are.
+            LayoutWidget.MENU -> {
+                horizontal()
+                box.gravity = Gravity.CENTER
+                take(binding.btnCalendar, width = wrap)
+                take(binding.btnCompanionQr, width = wrap)
+                take(binding.btnSwocial, width = binding.btnSwocial.layoutParams.width)
+                take(binding.btnHistory, width = binding.btnHistory.layoutParams.width)
+                take(binding.btnQuickPrefs, width = binding.btnQuickPrefs.layoutParams.width)
+            }
             // These stay where today's screen has them: a layout that moves one isn't built (ScreenArrangement).
-            LayoutWidget.REST, LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS, LayoutWidget.MENU ->
+            LayoutWidget.REST, LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS ->
                 error("${widget.id} is not a row widget")
         }
         return box

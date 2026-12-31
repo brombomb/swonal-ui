@@ -62,7 +62,7 @@ class ScreenArrangementTest {
         assertNotYet("a `translucent` weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"surface\": \"translucent\""))
         assertNotYet("`symmetry` inside the weight control isn't drawn yet", changed("\"middle\"" to "\"middle\", \"inside\": \"symmetry\""))
         assertNotYet("its edges are not today's cable bars", changed(""""cable-bars"""" to "[]"))
-        assertNotYet("its top bar is not today's", changed("""["lifter", "menu", "status"]""" to """["menu", "lifter", "status"]"""))
+        assertNotYet("its top bar is not today's, or today's with the menu in a panel", changed("""["lifter", "menu", "status"]""" to """["menu", "lifter", "status"]"""))
         assertNotYet("something is behind the widgets", changed(""""edges": """ to """"back": { "show": "background", "dim": 30 }, "edges": """))
         assertNotYet("it is different in Free Lift", changed(""""moments": {""" to """"freeLift": { "areas": { "edges": [] } }, "moments": {"""))
     }

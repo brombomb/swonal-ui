@@ -27,8 +27,8 @@ enum class ScreenPart(val viewId: String) {
 
 /**
  * How the app draws a layout. One that only has today's rows in another order moves whole parts of today's screen
- * ([Result.Parts]). One with rows of its own, or without an optional widget, is built from the widgets
- * ([Result.Built]). A layout that needs more than that (panels, something beside or behind the dial, another
+ * ([Result.Parts]). One with rows of its own, a panel, or without an optional widget, is built from the widgets
+ * ([Result.Built]). A layout that needs more than that (something beside or behind the dial, another
  * version, other changes between moments) can't be drawn yet, and [Result.NotYet] says why.
  */
 object ScreenArrangement {
@@ -72,18 +72,33 @@ object ScreenArrangement {
         for (moment in LayoutMoment.values()) {
             val set = screens.at(moment)
             if ((set.back ?: BackLayer.DEFAULT) != BackLayer.DEFAULT) return Result.NotYet("something is behind the widgets")
-            if (set.rowsIn(LayoutArea.TOP) != listOf(TOP)) return Result.NotYet("its top bar is not today's")
+            val top = set.rowsIn(LayoutArea.TOP)
+            if (top != listOf(TOP) && menuPanel(top) == null) {
+                return Result.NotYet("its top bar is not today's, or today's with the menu in a panel")
+            }
             if (set.rowsIn(LayoutArea.EDGES) != listOf(EDGES)) return Result.NotYet("its edges are not today's cable bars")
             if (set.itemsIn(LayoutArea.LEFT).isNotEmpty() || set.itemsIn(LayoutArea.RIGHT).isNotEmpty()) {
                 return Result.NotYet("something is beside the dial")
             }
         }
+        val tops = LayoutMoment.values().map { screens.at(it).rowsIn(LayoutArea.TOP) }.distinct()
+        val topRows = tops.singleOrNull() ?: return Result.NotYet("its top bar changes between moments")
+        val topPanel = menuPanel(topRows)
         val all = LayoutMoment.values().flatMap { screens.at(it).items }
-        if (all.any { it is LayoutItem.Panel }) return Result.NotYet("it has a panel")
-        all.filterIsInstance<LayoutItem.Widget>().firstOrNull { it.version != it.widget.defaultVersion && it != MODES_IN_A_ROW }?.let {
+        all.flatMap { it.reached }.firstOrNull { it.version != it.widget.defaultVersion && it != MODES_IN_A_ROW }?.let {
             return Result.NotYet("`${it.widget.id}` in its version `${it.version.id}` can't be drawn yet")
         }
-        return inParts(screens) ?: built(screens)
+        // Today's parts have today's top bar.
+        return inParts(screens).takeIf { topPanel == null } ?: built(screens, topPanel)
+    }
+
+    /** The panel of a top bar that is today's with the menu (and maybe finish or navigate) in it, else null. */
+    private fun menuPanel(top: List<LayoutRow>): LayoutItem.Panel? {
+        val columns = top.singleOrNull()?.columns ?: return null
+        val panel = columns.getOrNull(1)?.singleOrNull() as? LayoutItem.Panel ?: return null
+        if (columns != listOf(TOP.columns.first(), listOf(panel), TOP.columns.last())) return null
+        val widgets = panel.opens.map { it.widget }
+        return panel.takeIf { LayoutWidget.MENU in widgets && widgets.all { it in IN_MENU_PANEL } }
     }
 
     /** Today's parts in the layout's order, or null when some row isn't today's or a part is left out. */
@@ -116,30 +131,34 @@ object ScreenArrangement {
         }
     }
 
-    private fun built(screens: LayoutScreens): Result {
+    private fun built(screens: LayoutScreens, topPanel: LayoutItem.Panel?): Result {
         val moments = LayoutMoment.values().map { screens.at(it) }
         val rows = moments.flatMap { set -> set.rows.filterKeys { it != LayoutArea.TOP && it != LayoutArea.EDGES }.values.flatten() }
-        if (rows.any { row -> row != REST && row.items.any { (it as LayoutItem.Widget).widget == LayoutWidget.REST } }) {
+        if (rows.any { row -> row != REST && row.items.any { it.reached.any { w -> w.widget == LayoutWidget.REST } } }) {
             return Result.NotYet("the rest timer shares its row with other widgets")
         }
         val upperSpots = LayoutPlan.slots(screens, LayoutArea.UPPER).map { spot(it) ?: return CHANGES }
         val belowSpots = listOf(LayoutArea.LOWER, LayoutArea.BOTTOM).flatMap { LayoutPlan.slots(screens, it) }
             .map { spot(it) ?: return CHANGES }
-        fun Spot.has(widget: LayoutWidget) = row?.items?.any { (it as LayoutItem.Widget).widget == widget } == true
+        // On the screen or in a panel there: a warning over a panel's button would hide what is in it as well.
+        fun Spot.has(widget: LayoutWidget) = row?.items?.any { item -> item.reached.any { it.widget == widget } } == true
         // The warnings float over the rows above the dial, so there has to be something tall enough there, and
         // nothing a lifter needs with the weight on.
         if (upperSpots.none { it.has(LayoutWidget.EXERCISE) }) return Result.NotYet("the exercise is not above the dial, where the warnings float")
         if (upperSpots.any { it.has(LayoutWidget.WEIGHT_STEPS) }) {
             return Result.NotYet("the weight buttons are above the dial, where a warning would cover them")
         }
-        val placed = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() }.map { (it as LayoutItem.Widget).widget }.toSet() +
+        val items = (upperSpots + belowSpots).flatMap { it.row?.items.orEmpty() } + listOfNotNull(topPanel)
+        val placed = items.flatMap { it.reached }.map { it.widget }.toSet() +
             listOfNotNull(LayoutWidget.DEMO.takeIf { (upperSpots + belowSpots).any { it.demoAfter } })
-        if (LayoutWidget.SYMMETRY in placed && LayoutWidget.SPEED in placed && (upperSpots + belowSpots).none { it.row == TELEMETRY }) {
+        if (LayoutWidget.SYMMETRY in placed && LayoutWidget.SPEED in placed && (upperSpots + belowSpots).none { it.row == TELEMETRY } &&
+            items.none { it is LayoutItem.Panel && it.reached.map { w -> w.widget }.containsAll(TELEMETRY_WIDGETS) }
+        ) {
             return Result.NotYet("balance and speed can only be drawn side by side in a row of their own")
         }
         var restRule = RestRule.AS_TODAY
         (upperSpots + belowSpots).firstOrNull { it.timer }?.let { s ->
-            val telemetry = s.row != null && s.row.items.all { (it as LayoutItem.Widget).widget in TELEMETRY_WIDGETS }
+            val telemetry = s.row != null && s.row.items.all { it is LayoutItem.Widget && it.widget in TELEMETRY_WIDGETS }
             if (!telemetry) restRule = if (s.timerWhileLifting) RestRule.ALWAYS else RestRule.WHILE_WEIGHT_OFF
         }
 
@@ -153,7 +172,7 @@ object ScreenArrangement {
             below = below.drop(1)
         }
         val plan = ScreenPlan(upper, underDial, below, LayoutWidget.values().filter { it.level == LayoutLevel.Optional }
-            .filter { it != LayoutWidget.CABLE_BARS && it !in placed }.toSet(), restRule)
+            .filter { it != LayoutWidget.CABLE_BARS && it !in placed }.toSet(), restRule, topPanel)
         if (underWarnings(plan.upper)) {
             return Result.NotYet("the rest timer, reps, log set or finish would be under the warnings")
         }
@@ -178,7 +197,8 @@ object ScreenArrangement {
                 spot.demoAfter -> null
                 else -> TODAY_BOXES[row]
             }
-            val widgets = row?.items.orEmpty().map { (it as LayoutItem.Widget).widget }
+            // With what its panels open: a panel's button folds no earlier than what is in it would.
+            val widgets = row?.items.orEmpty().flatMap { it.reached }.map { it.widget }
             val foldRank = if (widgets.any { it.level != LayoutLevel.Optional }) null
             else widgets.maxOfOrNull { FOLD_RANKS.indexOfFirst { rank -> it in rank } } ?: FOLD_RANKS.size
             out += PlanRow(row, today, spot.timer, foldRank, spot.demoAfter)
@@ -255,22 +275,31 @@ object ScreenArrangement {
     /** Today's boxes that never fold, as low as they are drawn. */
     private val TODAY_LOWEST = mapOf(TodayBox.EXERCISE to 220, TodayBox.SETUP to 244, TodayBox.SET_DECK to 84)
 
-    /** The height a row that never folds takes with its gap above, without the rest timer, by its widgets' [height]. */
-    private fun standingDp(row: PlanRow, height: (LayoutItem.Widget, Boolean) -> Int = ::tallestDp): Int {
+    /**
+     * The height a row that never folds takes with its gap above, without the rest timer, by its widgets' [height]. [padded]:
+     * with a card's padding. Only a framed row draws it; [neededHeightDp] counts it for every row, to be on the safe side.
+     */
+    private fun standingDp(row: PlanRow, padded: Boolean = true, height: (LayoutItem.Widget, Boolean) -> Int = ::tallestDp): Int {
         if (row.foldRank != null) return 0
         val columns = row.row!!.columns
         return columns.maxOf { column ->
-            val drawn = column.map { height(it as LayoutItem.Widget, columns.size == 1) }.filter { it > 0 }
+            val drawn = column.map { item ->
+                when (item) {
+                    is LayoutItem.Widget -> height(item, columns.size == 1)
+                    // A panel's button, whatever it opens.
+                    is LayoutItem.Panel -> item.minHeightDp
+                }
+            }.filter { it > 0 }
             drawn.sum() + (drawn.size - 1).coerceAtLeast(0) * STACK_GAP_DP
-        } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
+        } + (if (padded) ScreenLayoutChecker.ROW_PADDING_DP else 0) + ScreenLayoutChecker.ROW_GAP_DP
     }
 
     /** Whether something needed with the weight on starts within [WARNINGS_DP] of the top of the rows above the dial. */
     private fun underWarnings(upper: List<PlanRow>): Boolean {
         var top = 0
         for (row in upper) {
-            if (top < WARNINGS_DP && (row.timer || row.widgets.any { it in NOT_UNDER_WARNINGS })) return true
-            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, ::lowestDp)
+            if (top < WARNINGS_DP && (row.timer || row.reached.any { it in NOT_UNDER_WARNINGS })) return true
+            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, row.framed, ::lowestDp)
         }
         return false
     }
@@ -301,6 +330,7 @@ object ScreenArrangement {
     private val MODES_IN_A_ROW = LayoutItem.Widget(LayoutWidget.MODES, LayoutWidget.MODES.version("row")!!)
 
     private val TELEMETRY_WIDGETS = setOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
+    private val IN_MENU_PANEL = setOf(LayoutWidget.MENU, LayoutWidget.FINISH, LayoutWidget.NAVIGATE)
     private val MUSIC = row(LayoutWidget.MUSIC)
     private val AUDIO = row(LayoutWidget.AUDIO)
 

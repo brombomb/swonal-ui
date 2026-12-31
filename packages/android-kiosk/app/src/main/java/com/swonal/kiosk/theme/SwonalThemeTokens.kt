@@ -361,6 +361,16 @@ data class SwonalPalette(
         }
     }
 
+    /**
+     * A card that lies on other cards, so nothing of them may show through: solid whatever the theme's surface is, with
+     * an accent edge.
+     */
+    fun panelCardDrawable(dp: Float, radiusDp: Float): Drawable = GradientDrawable().apply {
+        setColor(ThemeContrast.composite(bgSurfaceSolid, bgCanvas) or 0xFF000000.toInt())
+        cornerRadius = cornerRadiusPx(radiusDp, dp)
+        setStroke((1.5f * dp).toInt().coerceAtLeast(1), ColorMath.withAlpha(accentInk, 0.55f))
+    }
+
     fun dialogCardDrawable(dp: Float, radiusDp: Float = 20f): Drawable {
         return BeveledSurfaceDrawable(
             topFill = bgDialog,

@@ -210,7 +210,6 @@ class ScreenPlanTest {
         fun built(upper: List<String> = listOf("\"exercise\""), below: List<String> = lower, rest: Map<String, List<String>> = emptyMap(), extra: String = "") =
             file(upper, below, rest, extra)
         assertTrue(arrange(built()) is ScreenArrangement.Result.Built)
-        assertNotYet("it has a panel", built(below = lower.map { if (it == "\"modes\"") """{ "panel": "Modes", "opens": ["modes"] }""" else it }))
         assertNotYet("something is beside the dial", built(below = lower - "\"navigate\"" + deck.replace(", \"finish\"", "") - deck, extra = """, "left": ["finish"]""")
             .let { built(below = listOf("\"weight-steps\"", """["reps", "log-set"]""", "\"modes\"", """["attachment", "navigate"]""", "\"rest\""), extra = """, "left": ["finish"]""") })
         assertNotYet(
@@ -429,7 +428,7 @@ class ScreenPlanTest {
         }.toMap()
 
         val telemetry = setOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
-        val elsewhere = setOf(LayoutWidget.REST, LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS, LayoutWidget.MENU)
+        val elsewhere = setOf(LayoutWidget.REST, LayoutWidget.CABLE_BARS, LayoutWidget.LIFTER, LayoutWidget.STATUS)
         assertEquals(LayoutWidget.values().toSet() - elsewhere, taken.keys)
         val owned = LayoutWidget.values().flatMap { it.views }.toSet()
         taken.forEach { (widget, ids) ->
