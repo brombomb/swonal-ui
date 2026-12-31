@@ -126,8 +126,8 @@ internal class CoachRepoHarness(
     }
 
     /** Sends a weight-off telemetry frame from the mock local daemon socket. */
-    fun sendLocalFrame(lb: Double, mode: String = "standard", pct: Int = 0) {
-        val payload = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"profile_mode":"$mode","modifier_pct":$pct}"""
+    fun sendLocalFrame(lb: Double, mode: String = "standard", pct: Int = 0, accessory: String = "HANDLES") {
+        val payload = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":$lb,"profile_mode":"$mode","modifier_pct":$pct,"accessory":"$accessory"}"""
         synchronized(daemonSockets) { daemonSockets.forEach { it.send(payload) } }
     }
 

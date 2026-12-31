@@ -113,6 +113,7 @@ import com.swonal.kiosk.ui.dialogs.AuthLockDialog
 import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
 import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
+import com.swonal.kiosk.ui.dialogs.EndWorkoutDialog
 import com.swonal.kiosk.media.MediaPlaybackSnapshot
 import com.swonal.kiosk.ui.dialogs.MediaBrowserDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
@@ -1396,7 +1397,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnRepMinus.setOnClickListener { repo.adjustSetReps(-1) }
         binding.btnRepPlus.setOnClickListener { repo.adjustSetReps(+1) }
         binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
-        binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
+        binding.btnFinishWorkout.setOnClickListener {
+            // Under load it ends the workout at once, as it always did: that turns the weight off
+            if (repo.isWeightCurrentlyEngaged()) repo.finishWorkout()
+            else showDialogOnce("end_workout") { EndWorkoutDialog.forShown(repo.uiStateFlow.value) }
+        }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
         binding.btnModeEccentric.setOnClickListener { repo.setDynamicMode("eccentric") }
         binding.btnModeChains.setOnClickListener { repo.setDynamicMode("chains") }
