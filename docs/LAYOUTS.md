@@ -196,7 +196,7 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 <!-- GENERATED:optional -->
 | Widget | Shows | Versions | Areas | Smallest size (dp) |
 | --- | --- | --- | --- | --- |
-| `demo` | Exercise video or picture | `card` | `upper`, `lower`, `bottom` | 330 x 200 |
+| `demo` | Exercise video or picture | `card` | `upper`, `lower`, `bottom` | 272 x 200 |
 | `cable-bars` | How far each cable is pulled | `bars` | `edges` | 100 x 220 |
 | `arm-setup` | Where the arms should be | `diagram` | `upper`, `lower`, `bottom` | 280 x 102 |
 | `last-time` | What you did last time | `line` | `upper`, `lower`, `bottom` | 240 x 20 |

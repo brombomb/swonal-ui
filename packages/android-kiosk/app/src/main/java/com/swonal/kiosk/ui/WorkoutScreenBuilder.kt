@@ -266,9 +266,19 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         fun noMargins(): LayoutParams.() -> Unit = { setMargins(0, 0, 0, 0); marginStart = 0; marginEnd = 0 }
         when (widget) {
             LayoutWidget.EXERCISE -> {
-                take(exerciseHead, width = wrap)
-                take(binding.tvExerciseTitle)
-                take(binding.tvExerciseSubtitle)
+                horizontal()
+                val text = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+                detach(exerciseHead)
+                text.addView(exerciseHead, LayoutParams(wrap, wrap))
+                detach(binding.tvExerciseTitle)
+                text.addView(binding.tvExerciseTitle, LayoutParams(match, wrap))
+                detach(binding.tvExerciseSubtitle)
+                text.addView(binding.tvExerciseSubtitle, LayoutParams(match, wrap))
+                box.addView(text, LayoutParams(0, wrap, 1f))
+                take(binding.muscleFocusMap, width = binding.muscleFocusMap.layoutParams.width) {
+                    marginStart = dp(10)
+                    marginEnd = 0
+                }
             }
             LayoutWidget.LAST_TIME -> take(binding.tvLastTime)
             LayoutWidget.UP_NEXT -> take(binding.upNextCard)
