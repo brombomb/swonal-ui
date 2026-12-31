@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
 import type { WorkoutBlock } from '../src/client/src/types';
-import { plannedBreakForLog } from '../src/client/src/utils/setPlan';
+import { plannedBreakForLog, restFieldForStep } from '../src/client/src/utils/setPlan';
 import { WorkoutBlockSchema } from '../src/server/mcp/mcpServer';
 import { parseSetTiming, storedSetTiming } from '../src/server/setTiming';
 import { flattenPlanSteps } from '../src/server/services/workoutHistory';
@@ -66,6 +66,13 @@ it('names the break the routine gave before a set', () => {
     { plannedBreakSec: 45, breakKind: 'rest' },
   ]);
   expect(plannedBreakForLog(null, null)).toEqual({});
+  // The rest a logged set starts, when it is the next block's setup
+  const [first, setup] = flattenTemplateBlocks([
+    { blockType: 'STRAIGHT_SET', restSeconds: 45, items: [item(A, 1)] },
+    { blockType: 'STRAIGHT_SET', restSeconds: 30, setupSeconds: 90, items: [item(B, 1)] },
+  ] as WorkoutBlock[]);
+  expect(restFieldForStep(first, setup)).toEqual({ restSeconds: 90, restIsSetup: true });
+  expect(restFieldForStep(setup, undefined)).toEqual({ restSeconds: 30 });
 });
 
 describe('set timing', () => {

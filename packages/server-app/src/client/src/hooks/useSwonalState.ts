@@ -2834,7 +2834,7 @@ export function useSwonalState() {
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
-          ...restFieldForStep(currentStep),
+          ...restFieldForStep(currentStep, routineSteps[currentStepIdx + 1]),
           // The break planned before this set: a kiosk saves it next to the real one.
           ...plannedBreakForLog(currentStep, routineSteps[currentStepIdx - 1]),
           // The routine's plan for this set (in a free lift only the side tag, on a one-side move).

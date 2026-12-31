@@ -321,10 +321,12 @@ class RepAdjustRepositoryTest {
                 withTimeout(5_000) { while (repo.localEngine.getSessionState().restTimerEndsAt != null) delay(20) }
             }
             restRunsOut()
-            assertTrue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL in cues, "with the weight off it counts in")
+            // With the weight off it counts in
+            withTimeout(5_000) { while (SwonalSoundEngine.Cue.COUNTDOWN_FINAL !in cues) delay(20) }
             cues.clear()
             lift(emptyList())
             restRunsOut()
+            delay(200)
             assertFalse(cues.any { it == SwonalSoundEngine.Cue.COUNTDOWN_TICK || it == SwonalSoundEngine.Cue.COUNTDOWN_FINAL }, "$cues")
             weightOff()
         } finally {

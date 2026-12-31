@@ -331,8 +331,10 @@ data class KioskUiState(
 
     /** The break before the set shown is setup time ([RoutineStep.setupSeconds]), not rest. */
     val restIsSetup: Boolean
-        get() = (currentStep?.setupSeconds ?: 0) > 0 ||
-            companionSetupEndsAt != null && companionSetupEndsAt == sessionState.restTimerEndsAt
+        get() = (currentStep?.setupSeconds ?: 0) > 0 || companionSetupRunning
+
+    internal val companionSetupRunning: Boolean
+        get() = companionSetupEndsAt != null && companionSetupEndsAt == sessionState.restTimerEndsAt
 
     val nextStep: RoutineStep?
         get() = routineSteps.getOrNull(currentStepIdx + 1)
@@ -4541,9 +4543,11 @@ class SwonalRepository(
         if (ui.authRequired || ui.authChecking || isWeightCurrentlyEngaged()) return
         if (frozenRest>0 && ui.sameRest(restOwner)) {
             val seconds=frozenRest
+            // A phone's setup goes on as setup
+            val setup = restOwner?.companionSetupRunning == true
             frozenRest=0
             restOwner=null
-            addRestSeconds(seconds-ui.restSecondsRemaining)
+            startRest(seconds, companionSetup = setup)
         } else if (ui.restSecondsRemaining>0) {
             skipRestTimer()
             frozenRest=ui.restSecondsRemaining
@@ -14531,7 +14535,7 @@ class SwonalRepository(
         // A phone's setup made longer or shorter is still setup
         startRest(
             (ui.restSecondsRemaining + extraSec).coerceAtLeast(1),
-            companionSetup = ui.companionSetupEndsAt != null && ui.companionSetupEndsAt == ui.sessionState.restTimerEndsAt
+            companionSetup = ui.companionSetupRunning
         )
     }
 
@@ -14566,6 +14570,12 @@ class SwonalRepository(
                 committedSetSeq.get() == setsLogged && it.routineSteps.isEmpty() && it.activeUser?.id == uid && it.sessionState.activeSessionId == sessionId
             }
         }
+    }
+
+    /** The countdown a phone's logged set just started is the next block's setup: like [startCompanionSetup], for the later blocks. */
+    fun noteCompanionSetup() {
+        val endsAt = localEngine.getSessionState().restTimerEndsAt
+        _uiStateFlow.update { it.copy(companionSetupEndsAt = endsAt) }
     }
 
     private suspend fun startSetup(uid: String, seconds: Int, companion: Boolean = false, stillWanted: (KioskUiState) -> Boolean) {
