@@ -1,6 +1,6 @@
 # Layouts
 
-> **Work in progress.** The app arranges today's workout screen from a layout file, but it can only change the order of whole rows so far, and there is no way to load your own. Names and details can still change. Tell us what's missing or wrong.
+> **Work in progress.** The app arranges the workout screen from a layout file: rows of widgets above and below the dial, in columns, with optional widgets left out. It doesn't draw panels, the sides of the weight control, a layer behind it, a weight control that isn't `classic` and `middle`, other versions of a widget (except the `modes` row) or Free Lift differences yet, and there is no way to load your own yet; you can pick one of the two built-in layouts in Settings. Names and details can still change. Tell us what's missing or wrong.
 >
 > In this guide, **Today** means the workout screen has it now. **Planned** means it doesn't yet.
 
@@ -13,7 +13,7 @@ Unknown code has no place on a machine whose motors pull 200 lb. So add-ons come
 | Tier | What it controls | Format | How it ships | Status |
 |---|---|---|---|---|
 | **Themes** | Colors, fonts, corners | JSON ([THEMES.md](https://github.com/brombomb/swonal-ui/blob/main/docs/THEMES.md)) | Over the air, checked by the app | Today |
-| **Layouts** | Which screens and widgets show, where, and when | JSON (this guide) | Over the air, checked by the app | Planned |
+| **Layouts** | Which screens and widgets show, where, and when | JSON (this guide) | Over the air, checked by the app | Two built in today; your own planned |
 | **Widgets and plugins** | New visuals, outside services | App code reviewed in a PR; later read-only widgets in JSON; optional adapters | PRs, later a marketplace | Planned |
 
 ## Contents
@@ -75,7 +75,23 @@ The usual order is below. `setup` is skipped when the arms are already in place,
 
 You describe the screen once, then only what's different at a moment. A file without `setup` shows its `ready` screen there, and `setup` requires what `ready` does. Rows that take each other's place share a spot, as tall as the tallest of them, so nothing else shifts when the weight comes on.
 
-**When it gets tight:** a row with only optional widgets may fold away, so the weight control stays large enough. That is how the workout screen works today. There the routine progress card goes first. A row with a required widget never folds, so those have to fit.
+**Setup, so far.** The app draws one difference between `setup` and the other moments: `arm-setup` in `setup`, in the place `demo` has at the others. Any other difference at `setup` can't be drawn yet.
+
+```text
+"areas":   { "upper": [["exercise", ["demo", "attachment"]]] },
+"moments": { "setup": { "upper": [["exercise", ["arm-setup", "attachment"]]] } }
+```
+
+The two share one space of the arm setup's size, so nothing else on the screen moves. There the demo is its video or picture alone.
+
+- The demo comes once the arms have read right for a second (both arms, also on an alternating move, or the working one on a one-arm move).
+- The arm setup comes back at once when an arm leaves its target or unlocks, or when the readings stop.
+- With the weight on, the space keeps what it shows. One exception: if the arms already read right and only that second is still running, the demo still comes.
+- A tap on the demo brings the arm setup back until the next exercise or lifter.
+- Without a demo for the exercise, or with **Form Demo Video** off in the lifter's settings, the arm setup stays.
+- A move done off the Tonal has no arm target, so its demo shows right away.
+
+**When it gets tight:** a row with only optional widgets may fold away, so the weight control stays large enough. That is how the workout screen works today. There the routine progress card goes first; in a layout with rows of its own it is one of the last, after "up next", records and "last time". A row with a required widget never folds, so those have to fit.
 
 Free Lift can have its own differences too, for example session history where a routine shows what's next.
 
@@ -162,7 +178,7 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 | `log-set` | Complete & Log Set, and stopping the automatic log | On screen: `set` | `upper`, `lower`, `bottom` | 244 x 52 |
 | `rest` | Rest countdown, +15 s, skip | On screen: `rest` | `upper`, `lower`, `bottom` | 360 x 56 |
 | `weight-steps` | −5, −1, +1, +5 | Reachable: always | `upper`, `lower`, `bottom` | 440 x 54 |
-| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218 |
+| `modes` | Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 300 x 218, 490 x 114 |
 | `attachment` | Bar, Handles, Rope, Straps | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 280 x 48 |
 | `navigate` | Previous, next, routines and exercises, and today's routine | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `lower`, `bottom` | 320 x 40 |
 | `finish` | Finish the workout | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `left`, `right`, `lower`, `bottom` | 96 x 52 |
@@ -171,7 +187,9 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 | `menu` | Calendar, phone, friends, history, settings | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 330 x 48 |
 <!-- /GENERATED:required -->
 
-**Warnings are not widgets**, and neither is the weight control. The app draws the warnings itself, on top, in every layout (safety cutout, motor not answering, start point moved, and so on). They never cover the weight control.
+`modes` comes in two versions: `buttons` (the usual block, two by two) and `row` (all six in one line, with a "+" before the assists).
+
+**Warnings are not widgets**, and neither is the weight control. The app draws the warnings itself, on top, in every layout (safety cutout, motor not answering, start point moved, and so on). They never cover or move the weight control: they float over the rows above it. A screen with rows of its own therefore keeps those rows at least as tall as all the warnings together (340 dp), and can't have the rest timer, reps, log set or finish starting within that height.
 
 ### Optional
 
@@ -215,7 +233,7 @@ You can't use these in a file yet. *PR* means someone has built it. *Idea* means
 | `muscle-map` | Muscles worked today | Idea |
 | `compare` | This set next to last time's | Idea |
 
-A file that names one of these still loads: the widget is skipped, with a warning. `arm-setup` in `edges` is refused as not drawn yet.
+A file that names a widget this swonal doesn't have still loads: the widget is skipped, with a warning. For a version it doesn't have, see [What the checker says](#what-the-checker-says). `arm-setup` in `edges` is refused as not drawn yet.
 
 ### Panels
 
@@ -266,7 +284,7 @@ A calm screen with the demo behind everything and a low weight control:
 }
 ```
 
-Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json).
+Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/src/main/assets/layouts/standard.json). The app has a second one, [`flow.json`](../packages/android-kiosk/app/src/main/assets/layouts/flow.json): the routine progress card on top, the exercise beside the arm setup and attachment, the modes in one row and everything else under the dial. The demo takes the arm setup's place once the arms are right. **Settings > Workout Screen > Layout** switches between the two for the whole kiosk.
 
 - A widget is its name, or an object when you want a certain version: `{ "widget": "up-next", "version": "compact" }`.
 - **Lists:** in `upper`, `lower` and `bottom`, each entry is a row. `["reps", "log-set"]` is a row of two. `[["exercise", "last-time"], "demo"]` is a row of two columns, with two widgets under each other in the first.
@@ -274,7 +292,7 @@ Today's screen is a file too: [`standard.json`](../packages/android-kiosk/app/sr
 - `freeLift` can have `areas` and `moments`. They're put into the layout first, so at a moment the moment still wins.
 - `dim` goes from 0 (clear) to 100 (black).
 - In this example the Modes panel is gone while lifting. That's allowed, because modes only have to be reachable with the weight off.
-- **Planned:** switching to another layout only happens while the weight is off. If you pick one mid-set, it waits.
+- Switching to another layout only happens while the weight is off. If you pick one mid-set, it waits.
 
 ### What the checker says
 
@@ -293,7 +311,7 @@ It lists every mistake it finds: first those in the names and the shape of the f
 
 - an unknown key at the top of the file is ignored
 - a widget this swonal doesn't have is skipped. A row that ends up empty goes too. A misspelled required widget is then reported as missing, and the warning names what you typed.
-- a version this swonal doesn't have is drawn as the widget's usual one
+- a version this swonal doesn't have is drawn as one that fits the area. If the widget has none that does, the file is refused.
 
 Any other unknown name or key refuses the file, so typing mistakes are found.
 

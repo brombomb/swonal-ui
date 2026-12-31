@@ -895,6 +895,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "Workout Screen — ${activeUser?.name ?: "Active Lifter"}",
             "Show, shrink or hide the optional cards. WEIGHT OFF, the cable bars, ±weight, rest timer, safety banners, Complete & Log Set and the modes always stay. Changes show once the weight is off."
         ))
+        // For the whole kiosk (WorkoutScreenStyle); MainActivity rebuilds the screen once it can.
+        val layoutNames = com.swonal.kiosk.model.WorkoutScreenStyle.ALL.associate { style ->
+            style.id to style.name { path -> requireContext().assets.open(path).bufferedReader().use { it.readText() } }
+        }
+        val (styleRow, styleValTv) = makeLargeToggleRow("Layout", layoutNames.getValue(app.prefs.workoutScreenLayoutId))
+        styleRow.setOnClickListener {
+            val next = com.swonal.kiosk.model.WorkoutScreenStyle.after(app.prefs.workoutScreenLayoutId)
+            app.prefs.workoutScreenLayoutId = next.id
+            styleValTv.text = layoutNames.getValue(next.id)
+        }
+        screenCard.addView(styleRow)
+        screenCard.addView(makeRowNote(
+            "For everyone on this Tonal. Flow puts the routine progress on top and the modes in one row, and shows the form demo video where the arm setup was, once the arms read right. " +
+                "It changes a few seconds after Settings is closed, once the weight is off, no set is in progress and nobody touches the screen, or else when the app next starts."
+        ))
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")
         demoRow.setOnClickListener {
             localDemoPip = !localDemoPip
@@ -927,7 +942,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             }
             val note = when (card) {
                 WorkoutCard.PROGRESS ->
-                    "Where you are in a routine: block, round and sets. Compact is one thin line. It gives up its place first when the screen is full."
+                    "Where you are in a routine: block, round and sets. Compact is one thin line. On the Standard screen it gives up its place first when the screen is full."
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO ->

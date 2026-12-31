@@ -144,7 +144,8 @@ enum class LayoutWidget(
     MODES(
         "modes", "Standard, Eccentric, Chains, Smart Flex, Spotter, Burnout, and the mode's percentage",
         LayoutLevel.Reachable(),
-        rows("buttons", 300, 218),
+        // row: six buttons of 72 dp with the "+" and the gaps, under the description and percentage lines.
+        rows("buttons", 300, 218) + rows("row", 490, 114),
         listOf(
             "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout",
             "tvModeDescription", "tvModeHeader", "tvAssistHeader", "modifierControlRow", "experimentalModesRow"

@@ -424,6 +424,11 @@ class SwonalPreferences(context: Context) {
         prefs.edit().apply { if (json == null) remove(key) else putString(key, json) }.apply()
     }
 
+    /** This kiosk's workout screen layout, by id ([com.swonal.kiosk.model.WorkoutScreenStyle]). Not synced. */
+    var workoutScreenLayoutId: String
+        get() = com.swonal.kiosk.model.WorkoutScreenStyle.of(prefs.getString(KEY_WORKOUT_SCREEN_LAYOUT, null)).id
+        set(value) = prefs.edit().putString(KEY_WORKOUT_SCREEN_LAYOUT, value).apply()
+
     @Synchronized
     fun clearCredentials() {
         syncGeneration++
@@ -668,6 +673,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
         private const val KEY_WORKOUT_LAYOUT_PREFIX = "workout_screen_prefs_"
+        private const val KEY_WORKOUT_SCREEN_LAYOUT = "workout_screen_layout"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")

@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -25,7 +26,14 @@ internal class BarTotalNoticeCard(
     private var message: TextView? = null
     private var shownFor: String? = null
 
-    private val follow = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> place() }
+    /**
+     * Asked before every frame while the card is up: the anchor can move or go out of sight with something above it,
+     * which changes nothing in its own bounds or visibility.
+     */
+    private val follow = ViewTreeObserver.OnPreDrawListener {
+        place()
+        true
+    }
 
     /** The lifter the card is up for, or null. */
     val lifter: String? get() = shownFor
@@ -74,7 +82,7 @@ internal class BarTotalNoticeCard(
         root.addView(view, root.indexOfChild(belowLayer).coerceAtLeast(0), FrameLayout.LayoutParams(0, 0))
         card = view
         shownFor = userId
-        anchor.addOnLayoutChangeListener(follow)
+        anchor.viewTreeObserver.addOnPreDrawListener(follow)
         place()
     }
 
@@ -89,13 +97,13 @@ internal class BarTotalNoticeCard(
         card = null
         message = null
         shownFor = null
-        anchor.removeOnLayoutChangeListener(follow)
+        anchor.viewTreeObserver.removeOnPreDrawListener(follow)
     }
 
     /** Lays the card over [anchor]'s bounds; hidden while the heading isn't on screen (a layout without it). */
     private fun place() {
         val view = card ?: return
-        if (anchor.visibility != View.VISIBLE || anchor.width == 0 || anchor.height == 0) {
+        if (!anchor.isShown || anchor.width == 0 || anchor.height == 0) {
             view.visibility = View.GONE
             return
         }
@@ -112,6 +120,6 @@ internal class BarTotalNoticeCard(
             lp.gravity = Gravity.TOP or Gravity.START
             view.layoutParams = lp
         }
-        view.visibility = View.VISIBLE
+        if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
     }
 }

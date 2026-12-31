@@ -14,6 +14,19 @@ data class LayoutSlot(val rows: Map<LayoutMoment, LayoutRow>)
  * Only a layout that itself puts the same rows in another order at another moment makes a row change spots.
  */
 object LayoutPlan {
+    /**
+     * The `setup` row of a spot that differs there only by the arm setup, where the other moments have the demo; else
+     * null. The two share one space, of the arm setup's size.
+     */
+    fun armThenDemo(slot: LayoutSlot): LayoutRow? {
+        val setup = slot.rows[LayoutMoment.SETUP] ?: return null
+        val after = LayoutMoment.values().filter { it != LayoutMoment.SETUP }.map { slot.rows[it] }.distinct().singleOrNull() ?: return null
+        val swapped = LayoutRow(setup.columns.map { column ->
+            column.map { if (it == LayoutItem.Widget(LayoutWidget.ARM_SETUP)) LayoutItem.Widget(LayoutWidget.DEMO) else it }
+        })
+        return setup.takeIf { it != after && swapped == after }
+    }
+
     /** A row, and the rows right above it at the moments it is there. */
     private class Node(val row: LayoutRow) {
         val moments = mutableSetOf<LayoutMoment>()

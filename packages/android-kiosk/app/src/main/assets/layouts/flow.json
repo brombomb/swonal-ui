@@ -1,0 +1,50 @@
+{
+  "format": "swonal-layout",
+  "schemaVersion": 1,
+  "id": "flow",
+  "name": "Flow",
+  "author": "swonal",
+  "version": 1,
+  "screens": {
+    "workout": {
+      "weightControl": { "style": "classic", "place": "middle" },
+      "areas": {
+        "top": ["lifter", "menu", "status"],
+        "upper": [
+          "program",
+          "progress",
+          [["exercise", "last-time", "navigate"], ["demo", "attachment"]],
+          { "widget": "modes", "version": "row" }
+        ],
+        "edges": "cable-bars",
+        "lower": [
+          "weight-steps",
+          "records",
+          ["symmetry", "speed"],
+          ["reps", "log-set", "finish"],
+          "up-next"
+        ],
+        "bottom": ["heart-rate", "coach", "music", "audio"]
+      },
+      "moments": {
+        "setup": {
+          "upper": [
+            "program",
+            "progress",
+            [["exercise", "last-time", "navigate"], ["arm-setup", "attachment"]],
+            { "widget": "modes", "version": "row" }
+          ]
+        },
+        "rest": {
+          "lower": [
+            "weight-steps",
+            "records",
+            "rest",
+            ["reps", "log-set", "finish"],
+            "up-next"
+          ]
+        }
+      }
+    }
+  }
+}

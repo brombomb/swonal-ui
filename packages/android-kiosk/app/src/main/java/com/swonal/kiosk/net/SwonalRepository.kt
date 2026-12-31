@@ -1855,6 +1855,9 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+
+    /** Whether a set is being logged right now; only read, so the screen isn't rebuilt around it. */
+    val isSetLogRunning: Boolean get() = logSetMutex.isLocked
     /** The awards a logged set earned, checked and celebrated after [logSetMutex] is released. */
     internal val awardCelebrations = AwardCelebrations.of(localDb, scope, uiStateFlow) {
         // An older card's award sound still waiting must not follow this card on screen.
@@ -4776,6 +4779,17 @@ class SwonalRepository(
         // A frame stamped on another thread just after nowMs was read reads as negative age: live.
         val lastFrameAtMs = lastLiveFrameAtMs
         return lastFrameAtMs > 0L && nowMs - lastFrameAtMs > TELEMETRY_LIVE_MS
+    }
+
+    /**
+     * Whether the arm positions shown are live: a telemetry frame within [TELEMETRY_LIVE_MS], from this Tonal's daemon
+     * when it has one ([localDaemonExpected]), else from the server. Unlike [isMotorSoftwareUnreachable] there is no
+     * startup grace: no frame yet means no reading. For what the screen shows only, never for the motor.
+     */
+    fun armReadingsLive(): Boolean {
+        if (localDaemonExpected()) return localDaemon.isLastTelemetryFresh(TELEMETRY_LIVE_MS)
+        val lastFrameAtMs = lastLiveFrameAtMs
+        return lastFrameAtMs > 0L && monotonicNowMs() - lastFrameAtMs <= TELEMETRY_LIVE_MS
     }
 
     /**
