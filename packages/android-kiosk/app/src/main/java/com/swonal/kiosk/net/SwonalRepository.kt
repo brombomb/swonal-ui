@@ -2287,6 +2287,7 @@ class SwonalRepository(
                     emitLocalBroadcast("safety_event") {
                         put("reason", event.reason)
                         event.delta?.let { put("delta", it) }
+                        event.profileMode?.let { put("profile_mode", it) }
                         put("timestamp", event.timestamp)
                     }
                 }

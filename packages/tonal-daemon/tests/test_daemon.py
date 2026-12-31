@@ -1,6 +1,7 @@
 """Unit and integration tests for packages/tonal-daemon."""
 
 import asyncio
+import contextlib
 import functools
 import os
 import struct
@@ -13718,7 +13719,8 @@ async def test_a_profile_chosen_after_an_experimental_opt_out_is_kept_at_the_nex
         chains = ctrl.configured_profile
         await bridge.enable_resistance()
         assert bridge.profile_mode == "chains"
-        assert ctrl.configured_profile is chains  # not rewritten as Standard
+        # Chains again (every enable resends the current profile first), not Standard
+        assert ctrl.configured_profile == chains
         assert ctrl.configured_profile != ResistanceProfile.for_mode(40.0, ResistanceMode.BASIC)
     finally:
         await _stop_loop(bridge)
@@ -14500,9 +14502,15 @@ class ProfileFakeController:
 
 
 def _live_bridge(ctrl) -> MotorBridge:
+    _rx_record(ctrl)  # as on hardware, before any write whose confirmation is checked
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     bridge.state = "IDLE_WEIGHT_OFF"
     return bridge
+
+
+def _board_frame(ctrl, **changes) -> None:
+    """The board's next telemetry frame, sent after the writes made so far (see _rx_deliver)."""
+    _rx_deliver(ctrl, SimpleNamespace(**dict(vars(ctrl.telemetry), **changes)))
 
 
 # --- Mode switch: disengage first, hold engages until the switch has finished ---
@@ -16817,3 +16825,1039 @@ async def test_a_link_loss_declared_before_the_switch_commit_keeps_fault(monkeyp
         assert bridge._switch_confirming_ctrl is None
     finally:
         await _stop_loop_if_running(bridge)
+
+
+# --- Engage confirmation: resend the profile when turning the weight on, check the board latched on ---
+
+
+async def test_enable_resends_current_profile_even_when_one_is_configured(caplog):
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    await bridge.set_target_weight(20.0)
+    ctrl.calls.clear()
+    caplog.set_level("INFO", logger="tonal-daemon.motor")
+    caplog.clear()
+
+    await bridge.enable_resistance()
+    assert ctrl.calls == [("profile", 20.0), ("enable",)]  # configure, then enable
+    assert bridge.weight_enabled is True
+    assert bridge.state == "ACTIVE_WEIGHT_ON"
+    sent = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Motor command sent")]
+    assert sent == [
+        "Motor command sent: profile 20.0 lb standard +0% (seq 1)",
+        "Motor command sent: enable (seq 2)",
+    ]
+
+    # Every engage resends it, also a handle-button toggle
+    await bridge.disable_resistance()
+    ctrl.calls.clear()
+    assert await bridge.toggle_resistance(from_button=True) is True
+    assert ctrl.calls == [("profile", 20.0), ("enable",)]
+
+
+@pytest.mark.parametrize("commanded", [True, False])
+async def test_an_enable_with_the_weight_already_on_writes_no_profile(commanded):
+    """A repeated enable, or one while the board latched on by itself, sends no profile to the
+    loaded motor: only an enable that turns the weight on resends it."""
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    assert bridge._hardware_reports_engaged()
+    if not commanded:
+        bridge.weight_enabled = False  # the daemon's record says off, the board's latch reads on
+        bridge.state = "IDLE_WEIGHT_OFF"
+    ctrl.calls.clear()
+    await bridge.enable_resistance()
+    assert ctrl.calls == [("enable",)]
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+
+
+async def test_fresh_controller_first_enable_configures_min_weight():
+    """A restarted daemon starts at the minimum with a new controller that holds no profile.
+
+    Its first enable sends the minimum before the enable (main did this too, through the
+    ``configured_profile is None`` branch); this keeps that case covered now that every enable
+    resends the profile.
+    """
+    ctrl = ProfileFakeController(configured=False)
+    bridge = _live_bridge(ctrl)
+    assert bridge.target_weight_lb == 5.0
+
+    await bridge.enable_resistance()
+    assert ctrl.calls == [("profile", 5.0), ("enable",)]
+    assert ctrl.configured_profile.base_tenths_lb == 50
+
+
+async def _off_once_the_board_says_so(ctrl, bridge) -> None:
+    """After the engage check's disengage: still counted as on, and off with the next sample."""
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+    _board_frame(ctrl)  # sent after the disengage: the latch reads off
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+
+
+async def test_engage_not_confirmed_turns_weight_off_and_reports(caplog):
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    assert bridge.state == "ACTIVE_WEIGHT_ON"
+
+    # Within the grace period nothing happens yet
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge.weight_enabled is True
+
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    with caplog.at_level("CRITICAL", logger="tonal-daemon.motor"):
+        assert await bridge._check_engage_confirmed() is True
+    # The disengage is a telemetry-loop stop (not awaited by the check, as on main since #254).
+    await bridge._settle_loop_stop()
+    assert any(
+        r.levelname == "CRITICAL" and "did not engage after enable" in r.getMessage()
+        for r in caplog.records
+    )
+    safety = [e for e in events if e.get("type") == "safety_event"]
+    assert len(safety) == 1
+    assert safety[0]["reason"] == "ENGAGE_NOT_CONFIRMED"
+    assert safety[0]["target_weight_lb"] == 20.0
+    assert ctrl.calls == [("disable",)]  # a disengage, never a retried enable
+    await _off_once_the_board_says_so(ctrl, bridge)
+    assert ("enable",) not in ctrl.calls
+
+    # Fires once per enable
+    assert await bridge._check_engage_confirmed() is False
+
+
+async def test_a_repeated_enable_running_when_the_engage_check_fires_does_not_report_on():
+    """Its write can't be called back, but the check's disengage is queued behind it: the caller gets
+    the refusal, not an "on" that is turned off a moment later."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    writing, release = threading.Event(), threading.Event()
+    enable = ctrl.enable_resistance
+
+    def slow_enable():
+        writing.set()
+        assert release.wait(5)
+        enable()
+
+    ctrl.enable_resistance = slow_enable
+    again = asyncio.ensure_future(bridge.enable_resistance())
+    assert await asyncio.get_running_loop().run_in_executor(None, writing.wait, 5)
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    release.set()
+    with pytest.raises(RuntimeError, match="was not confirmed"):
+        await again
+    await bridge._settle_loop_stop()
+    assert ctrl.calls[-2:] == [("enable",), ("disable",)]
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_a_load_accepted_at_the_limit_can_be_turned_on():
+    """75.18 lb + 33 % is 99.99 lb, but the stored 75.2 lb + 33 % is 100.02 lb. The motor gets 100.0
+    in its 0.1 lb steps both times, so the resend at the enable takes it too."""
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    bridge.max_weight = 100.0
+    await bridge.set_target_weight(75.18, "chains", 33)
+    assert bridge.target_weight_lb == 75.2
+    await bridge.enable_resistance()
+    assert ctrl.calls[-2:] == [("profile", 75.2), ("enable",)]
+    assert ctrl.configured_profile.peak_tenths_lb == 1000
+    # A request for that weight is still judged as before, and so is a stored load over a lowered limit.
+    with pytest.raises(ValueError, match="exceeds safety bounds"):
+        await bridge.set_target_weight(75.2, "chains", 33)
+    await bridge.disable_resistance()
+    bridge.max_weight = 90.0
+    with pytest.raises(ValueError, match="exceeds safety bounds"):
+        await bridge.enable_resistance()
+    assert bridge.weight_enabled is False
+
+
+async def test_engage_not_confirmed_by_a_latch_on_sample_from_before_the_enable(caplog):
+    """Only telemetry sent after the enable counts: a stale latch-on sample doesn't confirm. With
+    none, nothing shows the weight off either: it counts as on although the disengage went out."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    # The last sample before the enable already reads the latch on, and no new one arrives.
+    ctrl.telemetry = SimpleNamespace(device_enabled=True, applied_resistance_lb=5.0)
+    await bridge.enable_resistance()
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is not None  # not confirmed by the stale sample
+
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    with caplog.at_level("CRITICAL", logger="tonal-daemon.motor"):
+        assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()  # the disengage runs as the loop-stop task
+    assert any(
+        "did not engage after enable" in r.getMessage()
+        and "no telemetry sample sent since the enable" in r.getMessage()
+        for r in caplog.records
+    )
+    assert [e["reason"] for e in events if e.get("type") == "safety_event"] == [
+        "ENGAGE_NOT_CONFIRMED"
+    ]
+    assert ctrl.calls[-1] == ("disable",)
+    assert bridge.weight_enabled is True
+    assert bridge.state == "ACTIVE_WEIGHT_ON"
+    with pytest.raises(MotorLoadRefused):
+        bridge._check_disengaged_for_load()  # no attachment or load change on a guess
+
+
+async def test_an_off_reading_from_before_the_disengage_does_not_report_the_weight_off():
+    """CodeRabbit on #422: the board may take the enable after that reading, ignore the disengage and
+    then say nothing more. The weight counts as on, and the disengage is sent again."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert await bridge._check_engage_confirmed() is False  # not sent again at once
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def _silent_engage_stopped(**changes):
+    """An engage the board says nothing about at all, after the check sent its disengage."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.enable_resistance()
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    assert bridge.weight_enabled is True and bridge.state == "ACTIVE_WEIGHT_ON"
+    return ctrl, bridge, events
+
+
+async def test_a_silent_engage_is_reported_off_once_the_board_reads_off():
+    ctrl, bridge, events = await _silent_engage_stopped()
+    assert await bridge._check_engage_confirmed() is False  # still silent, and not sent again yet
+    assert bridge.weight_enabled is True
+    _board_frame(ctrl)  # sent after the disengage: the latch reads off
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    assert ("enable",) not in ctrl.calls
+    assert await bridge._check_engage_confirmed() is False  # done
+    assert [e["reason"] for e in events if e.get("type") == "safety_event"] == ["ENGAGE_NOT_CONFIRMED"]
+
+
+async def test_a_late_engage_is_turned_off_again_as_fast_as_an_uncommanded_one():
+    """The board takes the enable after the check gave up, drops the disengage and reads on."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # sent after the disengage
+    assert await bridge._check_engage_confirmed() is False  # not on the same tick
+    bridge._engage_silent_stop_at -= bridge.UNCOMMANDED_LATCH_GRACE_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    assert bridge.weight_enabled is True
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_a_late_engage_after_a_failed_stop_is_turned_off_by_the_guard():
+    """The check's disengage fails, then the board takes the enable: FAULT (no enables), and the
+    uncommanded-engage guard sends the next one after its 0.5 s, not after 2."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    works = ctrl.disable_resistance
+
+    def fails():
+        raise ValueError("write failed")
+
+    ctrl.disable_resistance = fails
+    ctrl.calls.clear()
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    ctrl.disable_resistance = works
+    _board_frame(ctrl, device_enabled=True)
+    bridge._last_enable_cmd_ts -= bridge.ENABLE_CMD_SETTLE_SEC + 0.1
+    assert await bridge._check_uncommanded_engage(True) is False  # first seen
+    bridge._last_uncommanded_alert_ts = time.monotonic() - 2.1  # its rate limit is not under test
+    bridge._uncommanded_latch_since -= bridge.UNCOMMANDED_LATCH_GRACE_SEC + 0.01
+    assert await bridge._check_uncommanded_engage(True) is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+
+
+async def test_a_failed_last_stop_after_an_unconfirmed_engage_is_a_fault():
+    """The board already reads off, but the disengage that goes with the report fails: FAULT, which
+    every client shows, and not a weight that just stays on."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl)  # sent after the disengage: the latch reads off
+
+    def fails():
+        raise ValueError("write failed")
+
+    ctrl.disable_resistance = fails
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert bridge.state == "FAULT" and bridge.weight_enabled is True
+
+
+async def test_an_enable_is_refused_while_the_last_stop_is_on_its_way():
+    """Otherwise it would be turned off again by the stop that is already queued."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl)  # sent after the disengage: the latch reads off
+    assert await bridge._check_engage_confirmed() is True  # queued, not sent yet
+    with pytest.raises(RuntimeError, match="was not confirmed"):
+        await bridge.enable_resistance()
+    await bridge._settle_loop_stop()
+    assert ("enable",) not in ctrl.calls
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    await bridge.enable_resistance()  # and now it works
+    assert bridge.weight_enabled is True
+
+
+async def test_an_off_reading_while_the_disengage_waits_does_not_report_the_weight_off():
+    """Only a sample sent after the disengage write returned counts, not one from the time it queued."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    await bridge._cmd_lock.acquire()
+    try:
+        assert await bridge._check_engage_confirmed() is True
+        await asyncio.sleep(0.02)
+        _board_frame(ctrl)  # the latch reads off, the disengage isn't written yet
+    finally:
+        bridge._cmd_lock.release()
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    assert await bridge._check_engage_confirmed() is False
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+@pytest.mark.parametrize("board", ["silent", "latch on"])
+async def test_a_silent_engage_is_turned_off_again_until_the_board_reads_off(board):
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    if board == "latch on":
+        _board_frame(ctrl, device_enabled=True)  # the enable got through after all
+        assert await bridge._check_engage_confirmed() is False  # at the bounded rate
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    assert bridge.weight_enabled is True  # until a sample after this one reads off
+
+
+async def test_a_weight_off_or_a_new_enable_ends_the_silent_engages_stop():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    await bridge.disable_resistance()  # the lifter's own
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_silent_stop_at is None
+
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    await bridge.enable_resistance()
+    assert bridge._engage_silent_stop_at is None and bridge._engage_pending_since is not None
+
+
+@pytest.mark.parametrize("latched_late", [False, True])
+async def test_engaging_again_after_an_unconfirmed_engage_sends_the_profile_again(latched_late):
+    """Reviewed on #422: the weight still counts as on then, but it was turned off. Only a board that
+    reads on gets no profile write."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    if latched_late:
+        _board_frame(ctrl, device_enabled=True)
+    ctrl.calls.clear()
+    await bridge.enable_resistance()
+    profile = [] if latched_late else [("profile", bridge.target_weight_lb)]
+    assert ctrl.calls == profile + [("enable",)]
+
+
+async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
+    """A new enable may be on its way: a stop queued behind it would turn that one off."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    async with bridge._cmd_lock:
+        assert await bridge._check_engage_confirmed() is False
+        assert not bridge._loop_stop_busy(time.monotonic())
+    assert await bridge._check_engage_confirmed() is True  # still due
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+
+
+@pytest.mark.parametrize("ahead", ["load changes", "a new enable"])
+async def test_commands_without_a_gap_do_not_hold_off_a_silent_engages_stop(ahead):
+    """CodeRabbit on #422: each command hands the lock to the next, so no tick finds it free."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # the board took the enable late
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    await bridge._cmd_lock.acquire()  # the command running now
+    if ahead == "load changes":
+        queued = asyncio.ensure_future(bridge.set_target_weight(12.0))
+    else:
+        queued = asyncio.ensure_future(bridge.enable_resistance())
+    await asyncio.sleep(0)
+    assert await bridge._check_engage_confirmed() is False  # they go first
+    bridge._engage_stop_held_since -= bridge.ENGAGE_STOP_LOCK_WAIT_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True  # now it has its place in the queue
+    await asyncio.sleep(0)
+    behind = asyncio.ensure_future(bridge.set_target_weight(14.0))
+    await asyncio.sleep(0)
+    assert bridge._cmd_lock.locked() and ctrl.calls == [("disable",)]
+    bridge._cmd_lock.release()
+    results = await asyncio.gather(queued, behind, return_exceptions=True)
+    await bridge._settle_loop_stop()
+    names = [call[0] for call in ctrl.calls]
+    assert names.count("disable") == 2 and "enable" not in names
+    if ahead == "load changes":
+        assert results[0] is None or not isinstance(results[0], Exception)
+        assert names.index("disable", 1) < len(names) - 1  # ahead of the change that came later
+    else:
+        assert "was not confirmed" in str(results[0])  # refused, not turned off unseen
+    assert bridge.weight_enabled is True  # until the board reads off
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_a_new_enable_that_got_the_lock_is_not_cut_off_by_what_ran_before_it():
+    """Commands ahead of it used up the wait of the unconfirmed engage's next disengage."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    bridge._engage_stop_held_since = time.monotonic() - 10.0
+    writing, go_on = threading.Event(), threading.Event()
+    configure = ctrl.configure_resistance
+
+    def slow(profile):
+        writing.set()
+        go_on.wait(5.0)
+        return configure(profile)
+
+    ctrl.configure_resistance = slow
+    ctrl.calls.clear()
+    engage = asyncio.ensure_future(bridge.enable_resistance())
+    assert await _wait_for(writing.is_set)
+    assert await bridge._check_engage_confirmed() is False
+    go_on.set()
+    await engage
+    assert ctrl.calls == [("profile", bridge.target_weight_lb), ("enable",)]
+    assert bridge.weight_enabled is True and bridge._engage_silent_stop_at is None
+
+
+async def test_a_silent_engages_stop_waits_afresh_once_the_lock_was_free():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    async with bridge._cmd_lock:
+        assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_stop_held_since is not None
+    assert await bridge._check_engage_confirmed() is False  # not due yet, and the lock is free
+    assert bridge._engage_stop_held_since is None
+
+
+async def test_a_silent_engages_next_stop_counts_from_the_end_of_the_last_one():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    release = asyncio.Event()
+    busy = asyncio.ensure_future(release.wait())
+    bridge._loop_stop_task = busy  # a slow write
+    assert await bridge._check_engage_confirmed() is False
+    release.set()
+    await busy
+    assert await bridge._check_engage_confirmed() is False  # the board gets time to answer
+    assert ctrl.calls == [("disable",)]
+
+
+async def test_a_silent_engage_whose_disengage_fails_is_never_reported_off():
+    """An off reading confirmed for an earlier set's disengage doesn't count for this engage."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.disable_resistance()
+    _board_frame(ctrl)
+    assert bridge._board_disengage_confirmed()
+    await bridge.enable_resistance()
+
+    def fails():
+        raise OSError("write failed")
+
+    ctrl.disable_resistance = fails
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    for _ in range(3):
+        await bridge._check_engage_confirmed()
+        await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is True and bridge.state == "FAULT"
+
+
+@pytest.mark.parametrize("decoded", ["during the enable write", "late, from a read already returned"])
+async def test_engage_not_confirmed_by_a_latch_on_frame_sent_before_the_enable_returned(decoded):
+    """A frame the board sent before the enable write returned says nothing about the enable,
+    even when it is decoded afterwards (receive buffer), so it is a new object to the daemon."""
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl._stop.set()  # no streaming: the test delivers every frame
+    ctrl._thread.join(timeout=1.0)
+
+    def enable():
+        ctrl._write("enable_resistance")
+        if decoded == "during the enable write":
+            ctrl.read_once(device_enabled=True)
+
+    ctrl.enable_resistance = enable
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    if decoded != "during the enable write":
+        ctrl.decode_late(device_enabled=True)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is not None  # not confirmed
+
+    ctrl.read_once(device_enabled=True)  # the first read after the write sets the threshold
+    ctrl.read_once(device_enabled=True)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is None  # a frame sent after it does confirm
+
+
+async def test_repeated_enables_do_not_put_off_the_engage_check():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    first = bridge._engage_pending_since
+    await bridge.enable_resistance()  # a client's second enable, the latch still off
+    assert bridge._engage_pending_since == first
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+@pytest.mark.parametrize("when", ["queued for the command lock", "during its profile write"])
+async def test_no_enable_is_sent_after_the_engage_check_fired(monkeypatch, when):
+    """An enable already queued, or writing its profile (a controller with none on record), when
+    the check fires is refused: the check's disengage waits behind it for the command lock."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+
+    if when == "queued for the command lock":
+        await bridge._cmd_lock.acquire()
+        second = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.01)
+        assert await bridge._check_engage_confirmed() is True
+        bridge._cmd_lock.release()
+    else:
+        write_profile = bridge._set_target_weight_unlocked
+
+        async def fire_during_write(*args, **kwargs):
+            await write_profile(*args, **kwargs)
+            assert await bridge._check_engage_confirmed() is True
+
+        monkeypatch.setattr(bridge, "_set_target_weight_unlocked", fire_during_write)
+        ctrl.configured_profile = None
+        second = asyncio.ensure_future(bridge.enable_resistance())
+    with pytest.raises(RuntimeError, match="not confirmed"):
+        await second
+    await bridge._settle_loop_stop()
+    assert ("enable",) not in ctrl.calls
+    assert ctrl.calls[-1] == ("disable",)
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_an_enable_after_the_weight_went_off_starts_a_new_engage_check():
+    """A path that records the weight off without clearing the check (a bring-up's or a mode
+    switch's disengage), followed by an enable before the loop's next tick."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    old_mark = bridge._engage_mark
+    bridge._mark_disengaged()
+    await bridge.enable_resistance()
+    assert bridge._engage_mark is not old_mark
+    assert await bridge._check_engage_confirmed() is False  # a full grace period again
+    assert bridge.weight_enabled is True
+
+
+async def test_engage_logs_latch_and_applied_weight_once_after_grace(caplog):
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    await bridge.set_target_weight(20.0)
+    caplog.set_level("INFO", logger="tonal-daemon.motor")
+    caplog.clear()
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    assert await bridge._check_engage_confirmed() is False  # latch on in a new sample
+    assert bridge._engage_pending_since is None
+    assert any(r.getMessage().startswith("Board latched on") for r in caplog.records)
+    assert not any(r.getMessage().startswith("Engage check") for r in caplog.records)
+
+    bridge._engage_report_due -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is False
+    assert await bridge._check_engage_confirmed() is False
+    reports = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Engage check")]
+    assert reports == [
+        "Engage check 2.0 s after enable: latch on, applied 20.0 lb per cable, "
+        "motor tension ? lb; target 20.0 lb standard"
+    ]
+    assert bridge.weight_enabled is True
+    assert bridge.state == "ACTIVE_WEIGHT_ON"
+
+
+async def test_engage_confirmed_when_latch_comes_on_within_grace():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.enable_resistance()
+    assert await bridge._check_engage_confirmed() is False
+
+    # The board's latch comes on (ramp finished) before the grace period ends
+    _board_frame(ctrl, device_enabled=True, applied_resistance_lb=5.0)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is None
+
+    # Later samples are not judged for this enable
+    _board_frame(ctrl, device_enabled=False, applied_resistance_lb=0.0)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge.weight_enabled is True
+    assert bridge.state == "ACTIVE_WEIGHT_ON"
+    assert not any(e.get("type") == "safety_event" for e in events)
+    assert ("disable",) not in ctrl.calls
+
+
+async def test_engage_confirm_skipped_after_disable_and_in_mock_mode():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    await bridge.disable_resistance()  # turned off before the grace period ended
+    assert bridge._engage_pending_since is None
+    assert await bridge._check_engage_confirmed() is False
+
+    mock_bridge = MotorBridge(make_test_config(mock_mode=True))
+    mock_bridge.state = "IDLE_WEIGHT_OFF"
+    events: list = []
+    mock_bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await mock_bridge.enable_resistance()
+    assert mock_bridge._engage_pending_since is None
+    mock_bridge._engage_pending_since = time.monotonic() - 10.0  # even if one were pending
+    assert await mock_bridge._check_engage_confirmed() is False
+    assert mock_bridge.weight_enabled is True
+    assert mock_bridge.state == "ACTIVE_WEIGHT_ON"
+    assert events == []
+
+
+async def test_engage_not_confirmed_waits_for_a_loop_stop_in_flight_and_never_blocks_the_loop():
+    """The unconfirmed-engage disengage is one of the telemetry loop's stops. While another
+    stop is in flight (here one stuck waiting) the check decides again on a later tick instead of
+    awaiting _cmd_lock or a write inside the loop; a disengage among those stops clears it."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    release = asyncio.Event()
+    busy = asyncio.ensure_future(release.wait())
+    bridge._loop_stop_task = busy
+    ctrl.calls.clear()
+    try:
+        assert await bridge._check_engage_confirmed() is False  # returns at once, nothing sent
+        assert bridge._engage_pending_since is not None
+        assert bridge.weight_enabled is True and ctrl.calls == []
+    finally:
+        release.set()
+        await busy
+    assert await bridge._check_engage_confirmed() is True  # the next tick sends it
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_engage_not_confirmed_does_not_hold_the_loop_while_the_command_lock_is_held():
+    """The check itself never waits for _cmd_lock (the loop would stall: heartbeat watchdog,
+    loop-stall watchdog); the dispatched stop sends the disengage once the lock is free."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    await bridge._cmd_lock.acquire()
+    try:
+        assert await asyncio.wait_for(bridge._check_engage_confirmed(), timeout=1.0) is True
+        await asyncio.sleep(0.05)
+        assert ctrl.calls == []  # waiting for the lock, in the loop-stop task
+        assert bridge._loop_stop_busy(time.monotonic())
+    finally:
+        bridge._cmd_lock.release()
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_disengage_writes_are_logged_with_their_sequence(caplog):
+    """Every disengage goes through _write_disengage(); it logs the written frame's
+    sequence number as the profile and enable writes do (engage-confirm's command log)."""
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    caplog.set_level("INFO", logger="tonal-daemon.motor")
+    caplog.clear()
+    await bridge.disable_resistance()
+    sent = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Motor command sent")]
+    assert sent == ["Motor command sent: disable (seq 2)"]
+
+
+async def test_telemetry_loop_reports_engage_that_never_latched(monkeypatch):
+    """On the hardware telemetry loop: the board takes the enable write, its latch stays off."""
+    monkeypatch.setattr(motor_bridge_mod, "ENGAGE_CONFIRM_GRACE_SEC", 0.2)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl.enable_resistance = lambda: ctrl._write("enable_resistance")  # no latch
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+        assert await _wait_for(lambda: bridge.state == "IDLE_WEIGHT_OFF")
+        assert bridge.weight_enabled is False
+        assert any(e.get("reason") == "ENGAGE_NOT_CONFIRMED" for e in events)
+        assert log.count(("ctrl", "enable_resistance")) == 1
+        assert log[-1] == ("ctrl", "disable_resistance")
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+# --- The board turns the weight off by itself (its latch drops mid-engagement) ---
+
+
+async def _latched_bridge(ctrl=None):
+    """A live bridge with the weight on and the engage confirmed by the board's latch."""
+    ctrl = ctrl if ctrl is not None else ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.set_target_weight(20.0)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_pending_since is None  # confirmed
+    ctrl.calls.clear()
+    return ctrl, bridge, events
+
+
+async def _run_latch_off(ctrl, bridge, samples=None, age=None) -> bool:
+    """The latch reads off in ``samples`` new samples, the first of them ``age`` seconds old."""
+    samples = motor_bridge_mod.LATCH_DROP_SAMPLES if samples is None else samples
+    age = motor_bridge_mod.LATCH_DROP_DEBOUNCE_SEC + 0.1 if age is None else age
+    fired = False
+    for i in range(samples):
+        _board_frame(ctrl, device_enabled=False, applied_resistance_lb=0.0)
+        counts_from = bridge._latch_off_after
+        fired = await bridge._check_dropped_latch() or fired
+        if i == 0 and bridge._latch_off_after == counts_from:  # it counts: nothing of ours running
+            _rx_record(ctrl)._latch_off_times[-1] -= age
+            bridge._latch_off_after = min(counts_from, counts_from - age)
+    return fired
+
+
+def _button_press(bridge) -> None:
+    bridge._on_swolectl_frame(
+        SimpleNamespace(message_type=0x1033, payload=b"\x01\x01", source=1)
+    )
+
+
+async def test_dropped_latch_turns_weight_off_and_reports(caplog):
+    ctrl, bridge, events = await _latched_bridge()
+    with caplog.at_level("WARNING", logger="tonal-daemon.motor"):
+        assert await _run_latch_off(ctrl, bridge) is True
+    await bridge._settle_loop_stop()
+    assert any(
+        r.levelname == "WARNING" and "turned the weight off by itself" in r.getMessage()
+        for r in caplog.records
+    )
+    safety = [e for e in events if e.get("type") == "safety_event"]
+    assert [e["reason"] for e in safety] == ["MOTOR_BOARD_WEIGHT_OFF"]
+    assert safety[0]["target_weight_lb"] == 20.0
+    assert safety[0]["profile_mode"] == bridge.profile_mode  # the apps explain a Burnout release
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+    assert ctrl.calls == [("disable",)]  # a disengage, never an enable
+    assert await _run_latch_off(ctrl, bridge) is False  # once
+
+
+@pytest.mark.parametrize("short_of", ["time", "samples", "new samples"])
+async def test_dropped_latch_needs_the_debounce_in_new_samples(short_of):
+    ctrl, bridge, events = await _latched_bridge()
+    if short_of == "time":
+        assert await _run_latch_off(ctrl, bridge, samples=10, age=0.0) is False
+    elif short_of == "samples":
+        assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    else:  # telemetry stopped: the same off sample, however long it is read
+        assert await _run_latch_off(ctrl, bridge, samples=1) is False
+        for _ in range(10):
+            assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+@pytest.mark.parametrize("latch", [True, None])
+async def test_dropped_latch_starts_over_when_the_latch_reads_on_or_unknown(latch):
+    ctrl, bridge, events = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    _board_frame(ctrl, device_enabled=latch)
+    assert await bridge._check_dropped_latch() is False
+    _board_frame(ctrl, device_enabled=False)
+    assert await bridge._check_dropped_latch() is False
+    assert _rx_record(ctrl).latch_off_run(0.0) == (1, 0.0)
+    assert bridge.weight_enabled is True and events == []
+
+
+@pytest.mark.parametrize("latch", [True, None])
+async def test_dropped_latch_starts_over_for_a_sample_the_loop_never_saw(latch):
+    """CodeRabbit on #468: an off frame replaced it before the next tick."""
+    ctrl, bridge, events = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge, samples=2) is False
+    _board_frame(ctrl, device_enabled=latch)
+    for _ in range(motor_bridge_mod.LATCH_DROP_SAMPLES):
+        _board_frame(ctrl, device_enabled=False)
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_timed_by_the_samples_not_by_the_ticks():
+    """CodeRabbit on #468: off samples close together, looked at only after a slow tick."""
+    ctrl, bridge, events = await _latched_bridge()
+    for _ in range(motor_bridge_mod.LATCH_DROP_SAMPLES):
+        _board_frame(ctrl, device_enabled=False)
+        assert await bridge._check_dropped_latch() is False
+    times = _rx_record(ctrl)._latch_off_times
+    for i in range(len(times)):  # all of them long ago
+        times[i] -= 10.0
+    bridge._latch_off_after -= 20.0
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == []
+
+
+async def test_dropped_latch_does_not_count_a_presss_time_no_tick_came_in():
+    ctrl, bridge, events = await _latched_bridge()
+    now = time.monotonic()
+    bridge._latch_off_after = now - 20.0
+    bridge._last_mcb_button_ts = now - 0.55  # its time ended 0.05 s ago, and the loop stood still
+    _rx_record(ctrl)._latch_off_times.extend([now - 0.54, now - 0.3, now - 0.01])
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_noticed_at_any_frame_rate(monkeypatch):
+    ctrl, bridge, _ = await _latched_bridge()
+    clock = [time.monotonic() + 1.0]
+    monkeypatch.setattr(motor_bridge_mod.time, "monotonic", lambda: clock[0])
+    rx = _rx_record(ctrl)
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    for _ in range(12_000):  # 2000 a second for 6 s
+        clock[0] += 0.0005
+        rx.on_frame(_RX_MOTOR_FRAME)
+    samples, off_for = rx.latch_off_run(0.0)
+    assert samples <= 10_001 and off_for >= motor_bridge_mod.LATCH_DROP_DEBOUNCE_SEC
+
+
+async def test_no_engage_slips_in_before_a_dropped_latchs_disengage():
+    """Reviewed on #468: it would report the weight on, just to be turned off by that disengage."""
+    ctrl, bridge, _ = await _latched_bridge()
+    assert await _run_latch_off(ctrl, bridge) is True  # its disengage is a task not yet started
+    with pytest.raises(RuntimeError, match="turned the weight off by itself"):
+        await bridge.enable_resistance()
+    await bridge._settle_loop_stop()
+    assert ("enable",) not in ctrl.calls and bridge.weight_enabled is False
+    await bridge.enable_resistance()  # after it, as usual
+    assert bridge.weight_enabled is True
+
+
+async def test_a_weight_off_forgets_the_confirmed_latch_at_once():
+    ctrl, bridge, _ = await _latched_bridge()
+    assert bridge._latched_ctrl is ctrl
+    await bridge.disable_resistance()
+    assert bridge._latched_ctrl is None
+
+
+async def test_dropped_latch_is_not_judged_before_the_latch_confirmed_the_engage():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    assert await bridge._check_engage_confirmed() is False  # still within its grace period
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge.weight_enabled is True
+
+
+async def test_dropped_latch_needs_a_new_confirmation_after_another_enable():
+    ctrl, bridge, events = await _latched_bridge()
+    ctrl.latches = False
+    await bridge.enable_resistance()
+    ctrl.calls.clear()
+    assert await _run_latch_off(ctrl, bridge) is False  # the engage check's case now
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_a_button_press_that_turns_the_latch_off_stays_a_plain_toggle(caplog):
+    """The board turns its own latch off on the press, before the daemon handles it."""
+    ctrl, bridge, events = await _latched_bridge()
+    presses: list = []
+    bridge.register_ble_button_callback(presses.append)
+    _button_press(bridge)
+    assert len(presses) == 1
+    with caplog.at_level("WARNING", logger="tonal-daemon.motor"):
+        assert await _run_latch_off(ctrl, bridge) is False  # held for the press to be handled
+    assert await bridge.toggle_resistance(from_button=True) is False
+    bridge._last_mcb_button_ts = 0.0
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert ctrl.calls == [("disable",)]
+    assert [e for e in events if e.get("type") == "safety_event"] == []
+    assert "by itself" not in caplog.text
+    assert bridge.state == "IDLE_WEIGHT_OFF"
+
+
+@pytest.mark.parametrize("busy", ["command lock held", "disengage write running"])
+async def test_dropped_latch_waits_while_a_command_of_ours_is_in_flight(busy):
+    ctrl, bridge, events = await _latched_bridge()
+    if busy == "command lock held":  # a WEIGHT OFF, a press or a weight change being sent
+        await bridge._cmd_lock.acquire()
+    else:  # a disengage write whose worker thread has not returned
+        bridge._off_write_ctrl[99] = ctrl
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+    if busy == "command lock held":
+        bridge._cmd_lock.release()
+    else:
+        del bridge._off_write_ctrl[99]
+    # The debounce starts only now
+    assert await _run_latch_off(ctrl, bridge, samples=10, age=0.0) is False
+
+
+@pytest.mark.parametrize(
+    "change", ["weight off", "FAULT", "STOCK_MODE", "link lost", "new controller", "read-only"]
+)
+async def test_dropped_latch_is_forgotten_when_the_engagement_is_over(change):
+    ctrl, bridge, events = await _latched_bridge()
+    if change == "weight off":
+        bridge.weight_enabled = False
+    elif change in ("FAULT", "STOCK_MODE"):
+        bridge.state = change
+    elif change == "link lost":
+        bridge._link_lost = True
+    elif change == "new controller":
+        bridge._controller = ProfileFakeController()
+    else:
+        bridge.config["safety"]["allow_motor_commands"] = False
+    assert await _run_latch_off(ctrl, bridge) is False
+    assert bridge._latched_ctrl is None
+    assert events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_not_judged_without_a_latch_field_or_in_mock_mode():
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _rx_deliver(ctrl, SimpleNamespace(applied_resistance_lb=5.0))
+    assert await bridge._check_engage_confirmed() is False
+    assert await bridge._check_dropped_latch() is False
+    assert bridge._latched_ctrl is None and bridge.weight_enabled is True
+
+    mock_bridge = MotorBridge(make_test_config(mock_mode=True))
+    mock_bridge.state = "IDLE_WEIGHT_OFF"
+    await mock_bridge.enable_resistance()
+    assert await mock_bridge._check_engage_confirmed() is False
+    assert await mock_bridge._check_dropped_latch() is False
+    assert mock_bridge.weight_enabled is True
+
+
+async def test_dropped_latch_waits_for_a_loop_stop_in_flight():
+    ctrl, bridge, events = await _latched_bridge()
+    other = asyncio.ensure_future(asyncio.sleep(60))
+    bridge._loop_stop_task = other
+    try:
+        assert await _run_latch_off(ctrl, bridge) is False
+        assert events == []
+    finally:
+        other.cancel()
+    bridge._loop_stop_task = None
+    assert await bridge._check_dropped_latch() is True
+    await bridge._settle_loop_stop()
+    assert bridge.weight_enabled is False
+
+
+async def test_one_press_engages_again_after_the_board_dropped_its_latch():
+    """Without the check the daemon still counts the weight as on, so the next press (on which
+    the board turns its latch on) is taken for a WEIGHT OFF."""
+    ctrl, bridge, _ = await _latched_bridge()
+    await _run_latch_off(ctrl, bridge)
+    await bridge._settle_loop_stop()
+    ctrl.calls.clear()
+    assert await bridge.toggle_resistance(from_button=True) is True
+    assert ctrl.calls == [("profile", 20.0), ("enable",)]
+
+
+async def test_telemetry_loop_notices_a_dropped_latch():
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = _live_bridge(ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    loop_task = asyncio.ensure_future(bridge._hardware_telemetry_loop())
+    try:
+        bridge.update_heartbeat()
+        await bridge.enable_resistance()
+        assert await _wait_for(lambda: bridge._latched_ctrl is ctrl)
+        ctrl._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+        assert await _wait_for(lambda: bridge.state == "IDLE_WEIGHT_OFF")
+        await bridge._settle_loop_stop()
+    finally:
+        loop_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await loop_task
+        ctrl._stop.set()
+    assert bridge.weight_enabled is False
+    assert [e["reason"] for e in events if e.get("type") == "safety_event"] == [
+        "MOTOR_BOARD_WEIGHT_OFF"
+    ]
+    assert [what for _, what in log if what.endswith("resistance")] == [
+        "enable_resistance",
+        "disable_resistance",
+    ]
+
+
+async def test_dropped_latch_is_not_counted_from_a_sample_that_came_during_a_button_press():
+    ctrl, bridge, events = await _latched_bridge()
+    _button_press(bridge)
+    _board_frame(ctrl, device_enabled=False)
+    assert await bridge._check_dropped_latch() is False
+    bridge._last_mcb_button_ts -= 10.0  # the press is long over, the telemetry stalled
+    assert await bridge._check_dropped_latch() is False
+    rx = _rx_record(ctrl)
+    assert rx.latch_off_run(bridge._latch_off_after) == (0, 0.0)  # that old sample starts nothing
+    _board_frame(ctrl, device_enabled=False)
+    assert await bridge._check_dropped_latch() is False
+    assert rx.latch_off_run(bridge._latch_off_after)[0] == 1
+    assert bridge.weight_enabled is True and events == []

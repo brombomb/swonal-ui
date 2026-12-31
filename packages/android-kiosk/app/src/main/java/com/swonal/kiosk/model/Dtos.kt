@@ -790,7 +790,9 @@ data class CoachAskResponse(
 data class SafetyEvent(
     val reason: String = "SAFETY_CUTOUT",
     val delta: Double? = null,
-    val timestamp: Double = 0.0
+    val timestamp: Double = 0.0,
+    /** The weight mode it happened in, where the daemon says so (MOTOR_BOARD_WEIGHT_OFF). */
+    val profileMode: String? = null
 )
 
 @Serializable
@@ -912,7 +914,8 @@ object WsMessageParser {
                     event = SafetyEvent(
                         reason = obj["reason"]?.jsonPrimitive?.content ?: "SAFETY_CUTOUT",
                         delta = obj["delta"]?.jsonPrimitive?.doubleOrNull,
-                        timestamp = obj["timestamp"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                        timestamp = obj["timestamp"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                        profileMode = obj["profile_mode"]?.jsonPrimitive?.contentOrNull
                     )
                 )
                 "handle_event" -> WsInboundMessage.Handle(

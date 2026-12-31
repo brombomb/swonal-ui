@@ -25,6 +25,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
+import com.swonal.kiosk.model.SafetyCutoutText
 import com.swonal.kiosk.model.User
 import android.widget.SeekBar
 import android.widget.TextView
@@ -2231,10 +2232,9 @@ class MainActivity : AppCompatActivity() {
             }
             safety != null -> {
                 binding.safetyCutoutBanner.visibility = View.VISIBLE
-                binding.tvSafetyTitle.text = "SAFETY CUTOUT: ${safety.reason}"
-                val deltaStr = safety.delta?.let { String.format(Locale.US, " (Bar Δ %.1f)", it) } ?: ""
-                binding.tvSafetyBody.text =
-                    "Resistance safely disabled$deltaStr. Level cables before re-engaging."
+                val cutout = SafetyCutoutText.of(safety)
+                binding.tvSafetyTitle.text = cutout.title
+                binding.tvSafetyBody.text = cutout.body
                 binding.btnAckSafety.text = "Acknowledge"
             }
             else -> {

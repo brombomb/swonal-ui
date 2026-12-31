@@ -105,6 +105,7 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesTag, upNextLabel } from '../utils/sidesLabel';
+import { safetyCutoutText } from '../utils/safetyCutoutText';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { routineSetLine, switchSidesHint, upNextSideSuffix } from '../utils/perSide';
@@ -1554,14 +1555,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               <AlertTriangle size={28} className="text-red-400 shrink-0" />
               <div>
                 <p className="text-lg font-black tracking-wide">
-                  SAFETY CUTOUT TRIGGERED: {safetyEvent.reason}
+                  {safetyCutoutText(safetyEvent).title}
                 </p>
                 <p className="text-sm opacity-90">
-                  Resistance safely disabled
-                  {safetyEvent.delta !== undefined
-                    ? ` (Bar cable imbalance Δ ${safetyEvent.delta})`
-                    : ''}
-                  . Level the bar before re-engaging weight.
+                  {safetyCutoutText(safetyEvent).body}
                 </p>
               </div>
             </div>
