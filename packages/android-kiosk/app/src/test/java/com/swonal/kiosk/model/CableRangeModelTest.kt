@@ -93,14 +93,14 @@ class CableRangeModelTest {
     fun `a move that goes in first stands up to a full bar`() {
         move(400.0)
         hold()
-        move(200.0)
+        move(160.0)
         assertEquals(0f, fillLeft(), 0.001f)
         hold()
         move(400.0)
         assertEquals(100f, fillLeft(), 0.001f)
-        move(200.0)
+        move(160.0)
         move(400.0)
-        assertEquals(CableScale(200.0, 200.0, 200.0), model.scale)
+        assertEquals(CableScale(160.0, 160.0, 240.0), model.scale)
     }
 
     @Test
@@ -132,18 +132,63 @@ class CableRangeModelTest {
         move(190.0)
         hold()
         repeat(2) {
-            move(390.0)
+            move(350.0)
             move(190.0)
         }
-        val learned = model.scale
+        move(230.0)
+        val learned = CableScale(190.0, 190.0, 160.0)
+        assertEquals(learned, model.scale)
         frame(on = false)
         move(0.0, on = false)
         hold(on = false)
         assertEquals(learned, model.scale)
+        move(210.0, on = false)
+        hold()
+        assertEquals(learned, model.scale)
+    }
+
+    @Test
+    fun `a start given up before the first rep is forgotten`() {
+        // Further out: the new place is the start at once
         move(190.0, on = false)
         hold()
-        move(390.0)
-        assertEquals(learned, model.scale)
+        move(350.0, on = false)
+        assertEquals(CableScale.ARM, model.scale)
+        frame()
+        assertEquals(350.0, model.scale.leftZero, 0.001)
+        // Further in: not a squat begun from the old place
+        move(250.0, on = false)
+        frame()
+        assertEquals(250.0, model.scale.leftZero, 0.001)
+    }
+
+    @Test
+    fun `with one side's rep known the resting side stays empty and takes its new place`() {
+        move(200.0, 190.0)
+        hold()
+        repeat(2) {
+            move(420.0, 190.0)
+            move(200.0, 190.0)
+        }
+        move(240.0, 190.0)
+        frame(on = false)
+        assertEquals(0f, fillRight(), 0.001f)
+        move(200.0, 250.0, on = false)
+        frame()
+        assertEquals(CableScale(200.0, 250.0, 220.0), model.scale)
+    }
+
+    @Test
+    fun `lowering past the start in the first rep does not turn the bar around`() {
+        move(300.0, on = false)
+        hold()
+        move(480.0)
+        move(250.0)
+        assertEquals(0f, fillLeft(), 0.001f)
+        move(480.0)
+        move(250.0)
+        move(300.0)
+        assertEquals(CableScale(250.0, 250.0, 230.0), model.scale)
     }
 
     @Test
@@ -151,13 +196,14 @@ class CableRangeModelTest {
         move(190.0)
         hold()
         repeat(2) {
-            move(390.0)
+            move(350.0)
             move(190.0)
         }
-        move(390.0)
+        move(350.0)
         move(0.0)
-        hold()
-        assertEquals(CableScale(190.0, 190.0, 200.0), model.scale)
+        move(40.0)
+        move(0.0)
+        assertEquals(CableScale(190.0, 190.0, 160.0), model.scale)
     }
 
     @Test

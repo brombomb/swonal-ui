@@ -29,7 +29,7 @@ data class CableScale(val leftZero: Double, val rightZero: Double, val span: Dou
  * - Once the cable has gone there and back (two strokes), the smaller stroke is the range: its in end is
  *   the zero, its length the span. So a pull from the arm to the start, or letting the handles back
  *   afterwards, isn't taken for a rep. The zero follows the latest rep; the span is the set's largest.
- * - Weight off keeps the range (only the strokes in progress are dropped); a new set ([SetRepTracker.generation])
+ * - Weight off keeps the range once a rep is known (only the strokes in progress are dropped); a new set ([SetRepTracker.generation])
  *   drops everything.
  *
  * Pure Kotlin, not thread-safe (SwonalRepository calls it under its telemetry lock). [scale] is a new
@@ -49,9 +49,9 @@ class CableRangeModel {
     fun onFrame(weightOn: Boolean, leftPos: Double, rightPos: Double, setGeneration: Long, nowMs: Long) {
         if (generation != setGeneration) {
             generation = setGeneration
+            repSpan = 0.0
             left.reset()
             right.reset()
-            repSpan = 0.0
         }
         if (weightOn) {
             left.onPosition(leftPos, nowMs)
@@ -72,6 +72,8 @@ class CableRangeModel {
         var zero = 0.0
             private set
         private var rest = Double.NaN
+        /** Has been out from [rest]: coming in past it then is the end of a rep, not a move that goes in first. */
+        private var wentOut = false
         private var learned = false
 
         private var stillAt = Double.NaN
@@ -86,13 +88,25 @@ class CableRangeModel {
         private var lastLength = 0.0
 
         fun reset() {
-            zero = 0.0
-            rest = Double.NaN
             learned = false
+            startAt(0.0)
             release()
         }
 
+        /** Takes [position] as the start, or none if that is at the arm. */
+        private fun startAt(position: Double) {
+            val out = position > AT_ARM
+            zero = if (out) position else 0.0
+            rest = if (out) position else Double.NaN
+            wentOut = false
+        }
+
+        /**
+         * The weight is off. With no rep of the set known on either side the bar shows how far out the handle is
+         * again; else a side at rest stays empty.
+         */
         fun release() {
+            if (repSpan == 0.0) startAt(0.0)
             stillAt = Double.NaN
             from = Double.NaN
             direction = 0
@@ -104,19 +118,17 @@ class CableRangeModel {
             followStrokes(position)
             if (learned) return
             // Weight turned on with the handle out: a start already, as the first pull often follows at once.
-            if (engaging && rest.isNaN() && position > AT_ARM) {
-                rest = position
-                zero = position
-            }
+            if (engaging) startAt(position)
             if (stillAt.isNaN() || abs(position - stillAt) > STILL_BAND) {
                 stillAt = position
                 stillSinceMs = nowMs
             } else if (nowMs - stillSinceMs >= STILL_MS && position > AT_ARM && (rest.isNaN() || position < rest - STILL_BAND)) {
-                rest = position
-                zero = position
+                startAt(position)
             }
             // Gone well in from the rest before any rep: the rest was the top (a squat stood up).
-            if (!rest.isNaN() && position < rest - INWARD) zero = max(0.0, rest - CableScale.ARM.span)
+            if (rest.isNaN()) return
+            if (position > rest + TURN) wentOut = true
+            if (!wentOut && position < rest - INWARD) zero = max(0.0, rest - CableScale.ARM.span)
         }
 
         private fun followStrokes(position: Double) {
