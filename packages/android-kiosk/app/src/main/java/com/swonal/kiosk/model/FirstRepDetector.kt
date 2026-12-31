@@ -23,9 +23,9 @@ import kotlin.math.min
  *   never short of the arm, so a reading of [HOME] is at least that far out.
  * - One exception, for a lifter seated close to the machine, whose start position is only 2 to 5 in
  *   out: a rep out and back from where the weight came on, if the cable was still there for
- *   [NEAR_START_MS] first, stays at least [NEAR] out all the way, ends within [SLOP] of it (before or
- *   after the slack was drawn in), and then stays there for [NEAR_HOLD_MS] or pulls out [MIN_TRAVEL]
- *   again. A handle going back into the arm does neither. One held still short of it for that long
+ *   [NEAR_START_MS] first, goes [NEAR_TRAVEL] from there, stays at least [NEAR] out all the way, ends
+ *   within [SLOP] of it (before or after the slack was drawn in), and then stays there for
+ *   [NEAR_HOLD_MS] or pulls out [MIN_TRAVEL] again. A handle going back into the arm does neither. One held still short of it for that long
  *   on its way in reads as a rep.
  *
  * At most one rep per engagement, and none once the board counts. Anything that makes the positions
@@ -56,6 +56,8 @@ class FirstRepDetector {
         private var high = 0.0
         /** The nearest to the arm it has been since it came back to the start, or NaN before that. */
         private var backAt = Double.NaN
+        /** Since when it has been near the start again without a break. */
+        private var backSinceMs = 0L
 
         fun start(pos: Double, nowMs: Long) {
             engagedAt = pos
@@ -119,11 +121,13 @@ class FirstRepDetector {
             if (!startHeld || startPos >= HOME + SLOP || low < NEAR || startPos - low > SLOP) return false
             if (pos - backAt >= MIN_TRAVEL) return true
             val travel = high - startPos
-            if (travel < MIN_TRAVEL || pos < startPos - SLOP || pos > engagedAt + SLOP ||
-                high - pos < travel * MIN_RETURN
-            ) return false
+            val top = min(engagedAt, startPos + NEAR_SLACK) + SLOP
+            if (travel < NEAR_TRAVEL || pos < startPos - SLOP || pos > top || high - pos < travel * MIN_RETURN) {
+                backSinceMs = nowMs
+                return false
+            }
             backAt = if (backAt.isNaN()) pos else min(backAt, pos)
-            return nowMs - stillSinceMs >= NEAR_HOLD_MS
+            return nowMs - max(stillSinceMs, backSinceMs) >= NEAR_HOLD_MS
         }
 
         private fun add(pos: Double): Boolean {
@@ -219,6 +223,10 @@ class FirstRepDetector {
         const val HOME = 60.0
         /** Seated sets began at 1.85 in and came back to 2.2 in; a handle put back in the arm read up to 0.9 in. */
         const val NEAR = 15.0
+        /** Longer than [MIN_TRAVEL]: a grip or seat adjusted there moves a handle a few inches, seated reps over 20 in. */
+        const val NEAR_TRAVEL = 80.0
+        /** How much of the slack drawn in counts for where a rep may end: 0.4 to 0.75 in was seen. */
+        const val NEAR_SLACK = 10.0
         /** Lifters pull 0.35 to 0.7 s after the slack is in. */
         const val NEAR_START_MS = 250L
         const val NEAR_HOLD_MS = 1_000L

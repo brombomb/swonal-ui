@@ -226,6 +226,28 @@ class FirstRepDetectorTest {
     }
 
     @Test
+    fun `adjusting the grip near the arm is no rep, also right before the pull to the start position`() {
+        assertEquals(0, Path(30.0).hold(400).to(72.0, 400).to(35.0, 400).to(260.0).hold(2_000).reps)
+        assertEquals(0, Path(30.0).hold(400).to(72.0, 400).to(32.0, 400).hold(2_000).reps)
+        // The rep after it still counts
+        assertEquals(1, Path(30.0).hold(400).to(72.0, 400).to(35.0, 400).to(260.0).to(35.0).hold(1_200).reps)
+    }
+
+    @Test
+    fun `handles pulled out from near the arm and put back slowly are no rep`() {
+        assertEquals(0, Path(33.0).hold(500).to(260.0).to(0.0, 4_000).hold(2_000).reps)
+        // Held just above the start first: that time doesn't count for being back at it
+        assertEquals(0, Path(20.0).hold(500).to(260.0).to(37.0).hold(1_500).to(0.0, 1_000).hold(2_000).reps)
+    }
+
+    @Test
+    fun `the slack drawn in moves the start, not the place a rep may end by more than an inch`() {
+        // 0.8 in of slack: back to where it was before that is back at the start
+        assertEquals(1, Path(33.0).to(25.0, 400).hold(500).to(260.0).to(38.0).hold(1_200).reps)
+        assertEquals(0, Path(48.0).to(25.0, 400).hold(500).to(260.0).to(58.0).hold(1_200).reps)
+    }
+
+    @Test
     fun `a start just past the 6 in limit may come back to just under it`() {
         assertEquals(1, Path(62.0).hold(1_500).to(260.0).to(57.0).hold(1_200).reps)
         assertEquals(1, Path(74.0).hold(1_500).to(260.0).to(59.5).hold(1_200).reps)
