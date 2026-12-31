@@ -88,12 +88,12 @@ object LastTimeQueries {
                 val set = LastTimeSet(s.getDouble(0), s.getInt(1))
                 val side = if (s.isNull(2)) null else s.getInt(2)
                 rows += set
-                // Two sides at different weights stay two entries
-                sides += PerSide.SideRow(side, s.getInt(3), group = set.weightLb)
+                sides += PerSide.SideRow(side, s.getInt(3))
             }
             // Rows with no reps take part in the pairing, so no side pairs across sets, and then drop out
             val setOf = PerSide.setOfRows(sides)
-            rows.indices.groupBy { setOf[it] }.values.mapNotNull { set ->
+            // Then by weight: two sides at different weights stay two entries, never re-paired with another set's
+            rows.indices.groupBy { setOf[it] to rows[it].weightLb }.values.mapNotNull { set ->
                 val lifted = set.sortedBy { sides[it].side }.map { rows[it] }.filter { it.reps >= 1 }
                 lifted.firstOrNull()?.copy(side2Reps = lifted.getOrNull(1)?.reps)
             }

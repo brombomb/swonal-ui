@@ -356,6 +356,32 @@ class SetLogSideDbTest {
     }
 
     @Test
+    fun `last time pairs a set's own sides even when history edits gave them different weights`() = runBlocking {
+        val db = SwonalDatabase(":memory:", PlaintextTestCipher)
+        val engine = LocalWorkoutEngine(db)
+        try {
+            db.seedIfEmpty(seed, includeDemoUsersAndRoutines = true)
+            val sess = engine.createSession("u-1")
+            // Set 1 (20 then 25 lb) and set 2 (25 then 20 lb), as after editing each set's Side 2.
+            for ((n, lb, reps, side) in listOf(
+                Row(1, 20.0, 10, 1), Row(1, 25.0, 8, 2), Row(2, 25.0, 7, 1), Row(2, 20.0, 9, 2)
+            )) {
+                engine.logSet(sess.id, "u-1", "ex-pallof", n, "standard", 0, lb, reps, restSeconds = 0, plan = SetPlan(side = side))
+                delay(5)
+            }
+            engine.completeSession(sess.id)
+            assertEquals(
+                listOf(LastTimeSet(20.0, 10), LastTimeSet(25.0, 8), LastTimeSet(25.0, 7), LastTimeSet(20.0, 9)),
+                LastTimeQueries.lastTime(db, "u-1", "ex-pallof", excludeSessionId = null)!!.sets
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    private data class Row(val set: Int, val lb: Double, val reps: Int, val side: Int)
+
+    @Test
     fun `the overload hint reads enough sets to pair sides lifted Side 2 first`() = runBlocking {
         val db = SwonalDatabase(":memory:", PlaintextTestCipher)
         val engine = LocalWorkoutEngine(db)
