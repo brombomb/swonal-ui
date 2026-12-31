@@ -1591,9 +1591,9 @@ export function useSwonalState() {
     } catch { /* memory only */ }
   }
 
-  // Setup time waits for the lifter: nothing counts them in
-  const inSetupRef = useRef(false);
-  inSetupRef.current = (routineSteps[currentStepIdx]?.setupSeconds ?? 0) > 0;
+  // Setup time waits for the lifter, and with the weight on the set has begun: nothing counts them in
+  const noCountInRef = useRef(false);
+  noCountInRef.current = (routineSteps[currentStepIdx]?.setupSeconds ?? 0) > 0 || telemetry.weight_enabled;
 
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
@@ -1607,10 +1607,10 @@ export function useSwonalState() {
       setRestSecondsRemaining(rem);
       if (rem > 0 && rem <= 3 && rem !== prevCountdownTickRef.current) {
         prevCountdownTickRef.current = rem;
-        if (!inSetupRef.current) soundEngine.playCountdownTick(false);
+        if (!noCountInRef.current) soundEngine.playCountdownTick(false);
       } else if (rem === 0 && prevCountdownTickRef.current > 0) {
         prevCountdownTickRef.current = 0;
-        if (!inSetupRef.current) soundEngine.playCountdownTick(true);
+        if (!noCountInRef.current) soundEngine.playCountdownTick(true);
         sendWs({ type: 'skip_rest_timer' });
       }
     };

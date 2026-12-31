@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.model.CableData
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -281,6 +283,53 @@ class RepAdjustRepositoryTest {
         repo.toggleRestPause()
         withTimeout(5000) { while (repo.uiStateFlow.value.restPaused) delay(20) }
         assertNotNull(repo.localEngine.getSessionState().restTimerEndsAt)
+    }
+
+    @Test
+    fun `a set begun before the rest is up ends the rest, and trying the weight does not`() = withRepo {
+        suspend fun resting() = withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
+        suspend fun restOver() = withTimeout(5_000) {
+            while (repo.uiStateFlow.value.restSecondsRemaining > 0 || repo.localEngine.getSessionState().restTimerEndsAt != null) delay(20)
+        }
+        freeLift(calfId)
+        repo.addRestSeconds(60)
+        resting()
+        lift(emptyList())
+        weightOff()
+        delay(600)
+        assertTrue(repo.uiStateFlow.value.restSecondsRemaining > 0)
+        lift(listOf(1))
+        restOver()
+        // The rest after this set, started with the weight still on, is its own
+        repo.addRestSeconds(60)
+        resting()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 2))
+        delay(600)
+        assertTrue(repo.uiStateFlow.value.restSecondsRemaining > 0)
+        weightOff()
+    }
+
+    @Test
+    fun `a rest that runs out with the weight on does not beep`() = withRepo {
+        val cues = CopyOnWriteArrayList<SwonalSoundEngine.Cue>()
+        val collecting = CoroutineScope(Dispatchers.IO)
+        try {
+            collecting.launch { repo.effectsFlow.collect { if (it is KioskEffect.PlayCue) cues += it.cue } }
+            freeLift(calfId)
+            suspend fun restRunsOut() {
+                repo.addRestSeconds(2)
+                withTimeout(5_000) { while (repo.localEngine.getSessionState().restTimerEndsAt != null) delay(20) }
+            }
+            restRunsOut()
+            assertTrue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL in cues, "with the weight off it counts in")
+            cues.clear()
+            lift(emptyList())
+            restRunsOut()
+            assertFalse(cues.any { it == SwonalSoundEngine.Cue.COUNTDOWN_TICK || it == SwonalSoundEngine.Cue.COUNTDOWN_FINAL }, "$cues")
+            weightOff()
+        } finally {
+            collecting.cancel()
+        }
     }
 
     @Test

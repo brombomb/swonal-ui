@@ -4617,11 +4617,23 @@ class SwonalRepository(
         }
     }
 
+    /** The rest running as this lift's first rep was counted: its [SharedSessionState.restTimerEndsAt]. A paused one is over as the weight comes on ([tickInterval]). */
+    @Volatile private var restLiftedOver: Long? = null
+
+    /** Ends the rest a set was started over, here and on the server. Not under [telemetryLock]: [skipRestTimer] takes this first. */
+    @Synchronized
+    private fun endRestLiftedOver() {
+        val lifted = restLiftedOver ?: return
+        restLiftedOver = null
+        if (lifted == _uiStateFlow.value.sessionState.restTimerEndsAt) skipRestTimer()
+    }
+
     private fun startRestTimerLoop() {
         restTimerJob?.cancel()
         restTimerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 tickInterval()
+                endRestLiftedOver()
                 val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
                 val remaining = if (frozenRest>0) frozenRest else if (endsAt != null) {
                     val diff = endsAt - System.currentTimeMillis()
@@ -4634,11 +4646,12 @@ class SwonalRepository(
                 }
                 if (remaining != _uiStateFlow.value.restSecondsRemaining) {
                     _uiStateFlow.update { it.copy(restSecondsRemaining = remaining) }
-                    // Setup time waits for the lifter: nothing counts them in
-                    if (remaining in 1..3 && remaining < prevRestCountdown && !_uiStateFlow.value.restIsSetup) {
+                    // Setup time waits for the lifter, and with the weight on the set has begun: nothing counts them in
+                    val counts = !_uiStateFlow.value.restIsSetup && !isWeightCurrentlyEngaged()
+                    if (remaining in 1..3 && remaining < prevRestCountdown && counts) {
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
                     } else if (remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
-                        if (!_uiStateFlow.value.restIsSetup) _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
+                        if (counts) _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
                         localEngine.setRestTimer(null)
                         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
                     }
@@ -9190,7 +9203,11 @@ class SwonalRepository(
      * a re-engage that counts nothing. Notes only.
      */
     private fun noteLiftRepsLocked(frame: TelemetryFrame, oldReps: Int, wasEnabled: Boolean) {
-        if ((frame.weightEnabled || wasEnabled) && frame.repCount > oldReps) repsCountedThisLift = true
+        if ((frame.weightEnabled || wasEnabled) && frame.repCount > oldReps) {
+            // The next set began before its rest was up: that rest is over (a rest that starts later has another end)
+            if (!repsCountedThisLift) restLiftedOver = _uiStateFlow.value.sessionState.restTimerEndsAt
+            repsCountedThisLift = true
+        }
     }
 
     /**
