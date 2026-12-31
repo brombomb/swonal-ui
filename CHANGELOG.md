@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.61.0](https://github.com/brombomb/swonal-ui/compare/v2.60.0...v2.61.0) (2026-12-31)
+
+
+### New Features
+
+* run each set of a one-side move as Side 1, then Side 2 ([#469](https://github.com/brombomb/swonal-ui/issues/469)) ([1aca82d](https://github.com/brombomb/swonal-ui/commit/1aca82d123ce31d53870dfc99490f6171e01d502))
+
 ## [2.60.0](https://github.com/brombomb/swonal-ui/compare/v2.59.0...v2.60.0) (2026-12-31)
 
 
