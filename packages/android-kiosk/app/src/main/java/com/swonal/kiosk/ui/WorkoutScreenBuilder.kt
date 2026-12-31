@@ -216,19 +216,27 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             LayoutWidget.UP_NEXT -> take(binding.upNextCard)
             LayoutWidget.NAVIGATE -> {
                 val today = binding.btnTodayRoutine
+                val side = binding.btnFreeLiftSide
                 // Today's room is kept while there is no routine for today, so nothing moves when one appears.
+                // Free Lift's side button shares it, beside Today as on the standard screen.
                 val slot = FrameLayout(context)
                 detach(today)
+                detach(side)
+                val buttons = LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(today, LayoutParams(wrap, dp(34)))
+                    addView(side, LayoutParams(wrap, dp(34)).apply { marginStart = dp(8) })
+                }
                 val place = FrameLayout.LayoutParams(wrap, dp(34), Gravity.START or if (fullWidth) Gravity.CENTER_VERTICAL else Gravity.BOTTOM)
                 if (fullWidth) {
                     horizontal()
                     take(navigateRow, width = 0, weight = 1f, margins = noMargins())
                     place.leftMargin = dp(COLUMN_GAP_TODAY)
-                    slot.addView(today, place)
-                    box.addView(slot, LayoutParams(dp(TODAY_SLOT_WIDTH), match))
+                    slot.addView(buttons, place)
+                    box.addView(slot, LayoutParams(dp(TODAY_SLOT_WIDTH + SIDE_BUTTON_WIDTH), match))
                 } else {
                     take(navigateRow, margins = noMargins())
-                    slot.addView(today, place)
+                    slot.addView(buttons, place)
                     box.addView(slot, LayoutParams(match, dp(40)))
                 }
             }
@@ -337,6 +345,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         /** Today's gap before the Today button, and the button at its widest: its 190 dp text and 12 dp each side. */
         const val COLUMN_GAP_TODAY = 8
         const val TODAY_SLOT_WIDTH = COLUMN_GAP_TODAY + 190 + 24
+        /** The Free Lift side button with its gap. */
+        const val SIDE_BUTTON_WIDTH = 88
         /** Widgets that keep today's way of taking no room while they have nothing to show, in a row that may fold. */
         val LIKE_TODAY = setOf(LayoutWidget.MUSIC, LayoutWidget.PROGRAM, LayoutWidget.SYMMETRY, LayoutWidget.SPEED)
         /** Today's arm diagram: the setup card's 198 dp less the attachment row and the gap above it. */
