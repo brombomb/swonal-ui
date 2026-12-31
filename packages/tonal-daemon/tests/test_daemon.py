@@ -17178,6 +17178,19 @@ async def test_a_weight_off_or_a_new_enable_ends_the_silent_engages_stop():
     assert bridge._engage_silent_stop_at is None and bridge._engage_pending_since is not None
 
 
+@pytest.mark.parametrize("latched_late", [False, True])
+async def test_engaging_again_after_an_unconfirmed_engage_sends_the_profile_again(latched_late):
+    """Reviewed on #422: the weight still counts as on then, but it was turned off. Only a board that
+    reads on gets no profile write."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    if latched_late:
+        _board_frame(ctrl, device_enabled=True)
+    ctrl.calls.clear()
+    await bridge.enable_resistance()
+    profile = [] if latched_late else [("profile", bridge.target_weight_lb)]
+    assert ctrl.calls == profile + [("enable",)]
+
+
 async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
     """A new enable may be on its way: a stop queued behind it would turn that one off."""
     ctrl, bridge, _ = await _silent_engage_stopped()

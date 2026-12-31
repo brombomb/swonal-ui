@@ -4561,7 +4561,11 @@ class MotorBridge:
             # Read the echo verdict first: the resend starts a new write, which
             # resets it.
             echo_mismatched = self._profile_echo.state == PROFILE_ECHO_MISMATCH
-            already_on = self.weight_enabled or self._hardware_reports_engaged()
+            # Not on after an engage the board never confirmed: it was turned off again, and counts
+            # as on only until the board says so (_check_silent_engage_stop()).
+            already_on = (
+                self.weight_enabled and self._engage_silent_stop_at is None
+            ) or self._hardware_reports_engaged()
             no_profile = getattr(self._controller, "configured_profile", None) is None
             if not reverted and (no_profile or not already_on):  # a revert just wrote it
                 await self._set_target_weight_unlocked(
