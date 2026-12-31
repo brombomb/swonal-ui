@@ -275,8 +275,11 @@ object ScreenArrangement {
     /** Today's boxes that never fold, as low as they are drawn. */
     private val TODAY_LOWEST = mapOf(TodayBox.EXERCISE to 220, TodayBox.SETUP to 244, TodayBox.SET_DECK to 84)
 
-    /** The height a row that never folds takes with its gap above, without the rest timer, by its widgets' [height]. */
-    private fun standingDp(row: PlanRow, height: (LayoutItem.Widget, Boolean) -> Int = ::tallestDp): Int {
+    /**
+     * The height a row that never folds takes with its gap above, without the rest timer, by its widgets' [height]. [padded]:
+     * with a card's padding. Only a framed row draws it; [neededHeightDp] counts it for every row, to be on the safe side.
+     */
+    private fun standingDp(row: PlanRow, padded: Boolean = true, height: (LayoutItem.Widget, Boolean) -> Int = ::tallestDp): Int {
         if (row.foldRank != null) return 0
         val columns = row.row!!.columns
         return columns.maxOf { column ->
@@ -288,7 +291,7 @@ object ScreenArrangement {
                 }
             }.filter { it > 0 }
             drawn.sum() + (drawn.size - 1).coerceAtLeast(0) * STACK_GAP_DP
-        } + ScreenLayoutChecker.ROW_PADDING_DP + ScreenLayoutChecker.ROW_GAP_DP
+        } + (if (padded) ScreenLayoutChecker.ROW_PADDING_DP else 0) + ScreenLayoutChecker.ROW_GAP_DP
     }
 
     /** Whether something needed with the weight on starts within [WARNINGS_DP] of the top of the rows above the dial. */
@@ -296,7 +299,7 @@ object ScreenArrangement {
         var top = 0
         for (row in upper) {
             if (top < WARNINGS_DP && (row.timer || row.reached.any { it in NOT_UNDER_WARNINGS })) return true
-            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, ::lowestDp)
+            top += row.today?.let { TODAY_LOWEST[it] }?.let { it + ScreenLayoutChecker.ROW_GAP_DP } ?: standingDp(row, row.framed, ::lowestDp)
         }
         return false
     }

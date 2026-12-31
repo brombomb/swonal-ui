@@ -139,6 +139,18 @@ class PanelArrangementTest {
     }
 
     @Test
+    fun `rows of panel buttons count as low as they are drawn, without a card's padding`() {
+        // The Finish button would be drawn about 316 dp down, within the warnings' 340.
+        val finish = """{ "panel": "Done", "opens": ["finish"] }"""
+        val navigate = """{ "panel": "Go to", "opens": ["navigate"] }"""
+        val rows = listOf("""[["exercise", "last-time"]]""", modes, attachment, navigate, finish)
+        assertNotYet(
+            "the rest timer, reps, log set or finish would be under the warnings",
+            file(rows, listOf("\"weight-steps\"", """["reps", "log-set"]""", "\"up-next\""))
+        )
+    }
+
+    @Test
     fun `a panel takes its button's height, whatever it opens`() {
         val row = """{ "widget": "modes", "version": "row" }"""
         val inRows = file(upper, lower - "[$modes, $attachment]" + row + "\"attachment\"")

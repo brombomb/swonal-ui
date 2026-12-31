@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui
 
+import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,6 +24,7 @@ class WidgetPanel(val spec: LayoutItem.Panel, val button: TextView, val card: Sc
  * Opens and closes a built screen's panels, one at a time. An open one never covers [keepClear] or its button
  * ([PanelPlacement]): it moves when a warning appears or anything else moves, and closes when no room is left.
  */
+@SuppressLint("RtlHardcoded")
 internal class PanelHost(
     private val root: ViewGroup,
     private val panels: List<WidgetPanel>,
@@ -53,7 +55,8 @@ internal class PanelHost(
             panel.card.elevation = 16f * density
             panel.card.isClickable = true
             panel.card.setPadding(dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP), dp(PADDING_DP))
-            root.addView(panel.card, root.indexOfChild(below), FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.START))
+            // LEFT, not START: [PanelPlacement] counts from the left, also in a language read from the right.
+            root.addView(panel.card, root.indexOfChild(below), FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT))
             panel.button.setOnClickListener { if (open === panel) close() else open(panel) }
             PressFeedback.attachSingle(panel.button)
         }

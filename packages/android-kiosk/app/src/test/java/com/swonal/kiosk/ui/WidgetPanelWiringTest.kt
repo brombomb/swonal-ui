@@ -84,6 +84,12 @@ class WidgetPanelWiringTest {
     }
 
     @Test
+    fun `a card is placed from the left, as its place is counted, in every language`() {
+        assertTrue("FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT)" in host)
+        assertTrue("card.translationX = spot.left.toFloat()" in host)
+    }
+
+    @Test
     fun `the Today and Free Lift side buttons go together wherever the navigate row is, in a panel too`() {
         val navigate = source("ui/WorkoutScreenBuilder.kt").substringAfter("LayoutWidget.NAVIGATE -> {").substringBefore("LayoutWidget.DEMO -> {")
         assertTrue("addView(today," in navigate && "addView(side," in navigate)
