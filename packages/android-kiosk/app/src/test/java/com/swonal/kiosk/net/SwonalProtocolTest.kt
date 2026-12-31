@@ -74,6 +74,10 @@ class SwonalProtocolTest {
         assertInstanceOf(WsInboundMessage.TemplatesUpdated::class.java, WsMessageParser.parse("""{"type":"templates_updated"}"""))
         assertInstanceOf(WsInboundMessage.ExercisesUpdated::class.java, WsMessageParser.parse("""{"type":"exercises_updated"}"""))
         assertInstanceOf(WsInboundMessage.DemoPipUpdated::class.java, WsMessageParser.parse("""{"type":"demo_pip_updated","userId":"u1","enabled":false}"""))
+        assertEquals(
+            WsInboundMessage.ScreenPrefsUpdated("u1"),
+            WsMessageParser.parse("""{"type":"screen_prefs_updated","userId":"u1","screenPrefs":{"v":1,"cards":{}}}""")
+        )
         assertInstanceOf(WsInboundMessage.Unknown::class.java, WsMessageParser.parse("""{"type":"future_event_xyz"}"""))
         assertNull(WsMessageParser.parse("{invalid json"))
         assertNull(WsMessageParser.parse("""{"no_type":1}"""))

@@ -31,6 +31,11 @@ MIN_JUMP = 60.0
 MIN_JUMP_SPEED = 500.0
 # A sample at least this much later must not be back where they were (one bad sample).
 CONFIRM_SEC = 0.3
+# When the pull goes, the hands spring out a little (4-8 units recorded, within 0.2 s), and the
+# velocity derived from that takes about a second to fade. Up to this long after the jump, and only
+# within SPRING_BAND of the new zero, that is no movement to the inactivity cutoff.
+SPRING_SEC = 1.5
+SPRING_BAND = 12.0
 # The load counts as back once every cable that jumped is this far in past the new zero.
 LET_IN = 15.0
 

@@ -60,6 +60,59 @@ class SetTimingTest {
         assertEquals(SetTiming(workSec = 10.0, repsSec = 0.0, breakSec = 48.0), taken(100))
     }
 
+    /** 3 reps, a pause, 5 more: one set of 8, as [SetRepTracker] counts it. */
+    @Test
+    fun `a paused set that goes on is timed as one set`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int, lb: Double = 40.0) {
+            reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+        }
+        fun taken(sec: Int) = tracker.take(reps.generation, reps.countId, sec * 1000L)
+        frame(0, false, 0)
+        frame(10, true, 0)
+        frame(13, true, 1)
+        frame(20, true, 3)
+        frame(22, false, 0)
+        val held = reps.countId
+        // Trying the weight in the pause is still the pause
+        frame(30, true, 0)
+        frame(32, false, 0)
+        frame(42, true, 0)
+        frame(45, true, 1)
+        frame(55, true, 5)
+        frame(57, false, 0)
+        assertEquals(8, reps.setReps)
+        val whole = SetTiming(workSec = 27.0, pausedSec = 20.0, repsSec = 42.0)
+        assertEquals(whole, taken(58))
+        // A log of the held reps that saves late neither uses up the set nor moves the next break
+        tracker.logged(held, 58_000L)
+        assertEquals(whole, taken(58))
+        reps.reset()
+        frame(58, false, 0)
+        frame(100, true, 0)
+        frame(103, true, 1)
+        assertEquals(43.0, taken(104)?.breakSec)
+    }
+
+    @Test
+    fun `reps at another weight after a pause are a set of their own`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int, lb: Double) {
+            reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+        }
+        frame(0, false, 0, 40.0)
+        frame(10, true, 0, 40.0)
+        frame(20, true, 3, 40.0)
+        frame(22, false, 0, 40.0)
+        frame(42, true, 0, 50.0)
+        frame(45, true, 1, 50.0)
+        frame(57, false, 0, 50.0)
+        assertEquals(1, reps.setReps)
+        assertEquals(SetTiming(workSec = 15.0, repsSec = 0.0), tracker.take(reps.generation, reps.countId, 58_000L))
+    }
+
     @Test
     fun `a log that runs after the next count started keeps its own time`() {
         firstSet()

@@ -13,7 +13,8 @@ import com.swonal.kiosk.R
  * The workout screen's main column. The load dial (WEIGHT ON/OFF) takes the height the other rows
  * leave, so a queued workout, the program strip or a long title could squeeze it. When that would make the
  * dial smaller than `kiosk_dial_min_size`, this folds the rows in [YIELDING_ROWS] to no height, one
- * at a time in that order, until the dial fits. They come back as soon as there is room.
+ * at a time in that order, until the dial fits. They come back as soon as there is room. The routine
+ * progress card goes first: it only takes height the other rows aren't using.
  *
  * The telemetry slot folds only down to the rest timer while that shows.
  *
@@ -50,6 +51,18 @@ class WorkoutColumnLayout @JvmOverloads constructor(
             yieldingRows[i] = row
             rowTopMargins[i] = (row?.layoutParams as? MarginLayoutParams)?.topMargin ?: 0
         }
+    }
+
+    /**
+     * Puts [rows] (children of this column) in this order, after the children not named. The views stay the same
+     * ones, with their listeners and state. Only for when nobody can be lifting: a row under a finger would move.
+     */
+    fun arrange(rows: List<View>) {
+        require(rows.toSet().size == rows.size && rows.all { it.parent === this }) { "not rows of this column" }
+        val first = childCount - rows.size
+        if (rows.indices.all { getChildAt(first + it) === rows[it] }) return
+        rows.forEach { removeView(it) }
+        rows.forEach { addView(it, it.layoutParams) }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -138,6 +151,6 @@ class WorkoutColumnLayout @JvmOverloads constructor(
 
     internal companion object {
         /** Rows that give their height to the dial, first to fold first. */
-        val YIELDING_ROWS = intArrayOf(R.id.footerRow, R.id.telemetrySlot, R.id.musicDock, R.id.programStrip)
+        val YIELDING_ROWS = intArrayOf(R.id.routineProgressStrip, R.id.footerRow, R.id.telemetrySlot, R.id.musicDock, R.id.programStrip)
     }
 }

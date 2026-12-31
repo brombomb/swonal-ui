@@ -42,6 +42,11 @@ describe('a set logged on an AUTO routine step names that step', () => {
     });
   });
 
+  it('names the reps from before a pause, if any', () => {
+    expect(autoStepFieldForLog(step({}), 'ex-row', 5).autoStep?.pausedReps).toBe(5);
+    expect(autoStepFieldForLog(step({}), 'ex-row', 0).autoStep).not.toHaveProperty('pausedReps');
+  });
+
   it('leaves it out for a fixed step, a set of another exercise, and a free lift', () => {
     expect(autoStepFieldForLog(step({ autoWeight: undefined }), 'ex-row')).toEqual({});
     expect(autoStepFieldForLog(step({ autoWeight: false }), 'ex-row')).toEqual({});
@@ -51,6 +56,6 @@ describe('a set logged on an AUTO routine step names that step', () => {
   });
 
   it('adds it to the set log, from the step shown and the exercise logged', () => {
-    expect(callback('logCompletedSet')).toContain('...autoStepFieldForLog(currentStep, activeExercise.id),');
+    expect(callback('logCompletedSet')).toContain('...autoStepFieldForLog(currentStep, activeExercise.id, pausedReps),');
   });
 });

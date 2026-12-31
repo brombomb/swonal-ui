@@ -1,5 +1,6 @@
 package com.swonal.kiosk.model
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -8,15 +9,16 @@ import kotlin.math.min
  * and spotted weight on live frames. Only full-weight reps count toward Auto-Adjust's rep goal.
  *
  * - A frame is lighter when the weight is on, its mode has an assist ([ModeCombos.assistPart]), and the base reads at least
- *   max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or the spotted weight reads [MIN_SPOTTED_LB] to
- *   target − [MIN_SPOTTED_LB]. A missing field (an older daemon) is never lighter: every rep counts as full, as before.
+ *   max([MIN_DROP_LB], [DROP_FRACTION] x target) under the target, or the spotted weight's size reads [MIN_SPOTTED_LB] to
+ *   target − [MIN_SPOTTED_LB], either sign (a V1 in Burnout keeps the base at the target and reads spotted negative). A missing field (an older daemon) is never lighter: every rep counts as full, as before.
  * - A rep is lighter after [DEBOUNCE_FRAMES] lighter frames in a row since the previous rep; it
  *   weighs the lowest frame of such runs (base, else target − spotted), within 0 and the target.
  * - Frames are not judged for [SETTLE_MS] after the target or mode changes (the base lags). An engagement's first
  *   frames (before [SETTLE_MS] and its first rep) are only checked, outside the settle time: if they already read lighter
  *   [DEBOUNCE_FRAMES] times in a row, the fields can't be trusted and nothing more of that engagement is judged.
  * - It follows [SetRepTracker]'s held count: a new set ([SetRepTracker.generation]) or a new count ([SetRepTracker.countId]:
- *   latest engagement wins, or the count after a 0) starts at 0, crediting its first frame's rep under way only; a count that drops without 0 (a stale
+ *   latest engagement wins, or the count after a 0) starts at 0, crediting its first frame's rep under way only; a paused set's
+ *   count that goes on ([SetRepTracker.carriedReps]) keeps its lighter reps, crediting that frame the same way; a count that drops without 0 (a stale
  *   frame, a board restart) keeps it and judges the reps counted again, and a jump counts each as the rep under way. Readers cap it at the count
  *   ([shownLighter], [split]); a −1 trims at most one ([trimTo]): never above counting every rep. [onFrame] allocates nothing (30 Hz).
  *   Not thread-safe: SwonalRepository calls it under its telemetry lock.
@@ -26,6 +28,9 @@ class AssistedRepTracker {
     private var lighterVolumeLb = 0.0
     /** The assist that lightened the latest lighter rep ("spotter" / "burnout"), or null. */
     var lighterAssist: String? = null
+        private set
+    /** The lighter reps held when a paused set's count went on (among [SetRepTracker.pausedReps]); 0 for a set counted in one go. */
+    var pausedLighterReps = 0
         private set
     /** The assist part of the latest frame's mode, or null. */
     var frameAssist: String? = null
@@ -64,17 +69,22 @@ class AssistedRepTracker {
     /** One live frame (never a cached replay), with [SetRepTracker]'s values after it took the frame; [nowMs] monotonic. */
     fun onFrame(
         weightOn: Boolean, linkLost: Boolean, targetLb: Double, mode: String, baseLb: Double?, spottedLb: Double?,
-        countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long
+        countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0
     ) {
+        // A paused set counting on: the reps held from before the pause, and the lighter ones among them, stay
+        val continued = setGeneration == generation && setCountId != countId && carriedReps > 0
         // A new set or a new count (a later engagement's first rep, or the count after a 0, replaces the held one): nothing held. A count
         // that dropped without 0 keeps them (readers cap at the count; reps counted again only add lighter ones). The rep under way keeps its frames
         if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
-            lighterReps = 0
-            lighterVolumeLb = 0.0
-            lighterAssist = null
-            lastCounted = 0
+            if (!continued) {
+                lighterReps = 0
+                lighterVolumeLb = 0.0
+                lighterAssist = null
+            }
+            pausedLighterReps = lighterReps
+            lastCounted = if (continued) carriedReps else 0
         }
         val assist = ModeCombos.assistPart(mode)
         frameAssist = assist
@@ -116,7 +126,7 @@ class AssistedRepTracker {
         if (countedReps > lastCounted) {
             if (weightOn) engagementRepSeen = true
             if (repLighter && lighterReps < countedReps) {
-                val n = if (lastCounted == 0) 1 else min(countedReps - lastCounted, countedReps - lighterReps)
+                val n = if (lastCounted == 0 || continued) 1 else min(countedReps - lastCounted, countedReps - lighterReps)
                 lighterReps += n
                 lighterVolumeLb += n * repLowestLb.coerceIn(0.0, max(targetLb, 0.0))
                 lighterAssist = repAssist
@@ -128,8 +138,9 @@ class AssistedRepTracker {
 
     private fun lighterWeightLb(targetLb: Double, baseLb: Double?, spottedLb: Double?): Double {
         if (baseLb != null && baseLb <= targetLb - max(MIN_DROP_LB, DROP_FRACTION * targetLb)) return baseLb
-        if (spottedLb != null && spottedLb >= MIN_SPOTTED_LB && spottedLb <= targetLb - MIN_SPOTTED_LB) return targetLb - spottedLb
-        return Double.NaN
+        // Either sign is help of that size: a V1 reads it negative while Burnout takes weight off
+        val helpLb = if (spottedLb != null) abs(spottedLb) else return Double.NaN
+        return if (helpLb >= MIN_SPOTTED_LB && helpLb <= targetLb - MIN_SPOTTED_LB) targetLb - helpLb else Double.NaN
     }
 
     private fun clearRep() {

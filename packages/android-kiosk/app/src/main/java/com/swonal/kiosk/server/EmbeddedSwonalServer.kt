@@ -216,6 +216,7 @@ class EmbeddedSwonalServer(
             }
         } catch (tooBig: PayloadTooLargeException) {
             jsonError(Response.Status.PAYLOAD_TOO_LARGE, tooBig.message ?: "Payload too large")
+                .apply { closeConnection(true) }
         } catch (unknown: UnknownExerciseException) {
             // Same body as the server app: error + unknownExerciseIds + missingExercises.
             jsonResponse(Response.Status.BAD_REQUEST, SwonalJson.encodeToString(JsonObject.serializer(), unknown.toJson()))
@@ -223,6 +224,7 @@ class EmbeddedSwonalServer(
             jsonError(Response.Status.BAD_REQUEST, arg.message ?: "Bad request")
         } catch (t: Throwable) {
             jsonError(Response.Status.INTERNAL_ERROR, t.message ?: "Internal server error")
+                .apply { closeConnection(true) }
         }
         // Errors may be returned before the request body has been fully read.
         if (cameraPost && response.status != Response.Status.NO_CONTENT) response.closeConnection(true)
@@ -341,6 +343,10 @@ class EmbeddedSwonalServer(
             val stream = FileInputStream(targetFile)
             return newChunkedResponse(Response.Status.OK, guessMimeType(rel), stream).apply {
                 addHeader("Cache-Control", if (catalogClip) "private, no-store" else "public, max-age=3600")
+                if (rel.endsWith(".svg", ignoreCase = true)) {
+                    addHeader("Content-Security-Policy", "default-src 'none'; sandbox")
+                    addHeader("X-Content-Type-Options", "nosniff")
+                }
             }
         }
 

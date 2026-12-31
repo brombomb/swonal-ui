@@ -2,6 +2,65 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.59.0](https://github.com/brombomb/swonal-ui/compare/v2.58.0...v2.59.0) (2026-12-30)
+
+
+### New Features
+
+* **daemon:** supervisor turns resistance off the moment the daemon dies ([#464](https://github.com/brombomb/swonal-ui/issues/464)) ([36a4f05](https://github.com/brombomb/swonal-ui/commit/36a4f05aaf30d0ea2a0bc17a68e468c50dc09229))
+* **kiosk,server-app:** a Free Lift set keeps counting until it is logged ([#477](https://github.com/brombomb/swonal-ui/issues/477)) ([061f9b9](https://github.com/brombomb/swonal-ui/commit/061f9b9fadf18842a8a329d48f062aba673e66a1))
+
+
+### Bug Fixes
+
+* **kiosk:** count negative spotted weight as assist, so V1 Burnout reps show apart ([#467](https://github.com/brombomb/swonal-ui/issues/467)) ([123c468](https://github.com/brombomb/swonal-ui/commit/123c468f0f1de3169f28d2d58f7ffd37abcd1a88))
+
+## [2.58.0](https://github.com/brombomb/swonal-ui/compare/v2.57.0...v2.58.0) (2026-12-30)
+
+
+### New Features
+
+* sync Workout Screen settings with the profile and edit them from the Companion ([#461](https://github.com/brombomb/swonal-ui/issues/461)) ([9d1a0cc](https://github.com/brombomb/swonal-ui/commit/9d1a0cc4fc4bb44133ce7c51d09db7a36d922215))
+
+
+### Bug Fixes
+
+* remove a lifter's routines and friends with the lifter ([#460](https://github.com/brombomb/swonal-ui/issues/460)) ([01b79b8](https://github.com/brombomb/swonal-ui/commit/01b79b8aa0a48a3f413b680d0dc695ebe32f74a5))
+
+## [2.57.0](https://github.com/brombomb/swonal-ui/compare/v2.56.0...v2.57.0) (2026-12-30)
+
+
+### New Features
+
+* **kiosk:** routine progress card on the workout screen ([#463](https://github.com/brombomb/swonal-ui/issues/463)) ([698a49f](https://github.com/brombomb/swonal-ui/commit/698a49f9a01dba9ff7ea8b6a370fc7ca53db2d75))
+* **server-app:** delete a training program from the Companion ([#452](https://github.com/brombomb/swonal-ui/issues/452)) ([3d9b7c7](https://github.com/brombomb/swonal-ui/commit/3d9b7c7fbb9fbd626ffbc48df0e8a9e232e8abdc))
+* **server-app:** warn when kiosk sync or backups have stopped ([#462](https://github.com/brombomb/swonal-ui/issues/462)) ([b4e6f1f](https://github.com/brombomb/swonal-ui/commit/b4e6f1f2d732339f593bca66e0defc189627d260))
+
+
+### Bug Fixes
+
+* demo video changes from the phone reach the kiosk, for the right lifter ([#459](https://github.com/brombomb/swonal-ui/issues/459)) ([80a67ee](https://github.com/brombomb/swonal-ui/commit/80a67eed7b417227bf2d1eff9291b7953aaac9e7))
+
+## [2.56.0](https://github.com/brombomb/swonal-ui/compare/v2.55.1...v2.56.0) (2026-12-30)
+
+
+### New Features
+
+* **kiosk,server-app:** keep counting when you turn the weight off mid-set ([#453](https://github.com/brombomb/swonal-ui/issues/453)) ([856dd61](https://github.com/brombomb/swonal-ui/commit/856dd616ee3279cb845cba88afff6a6ae6a8864e))
+
+
+### Bug Fixes
+
+* remove continuous adbd watchdog loop breaking Stock handoff + multi-agent safety & security hardening ([#456](https://github.com/brombomb/swonal-ui/issues/456)) ([1eccf47](https://github.com/brombomb/swonal-ui/commit/1eccf47706dbd2760153241484e836aa69123e22))
+
+## [2.55.1](https://github.com/brombomb/swonal-ui/compare/v2.55.0...v2.55.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **daemon:** don't count the board's start-point jump as movement for the inactivity cutoff ([#414](https://github.com/brombomb/swonal-ui/issues/414)) ([43c6e01](https://github.com/brombomb/swonal-ui/commit/43c6e016e9c712c7ab0b485ad007fdd994bcfd69))
+* **server-app:** make the web app usable on a phone ([#465](https://github.com/brombomb/swonal-ui/issues/465)) ([c2dd01c](https://github.com/brombomb/swonal-ui/commit/c2dd01cc27ae8a4a5451d4e68f360ad0c07d08e1))
+
 ## [2.55.0](https://github.com/brombomb/swonal-ui/compare/v2.54.0...v2.55.0) (2026-12-26)
 
 

@@ -19,13 +19,15 @@ class AssistedRepTrackerTest {
         var nowMs = 1_000L
         var boardReps = 0
         var weightOn = false
+        /** The routine step's target; null in Free Lift. */
+        var stepTarget: Int? = null
 
         fun frame(base: Double? = null, spotted: Double? = null, linkLost: Boolean = false) {
             nowMs += FRAME_MS
-            reps.onFrame(boardReps, KEY, weightOn)
+            reps.onFrame(boardReps, KEY, weightOn, stepTarget, target, mode)
             assisted.onFrame(
                 weightOn, linkLost, target, mode, if (weightOn) base else null, if (weightOn) spotted else null,
-                reps.countedReps, reps.generation, reps.countId, nowMs
+                reps.countedReps, reps.generation, reps.countId, nowMs, reps.carriedReps
             )
         }
 
@@ -132,6 +134,67 @@ class AssistedRepTrackerTest {
         s.rep(base = 100.0, spotted = 0.5)
         s.rep(base = 100.0, spotted = 99.5)
         assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `a recorded V1 burnout drop, spotted reading negative, saves 2 full and 1 assisted rep`() {
+        val s = Sim(target = 15.0)
+        // Recorded on a V1 at 15 lb: base stays 15.0, spotted goes negative as the applied weight falls 14.8 to 9.4 lb
+        s.weightOn = true
+        // The ramp-up as the weight engages (applied 5.3 to 14.2 lb): spotted 0.0
+        repeat(14) { s.frame(base = 15.0, spotted = 0.0) }
+        repeat(60) { s.frame(base = 15.0, spotted = 0.0) }
+        // The board counted its first two reps in one step
+        s.boardReps = 2
+        repeat(20) { s.frame(base = 15.0, spotted = 0.0) }
+        doubleArrayOf(
+            -0.1, -0.3, -0.5, -0.8, -1.0, -1.3, -1.5, -1.7, -2.0, -2.2, -2.4, -2.7, -2.9, -3.1,
+            -3.4, -3.6, -3.8, -4.1, -4.3, -4.4, -4.5, -4.8, -4.9, -5.0, -5.3, -5.5
+        ).forEach { spotted -> repeat(3) { s.frame(base = 15.0, spotted = spotted) } }
+        repeat(20) { s.frame(base = 15.0, spotted = -5.5) }
+        s.boardReps = 3
+        s.frame(base = 15.0, spotted = -5.5)
+
+        assertEquals(3, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        assertEquals(9.5, s.volume, 1e-9)
+        assertEquals("burnout", s.assisted.lighterAssist)
+        assertEquals(AssistedRepTracker.Split(2, 1, 9.5), AssistedRepTracker.split(s.reps.setReps, s.lighter, s.volume))
+    }
+
+    @Test
+    fun `negative spotted noise and a ramp-up with spotted 0 are not help`() {
+        val s = Sim(target = 15.0)
+        s.weightOn = true
+        repeat(14) { s.frame(base = 15.0, spotted = 0.0) }
+        s.settle()
+        s.rep(base = 15.0, spotted = -0.1)
+        s.rep(base = 15.0, spotted = -0.9)
+        assertEquals(2, s.reps.setReps)
+        assertEquals(0, s.lighter)
+    }
+
+    @Test
+    fun `negative spotted has the same limits as positive`() {
+        val s = Sim()
+        s.engage()
+        s.rep(base = 100.0, spotted = -0.5)
+        s.rep(base = 100.0, spotted = -99.5)
+        assertEquals(0, s.lighter)
+        s.rep(base = 100.0, spotted = -1.0)
+        s.rep(base = 100.0, spotted = -99.0)
+        assertEquals(2, s.lighter)
+        assertEquals(100.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `negative spotted without an assist is not help`() {
+        for (mode in listOf("standard", "eccentric", "chains", "smart_flex")) {
+            val s = Sim(mode = mode)
+            s.engage()
+            s.rep(base = 100.0, spotted = -20.0)
+            assertEquals(0, s.lighter, mode)
+        }
     }
 
     @Test
@@ -357,6 +420,47 @@ class AssistedRepTrackerTest {
         assertEquals(1, s.reps.setReps)
         assertEquals(0, s.lighter)
         assertEquals(0.0, s.volume, 1e-9)
+    }
+
+    @Test
+    fun `a paused set that goes on keeps its lighter reps and adds the new ones`() {
+        val s = Sim()
+        s.stepTarget = 10
+        s.engage()
+        s.fullReps(3)
+        s.lighterReps(2, base = 70.0)
+        s.release()
+        s.engage()
+        s.rep(base = 100.0)
+        assertEquals(6, s.reps.setReps)
+        assertEquals(2, s.lighter)
+        assertEquals(140.0, s.volume, 1e-9)
+        assertEquals("burnout", s.assisted.lighterAssist)
+        s.rep(base = 60.0)
+        assertEquals(7, s.reps.setReps)
+        assertEquals(3, s.lighter)
+        assertEquals(200.0, s.volume, 1e-9)
+        assertEquals(5 to 2, s.reps.pausedReps to s.assisted.pausedLighterReps)
+        // The next set has none from before a pause.
+        s.reps.reset()
+        s.rep(base = 100.0)
+        assertEquals(0 to 0, s.reps.pausedReps to s.assisted.pausedLighterReps)
+    }
+
+    @Test
+    fun `a paused set's first new rep that is lighter is credited once, also when the board reports two at once`() {
+        val s = Sim()
+        s.stepTarget = 10
+        s.engage()
+        s.fullReps(3)
+        s.release()
+        s.engage()
+        repeat(4) { s.frame(base = 70.0) }
+        s.boardReps = 2
+        s.frame(base = 100.0)
+        assertEquals(5, s.reps.setReps)
+        assertEquals(1, s.lighter)
+        assertEquals(70.0, s.volume, 1e-9)
     }
 
     @Test

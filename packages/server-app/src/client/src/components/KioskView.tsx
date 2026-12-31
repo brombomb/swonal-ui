@@ -287,13 +287,29 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const beginSelection = useWorkoutSelection(activeUser?.id, libraryTab);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const libraryEngaged = useRef(telemetry.weight_enabled);
+  const closeNonEmergencyModals = (engaged: boolean) => {
+    closeLoadedLibrary(libraryDialogRef.current, engaged);
+    if (!engaged) return;
+    for (const ref of [
+      qrDialogRef,
+      friendsDialogRef,
+      profileDialogRef,
+      mockDialogRef,
+      musicDialogRef,
+      aiDialogRef,
+      diagnosticsDialogRef,
+      weightDialogRef,
+    ]) {
+      if (ref.current?.open) ref.current.close();
+    }
+  };
   useLayoutEffect(() => {
     libraryEngaged.current = telemetry.weight_enabled;
-    closeLoadedLibrary(libraryDialogRef.current, telemetry.weight_enabled);
+    closeNonEmergencyModals(telemetry.weight_enabled);
   }, [telemetry.weight_enabled, libraryOpen]);
   useLayoutEffect(() => subscribeLiveTelemetry(frame => {
     libraryEngaged.current = frame.weight_enabled;
-    closeLoadedLibrary(libraryDialogRef.current, frame.weight_enabled);
+    closeNonEmergencyModals(frame.weight_enabled);
   }), [subscribeLiveTelemetry]);
   const openLibrary = (tab: typeof libraryTab) => {
     if (libraryEngaged.current || telemetry.weight_enabled) return;
@@ -2285,9 +2301,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               >
                 <span
                   role="button"
-                  tabIndex={0}
-                  title="Tap to enter exact weight"
+                  tabIndex={telemetry.weight_enabled ? -1 : 0}
+                  title={telemetry.weight_enabled ? 'Tap dial to disengage weight' : 'Tap to enter exact weight'}
                   onClick={(e) => {
+                    if (libraryEngaged.current || telemetry.weight_enabled) {
+                      // Never block WEIGHT OFF: let the click bubble to the outer dial button.
+                      return;
+                    }
                     e.stopPropagation();
                     const currentShown =
                       activeUnit === 'KG'
@@ -2301,6 +2321,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
+                      if (libraryEngaged.current || telemetry.weight_enabled) {
+                        return;
+                      }
                       e.preventDefault();
                       e.stopPropagation();
                       const currentShown =

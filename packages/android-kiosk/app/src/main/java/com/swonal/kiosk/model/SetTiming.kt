@@ -64,7 +64,8 @@ class SetTimingTracker {
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
     private var endsAtRelease = false
 
-    fun onFrame(weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long) {
+    /** [carriedReps]: reps the count held goes on from after a pause ([SetRepTracker.carriedReps]). */
+    fun onFrame(weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0) {
         if (setGeneration != generation) {
             val lifted = firstOn != NONE
             generation = setGeneration
@@ -82,9 +83,14 @@ class SetTimingTracker {
             replaced = timing(replacedEnd)
             replacedCountId = countId
             countId = setCountId
-            clear(0)
-            // Started over with the weight still on: the new count's work starts here
-            if (startedOver && weightOn && weightWasOn) engagedAt = nowMs
+            if (carriedReps > 0) {
+                // A paused set goes on: its times stay, and what was held isn't the end of a set
+                replacedEnd = NONE
+            } else {
+                clear(0)
+                // Started over with the weight still on: the new count's work starts here
+                if (startedOver && weightOn && weightWasOn) engagedAt = nowMs
+            }
         }
         if (weightOn && !weightWasOn) {
             engagedAt = nowMs

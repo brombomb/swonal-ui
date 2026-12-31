@@ -36,6 +36,20 @@ class AutoAdjustFullRepsTest {
     }
 
     @Test
+    fun `reps from before a pause help meet the goal, and only the ones after it beat it`() {
+        fun next(reps: Int, paused: Int, adjustReps: Int? = null) =
+            lift(reps, adjustReps).copy(pausedReps = paused).autoStepOutcome()!!.pref
+        // 5 + 3 of 8: met. 5 + 5: met, not beaten by 2. 5 + 10: the 10 beat it by 2, as they would alone.
+        assertEquals(50.0 to 8, next(8, paused = 5).let { it.weightLb to it.lastReps })
+        assertEquals(50.0 to 8, next(10, paused = 5).let { it.weightLb to it.lastReps })
+        assertEquals(55.0 to 10, next(15, paused = 5).let { it.weightLb to it.lastReps })
+        assertEquals(55.0 to 10, next(18, paused = 5, adjustReps = 15).let { it.weightLb to it.lastReps })
+        for (reps in 0..20) for (paused in 0..7) {
+            assertTrue(next(reps, paused).weightLb <= next(reps, 0).weightLb, "reps=$reps paused=$paused")
+        }
+    }
+
+    @Test
     fun `full reps never count above the reps, so the next weight is never heavier than today's rule`() {
         for (reps in 0..20) {
             for (adjust in listOf(-3, 0, 4, 8, 9, 10, 20, 40)) {

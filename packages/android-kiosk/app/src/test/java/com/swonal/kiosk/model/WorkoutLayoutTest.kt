@@ -24,7 +24,7 @@ class WorkoutLayoutTest {
     @Test
     fun `only the optional cards have a setting`() {
         assertEquals(
-            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "coach", "audio"),
+            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "routineProgress", "coach", "audio"),
             WorkoutCard.values().map { it.wire }.toSet()
         )
         WorkoutCard.values().forEach { card ->
@@ -130,7 +130,7 @@ class WorkoutLayoutTest {
         ).forEach { raw ->
             assertEquals(WorkoutLayout.DEFAULT, WorkoutLayoutCodec.decode(raw), raw.toString())
         }
-        val huge = """{"v":1,"cards":{"upNext":{"mode":"hidden"}},"pad":"${"x".repeat(WorkoutLayoutCodec.MAX_CHARS)}"}"""
+        val huge = """{"v":1,"cards":{"upNext":{"mode":"hidden"}},"pad":"${"x".repeat(WorkoutLayoutCodec.MAX_WIRE_CHARS)}"}"""
         assertEquals(WorkoutLayout.DEFAULT, WorkoutLayoutCodec.decode(huge))
     }
 
@@ -150,6 +150,18 @@ class WorkoutLayoutTest {
         assertEquals(CardMode.SHOWN, layout.modeOf(WorkoutCard.COACH))
         assertEquals(CardMode.SHOWN, layout.modeOf(WorkoutCard.LAST_TIME))
         assertEquals(listOf(WorkoutCard.UP_NEXT, WorkoutCard.AUDIO), layout.changedCards())
+    }
+
+    @Test
+    fun `routine progress is shown, compact or hidden, and a layout saved without it loads unchanged`() {
+        assertEquals(listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), WorkoutCard.PROGRESS.modes)
+        val old = WorkoutLayoutCodec.decode("""{"v":1,"cards":{"upNext":{"mode":"compact"},"audio":{"mode":"button"}}}""")
+        assertEquals(CardMode.SHOWN, old.modeOf(WorkoutCard.PROGRESS))
+        assertEquals(listOf(WorkoutCard.UP_NEXT, WorkoutCard.AUDIO), old.changedCards())
+        assertEquals(
+            """{"v":1,"cards":{"upNext":{"mode":"compact"},"audio":{"mode":"button"}}}""",
+            WorkoutLayoutCodec.encode(old)
+        )
     }
 
     // --- Weight-off gating ---
