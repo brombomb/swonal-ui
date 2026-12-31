@@ -17063,6 +17063,40 @@ async def test_a_silent_engage_is_reported_off_once_the_board_reads_off():
     assert [e["reason"] for e in events if e.get("type") == "safety_event"] == ["ENGAGE_NOT_CONFIRMED"]
 
 
+async def test_a_late_engage_is_turned_off_again_as_fast_as_an_uncommanded_one():
+    """The board takes the enable after the check gave up, drops the disengage and reads on."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # sent after the disengage
+    assert await bridge._check_engage_confirmed() is False  # not on the same tick
+    bridge._engage_silent_stop_at -= bridge.UNCOMMANDED_LATCH_GRACE_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",), ("disable",)]
+    assert bridge.weight_enabled is True
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_an_off_reading_while_the_disengage_waits_does_not_report_the_weight_off():
+    """Only a sample sent after the disengage write returned counts, not one from the time it queued."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    ctrl.calls.clear()
+    await bridge._cmd_lock.acquire()
+    try:
+        assert await bridge._check_engage_confirmed() is True
+        await asyncio.sleep(0.02)
+        _board_frame(ctrl)  # the latch reads off, the disengage isn't written yet
+    finally:
+        bridge._cmd_lock.release()
+    await bridge._settle_loop_stop()
+    assert ctrl.calls == [("disable",)]
+    assert await bridge._check_engage_confirmed() is False
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
 @pytest.mark.parametrize("board", ["silent", "latch on"])
 async def test_a_silent_engage_is_turned_off_again_until_the_board_reads_off(board):
     ctrl, bridge, _ = await _silent_engage_stopped()

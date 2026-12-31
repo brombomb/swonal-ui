@@ -7144,7 +7144,9 @@ class MotorBridge:
     def _check_silent_engage_stop(self) -> bool:
         """After _check_engage_confirmed() turned off an engage the board never confirmed: report
         the weight off only once a sample sent after the disengage reads the latch off. Until
-        then it is sent again every ENGAGE_CONFIRM_GRACE_SEC. Returns True when it sent one."""
+        then it is sent again every ENGAGE_CONFIRM_GRACE_SEC, and as soon as the uncommanded-engage
+        guard would when such a sample reads the latch on (the board took the enable late).
+        Returns True when it sent one."""
         if self._engage_silent_stop_at is None:
             return False
         if not self.weight_enabled or self.state != "ACTIVE_WEIGHT_ON":
@@ -7157,7 +7159,14 @@ class MotorBridge:
         if self._cmd_lock.locked():
             return False  # maybe a new enable: a stop queued behind it would turn that one off
         confirmed = self._latest_disengage_write_confirmed()
-        if not confirmed and now - self._engage_silent_stop_at < ENGAGE_CONFIRM_GRACE_SEC:
+        wait = ENGAGE_CONFIRM_GRACE_SEC
+        sample = getattr(self._controller, "telemetry", None)
+        boundary = self._off_write_boundary
+        if getattr(sample, "device_enabled", None) is True and boundary is not None:
+            rx = _rx_order_of(self._controller)
+            if rx is not None and rx.after(sample, boundary):
+                wait = self.UNCOMMANDED_LATCH_GRACE_SEC
+        if not confirmed and now - self._engage_silent_stop_at < wait:
             return False
         self._engage_silent_stop_at = None if confirmed else now
         self._dispatch_loop_stop(
