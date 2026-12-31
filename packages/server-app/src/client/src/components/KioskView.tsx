@@ -1543,6 +1543,58 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         </div>
       </header>
 
+        {!sessionState.activeSessionId &&
+          sessionState.pausedWorkout &&
+          (!activeUser || sessionState.pausedWorkout.userId === activeUser.id) && (
+            <div
+              className="surface-card rounded-2xl px-6 py-3.5 mt-3 shrink-0 flex items-center justify-between border-2"
+              style={{
+                background: 'var(--bg-canvas)',
+                borderColor: 'var(--accent-primary)',
+                boxShadow: '0 0 24px var(--accent-glow)',
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Sparkles size={24} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
+                <div className="min-w-0">
+                  <p className="text-xs uppercase tracking-widest font-bold opacity-70">
+                    Paused Workout
+                  </p>
+                  <p className="text-xl font-extrabold truncate">
+                    {sessionState.pausedWorkout.templateName ??
+                      sessionState.pausedWorkout.exerciseName ??
+                      'Free Lift'}
+                    {sessionState.pausedWorkout.stepIndex != null && sessionState.pausedWorkout.totalSteps
+                      ? ` • Step ${sessionState.pausedWorkout.stepIndex + 1} of ${sessionState.pausedWorkout.totalSteps}`
+                      : sessionState.pausedWorkout.setsLogged > 0
+                        ? ` • ${sessionState.pausedWorkout.setsLogged} ${sessionState.pausedWorkout.setsLogged === 1 ? 'set' : 'sets'}`
+                        : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void discardActiveWorkout(sessionState.pausedWorkout!.sessionId)}
+                  disabled={swonal.busy !== null}
+                  className="elevated-pill px-4 py-2.5 rounded-xl font-semibold text-sm disabled:opacity-40"
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void resumePausedWorkout(sessionState.pausedWorkout!.sessionId)}
+                  disabled={swonal.busy !== null || telemetry.weight_enabled}
+                  title={telemetry.weight_enabled ? 'Turn weight off before resuming workout' : undefined}
+                  className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
+                  style={{ backgroundColor: 'var(--accent-primary)' }}
+                >
+                  Resume Workout
+                </button>
+              </div>
+            </div>
+          )}
+
       {/* NOTIFICATION BANNERS (QUEUED WORKOUT / SAFETY CUTOUT): over the exercise card, so they never move or cover
           the load dial and its WEIGHT OFF */}
       <div className="relative z-20 h-4 shrink-0">
@@ -1625,57 +1677,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
         )}
-        {!sessionState.activeSessionId &&
-          sessionState.pausedWorkout &&
-          (!activeUser || sessionState.pausedWorkout.userId === activeUser.id) && (
-            <div
-              className="surface-card rounded-2xl px-6 py-4 flex items-center justify-between border-2"
-              style={{
-                background: 'var(--bg-canvas)',
-                borderColor: 'var(--accent-primary)',
-                boxShadow: '0 0 28px var(--accent-glow)',
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <Sparkles size={24} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
-                <div className="min-w-0">
-                  <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                    Paused Workout
-                  </p>
-                  <p className="text-xl font-extrabold truncate">
-                    {sessionState.pausedWorkout.templateName ??
-                      sessionState.pausedWorkout.exerciseName ??
-                      'Free Lift'}
-                    {sessionState.pausedWorkout.stepIndex != null && sessionState.pausedWorkout.totalSteps
-                      ? ` • Step ${sessionState.pausedWorkout.stepIndex + 1} of ${sessionState.pausedWorkout.totalSteps}`
-                      : sessionState.pausedWorkout.setsLogged > 0
-                        ? ` • ${sessionState.pausedWorkout.setsLogged} ${sessionState.pausedWorkout.setsLogged === 1 ? 'set' : 'sets'}`
-                        : ''}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => void discardActiveWorkout(sessionState.pausedWorkout!.sessionId)}
-                  disabled={swonal.busy !== null}
-                  className="elevated-pill px-4 py-2.5 rounded-xl font-semibold text-sm disabled:opacity-40"
-                >
-                  Discard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void resumePausedWorkout(sessionState.pausedWorkout!.sessionId)}
-                  disabled={swonal.busy !== null || telemetry.weight_enabled}
-                  title={telemetry.weight_enabled ? 'Turn weight off before resuming workout' : undefined}
-                  className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
-                  style={{ backgroundColor: 'var(--accent-primary)' }}
-                >
-                  Resume Workout
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
