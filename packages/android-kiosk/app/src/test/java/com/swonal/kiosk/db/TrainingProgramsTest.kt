@@ -850,6 +850,70 @@ class TrainingProgramsTest {
         }
     }
 
+    /**
+     * A library program writes left and right as their own sets. Its one-side moves are saved with perSide off,
+     * so no app splits them again; a program enrolled before that gets it in place, an edited workout keeps its own.
+     */
+    @Test
+    fun libraryOneSideMovesAreNeverDoubled() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("program-sides").toFile()
+        val db = SwonalDatabase(File(root, "local.db").absolutePath)
+        try {
+            val user = db.createUser("Lifter")
+            db.createExercise("Pallof", "Core")
+            db.withTx { it.execSQL("UPDATE exercises SET catalog_key='pallof', unilateral=1, sides='one-side' WHERE name='Pallof'") }
+            val catalog = BundledSQLiteDriver().open(File(root, "program-library.db").absolutePath)
+            try {
+                catalog.execSQL("PRAGMA user_version=3")
+                catalog.execSQL("""
+                    CREATE VIEW program_summary AS SELECT 'p' id,'Strength' name,'Beginner' level,'' description,
+                    1 weeks,1 workoutsPerWeek,1 workouts,NULL coaches,NULL trainingType,NULL goals,NULL maxSeconds,
+                    NULL equipment,NULL regions
+                """.trimIndent())
+                catalog.execSQL("CREATE TABLE program_cadence(program_id TEXT,weekday INTEGER)")
+                catalog.execSQL("""
+                    CREATE VIEW program_workouts AS SELECT 'p' program_id,1 number,1 week,1 day,'w' workout_id,
+                    'Core' title,60 duration_seconds
+                """.trimIndent())
+                catalog.execSQL("""
+                    CREATE VIEW set_details AS SELECT 'w' workoutId,1 position,1 block,'Pallof' movement,
+                    8 reps,NULL seconds,'left' side,NULL modes,70 weightPercentage,
+                    0 warmUp,'pallof' catalogKey,'name' matchMethod
+                    UNION ALL SELECT 'w',2,1,'Pallof',8,NULL,'right',NULL,70,0,'pallof','name'
+                """.trimIndent())
+            } finally {
+                catalog.close()
+            }
+            val id = db.enrollLibraryProgram(user.id, "p").weeks.single().single()
+            val blocks = db.getTemplateById(id)!!.blocks
+            assertTrue(blocks.flatMap { it.items }.all { it.perSide == false }, "$blocks")
+            val oneSide = { _: String -> true }
+            assertEquals(listOf(null, null), Units.flattenTemplateBlocks(blocks, oneSide).map { it.side })
+
+            // As enrolled before per-side existed: the same slots without the field, still not doubled, then upgraded.
+            val before = blocks.map { b -> b.copy(items = b.items.map { it.copy(perSide = null) }) }
+            assertEquals(2, Units.flattenTemplateBlocks(before, oneSide).size)
+            suspend fun store(b: List<com.swonal.kiosk.model.WorkoutBlock>) = db.withTx { c ->
+                c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=? WHERE id=?").useStmt { s ->
+                    s.bindText(1, com.swonal.kiosk.model.SwonalJson.encodeToString(b))
+                    s.bindText(2, id)
+                    s.step()
+                }
+            }
+            store(before)
+            db.upgradeLibrarySlots(db.listTemplates())
+            assertEquals(blocks, db.getTemplateById(id)!!.blocks)
+            val edited = before.map { b -> b.copy(items = b.items.map { it.copy(targetReps = 15) }) }
+            store(edited)
+            db.upgradeLibrarySlots(db.listTemplates())
+            assertEquals(edited, db.getTemplateById(id)!!.blocks)
+            assertEquals(2, Units.flattenTemplateBlocks(edited, oneSide).size)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun orderedWeeksSurviveSyncAndRestore() = runBlocking {
         val db = SwonalDatabase(":memory:")

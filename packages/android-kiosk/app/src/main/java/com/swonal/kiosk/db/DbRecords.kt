@@ -257,6 +257,8 @@ data class StoredSetLogSyncRecord(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** Which side of a one-side move's set (1 or 2); absent from older peers = null. */
+    val side: Int? = null,
     /** Lighter reps an assist gave the set ([com.swonal.kiosk.model.SetVolume]); absent from older peers = null. */
     val assistedReps: Int? = null,
     val assistedVolumeLb: Double? = null,

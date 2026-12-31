@@ -264,4 +264,96 @@ class RoutineProgressTest {
         assertEquals("CIRCUIT", RoutineProgress.blockTypeLabel("CIRCUIT"))
         assertEquals("DROP SET", RoutineProgress.blockTypeLabel("DROP_SET"))
     }
+
+    /** Bench (2 sets) then a one-side move run per side (2 sets: 4 steps). */
+    private val perSideSteps = Units.flattenTemplateBlocks(
+        listOf(WorkoutBlock("STRAIGHT_SET", 60, listOf(item("bench", 2), item("pallof", 2)))),
+        isOneSide = { it == "pallof" }
+    )
+
+    @Test
+    fun `a per-side set shows as one set, current on either side, done once both sides are`() {
+        // bench 1, bench 2, pallof 1 side 1, pallof 1 side 2, pallof 2 side 1, pallof 2 side 2
+        assertEquals(listOf(null, null, 1, 2, 1, 2), perSideSteps.map { it.side })
+        val pallof = { p: RoutineProgress -> p.moves.single { it.exerciseId == "pallof" } }
+        val side1 = RoutineProgress.from(perSideSteps, 2, setOf(0, 1))!!
+        assertEquals(2, pallof(side1).sets)
+        assertEquals(listOf(CURRENT, UPCOMING), pallof(side1).marks)
+        val side2 = RoutineProgress.from(perSideSteps, 3, setOf(0, 1, 2))!!
+        assertEquals(listOf(CURRENT, UPCOMING), pallof(side2).marks)
+        val nextSet = RoutineProgress.from(perSideSteps, 4, setOf(0, 1, 2, 3))!!
+        assertEquals(listOf(DONE, CURRENT), pallof(nextSet).marks)
+        // Side 2 of set 1 stepped past with Next: the set reads skipped, not done.
+        val skipped = RoutineProgress.from(perSideSteps, 4, setOf(0, 1, 2))!!
+        assertEquals(listOf(SKIPPED, CURRENT), pallof(skipped).marks)
+        // Without set logs, a set behind the current step is only passed.
+        assertEquals(listOf(PASSED, CURRENT), pallof(RoutineProgress.from(perSideSteps, 5)!!).marks)
+    }
+
+    private fun sideAt(i: Int, logged: Set<Int>?, own: Set<Int>? = logged) =
+        RoutineProgress.from(perSideSteps, i, logged, own)!!.side
+
+    @Test
+    fun `a per-side step names its side and which sides are logged`() {
+        // Not a per-side step: nothing
+        assertNull(sideAt(0, emptySet()))
+        val fresh = sideAt(2, setOf(0, 1))!!
+        assertEquals("SIDE 1 OF 2", fresh.label)
+        assertEquals("SIDE 1 OF 2", fresh.tag)
+        assertEquals(listOf(false, false, false), listOf(fresh.side1Done, fresh.side2Done, fresh.awaitingSwitch))
+        val second = sideAt(3, setOf(0, 1, 2))!!
+        assertEquals("SIDE 2 OF 2", second.label)
+        assertEquals(listOf(true, false, false), listOf(second.side1Done, second.side2Done, second.awaitingSwitch))
+        // The other set's sides don't count for this one
+        assertFalse(sideAt(4, setOf(0, 1, 2, 3))!!.side1Done)
+        // Logs not read yet: nothing claimed
+        assertFalse(sideAt(3, null)!!.side1Done)
+    }
+
+    @Test
+    fun `a logged Side 1 still on screen awaits the switch until the lifter moves on`() {
+        val held = sideAt(2, setOf(0, 1, 2))!!
+        assertTrue(held.awaitingSwitch)
+        assertTrue(held.side1Done)
+        assertEquals("SIDE 1 OF 2 ✓", held.tag)
+        assertTrue(PerSide.SIDE_1_DONE in held.description)
+        // Not an order to press the button: with the weight already off, that would turn it on
+        listOf(PerSide.SIDE_1_DONE, PerSide.SIDE_1_DONE_SHORT).forEach { assertTrue(Regex("With (the )?weight off, switch").containsMatchIn(it), it) }
+        // Another lifter's Side 1 marks it done but asks them nothing
+        val others = sideAt(2, setOf(2), own = emptySet())!!
+        assertTrue(others.side1Done)
+        assertFalse(others.awaitingSwitch)
+        // Another lifter did both sides; this one has only done Side 1 and still has to switch
+        val switching = sideAt(2, setOf(2, 3), own = setOf(2))!!
+        assertTrue(switching.awaitingSwitch)
+        // Their Side 2 is still to do: never shown or read out as done beside "switch sides"
+        assertFalse(switching.side2Done)
+        assertTrue("side 2 not done" in switching.description, switching.description)
+    }
+
+    @Test
+    fun `going back to a logged side shows it done`() {
+        val back = sideAt(2, setOf(2, 3))!!
+        assertEquals(listOf(true, true, false), listOf(back.side1Done, back.side2Done, back.awaitingSwitch))
+        val two = sideAt(3, setOf(2, 3))!!
+        assertTrue(two.currentDone)
+        assertEquals("SIDE 2 OF 2 ✓", two.tag)
+    }
+
+    @Test
+    fun `the card's description carries the side facts`() {
+        val names = listOf("Bench Press", "Pallof Press")
+        val held = RoutineProgress.from(perSideSteps, 2, setOf(0, 1, 2))!!.description(names, withMoves = false)
+        assertTrue(held.endsWith("now Pallof Press. Side 1 of 2, side 1 done, side 2 not done. " + PerSide.SIDE_1_DONE.removeSuffix(".")), held)
+    }
+
+    @Test
+    fun `the current per-side chip is widened only when equal chips are too narrow`() {
+        assertEquals(listOf(300f, 300f), RoutineProgress.chipWidths(610f, 10f, 2, 1, 210f))
+        assertEquals(listOf(160f, 210f, 160f, 160f), RoutineProgress.chipWidths(720f, 10f, 4, 1, 210f))
+        assertEquals(listOf(170f, 170f), RoutineProgress.chipWidths(350f, 10f, 2, -1, 210f))
+        // Never more than half the row
+        assertEquals(listOf(170f, 170f), RoutineProgress.chipWidths(350f, 10f, 2, 0, 210f))
+        assertEquals(listOf(100f), RoutineProgress.chipWidths(100f, 10f, 1, 0, 210f))
+    }
 }

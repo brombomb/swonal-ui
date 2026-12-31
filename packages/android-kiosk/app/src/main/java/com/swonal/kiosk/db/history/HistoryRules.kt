@@ -55,7 +55,9 @@ data class HistorySet(
     val volumeLb: Double,
     val timestampMs: Long,
     /** Lighter reps an assist gave the set, apart from [reps], as [LIGHTER_REPS_SQL] counts them; 0 when none or not measured (older sets). */
-    val assistedReps: Int = 0
+    val assistedReps: Int = 0,
+    /** Side 1 or 2 of a one-side move's set (set_logs.side); null for any other set. */
+    val side: Int? = null
 )
 
 data class HistoryTotals(

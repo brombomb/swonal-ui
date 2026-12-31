@@ -759,7 +759,8 @@ describe('Companion Voice: tap to apply', () => {
     expect(hook).toContain("skipRest: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },");
     const step = hook.slice(hook.indexOf('const stepRoutine = useCallback('), hook.indexOf('const toggleSoundMuted'));
     expect(step.match(/return 'not_connected';/g)?.length).toBe(2);
-    expect(step.match(/return 'moved';/g)?.length).toBe(2);
+    // A step's load, a side switch (nothing to send) and a free exercise
+    expect(step.match(/return 'moved';/g)?.length).toBe(3);
     expect(step.match(/return 'unchanged';/g)?.length).toBe(4);
     const guard = step.indexOf('if (installedSession.current || routineSteps.length > 0)');
     expect(guard).toBeGreaterThan(-1);
