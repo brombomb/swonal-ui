@@ -17,6 +17,7 @@ import android.view.animation.DecelerateInterpolator
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.OffTonal
+import com.swonal.kiosk.model.SideCue
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.DialLook
 import com.swonal.kiosk.theme.SwonalFonts
@@ -79,6 +80,10 @@ class LoadDialView @JvmOverloads constructor(
     /** Whether the dial looks engaged: telemetry says so and the status is known. */
     private val engagedLook: Boolean
         get() = weightEnabled && !statusUnknown
+
+    /** The side note asked for ([setSideNote]) and the one drawn now ([SideCue.shownNote]). */
+    private var sideNote: String? = null
+    private var shownSideNote: String? = null
 
     private var maxWeightLb: Double = Units.MAX_WEIGHT_LB
     private var targetProgress: Float = 0.125f
@@ -165,6 +170,13 @@ class LoadDialView @JvmOverloads constructor(
         letterSpacing = 0.12f
     }
 
+    // Which side of a one-side move comes now, above the weight number (the accent's ink).
+    private val sideNotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = SwonalFonts.interBlack(context)
+        letterSpacing = 0.08f
+    }
+
     private var lastShaderEngaged: Boolean? = null
 
     fun applyPalette(newPalette: SwonalPalette) {
@@ -212,6 +224,25 @@ class LoadDialView @JvmOverloads constructor(
     }
 
     /**
+     * Which side of a one-side move comes now ([SideCue.dialNote]), or null. Drawn above the number, only while
+     * the weight reads off; it moves nothing else on the dial. Does nothing unless it changed.
+     */
+    fun setSideNote(note: String?) {
+        if (note == sideNote) return
+        sideNote = note
+        refreshSideNote()
+        invalidate()
+    }
+
+    private fun refreshSideNote() {
+        val shown = SideCue.shownNote(sideNote, weightEnabled, statusUnknown)
+        if (shown == shownSideNote) return
+        shownSideNote = shown
+        contentDescription = shown
+        recomputeWeightTextMetrics()
+    }
+
+    /**
      * The move shown is done off the Tonal: [target] is what the centre shows while the weight is off (null: a
      * Tonal move, the usual dial). Called on UI state changes; does nothing unless it changed.
      */
@@ -224,6 +255,7 @@ class LoadDialView @JvmOverloads constructor(
 
     /** Ring fill, weight number, unit label and pill text for the current telemetry and status. */
     private fun refreshLabels() {
+        refreshSideNote()
         val enabled = weightEnabled
         val shown = if (enabled) appliedResistanceLb else targetWeightLb
         // A full ring is the top of the range you can dial (the daemon's cap when it reports one).
@@ -360,6 +392,12 @@ class LoadDialView @JvmOverloads constructor(
         val pillTextW = pillTextPaint.measureText(cachedPillLabel)
         if (pillTextW > maxPillTextW) pillTextPaint.textSize *= maxPillTextW / pillTextW
         pillTextPaint.getFontMetrics(pillFm)
+        sideNotePaint.textSize = 40f * cachedScale
+        shownSideNote?.let {
+            val maxNoteW = SIDE_NOTE_MAX_W * cachedScale
+            val noteW = sideNotePaint.measureText(it)
+            if (noteW > maxNoteW) sideNotePaint.textSize *= maxNoteW / noteW
+        }
         // The off-Tonal motor line shrinks to fit the disk's lower edge.
         motorLinePaint.textSize = 15f * cachedScale
         if (cachedMotorLine.isNotEmpty()) {
@@ -507,6 +545,11 @@ class LoadDialView @JvmOverloads constructor(
         diskBorderPaint.color = if (engaged) palette.accentPrimary else palette.borderSubtle
         canvas.drawCircle(cx, cy, cachedDiskRadius, diskBorderPaint)
 
+        shownSideNote?.let {
+            sideNotePaint.color = palette.accentInk
+            canvas.drawText(it, cx, cy - 122f * scale, sideNotePaint)
+        }
+
         // 6. Center weight number
         weightTextPaint.color = palette.textPrimary
         val weightBaseline = cy + 12f * scale
@@ -640,6 +683,8 @@ class LoadDialView @JvmOverloads constructor(
         const val PILL_TEXT_MAX_W = 186f
         /** The widest the off-Tonal motor line may be, in dial units: inside the disk's lower edge. */
         const val MOTOR_LINE_MAX_W = 250f
+        /** The widest the side note may be, in dial units: inside the disk above the number. */
+        const val SIDE_NOTE_MAX_W = 280f
     }
 }
 

@@ -90,10 +90,10 @@ class SafetySpineFontsTest {
         assertEquals(
             listOf(
                 "SwonalFonts.monoExtraBold(context)", "SwonalFonts.interExtraBold(context)", "SwonalFonts.interBlack(context)",
-                "SwonalFonts.interExtraBold(context)"
+                "SwonalFonts.interExtraBold(context)", "SwonalFonts.interBlack(context)"
             ),
             faces,
-            "weight number, unit label, WEIGHT ON / OFF pill, the off-Tonal motor line"
+            "weight number, unit label, WEIGHT ON / OFF pill, the off-Tonal motor line, the side note"
         )
         assertFalse(dial.contains("SwonalFonts.sans"), "the dial must not use the pack's font")
         assertFalse(dial.contains("activeFamily") || dial.contains("ThemeFontFamily") || dial.contains("fontFamily"))

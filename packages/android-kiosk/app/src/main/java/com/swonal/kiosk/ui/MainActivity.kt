@@ -71,6 +71,7 @@ import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.PerSide
+import com.swonal.kiosk.model.SideCue
 import com.swonal.kiosk.model.RoutineProgress
 import com.swonal.kiosk.model.SideStatus
 import com.swonal.kiosk.model.SymmetryStatus
@@ -136,6 +137,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** How often the arm diagram's shared space is checked between telemetry frames. */
@@ -290,6 +292,10 @@ class MainActivity : AppCompatActivity() {
     private var completeSetCountdownBg: LayerDrawable? = null
     private var lastAutoCompleteActive: Boolean = false
     private var lastAutoCompleteLabel: String = ""
+    /** The log button's label while no countdown runs, and what [renderSideCue] was last drawn for: both from one state. */
+    private var completeSetLabel = COMPLETE_SET_LABEL
+    private var shownSide: Int? = null
+    private var shownSideStatus: SideStatus? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1949,7 +1955,10 @@ class MainActivity : AppCompatActivity() {
 
                 // 1b. −1 / +1 follow the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
-                launch { repo.setRepCountFlow.collect { renderRepAdjust() } }
+                launch { repo.setRepCountFlow.collect {
+                    renderRepAdjust()
+                    renderSideCue()
+                } }
 
                 // 1b*. COMPLETED REPS: the count's full reps, and beside them the reps an assist made lighter
                 // ("+3 Burnout"). The repository publishes the correction first, so the label never names
@@ -2458,14 +2467,14 @@ class MainActivity : AppCompatActivity() {
             binding.btnCompleteSet.background = if (active) completeSetCountdownBg else completeSetIdleBg
             binding.btnCancelAutoComplete.visibility = if (active) View.VISIBLE else View.GONE
             if (!active) {
-                binding.btnCompleteSet.text = COMPLETE_SET_LABEL
+                binding.btnCompleteSet.text = completeSetLabel
                 lastAutoCompleteLabel = ""
             }
         }
         if (cd == null) return
         val now = AutoCompleteSetTimer.nowMs()
         completeSetCountdownBg?.setLevel((cd.elapsedFraction(now) * 10000f).roundToInt())
-        val label = "Logging set in ${cd.secondsRemaining(now)}s"
+        val label = SideCue.countdownLabel(ui.currentStep?.side ?: ui.freeLiftSideShown, cd.secondsRemaining(now))
         if (label != lastAutoCompleteLabel) {
             lastAutoCompleteLabel = label
             binding.btnCompleteSet.text = label
@@ -2815,6 +2824,10 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnFinishWorkout.visibility =
             if (ui.sessionState.activeSessionId != null) View.VISIBLE else View.GONE
+        // First the label, which the end of a countdown puts back
+        shownSide = ui.currentStep?.side ?: ui.freeLiftSideShown
+        shownSideStatus = sideStatus
+        renderSideCue()
         renderAutoCompleteCountdown(ui)
 
         val nextStep = ui.nextStep
@@ -3447,6 +3460,28 @@ class MainActivity : AppCompatActivity() {
         popup.setOnDismissListener { profileMenu = null }
         profileMenu = popup
         popup.showAsDropDown(anchor)
+    }
+
+    /**
+     * On a one-side move, the side on the log button and the load dial ([SideCue]); nothing else moves. The
+     * button keeps the usual label's width, so the deck doesn't shift when the side changes.
+     */
+    private fun renderSideCue() {
+        val status = shownSideStatus
+        val side = shownSide
+        val awaitingSwitch = status?.awaitingSwitch == true
+        binding.loadDialView.setSideNote(
+            SideCue.dialNote(side, awaitingSwitch, status?.currentDone == true, app.repository.setRepCountFlow.value)
+        )
+        val button = binding.btnCompleteSet
+        val label = SideCue.logLabel(side, awaitingSwitch)
+        if (label != null) {
+            val usualWidth = ceil(button.paint.measureText(COMPLETE_SET_LABEL)).toInt() +
+                button.paddingLeft + button.paddingRight
+            if (button.minWidth < usualWidth) button.minWidth = usualWidth
+        }
+        completeSetLabel = label ?: COMPLETE_SET_LABEL
+        if (!lastAutoCompleteActive && button.text.toString() != completeSetLabel) button.text = completeSetLabel
     }
 
     /**
