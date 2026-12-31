@@ -148,7 +148,7 @@ class WorkoutScreenLayoutXmlTest {
     fun `the rest timer takes the telemetry strip's place, never the dial's`() {
         val slot = byId("telemetrySlot")!!
         assertEquals("FrameLayout", slot.tagName)
-        assertEquals(listOf("telemetryStrip", "restTimerOverlay"), slot.children().map { it.id() })
+        assertEquals(listOf("armGraphs", "telemetryStrip", "restTimerOverlay"), slot.children().map { it.id() })
         assertTrue("restTimerOverlay" !in byId("centerLoadStage")!!.descendantIds(), "the timer is over the load stage")
         // The slot always keeps the timer's height, so a rest never moves the dial, strip or no strip
         assertEquals("@dimen/kiosk_rest_timer_height", slot.getAttribute("android:minHeight"))

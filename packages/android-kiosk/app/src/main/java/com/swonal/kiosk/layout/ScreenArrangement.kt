@@ -239,6 +239,7 @@ object ScreenArrangement {
         LayoutWidget.RECORDS -> 34
         // The strip, with the spotter alert button in its heading.
         LayoutWidget.SYMMETRY, LayoutWidget.SPEED -> 90
+        LayoutWidget.ARM_GRAPHS -> 100
         LayoutWidget.UP_NEXT -> 50
         // RoutineProgressStripView's own height: its header, bar and chips, or the compact line.
         LayoutWidget.PROGRESS -> if (item.version.id == "compact") 36 else 150
@@ -351,6 +352,7 @@ object ScreenArrangement {
     private val FOLD_RANKS: List<Set<LayoutWidget>> = listOf(
         setOf(LayoutWidget.HEART_RATE, LayoutWidget.COACH),
         TELEMETRY_WIDGETS,
+        setOf(LayoutWidget.ARM_GRAPHS),
         setOf(LayoutWidget.MUSIC, LayoutWidget.AUDIO),
         setOf(LayoutWidget.PROGRAM),
         setOf(LayoutWidget.UP_NEXT),

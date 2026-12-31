@@ -359,6 +359,11 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 }
                 take(binding.telemetryStrip)
             }
+            LayoutWidget.ARM_GRAPHS -> {
+                // Today's screen has no place for them, so they are hidden there.
+                binding.armGraphs.visibility = View.VISIBLE
+                take(binding.armGraphs)
+            }
             LayoutWidget.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
             LayoutWidget.COACH -> take(binding.inlineCoachRow) { marginStart = 0 }
             LayoutWidget.PROGRAM -> take(binding.programStrip, margins = noMargins())

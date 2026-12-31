@@ -279,6 +279,7 @@ class MainActivity : AppCompatActivity() {
     /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
     private val coachBarGate = WeightOffGate(false)
     private var layoutShowsSymmetry = true
+    private val armTrace = com.swonal.kiosk.model.ArmTrace()
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
@@ -1150,6 +1151,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvTrackTitle.typeface = sansExtraBold
         binding.tvActiveSpeaker.typeface = sansBold
         binding.tvSymmetryHeader.typeface = sansBlack
+        binding.armGraphs.setTypeface(sansBold)
         binding.tvVelocityHeader.typeface = sansBlack
         listOf(
             binding.btnModeStandard,
@@ -1897,6 +1899,11 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
+                        val live = frame.weightEnabled && !frame.snapshot && !frame.linkLost
+                        val moved = armTrace.onFrame(
+                            frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime()
+                        )
+                        if (moved) binding.armGraphs.show(armTrace)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
@@ -3509,6 +3516,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
         binding.symmetrySliderView.applyPalette(p)
+        binding.armGraphs.applyPalette(p)
         binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
         binding.routineProgressStrip.applyPalette(p)

@@ -37,7 +37,7 @@ class LayoutFilesTest {
     fun `flow has every widget, the demo where setup has the arm guide`() {
         assertEquals("Flow", flow.name)
         val placed = LayoutMoment.values().flatMap { flow.guided.at(it).onScreen }.toSet()
-        assertEquals(LayoutWidget.values().toSet(), placed)
+        assertEquals(LayoutWidget.values().toSet() - LayoutWidget.ARM_GRAPHS, placed)
         val setup = flow.guided.at(LayoutMoment.SETUP).onScreen
         val ready = flow.guided.at(LayoutMoment.READY).onScreen
         assertEquals(setOf(LayoutWidget.ARM_SETUP), setup.toSet() - ready.toSet())
@@ -55,7 +55,7 @@ class LayoutFilesTest {
         // The rest timer takes balance and speed's place, as on today's screen.
         assertEquals("symmetry speed", ids(plan.below.filter { it.timer }).single())
         assertEquals(RestRule.AS_TODAY, plan.restRule)
-        assertEquals(emptySet<LayoutWidget>(), plan.omitted)
+        assertEquals(setOf(LayoutWidget.ARM_GRAPHS), plan.omitted)
         assertEquals(listOf("exercise last-time navigate arm-setup attachment"), ids(plan.upper.filter { it.demoAfter }))
     }
 

@@ -1532,6 +1532,13 @@
             android:layout_marginTop="10dp"
             android:minHeight="@dimen/kiosk_rest_timer_height">
 
+            <!-- Only in a layout that has the arm-graphs widget, which moves it to its own row -->
+            <com.swonal.kiosk.ui.views.ArmGraphsView
+                android:id="@+id/armGraphs"
+                android:layout_width="match_parent"
+                android:layout_height="100dp"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/telemetryStrip"
                 android:layout_width="match_parent"
