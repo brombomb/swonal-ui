@@ -1706,32 +1706,32 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               )}
             </div>
 
-            <div className="flex items-stretch gap-3 shrink-0">
+            <div className="flex items-stretch gap-2 shrink-0 min-w-0">
               <button
                 type="button"
                 onClick={() => stepRoutine(-1)}
                 disabled={swonal.busy !== null}
-                className="elevated-pill min-h-14 px-5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
+                className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
               >
                 <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
-                <span>{activeTemplateName ? 'Prev Step' : 'Prev Exercise'}</span>
+                <span>Prev</span>
               </button>
               <button
                 type="button"
                 disabled={telemetry.weight_enabled}
                 onClick={() => openLibrary('routines')}
-                className="flex-1 min-h-14 elevated-pill px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90 whitespace-nowrap"
+                className="flex-1 min-w-0 min-h-14 elevated-pill px-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90"
               >
-                <Dumbbell size={17} style={{ color: 'var(--accent-ink)' }} />
-                <span>Routines &amp; Exercises</span>
+                <Dumbbell size={17} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
+                <span className="truncate">Routines &amp; Exercises</span>
               </button>
               <button
                 type="button"
                 onClick={() => stepRoutine(1)}
                 disabled={swonal.busy !== null}
-                className="elevated-pill min-h-14 px-5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
+                className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
               >
-                <span>{activeTemplateName ? 'Next Step' : 'Next Exercise'}</span>
+                <span>Next</span>
                 <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
               </button>
             </div>
