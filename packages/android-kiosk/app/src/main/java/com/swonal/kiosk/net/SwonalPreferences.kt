@@ -15,6 +15,8 @@ import com.swonal.kiosk.util.FallbackSecretCipher
 import com.swonal.kiosk.util.LocalAesGcmCipher
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import com.swonal.kiosk.util.SecretCipher
+import com.swonal.kiosk.audio.CueVoice
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.security.KeyStore
@@ -605,6 +607,25 @@ class SwonalPreferences(context: Context) {
             if (key.startsWith(KEY_THEME_PACK_PREFIX) && userId.isNotEmpty() && !id.isNullOrBlank()) userId to id else null
         }.toMap()
 
+    // --- "Spoken Cues" (per profile, kiosk-only, Off by default) ---
+
+    fun isSpokenCues(userId: String): Boolean = prefs.getBoolean("$KEY_SPOKEN_CUES_PREFIX$userId", false)
+
+    fun setSpokenCues(userId: String, enabled: Boolean) {
+        prefs.edit().putBoolean("$KEY_SPOKEN_CUES_PREFIX$userId", enabled).apply()
+    }
+
+    /** The voice that reads [userId]'s "Spoken Cues". */
+    fun cueVoice(userId: String): CueVoice = CueVoice.of(prefs.getString("$KEY_CUE_VOICE_PREFIX$userId", null))
+
+    fun setCueVoice(userId: String, voice: CueVoice) {
+        prefs.edit().putString("$KEY_CUE_VOICE_PREFIX$userId", voice.wire).apply()
+    }
+
+    /** Where cue voices are recorded: port 8880 of the sync server's machine. Null without a sync server. */
+    val cueVoiceServer: HttpUrl?
+        get() = cueVoiceServerOf(syncServerUrl)
+
     // --- Silent Mode (per profile, kiosk-only, never synced) ---
 
     /** Whether [userId] keeps the Tonal's device volume at 0 while active. Off unless turned on. */
@@ -669,6 +690,13 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
         private const val KEY_THEME_PACK_PREFIX = "theme_pack_"
+        private const val KEY_SPOKEN_CUES_PREFIX = "spoken_cues:"
+        private const val KEY_CUE_VOICE_PREFIX = "cue_voice:"
+        private const val CUE_VOICE_PORT = 8880
+
+        internal fun cueVoiceServerOf(syncServerUrl: String): HttpUrl? = syncServerUrl.toHttpUrlOrNull()
+            ?.newBuilder()?.username("")?.password("")?.port(CUE_VOICE_PORT)?.encodedPath("/")?.query(null)?.fragment(null)?.build()
+
         private const val KEY_SILENT_MODE_PREFIX = "silent_mode:"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
         private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"

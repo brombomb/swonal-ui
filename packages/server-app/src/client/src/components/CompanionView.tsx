@@ -1387,7 +1387,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
       return;
     }
-    const validBlocks = blocks.filter((b) => b.items.length > 0);
+    // The coach's lines about the whole routine sit on its first block, whichever that is now
+    const coachDays = currentTemplate?.blocks[0]?.coachDays;
+    const validBlocks = blocks
+      .filter((b) => b.items.length > 0)
+      .map((b, i) => (coachDays && i === 0 ? { ...b, coachDays } : b));
     if (!routineName.trim() || validBlocks.length === 0) {
       showToast('Enter a routine name and add at least one exercise.');
       return;
@@ -2430,7 +2434,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 {restSecondsRemaining > 0 && (
                   <div className="elevated-pill rounded-2xl p-3 flex items-center justify-between">
                     <div>
-                      <p className="text-[11px] uppercase font-bold opacity-65">Rest Countdown</p>
+                      <p className="text-[11px] uppercase font-bold opacity-65">{currentStep?.setupSeconds ? 'Setup Time' : 'Rest Countdown'}</p>
                       <p
                         className="font-mono tabular-nums text-2xl font-black"
                         style={{ color: 'var(--accent-ink)' }}
@@ -2990,6 +2994,21 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 )
                               )
                             }
+                            className="w-14 surface-card px-2 py-1 rounded-lg font-mono text-xs text-center"
+                          />
+                          <span>s</span>
+                        </label>
+                        <label className="text-xs font-bold flex items-center gap-1" title="Time to change equipment before this block">
+                          <span>Setup:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={600}
+                            value={block.setupSeconds ?? 0}
+                            onChange={(e) => {
+                              const setupSeconds = Math.min(600, Math.max(0, Math.round(Number(e.target.value) || 0))) || null;
+                              setBlocks((prev) => prev.map((b, i) => (i === bIdx ? { ...b, setupSeconds } : b)));
+                            }}
                             className="w-14 surface-card px-2 py-1 rounded-lg font-mono text-xs text-center"
                           />
                           <span>s</span>

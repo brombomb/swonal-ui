@@ -324,14 +324,46 @@ data class WorkoutBlockItem(
      * exercise: on for a "one-side" move ([ExerciseFields.SIDES_ONE_SIDE]), off otherwise. false opts a
      * one-side move out (one step per set); true opts any move in. See [Units.flattenTemplateBlocks].
      */
-    val perSide: Boolean? = null
+    val perSide: Boolean? = null,
+    /** What the coach says, one entry per set in order; fewer entries leave the later sets silent. */
+    val coach: List<CoachLines>? = null
 )
 
 @Serializable
 data class WorkoutBlock(
     val blockType: String = "STRAIGHT_SET",
     val restSeconds: Int = 60,
-    val items: List<WorkoutBlockItem> = emptyList()
+    val items: List<WorkoutBlockItem> = emptyList(),
+    /** Time to change equipment before this block's first set, in place of the rest after the block before. Null or 0: no setup time. */
+    val setupSeconds: Int? = null,
+    /** What the coach says around the whole workout, by date. Only read on a routine's first block. */
+    val coachDays: List<CoachDay>? = null
+)
+
+/** What the coach says at one set ([com.swonal.kiosk.model.CoachDirector]). */
+@Serializable
+data class CoachLines(
+    /** When the set comes up, before the weight goes on. */
+    val setup: String? = null,
+    /** When the weight goes on. */
+    val go: String? = null,
+    /** A couple of reps in. */
+    val feel: String? = null,
+    /** At two reps left. */
+    val next: String? = null
+)
+
+/** What the coach says around one day's workout. */
+@Serializable
+data class CoachDay(
+    /** YYYY-MM-DD; null: any day without its own entry. */
+    val date: String? = null,
+    val intro: List<String>? = null,
+    /** Said in the longest setup time, on [date] itself only. */
+    val fact: String? = null,
+    /** Said instead when the workout is done on another day. */
+    val spareFact: String? = null,
+    val finish: List<String>? = null
 )
 
 @Serializable
@@ -371,8 +403,13 @@ data class RoutineStep(
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
     val note: String? = null,
+    /** The block's setup time, on its first step only; 0 = none. */
+    val setupSeconds: Int = 0,
     /** 1 or 2 on the two steps of a per-side set ([WorkoutBlockItem.perSide]); null on any other step. */
-    val side: Int? = null
+    val side: Int? = null,
+    val coach: CoachLines? = null,
+    /** On the routine's first step only. */
+    val coachDays: List<CoachDay>? = null
 ) {
     // Reduced and timed steps still load personalized weights, but don't train the saved
     // rep-goal weight or use up this exercise's First Set Only allowance.
@@ -450,6 +487,8 @@ data class SetLog(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** How long the set and the break before it took; null = not measured. */
+    val timing: SetTiming? = null,
     /** Which side of a one-side move's set (1 or 2, see [SetPlan.side]); null for any other set or an older one. */
     val side: Int? = null,
     val timestamp: String = "",

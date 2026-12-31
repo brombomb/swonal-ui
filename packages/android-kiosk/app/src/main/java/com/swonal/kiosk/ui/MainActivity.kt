@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -45,6 +46,7 @@ import coil.load
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.CueSpeaker
 import com.swonal.kiosk.audio.DeviceVolumePolicy
 import com.swonal.kiosk.audio.DeviceVolumeState
 import com.swonal.kiosk.audio.SwonalSoundEngine
@@ -67,7 +69,11 @@ import com.swonal.kiosk.model.armsInPlace
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.OffTonal
+import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.CoachScript
+import com.swonal.kiosk.model.ExerciseCues
+import com.swonal.kiosk.model.RoutineCues
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.ModeCombos
 import com.swonal.kiosk.model.PerSide
@@ -278,6 +284,18 @@ class MainActivity : AppCompatActivity() {
     private val shownLayout: WorkoutLayout get() = layoutGate.applied
     /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
     private val coachBarGate = WeightOffGate(false)
+
+    // "Spoken Cues"
+    private val btnHearCue: ImageView by lazy { binding.formDemoCard.findViewWithTag("hear_cue") }
+    private val exerciseCues = ExerciseCues()
+    private val cueSpeaker by lazy {
+        CueSpeaker(this) { ducked -> runCatching { app.librespotAudioBridge.setCoachTtsDucked(ducked) } }
+    }
+    private var cueShownFor: List<Any?>? = null
+    private var cueJob: kotlinx.coroutines.Job? = null
+    private val coachDirector = com.swonal.kiosk.model.CoachDirector()
+    private var coachRun: List<com.swonal.kiosk.model.RoutineStep>? = null
+    private var coachToday = ""
     private var layoutShowsSymmetry = true
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
@@ -580,6 +598,9 @@ class MainActivity : AppCompatActivity() {
         profileMenu?.dismiss()
         quickPrefsMenu?.dismiss()
         super.onStop()
+        cueJob?.cancel()
+        cueShownFor = null // one stopped before it was read is due again on the way back
+        cueSpeaker.stop()
         audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)
         app.repository.trainerCamera.stop()
@@ -754,7 +775,9 @@ class MainActivity : AppCompatActivity() {
                     },
                     onUtterance = { spoken ->
                         runOnUiThread {
-                            if (inlineVoiceActive) {
+                            // A cue read aloud is not a request, and never a weight change; "weight off" always counts
+                            val ownCue = cueSpeaker.mayBeHeard && !LocalAiCoachEngine.isDisengageCommand(spoken)
+                            if (inlineVoiceActive && !ownCue) {
                                 Toast.makeText(this@MainActivity, "Voice: \"$spoken\"", Toast.LENGTH_SHORT).show()
                                 app.repository.askCoach(spoken)
                             }
@@ -789,6 +812,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openAgentCallDialog() {
+        cueSpeaker.stop()
         pauseInlineVoiceForCall()
         showDialogOnce("agent_call") { com.swonal.kiosk.ui.dialogs.AgentCallDialog() }
     }
@@ -937,6 +961,7 @@ class MainActivity : AppCompatActivity() {
         audioPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
+        cueSpeaker.shutdown()
         stopInlineVoiceControl()
         runCatching { offlineVoiceRecognizer?.close() }
         offlineVoiceRecognizer = null
@@ -1310,6 +1335,7 @@ class MainActivity : AppCompatActivity() {
             armDemoSwap.dismiss()
             updateArmDemo()
         }
+        btnHearCue.setOnClickListener { hearCue() }
 
         // Load Dial Interactions
         binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
@@ -1395,6 +1421,7 @@ class MainActivity : AppCompatActivity() {
 
         // Voice Coach
         binding.btnOpenCoachModal.setOnClickListener {
+            cueSpeaker.stop()
             showDialogOnce("coach") { CoachPromptDialog() }
         }
         binding.btnVoiceControl.setOnClickListener {
@@ -1580,6 +1607,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnNextExercise,
             binding.btnCloseFormDemo,
             binding.btnRestoreFormDemo,
+            btnHearCue,
             binding.btnRestAdd15,
             binding.btnRestSkip,
             binding.btnStepMinusLarge,
@@ -1740,6 +1768,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun playRepositoryCue(cue: SwonalSoundEngine.Cue) {
         val engine = app.soundEngine
+        // Nothing talks over the safety cutout
+        if (cue == SwonalSoundEngine.Cue.SAFETY_CUTOUT) {
+            cueJob?.cancel()
+            cueSpeaker.stop()
+        }
         if (app.deviceVolume.cueNeedsAlarmStream(cue)) {
             if (!engine.muted) app.deviceVolume.ensureAlarmAudible()
             engine.playOnAlarm(cue)
@@ -1787,6 +1820,12 @@ class MainActivity : AppCompatActivity() {
         val repo = app.repository
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    while (true) {
+                        tickCoach()
+                        kotlinx.coroutines.delay(COACH_TICK_MS)
+                    }
+                }
                 launch { programStrip.observe() }
                 launch {
                     while (isActive) {
@@ -2716,6 +2755,8 @@ class MainActivity : AppCompatActivity() {
             updateArmDemo()
         }
 
+        syncExerciseCue(ui)
+
         // 9. Weight Stepper Labels (LB vs KG)
         if (Units.isKg(ui.activeUnit)) {
             binding.btnStepMinusLarge.text = "-2.5"
@@ -2734,7 +2775,11 @@ class MainActivity : AppCompatActivity() {
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
-            binding.tvRestLabel.text = if (ui.restIsSideSwitch && step?.side != null) PerSide.SWITCH_SIDES_LABEL else PerSide.REST_LABEL
+            binding.tvRestLabel.text = when {
+                ui.restIsSideSwitch && step?.side != null -> PerSide.SWITCH_SIDES_LABEL
+                ui.restIsSetup -> "SETUP"
+                else -> PerSide.REST_LABEL
+            }
         }
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
@@ -2880,6 +2925,117 @@ class MainActivity : AppCompatActivity() {
             if (syncWorkoutLayout(ui, mayChange = true)) renderDiscreteUiState(ui, repo.telemetryFlow.value)
         }
     }
+
+    /**
+     * Per state render: stops a cue whose step is gone, and reads the new step's ([ExerciseCues]) once it has been up
+     * for a moment, so tapping through steps doesn't start one after another.
+     */
+    private fun syncExerciseCue(ui: KioskUiState) {
+        val coached = CoachScript.has(ui.routineSteps)
+        btnHearCue.visibility =
+            if (coached || ExerciseCues.textFor(ui.currentStep, ui.activeExercise) != null || formatCue(ui).isNotEmpty()) View.VISIBLE else View.GONE
+        val shown = listOf(System.identityHashCode(ui.routineSteps), ui.currentStepIdx, ui.activeUser?.id, ui.activeExercise?.id)
+        if (shown != cueShownFor) {
+            cueShownFor = shown
+            // The coach decides what follows a line of a script, also as its last set is logged ([tickCoach])
+            if (coached || (ui.routineSteps.isEmpty() && coachDirector.finishing)) {
+                cueJob?.cancel()
+            } else {
+                cueSpeaker.stop()
+                scheduleCue()
+            }
+        } else if (!ui.cuesMaySound) {
+            cueSpeaker.stop()
+        }
+    }
+
+    /** A few times a second while the screen shows: what the coach has to say now, and the first setup time once the intro is over. */
+    private fun tickCoach() {
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val steps = ui.routineSteps
+        val spoken = repo.isSpokenCues(ui.activeUser?.id)
+        if (spoken) {
+            if (steps !== coachRun) {
+                coachRun = steps
+                coachToday = com.swonal.kiosk.util.IsoTime.todayLocalDate()
+            }
+            val line = coachDirector.update(
+                steps, ui.currentStepIdx, repo.isWeightCurrentlyEngaged(), repo.setRepCountFlow.value,
+                cueSpeaker.busy, coachToday, android.os.SystemClock.elapsedRealtime(),
+                // The screen can still show the previous step's exercise for a moment
+                offTonal = ui.activeExercise?.id == ui.currentStep?.exerciseId && repo.offTonalShown(ui),
+                offTonalSetsLogged = repo.offTonalSetsLogged,
+                countdownSec = ui.restSecondsRemaining
+            )
+            if (line != null && maySpeakNow(ui)) cueSpeaker.read(line.parts.joinToString(" "), recorded(ui, line.parts))
+        }
+        if (steps.isNotEmpty() && (!spoken || !CoachScript.has(steps) || coachDirector.setupMayStart)) repo.startCoachedSetup()
+    }
+
+    /** Not over a talk with the coach, and an unmuted volume of 0 stays silent. */
+    private fun maySpeakNow(ui: KioskUiState): Boolean = cueMaySound(ui) &&
+        COACH_DIALOG_TAGS.none { supportFragmentManager.findFragmentByTag(it) != null } &&
+        app.deviceVolume.state.value.savedIndex != 0
+
+    private fun scheduleCue() {
+        cueJob?.cancel()
+        cueJob = lifecycleScope.launch {
+            kotlinx.coroutines.delay(CUE_DELAY_MS)
+            readCueIfDue()
+        }
+    }
+
+    private fun readCueIfDue() {
+        val ui = app.repository.uiStateFlow.value
+        if (!app.repository.isSpokenCues(ui.activeUser?.id) || !maySpeakNow(ui)) return
+        val steps = ui.routineSteps
+        val lifter = ui.activeUser?.id
+        // The screen can still show the previous step's exercise for a moment; the render for the new one asks again
+        if (ui.activeExercise?.id != ui.currentStep?.exerciseId) return
+        val format = if (exerciseCues.takeFormat(steps, ui.currentStepIdx, lifter)) formatCue(ui) else emptyList()
+        val form = exerciseCues.take(steps, ui.currentStepIdx, lifter, ui.activeExercise)
+        val parts = format + listOfNotNull(form)
+        if (parts.isNotEmpty()) cueSpeaker.read(parts.joinToString(" "), recorded(ui, parts))
+    }
+
+    /** How the block that starts at the step shown is done, or empty ([RoutineCues]). */
+    private fun formatCue(ui: KioskUiState): List<String> = RoutineCues.textsFor(
+        ui.routineSteps, ui.currentStepIdx, ui.restTimerPrefs.enabled,
+        exerciseOf = { id -> ui.exercises.firstOrNull { it.id == id } },
+        accessoryOf = { exercise, step -> ui.accessoryFor(exercise, step) }
+    )
+
+    /** The lifter's Cue Voice reading [parts], recorded ahead, or null to use the Tonal's own voice. */
+    private fun recorded(ui: KioskUiState, parts: List<String>) =
+        app.cueClips.ready(app.repository.cueVoice(ui.activeUser?.id), parts)
+
+    /** The speaker button: the cue again, or silence when one is playing. */
+    private fun hearCue() {
+        val ui = app.repository.uiStateFlow.value
+        if (cueSpeaker.playing) return cueSpeaker.stop()
+        val parts = if (CoachScript.has(ui.routineSteps)) {
+            coachDirector.last.ifEmpty { listOfNotNull(ui.currentStep?.coach?.setup) }
+        } else {
+            formatCue(ui) + listOfNotNull(ExerciseCues.textFor(ui.currentStep, ui.activeExercise))
+        }
+        if (parts.isEmpty()) return
+        val problem = when {
+            ui.authRequired -> return
+            !cueMaySound(ui) || !app.deviceVolume.ensureAudibleForSpeech() -> "The sound is off"
+            else -> null
+        }
+        if (problem != null) {
+            Toast.makeText(this, problem, Toast.LENGTH_SHORT).show()
+            return
+        }
+        cueSpeaker.read(parts.joinToString(" "), recorded(ui, parts)) {
+            Toast.makeText(this, "This Tonal has no speech voice installed", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun cueMaySound(ui: KioskUiState): Boolean =
+        ui.cuesMaySound && !app.deviceVolume.speechSilenced
 
     /** The parts of a layout that don't depend on other state; the rest is read by the render functions. */
     private fun applyWorkoutLayout(layout: WorkoutLayout) {
@@ -3616,6 +3772,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvFormDemoLabel.setTextColor(p.textMuted)
         binding.tvFormDemoName.setTextColor(p.textPrimary)
         binding.btnCloseFormDemo.setColorFilter(0xFFCBD5E1.toInt()) // over the demo's dark frame in both themes
+        btnHearCue.setColorFilter(0xFFCBD5E1.toInt())
         binding.tvCenteredStepStatus.setTextColor(p.textMuted)
         binding.btnRestoreFormDemo.background = p.elevatedPillDrawable(d, 10f)
         binding.btnRestoreFormDemo.setTextColor(p.accentInk)
@@ -4420,6 +4577,10 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val SUMMARY_TAG = "summary"
+        /** How long a new step is up before its cue is read. */
+        const val CUE_DELAY_MS = 1_200L
+        const val COACH_TICK_MS = 200L
+        val COACH_DIALOG_TAGS = listOf("agent_call", "coach")
         /** Smallest touch area for a control on the wall screen (AGENTS.md: >= 48dp). */
         const val MIN_TOUCH_TARGET_DP = 48f
         const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"

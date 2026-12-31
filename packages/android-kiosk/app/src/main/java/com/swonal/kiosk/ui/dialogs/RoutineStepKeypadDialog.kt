@@ -63,7 +63,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             RoutineStepField.WEIGHT -> BarWeight.unitLabel(unit, barTotal)
             RoutineStepField.SETS -> "SETS"
             RoutineStepField.REPS -> "REPS"
-            RoutineStepField.REST -> "SEC"
+            RoutineStepField.REST, RoutineStepField.SETUP -> "SEC"
         }
     override val rangeHint: String
         get() = RoutineStepKeypad.rangeHint(stepField, unit, limits)
@@ -73,13 +73,14 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             RoutineStepField.SETS -> "Set Number of Sets"
             RoutineStepField.REPS -> "Set Reps"
             RoutineStepField.REST -> "Set Rest"
+            RoutineStepField.SETUP -> "Set Setup Time"
         }
     override val presets: List<Preset>
         get() = when (stepField) {
             RoutineStepField.WEIGHT -> KeypadPresets.weights(unit, machineModel, barTotal).map { Preset("$it", it.toDouble()) }
             RoutineStepField.SETS -> RoutineStepKeypad.SETS_PRESETS.map { Preset("$it", it.toDouble()) }
             RoutineStepField.REPS -> RoutineStepKeypad.REPS_PRESETS.map { Preset("$it", it.toDouble()) }
-            RoutineStepField.REST -> RestTimerSettings.QUICK_CHOICES_SECONDS.map {
+            RoutineStepField.REST, RoutineStepField.SETUP -> RestTimerSettings.QUICK_CHOICES_SECONDS.map {
                 Preset(RoutineStepKeypad.restPresetLabel(it), it.toDouble())
             }
         }
@@ -105,12 +106,12 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
      */
     override fun initialDraft(): String = when (stepField) {
         RoutineStepField.WEIGHT -> if (currentAuto) "" else RoutineStepKeypad.formatDisplay(currentValue)
-        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST -> currentValue.toInt().toString()
+        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST, RoutineStepField.SETUP -> currentValue.toInt().toString()
     }
 
     override fun isPresetActive(preset: Preset): Boolean = when (stepField) {
         RoutineStepField.WEIGHT -> RoutineStepKeypad.isWeightPresetActive(preset.value, currentValue, currentAuto)
-        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST -> preset.value.toInt() == currentValue.toInt()
+        RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST, RoutineStepField.SETUP -> preset.value.toInt() == currentValue.toInt()
     }
 
     /** Quick weights outside the daemon's range (either end) stay in the grid but can't be picked. */
@@ -175,7 +176,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
                 RoutineStepKeypad.chooseWeightDisplay(
                     value, unit, BarWeight.shownLimits(repo.uiStateFlow.value.weightLimits, barTotal)
                 ) ?: return false
-            RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST ->
+            RoutineStepField.SETS, RoutineStepField.REPS, RoutineStepField.REST, RoutineStepField.SETUP ->
                 RoutineStepKeypad.chooseCount(stepField, value)?.toDouble() ?: return false
         }
         sendResult(auto = false, value = chosen)

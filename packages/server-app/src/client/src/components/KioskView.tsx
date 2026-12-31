@@ -2053,7 +2053,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             >
               <div>
                 <p className="text-xs uppercase tracking-widest font-bold opacity-70">
-                  {switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled) ?? 'Rest Timer'}
+                  {switchSidesHint(currentStep, restSecondsRemaining, telemetry.weight_enabled) ?? (currentStep?.setupSeconds ? 'Setup Time' : 'Rest Timer')}
                 </p>
                 <p
                   className="font-mono tabular-nums text-4xl font-black"

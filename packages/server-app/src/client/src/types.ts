@@ -98,6 +98,8 @@ export interface SetTarget {
 }
 
 export interface WorkoutBlockItem {
+  /** What the kiosk's spoken coach says, per set; kept as is by the builder. */
+  coach?: unknown;
   setTargets?: SetTarget[] | null;
   note?: string | null;
   targetSeconds?: number | null;
@@ -123,6 +125,10 @@ export interface WorkoutBlockItem {
 export interface WorkoutBlock {
   blockType: BlockType;
   restSeconds: number;
+  /** Time to change equipment before the block's first set, in place of the rest after the block before. */
+  setupSeconds?: number | null;
+  /** The spoken coach's welcome, fact and finish by date (first block); kept as is by the builder. */
+  coachDays?: unknown;
   items: WorkoutBlockItem[];
 }
 
@@ -363,6 +369,8 @@ export interface RoutineStep {
   targetSeconds?: number | null;
   sourceSet?: string | null;
   programLoadPct?: number | null;
+  /** The block's setup time, on its first step only. */
+  setupSeconds?: number;
   stepIndex: number;
   blockIndex: number;
   blockType: BlockType;

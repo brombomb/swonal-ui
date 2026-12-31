@@ -387,15 +387,21 @@ object Units {
                     accessory = item.accessory, autoWeight = item.autoWeight,
                     sourceSet = target?.sourceSet ?: item.sourceSet,
                     programLoadPct = target?.programLoadPct ?: item.programLoadPct,
-                    note = target?.note ?: item.note
+                    note = target?.note ?: item.note,
+                    coach = item.coach?.getOrNull(s - 1)
                 )
                 if (runsPerSide(item, isOneSide)) {
-                    result += step.copy(side = 1, restSeconds = minOf(step.restSeconds, SWITCH_SIDES_REST_SECONDS))
-                    result += step.copy(side = 2)
+                    // One script entry for both sides: what comes up before Side 1, what comes after with Side 2
+                    result += step.copy(
+                        side = 1, restSeconds = minOf(step.restSeconds, SWITCH_SIDES_REST_SECONDS),
+                        coach = step.coach?.copy(next = null)
+                    )
+                    result += step.copy(side = 2, coach = step.coach?.copy(setup = null, feel = null))
                 } else {
                     result += step
                 }
             }
+            val start = result.size
             if (block.blockType == "SUPERSET" || block.blockType == "CIRCUIT") {
                 for (s in 1..(block.items.maxOfOrNull { it.sets } ?: 0)) {
                     block.items.forEachIndexed { i, item -> if (s <= item.sets) append(i, item, s) }
@@ -403,7 +409,14 @@ object Units {
             } else {
                 block.items.forEachIndexed { i, item -> for (s in 1..item.sets) append(i, item, s) }
             }
+            val seconds = RestTimerSettings.normalizeSeconds(block.setupSeconds ?: 0)
+            if (seconds > 0 && result.size > start) {
+                result[start] = result[start].copy(setupSeconds = seconds)
+                // The block before is over: its last set is followed by this block's setup, not by a rest
+                if (start > 0) result[start - 1] = result[start - 1].copy(restSeconds = seconds)
+            }
         }
+        if (result.isNotEmpty()) blocks.first().coachDays?.let { result[0] = result[0].copy(coachDays = it) }
         return result
     }
 

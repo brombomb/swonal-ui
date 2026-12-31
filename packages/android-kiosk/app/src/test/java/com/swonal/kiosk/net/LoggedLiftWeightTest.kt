@@ -3,8 +3,10 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -27,6 +29,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -214,6 +218,165 @@ class LoggedLiftWeightTest {
         assertEquals(BENCH, set["exerciseId"]!!.jsonPrimitive.content)
     }
 
+    /** Seconds until the running countdown ends; 0 without one. */
+    private fun restLeft(): Long =
+        repo.localEngine.getSessionState().restTimerEndsAt?.let { (it - System.currentTimeMillis()) / 1000 } ?: 0
+
+    private fun startBench(targetReps: Int, sets: Int = 2) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-test", userId = "u-alex", name = "Test",
+                blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = targetReps, targetWeightLb = 50.0))))
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+    }
+
+    @Test
+    fun `a routine set is saved with its times and the break the plan gave it`() {
+        startBench(targetReps = 4)
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("first set logged") { loggedSets.size == 1 }
+        awaitTrue("second set up") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("second set logged") { loggedSets.size == 2 }
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 2) }.sortedBy { it.setNumber }
+        assertNotNull(stored[0].timing?.workSec)
+        assertNull(stored[0].timing?.breakKind, "nothing came before the first set")
+        assertEquals(SetTiming.REST, stored[1].timing?.breakKind)
+        assertEquals(60, stored[1].timing?.plannedBreakSec)
+        assertNotNull(stored[1].timing?.breakSec)
+    }
+
+    @Test
+    fun `setup time runs before the first set and in place of the rest before the next block`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
+        repo.addRestSeconds(10) // a rest from before the routine: the setup takes its place
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-setup", userId = "u-alex", name = "Setup",
+                blocks = listOf(
+                    WorkoutBlock(restSeconds = 45, items = listOf(item), setupSeconds = 90),
+                    WorkoutBlock(restSeconds = 45, items = listOf(item), setupSeconds = 120)
+                )
+            )
+        )
+        awaitTrue("setup counts down") { restLeft() in 80..90 }
+        assertTrue(repo.uiStateFlow.value.restIsSetup)
+        repo.skipRestTimer()
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("next block's setup") { restLeft() in 110..120 }
+        assertTrue(repo.uiStateFlow.value.restIsSetup)
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 1) }.single()
+        assertEquals(SetTiming.SETUP, stored.timing?.breakKind)
+        assertEquals(90, stored.timing?.plannedBreakSec)
+        assertNotNull(stored.timing?.breakSec)
+    }
+
+    @Test
+    fun `a workout started from a phone does not take over the break of the one before`() {
+        liftAndRelease(50.0, reps = 4)
+        awaitTrue("counted") { repo.setRepCountFlow.value == 4 }
+        val started = runBlocking {
+            val blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0))))
+            repo.createSessionUnlessLoaded("u-alex", repo.localEngine.db.createTemplate("u-alex", "Phone", null, blocks).id)
+        }
+        assertTrue(started is SwonalRepository.RemoteStart.Created, "$started")
+        runBlocking { repo.refreshAppState() }
+        liftAndRelease(50.0, reps = 4)
+        val id = logSet(reps = 4)["id"]!!.jsonPrimitive.content
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 5) }.single { it.id == id }
+        assertNotNull(stored.timing?.workSec)
+        assertNull(stored.timing?.breakSec)
+    }
+
+    /** A set logged from the web page on the set shown, as [com.swonal.kiosk.server.EmbeddedApiRouter] logs it. */
+    private fun logFromWeb(sessionId: String, exerciseId: String = BENCH, routine: Boolean = true, whileSaving: () -> Unit = {}): SetTiming? {
+        var timing: SetTiming? = null
+        runBlocking {
+            repo.logRemoteSet(sessionId, exerciseId, "u-alex", 1, companionRoutine = routine, onTiming = { timing = it }) { lifterId ->
+                whileSaving()
+                repo.localEngine.logSet(
+                    sessionId = sessionId, userId = lifterId, exerciseId = exerciseId, setNumber = 1, mode = "standard", modifierPct = 0,
+                    weightLb = 50.0, repsCompleted = 4, remote = true, timing = timing
+                )
+            }.getOrThrow()
+        }
+        return timing
+    }
+
+    @Test
+    fun `a set logged from the web is timed, and another workout's first set has no break`() {
+        fun start() = runBlocking {
+            (repo.createSessionUnlessLoaded("u-alex", null) as SwonalRepository.RemoteStart.Created).session.id
+                .also { repo.refreshAppState() }
+        }
+        val first = start()
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first)?.workSec)
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first)?.breakSec)
+        // A routine run from the web: another exercise than the one shown here, then its next set
+        liftAndRelease(50.0, reps = 4)
+        assertNull(logFromWeb(first, ROW, routine = false), "a free lift of another exercise isn't this lift")
+        assertNotNull(logFromWeb(first, ROW)?.workSec)
+        assertNull(logFromWeb(first, ROW), "nothing lifted since")
+        Thread.sleep(400)
+        liftAndRelease(50.0, reps = 4)
+        assertTrue((logFromWeb(first, ROW)?.breakSec ?: 9.0) in 0.3..2.0)
+        // The next lift can start while a set still saves
+        Thread.sleep(2_100)
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(first, ROW, whileSaving = { Thread.sleep(400); liftAndRelease(50.0, reps = 4) })?.workSec)
+        assertTrue((logFromWeb(first, ROW)?.breakSec ?: 9.0) in 0.3..2.0, "the break since the set that was saving")
+        // The same lifter's next workout starts with its first set already lifted
+        liftAndRelease(50.0, reps = 4)
+        val timing = logFromWeb(start())
+        assertNotNull(timing?.workSec)
+        assertNull(timing?.breakSec)
+        // Another workout starts, and its first lift, while a set of this one still saves
+        val old = runBlocking { repo.localEngine.getSessionState().activeSessionId!! }
+        var next = ""
+        liftAndRelease(50.0, reps = 4)
+        assertNotNull(logFromWeb(old, whileSaving = { next = start(); liftAndRelease(50.0, reps = 4) })?.workSec)
+        val first2 = logFromWeb(next)
+        assertNotNull(first2?.workSec)
+        assertNull(first2?.breakSec, "the break belongs to the workout before")
+    }
+
+    @Test
+    fun `a phone's routine starts its setup unless the rest timer is off`() {
+        repo.startCompanionSetup(90)
+        awaitTrue("setup counts down") { restLeft() in 80..90 }
+        awaitTrue("shown as setup, without the rest's countdown sounds") { repo.uiStateFlow.value.restIsSetup }
+        repo.skipRestTimer()
+        awaitTrue("over") { !repo.uiStateFlow.value.restIsSetup }
+        runBlocking { repo.localEngine.setRestTimerEnabled("u-alex", false) }
+        repo.startCompanionSetup(90)
+        Thread.sleep(300)
+        assertTrue(restLeft() <= 0)
+    }
+
+    @Test
+    fun `a zero setup time keeps the rest after the block before`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0)
+        val steps = Units.flattenTemplateBlocks(listOf(
+            WorkoutBlock(restSeconds = 45, items = listOf(item)), WorkoutBlock(restSeconds = 30, items = listOf(item), setupSeconds = 0)
+        ))
+        assertEquals(listOf(45, 30), steps.map { it.restSeconds })
+        assertEquals(0, steps[1].setupSeconds)
+    }
+
+    @Test
+    fun `setup time replaces the rest after the last side of a one-side set, not the switch`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0, perSide = true)
+        val steps = Units.flattenTemplateBlocks(listOf(
+            WorkoutBlock(restSeconds = 45, items = listOf(item)), WorkoutBlock(restSeconds = 30, items = listOf(item), setupSeconds = 90)
+        ))
+        assertEquals(listOf(10, 90, 10, 30), steps.map { it.restSeconds })
+        assertEquals(listOf(0, 0, 90, 0), steps.map { it.setupSeconds })
+    }
+
     @Test
     fun `a re-grip that counts nothing after the set leaves the set logged at the lift that counted`() {
         liftAndRelease(50.0, reps = 8)
@@ -386,9 +549,12 @@ class LoggedLiftWeightTest {
             try {
                 liftAndRelease(50.0, reps = 8)
                 awaitTrue("the release's auto-log waits") { busy.get() >= 1 }
-                // Meanwhile a lift at 70 counts a rep and is released
+                // Meanwhile a longer lift at 70 counts a rep and is released
                 turnDial(70.0)
-                liftAndRelease(70.0, reps = 1)
+                frame(on = true, lb = 70.0)
+                Thread.sleep(600)
+                frame(on = true, reps = 1, lb = 70.0)
+                frame(on = false, lb = 70.0)
             } finally {
                 logSetMutex.unlock()
             }
@@ -401,6 +567,8 @@ class LoggedLiftWeightTest {
         val set = loggedSets.first()
         assertEquals(8, set["repsCompleted"]!!.jsonPrimitive.int)
         assertEquals(50.0, set.weightLb())
+        val stored = runBlocking { repo.localEngine.db.getRecentSetLogsForExercise("u-alex", BENCH, 1) }.single()
+        assertTrue(stored.timing!!.workSec!! < 0.5, "${stored.timing}")
     }
 
     @Test
@@ -663,6 +831,7 @@ class LoggedLiftWeightTest {
 
     private companion object {
         const val BENCH = "ex-bench"
+        const val ROW = "ex-row"
 
         val SEED = """
             {
@@ -671,7 +840,8 @@ class LoggedLiftWeightTest {
                 { "id": "u-sam", "name": "Sam", "avatarColor": "#F97316", "weightUnit": "LB" }
               ],
               "exercises": [
-                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+                { "id": "ex-row", "name": "Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
               ]
             }
         """.trimIndent()

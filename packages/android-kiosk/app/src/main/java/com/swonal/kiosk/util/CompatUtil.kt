@@ -100,6 +100,10 @@ object IsoTime {
             }
     }
 
+    /** YYYY-MM-DD where the machine stands. */
+    fun todayLocalDate(epochMs: Long = System.currentTimeMillis()): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochMs))
+
     fun nowIso(): String = formatUtc(System.currentTimeMillis())
 
     fun formatUtc(epochMs: Long): String = UTC_FORMAT.get()!!.format(Date(epochMs))
