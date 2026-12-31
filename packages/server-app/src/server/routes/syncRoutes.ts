@@ -985,7 +985,7 @@ export async function applySyncBundle(
           if (exists.sessionId === log.sessionId) {
             const timingJson = exists.timingJson == null ? storedSetTiming(log.timingJson) : null;
             const repsJson = exists.repsJson == null ? storedSetReps(log.repsJson) : null;
-            const rpe = exists.rpe == null ? toldRpe(log.rpe) : null;
+            const rpe = toldRpe(exists.rpe) === null ? toldRpe(log.rpe) : null;
             if (timingJson || repsJson || rpe !== null) {
               await tx.setLog.update({
                 where: { id: log.id },

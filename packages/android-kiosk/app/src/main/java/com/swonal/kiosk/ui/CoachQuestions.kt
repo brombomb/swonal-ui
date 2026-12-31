@@ -10,6 +10,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -19,8 +22,8 @@ internal class CoachQuestions(private val repo: SwonalRepository, private val vi
 
     fun observe(scope: CoroutineScope) {
         scope.launch {
-            repo.setsLoggedFlow.collectLatest {
-                val session = repo.uiStateFlow.value.sessionState.activeSessionId
+            // Also when another workout is shown: one picked up again has its sets already
+            combine(repo.setsLoggedFlow, repo.uiStateFlow.map { it.sessionState.activeSessionId }.distinctUntilChanged()) { _, id -> id }.collectLatest { session ->
                 sets = try {
                     session?.let { id -> withContext(Dispatchers.IO) { repo.localDb.getSessionWithLogs(id) } }?.setLogs.orEmpty()
                 } catch (e: CancellationException) {

@@ -155,7 +155,12 @@ internal class RepMotion {
             timeAt[i] = nowMs
             samples++
         }
-        if (direction > 0) rising(s, left, right, vl, vr, nowMs) else falling(s, left, right, nowMs)
+        if (direction > 0) rising(s, left, right, nowMs) else falling(s, left, right, nowMs)
+        // After it, so the reading a pull starts with counts: a quick one can have no faster
+        if (direction > 0) pull?.let {
+            it.leftPeak = max(it.leftPeak, vl)
+            it.rightPeak = max(it.rightPeak, vr)
+        }
     }
 
     private fun bottomAt(s: Double, left: Double, right: Double, nowMs: Long) {
@@ -167,7 +172,7 @@ internal class RepMotion {
         leaveLowMs = nowMs
     }
 
-    private fun rising(s: Double, left: Double, right: Double, vl: Double, vr: Double, nowMs: Long) {
+    private fun rising(s: Double, left: Double, right: Double, nowMs: Long) {
         val p = pull ?: return
         if (s > highMark + STEP) {
             highMark = s
@@ -176,8 +181,6 @@ internal class RepMotion {
         p.high = max(p.high, s)
         p.leftHigh = max(p.leftHigh, left)
         p.rightHigh = max(p.rightHigh, right)
-        p.leftPeak = max(p.leftPeak, vl)
-        p.rightPeak = max(p.rightPeak, vr)
         if (s >= p.high - STEP) p.leaveTopMs = nowMs
         if (s > p.high - TURN) return
         direction = -1

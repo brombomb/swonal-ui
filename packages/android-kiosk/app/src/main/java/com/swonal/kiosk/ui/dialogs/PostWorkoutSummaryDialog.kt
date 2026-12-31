@@ -62,6 +62,8 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
     private var motion: SummaryMotion? = null
     private var breakdownExpanded = false
+    /** How hard the last set was, told here: the summary was made before it. 0 = not told. */
+    private var lastSetRpe = 0
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -82,6 +84,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         val v = SummaryViews(requireContext(), palette)
         val motion = SummaryMotion(enabled = savedInstanceState == null).also { this.motion = it }
         breakdownExpanded = savedInstanceState?.getBoolean(STATE_BREAKDOWN_EXPANDED, false) ?: false
+        lastSetRpe = savedInstanceState?.getInt(STATE_LAST_SET_RPE) ?: 0
 
         val root = v.card()
 
@@ -106,8 +109,18 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         }
         val durationSec = computeDurationSec(session.startedAt, session.completedAt)
-        val rpeValues = ownSets.mapNotNull { it.rpe }
-        val avgRpe = if (rpeValues.isNotEmpty()) String.format(Locale.US, "%.1f", rpeValues.average()) else "—"
+        fun avgRpe(): String {
+            val told = ownSets.mapNotNull { it.rpe } + listOfNotNull(lastSetRpe.takeIf { it > 0 }?.toDouble())
+            return if (told.isNotEmpty()) String.format(Locale.US, "%.1f", told.average()) else "—"
+        }
+
+        fun statStrip() = v.statStrip(listOf(
+            StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
+            StatCell("SETS", "$totalSets", "Sets"),
+            StatCell("REPS", "$totalReps", "Reps"),
+            StatCell("AVG RPE", avgRpe(), "Average RPE")
+        ))
+        var strip = statStrip()
 
         val header = v.header(
             session.template?.name ?: "Free Lift Session",
@@ -120,13 +133,15 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         content.addView(hero)
         // The earlier workout's volume counts the owner's own live sets, so this one counts the same sets.
         VsLastTimeChip.attach(this, hero, session, ownSets.sumOf { setVolumeLb(it) }, repo, v)
-        ownSets.maxByOrNull { it.timestamp }?.takeIf { it.rpe == null && HistoryRules.totalReps(it.repsCompleted, it.assistedReps) > 0 }?.let { content.addView(effortRow(it, ui.exercises, v)) }
-        content.addView(v.statStrip(listOf(
-            StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
-            StatCell("SETS", "$totalSets", "Sets"),
-            StatCell("REPS", "$totalReps", "Reps"),
-            StatCell("AVG RPE", avgRpe, "Average RPE")
-        )))
+        ownSets.maxByOrNull { it.timestamp }?.takeIf { it.rpe == null && HistoryRules.totalReps(it.repsCompleted, it.assistedReps) > 0 }?.let { last ->
+            content.addView(effortRow(last, ui.exercises, v) {
+                val at = content.indexOfChild(strip)
+                content.removeViewAt(at)
+                strip = statStrip()
+                content.addView(strip, at)
+            })
+        }
+        content.addView(strip)
         if (prHits.isNotEmpty()) {
             content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit, isBarMove) }, motion))
         }
@@ -244,18 +259,24 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
     }
 
     /** The workout's last set, which no rest followed to ask about it in. Leaving it unanswered is fine. */
-    private fun effortRow(last: SetLog, exercises: List<Exercise>, v: SummaryViews): View {
+    private fun effortRow(last: SetLog, exercises: List<Exercise>, v: SummaryViews, onRated: () -> Unit): View {
         val name = exercises.firstOrNull { it.id == last.exerciseId }?.name ?: last.exercise?.name
         val row = v.horizontal().apply { layoutParams = v.matchWidth(8) }
         val box = v.vertical().apply { layoutParams = v.matchWidth(SummaryViews.SECTION_GAP_DP) }
         val title = v.text(if (name.isNullOrBlank()) "How hard was the last set?" else "$name, last set: how hard was it?", FOOTER_TEXT_SP, SwonalFonts.sansBold(requireContext()), v.p.textPrimary)
         box.addView(title)
+        fun showRated() {
+            val word = Effort.CHOICES.firstOrNull { it.first == lastSetRpe }?.second ?: return
+            // Stays where it is: a window that shrinks moves the other buttons under the finger
+            for (i in 0 until row.childCount) row.getChildAt(i).apply { isEnabled = false; alpha = if (Effort.CHOICES[i].first == lastSetRpe) 1f else 0.35f }
+            title.text = "Last set: ${word.lowercase(Locale.US)} ($lastSetRpe)"
+        }
         Effort.CHOICES.forEach { (rpe, word) ->
             row.addView(makePillButton("$rpe\n$word") {
                 repo.rateSet(last.id, rpe)
-                // Stays where it is: a window that shrinks moves the other buttons under the finger
-                for (i in 0 until row.childCount) row.getChildAt(i).apply { isEnabled = false; alpha = if (Effort.CHOICES[i].first == rpe) 1f else 0.35f }
-                title.text = "Last set: ${word.lowercase(Locale.US)} ($rpe)"
+                lastSetRpe = rpe
+                showRated()
+                onRated()
             }.apply {
                 textSize = 13f
                 maxLines = 2
@@ -264,6 +285,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
                 layoutParams = LinearLayout.LayoutParams(0, dp(FOOTER_HEIGHT_DP), 1f).apply { marginEnd = if (rpe < 10) dp(6) else 0 }
             })
         }
+        showRated()
         box.addView(row)
         return box
     }
@@ -271,6 +293,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(STATE_BREAKDOWN_EXPANDED, breakdownExpanded)
+        outState.putInt(STATE_LAST_SET_RPE, lastSetRpe)
     }
 
     override fun onDestroyView() {
@@ -302,6 +325,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         private const val ARG_SESSION_JSON = "session_json"
         private const val ARG_PRS_JSON = "prs_json"
         private const val STATE_BREAKDOWN_EXPANDED = "breakdown_expanded"
+        private const val STATE_LAST_SET_RPE = "last_set_rpe"
 
         private const val CARD_PADDING_DP = 24
         private const val FOOTER_HEIGHT_DP = 56

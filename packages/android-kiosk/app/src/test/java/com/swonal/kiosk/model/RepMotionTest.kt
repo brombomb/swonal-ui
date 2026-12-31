@@ -69,6 +69,17 @@ class RepMotionTest {
     }
 
     @Test
+    fun `a pull fastest at its start has that speed`() {
+        start()
+        move(0.12, 20.0, 20.0)
+        move(2.0, 20.0, 20.0)
+        reps = 1
+        move(1.0, -40.0, -40.0)
+        frame(on = false)
+        assertTrue(rows().single().leftPeak > 60, "${rows()}")
+    }
+
+    @Test
     fun `the count can come at the top, at the bottom, or two at once`() {
         start()
         move(1.0, 40.0, 40.0)
