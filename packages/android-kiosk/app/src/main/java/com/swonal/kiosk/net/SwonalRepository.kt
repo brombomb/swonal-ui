@@ -3609,8 +3609,8 @@ class SwonalRepository(
             // for the rep cue below.
             val repsBefore = setRepTracker.setReps
             val generationBefore = setRepTracker.generation
-            // A paused set goes on from its held count at the same load: in Free Lift until it is logged, on a
-            // routine step while below its target. Off the Tonal a later engagement's count replaces it, as in Free
+            // A paused set goes on from its held count: in Free Lift at the same load until it is logged, on a routine
+            // step also at a changed weight ([MixedWeightSet]) while below its target. Off the Tonal a later engagement's count replaces it, as in Free
             // Lift on a one-side move: the next engagement may be the other side, and 10 + 10 is not a set of 20.
             val continueBelow = when {
                 OffTonal.isOffTonal(ui.activeExercise) -> null
@@ -3622,12 +3622,12 @@ class SwonalRepository(
             val paused = continueBelow != null && repsBefore in 1 until continueBelow
             val setReps = if (live) setRepTracker.onFrame(
                 frame.repCount, setKeyOf(ui), frame.weightEnabled, continueBelow,
-                frame.targetWeightLb, frame.profileMode, frame.modifierPct
+                frame.targetWeightLb, frame.profileMode, frame.modifierPct, anyWeight = ui.currentStep != null
             ) else setRepTracker.setReps
             if (live) {
                 setTimingTracker.onFrame(
                     frame.weightEnabled, setRepTracker.countedReps, setRepTracker.generation, setRepTracker.countId,
-                    arrivedAtMs, setRepTracker.carriedReps
+                    frame.targetWeightLb, arrivedAtMs, setRepTracker.carriedReps
                 )
                 val clock = assistedRepClockForTest
                 assistedRepTracker.onFrame(
@@ -9388,7 +9388,9 @@ class SwonalRepository(
         at: LiftAtLog,
         loggedLift: RememberedLift?,
         setGenerationAtLog: Long,
-        fullReps: Int? = null
+        fullReps: Int? = null,
+        /** The reps done before the weight was changed ([MixedWeightSet]): for Auto-Adjust, as those before a pause. */
+        earlierReps: Int = 0
     ): RememberedLift? {
         val engagedLiftLogged = at.engaged && at.lifterId == lifterId && at.exerciseId == exercise.id
         // Saved, whether or not this log ends the set: reps after the next re-grip never add to them
@@ -9416,6 +9418,7 @@ class SwonalRepository(
                 ?.takeIf { it.liftId == at.liftId && it.lifterId == lifterId && it.exerciseId == exercise.id }
                 ?.copy(reps = reps, logged = true, adjustReps = fullReps)
         }?.takeIf { it.liftId != 0L && it.liftId != lastLoggedLiftId && it.lifterId == lifterId && it.exerciseId == exercise.id }
+            ?.let { if (earlierReps > it.pausedReps) it.copy(pausedReps = earlierReps) else it }
         // A lift built here (logged mid-lift) gets its Auto-Adjust fields now; a released or prompted one has them
         val noted = lift?.let {
             val fields = if (at.engaged && loggedLift == null) withAutoFieldsLocked(it, step, _uiStateFlow.value) else it
@@ -9446,7 +9449,7 @@ class SwonalRepository(
             val side2 = side2Of(step)
             if (mark != null && side2 != null) autoSetLiftedUnread[lifterId] = AutoWeightMark(side2, mark.fallbackLb)
         }
-        step?.let { noteSideLoggedLocked(lifterId, it, fullReps ?: reps, noted?.pausedReps ?: 0, noted?.liftId ?: 0L) }
+        step?.let { noteSideLoggedLocked(lifterId, it, fullReps ?: reps, noted?.pausedReps ?: earlierReps, noted?.liftId ?: 0L) }
         return noted
     }
 
@@ -13036,11 +13039,14 @@ class SwonalRepository(
                 val setup = step?.setupSeconds ?: 0
                 t.copy(
                     plannedBreakSec = if (setup > 0) setup else before?.restSeconds,
-                    breakKind = if (setup > 0) SetTiming.SETUP else before?.let { SetTiming.REST }
+                    breakKind = if (setup > 0) SetTiming.SETUP else before?.let { SetTiming.REST },
+                    // Of the reps as logged
+                    parts = MixedWeightSet.of(t.parts, split.fullReps)?.parts
                 )
             }
+            val mixed = MixedWeightSet.of(timing?.parts, split.fullReps)
             // Done off the Tonal: the weight the lifter entered, in standard at 0%.
-            val loggedWeightLb = offTonalLogWeightLb ?: lifted?.weightLb ?: loadShown.targetWeightLb
+            val loggedWeightLb = offTonalLogWeightLb ?: mixed?.weightLb ?: lifted?.weightLb ?: loadShown.targetWeightLb
             val loggedMode = if (offTonalLogWeightLb != null) STANDARD_PROFILE else lifted?.mode ?: loadShown.profileMode
             val loggedModifierPct = if (offTonalLogWeightLb != null) 0 else lifted?.modifierPct ?: loadShown.modifierPct
             // A routine's next step, for a Work-In partner's weight: the exercise, mode and % they lift
@@ -13089,6 +13095,7 @@ class SwonalRepository(
                     assistedReps = split.assistedReps,
                     assistedVolumeLb = split.assistedVolumeLb,
                     timing = timing,
+                    fullVolumeLb = mixed?.volumeLb,
                     onCommitted = { outcome ->
                         savedOutcome = outcome
                         committed = true
@@ -13142,7 +13149,7 @@ class SwonalRepository(
                 } else {
                     rememberLoggedLocked(
                         user.id, exercise, step, loadShown, liftAtLog.accessory, reps, liftLogged.withoutReleased(), lifted, genAtLog,
-                        split.fullReps
+                        split.fullReps, mixed?.earlierReps ?: 0
                     )
                 }
                 // A Work-In rotation loads the partner: the launch restore never moves the screen after it.
@@ -13812,6 +13819,9 @@ class SwonalRepository(
                     }
                 )
             }
+            // Reps before its weight changed help meet the rep goal, as those before a pause do, but never raise the weight
+            val pausedReps =
+                maxOf(autoPausedReps, MixedWeightSet.of(saved.setLog.timing?.parts, saved.setLog.repsCompleted)?.earlierReps ?: 0)
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber, side)
@@ -13853,17 +13863,17 @@ class SwonalRepository(
                         remoteExerciseName = ex.name
                         remoteNoted = rememberLoggedLocked(
                             lifterId, ex, ui.currentStep, liftFrameAtLog, liftAtLog.accessory ?: attachmentOwedFor(ex, ui),
-                            saved.setLog.repsCompleted, liftAtLog, loggedLift = null, setGenerationAtLog = atLog.generation
+                            saved.setLog.repsCompleted, liftAtLog, loggedLift = null, setGenerationAtLog = atLog.generation, earlierReps = pausedReps
                         )
                         noteFirstSetLoggedLocked(lifterId, ex.id, ui.currentStep)
                     }
 
                     // A Companion-run routine's AUTO set: also its AUTO weight's memory (the kiosk shows no step).
                     val autoSide = autoStep?.copy(setNumber = setNumber, side = side)
-                    remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoSide, autoPausedReps, ui) }
+                    remoteNoted = remoteNoted?.let { rememberCompanionAutoLocked(it, autoSide, pausedReps, ui) }
                     if (autoSide != null && ui.routineSteps.isEmpty()) {
                         noteSideLoggedLocked(
-                            lifterId, autoSide, saved.setLog.repsCompleted, autoPausedReps, remoteNoted?.liftId ?: 0L
+                            lifterId, autoSide, saved.setLog.repsCompleted, pausedReps, remoteNoted?.liftId ?: 0L
                         )
                     }
                     // With no lift to remember, still its exercise's first logged set for "First Set Only". After the

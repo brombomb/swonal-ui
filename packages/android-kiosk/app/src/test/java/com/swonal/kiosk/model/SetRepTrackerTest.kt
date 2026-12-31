@@ -305,6 +305,21 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `with anyWeight a paused set goes on at a changed weight, not in another mode`() {
+        val tracker = SetRepTracker()
+        fun lift(reps: Int, lb: Double, mode: String = "standard"): Int {
+            for (r in 0..reps) tracker.onFrame(r, KEY, true, 12, lb, mode, 0, anyWeight = true)
+            return tracker.onFrame(0, KEY, false, 12, lb, mode, 0, anyWeight = true)
+        }
+        assertEquals(4, lift(4, 30.0))
+        assertEquals(6, lift(2, 30.0))
+        assertEquals(9, lift(3, 35.0))
+        assertEquals(6, tracker.pausedReps)
+        assertEquals(10, lift(1, 35.0))
+        assertEquals(1, lift(1, 35.0, "chains"), "another mode is a set of its own")
+    }
+
+    @Test
     fun `a board that restarts its count with the weight on replaces the held count`() {
         val tracker = SetRepTracker()
         for (r in listOf(0, 1, 2, 3, 0, 1)) tracker.onFrame(r, KEY, true, 8, 40.0, "standard", 0)

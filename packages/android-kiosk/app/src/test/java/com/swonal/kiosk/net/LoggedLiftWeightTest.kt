@@ -192,7 +192,7 @@ class LoggedLiftWeightTest {
     }
 
     @Test
-    fun `a weight changed during the set is logged at the weight released, not the dial turned after it`() {
+    fun `a weight changed during the set is logged as it was lifted, not at the dial turned after it`() {
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "t-test", userId = "u-alex", name = "Test",
@@ -214,7 +214,9 @@ class LoggedLiftWeightTest {
         val set = logSet()
         assertEquals(1, loggedSets.size, "only the tap logged")
         assertEquals(8, set["repsCompleted"]!!.jsonPrimitive.int)
-        assertEquals(55.0, set.weightLb())
+        // 3 at 50, 5 at 55: never 8 at 55
+        assertEquals(50.0, set.weightLb())
+        assertEquals(3 * 50.0 + 5 * 55.0, set["volumeLb"]!!.jsonPrimitive.double)
         assertEquals(BENCH, set["exerciseId"]!!.jsonPrimitive.content)
     }
 

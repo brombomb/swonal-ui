@@ -19,8 +19,9 @@ package com.swonal.kiosk.model
  * - Except a paused set: in Free Lift until it is logged, on a routine step while the held count is
  *   below the step's target ([onFrame]'s `continueBelow`), an engagement at the same load as the one
  *   released (weight, mode, modifier) goes on counting from the held count, its correction kept (the
- *   lifter turned the weight off to reset their stance). Not at another load (the reps would be logged
- *   at a load they weren't lifted at), not for a count that was logged while its set went on
+ *   lifter turned the weight off to reset their stance). At another weight only on a routine step ([onFrame]'s
+ *   `anyWeight`; [SetTimingTracker] keeps which reps were done at which), never in another mode or modifier, not for a
+ *   count that was logged while its set went on
  *   ([noteLogged]), and not when the board restarted its count without the weight going off.
  * - [reset] (a set was logged, reps were reset, a workout started or ended) and a change of [setKey]
  *   (user, routine step or exercise changed, see [setKeyOf]) start a new set at 0. Whatever the board still shows at that moment (a set
@@ -156,6 +157,7 @@ class SetRepTracker {
      *   (off the Tonal, or a step whose set is already logged): never.
      * @param targetLb the frame's target weight, with its [mode] and [modifierPct]: a set only
      *   continues at the load it was released at.
+     * @param anyWeight a set also continues when only the weight was changed.
      * @return the current set's reps after this frame.
      */
     fun onFrame(
@@ -165,7 +167,8 @@ class SetRepTracker {
         continueBelow: Int? = null,
         targetLb: Double = 0.0,
         mode: String? = null,
-        modifierPct: Int = 0
+        modifierPct: Int = 0,
+        anyWeight: Boolean = false
     ): Int {
         val reps = boardReps.coerceAtLeast(0)
         onSetKey(setKey)
@@ -180,7 +183,7 @@ class SetRepTracker {
             if (lastCounted <= 0 || (heldAcrossRelease && weightOn && counted < lastCounted)) {
                 val continues = heldAcrossRelease && !loggedInPart &&
                     continueBelow != null && setReps > 0 && setReps < continueBelow &&
-                    targetLb == releasedLb && mode == releasedMode && modifierPct == releasedModifierPct
+                    (anyWeight || targetLb == releasedLb) && mode == releasedMode && modifierPct == releasedModifierPct
                 if (continues) {
                     // A paused set: count on from what it held, correction included.
                     carriedReps = countedReps

@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.util.IdleActivityTracker
@@ -194,6 +195,29 @@ class CompanionAutoRememberTest {
             autoStep = """{"targetReps":8,"mode":"standard","modifierPct":0,"pausedReps":6}"""))
         awaitTrue("AUTO weight saved") { savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.lastReps == 8 }
         assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(8))?.weightLb)
+    }
+
+    @Test
+    fun `a Companion's set whose weight changed partway is saved as lifted, and never raises the weight it ended at`() {
+        autoAdjust(true)
+        val sessionId = companionRowLifted(reps = 8)
+        val parts = ""","weightParts":[{"weightLb":45,"reps":4},{"weightLb":50,"reps":8}]"""
+        assertEquals(201, postSet(sessionId, reps = 12, autoStep = """{"targetReps":10,"mode":"standard","modifierPct":0}""", assisted = parts))
+        val set = runBlocking { repo.localEngine.listSessions("u-alex") }.flatMap { it.setLogs }.single()
+        assertEquals(listOf(45.0, 580.0), listOf(set.weightLb, set.volumeLb))
+        assertEquals(listOf(SetTiming.Part(45.0, 4), SetTiming.Part(50.0, 8)), set.timing?.parts)
+        settleSaves()
+        // Its 12 meet the goal of 10, but only 8 of them were at 50 lb: 50 stays
+        assertEquals(50.0, savedPref("u-alex", ROW, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Companion's malformed weight parts are ignored, and the set still logged as sent`() {
+        val sessionId = companionRowLifted(reps = 8)
+        assertEquals(201, postSet(sessionId, reps = 8, autoStep = null, assisted = ""","weightParts":[{"weightLb":"45","reps":4},{"weightLb":50,"reps":4}]"""))
+        val set = runBlocking { repo.localEngine.listSessions("u-alex") }.flatMap { it.setLogs }.single()
+        assertEquals(listOf(50.0, 400.0), listOf(set.weightLb, set.volumeLb))
+        assertNull(set.timing?.parts)
     }
 
     @Test

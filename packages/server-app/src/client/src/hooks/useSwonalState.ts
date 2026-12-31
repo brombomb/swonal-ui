@@ -1762,7 +1762,9 @@ export function useSwonalState() {
               pausedSetRef.current.inRoutine,
               repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore)
             );
-            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
+            const setReps = trackSetReps(
+              setRepTrackerRef.current, frame, setKeyRef.current, continueBelow, pausedSetRef.current.inRoutine
+            );
             publishSetReps(setReps);
             intervalFrame.current(frame);
             if (!frame.snapshot) {
@@ -2788,6 +2790,7 @@ export function useSwonalState() {
         return 'needs_reps';
       }
       const repsCompleted = decision.reps;
+      const weightParts = isOffTonal(activeExercise) ? null : setRepTrackerRef.current.weightParts(repsCompleted);
       let sessionId = sessionState.activeSessionId;
       // The Free Lift side tag's side for this set (null in a routine, or on a move that isn't one-side).
       const loggedFreeLiftSide = currentStep ? null : freeLiftSetSide(activeExercise, freeLiftSide);
@@ -2819,7 +2822,10 @@ export function useSwonalState() {
 
       // Off the Tonal: the step's own weight (the one picked up); the motor only had its lowest. Worked out once, for
       // the log and the workout summary's PR alike.
-      const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
+      // A set whose weight changed partway counts at its lightest, as it is saved (the server works out the volume).
+      const loggedWeight = weightParts
+        ? Math.min(...weightParts.map((p) => p.weightLb))
+        : loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2831,6 +2837,7 @@ export function useSwonalState() {
           mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,
           modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
           weightLb: loggedWeight,
+          ...(weightParts ? { weightParts } : {}),
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).

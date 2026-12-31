@@ -9,7 +9,7 @@ import {
 export { setOfRows };
 import { clampAssistedReps } from '../setVolume';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
-import { parseSetTiming } from '../setTiming';
+import { parseSetTiming, partsOfSet } from '../setTiming';
 import { exercisesWithChangedSets, LIVE_SESSION, LIVE_SET } from './historyEdits';
 import {
   computeOverloadSuggestion,
@@ -124,6 +124,10 @@ const NOTES = {
     'off mid-set), repsSec (first counted rep to last), breakSec (weight off after the set before to weight on), ' +
     'plannedBreakSec and breakKind (setup = equipment change before a new group, else rest). ' +
     'No timing = not measured.',
+  parts:
+    'parts on a set lists its reps at each weight, in order, when the weight was changed during the set. weight is then the ' +
+    'lightest of them (so a record never counts reps not done at a weight) and totalVolume counts what was really lifted. ' +
+    'Judge such a set by its parts, not by weight x reps. No parts = one weight.',
   repsInReserve:
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
   sides:
@@ -654,6 +658,7 @@ export async function getWorkoutHistory(params: {
       rir?: number;
       likelyBothSides?: true;
       timing?: Record<string, unknown>;
+      parts?: Array<{ weight: number; reps: number }>;
     };
     const perSet = sets.map((s) => {
       const step = matches.get(s.id);
@@ -676,7 +681,10 @@ export async function getWorkoutHistory(params: {
       const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps, side);
       if (bothSides) o.likelyBothSides = true;
       const timing = parseSetTiming(s.timingJson);
-      if (timing) o.timing = Object.fromEntries(Object.entries(timing).filter(([, v]) => v != null));
+      const parts = partsOfSet(timing, s);
+      if (parts) o.parts = parts.map((p) => ({ weight: w(p.weightLb), reps: p.reps }));
+      const measured = Object.entries(timing ?? {}).filter(([k, v]) => k !== 'parts' && v != null);
+      if (measured.length > 0) o.timing = Object.fromEntries(measured);
       return { row: s, step, targetReps, targetWeightLb, bothSides, out: o };
     });
     const planSource: PlanSource | 'mixed' =

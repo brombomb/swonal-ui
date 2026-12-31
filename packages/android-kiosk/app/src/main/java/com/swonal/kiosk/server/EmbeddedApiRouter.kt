@@ -31,11 +31,13 @@ import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArchivedFilter
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.MixedWeightSet
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetPlan
+import com.swonal.kiosk.model.SetRepsPolicy
 import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
@@ -1068,11 +1070,16 @@ class EmbeddedApiRouter(
         var timing: SetTiming? = null
         val plannedBreakSec = (b["plannedBreakSec"] as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..3600 }
         val breakKind = (b["breakKind"] as? JsonPrimitive)?.contentOrNull?.takeIf { it == SetTiming.SETUP || it == SetTiming.REST }
+        // The Companion's own count by weight; none (an older client): all the reps it sends were at the weight it sends
+        val mixed = MixedWeightSet.of((b["weightParts"] as? JsonArray)?.let(::companionWeightParts), repsCompleted)
         val res = repo.logRemoteSet(
             sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber, partnerNextStep, autoStep, autoPausedReps,
             side = plan.side,
             companionRoutine = inRoutine,
-            onTiming = { timing = it?.copy(plannedBreakSec = plannedBreakSec, breakKind = breakKind) }
+            onTiming = {
+                timing = it?.copy(plannedBreakSec = plannedBreakSec, breakKind = breakKind, parts = mixed?.parts)
+                    ?: mixed?.let { m -> SetTiming(parts = m.parts) }
+            }
         ) { lifterId ->
             val logged = engine.logSet(
                 sessionId = sessionId,
@@ -1081,7 +1088,7 @@ class EmbeddedApiRouter(
                 setNumber = setNumber,
                 mode = mode,
                 modifierPct = modifierPct,
-                weightLb = weightLb,
+                weightLb = mixed?.weightLb ?: weightLb,
                 repsCompleted = repsCompleted,
                 rpe = rpe,
                 restSeconds = restSeconds,
@@ -1090,6 +1097,7 @@ class EmbeddedApiRouter(
                 partnerNextStep = partnerNextStep,
                 plan = plan,
                 timing = timing,
+                fullVolumeLb = mixed?.volumeLb,
                 // Lighter reps an assist gave the set (same keys as server-app); absent, null, not a number
                 // or not a whole count = not measured. Out-of-range values are clamped like repsCompleted (SetVolume),
                 // where server-app answers 400.
@@ -1105,6 +1113,19 @@ class EmbeddedApiRouter(
         repo.noteSetLoggedElsewhere(res, kioskLocked)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
+    }
+
+    /** A logged set's `weightParts` ([{weightLb, reps}], server-app's WeightPartsSchema), or null if any of it is malformed. */
+    private fun companionWeightParts(a: JsonArray): List<SetTiming.Part>? {
+        if (a.size > SetTiming.MAX_PARTS) return null
+        return a.map { el ->
+            val o = el as? JsonObject ?: return null
+            SetTiming.Part(
+                (o["weightLb"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
+                    ?.takeIf { it in Units.MIN_WEIGHT_LB..Units.MAX_WEIGHT_LB } ?: return null,
+                (o["reps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it in 1..SetRepsPolicy.MAX_REPS } ?: return null
+            )
+        }
     }
 
     /**

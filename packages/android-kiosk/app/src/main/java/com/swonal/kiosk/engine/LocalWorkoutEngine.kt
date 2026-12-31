@@ -907,6 +907,8 @@ class LocalWorkoutEngine(
         assistedVolumeLb: Double? = null,
         /** How long the set and the break before it took; null = not measured. */
         timing: SetTiming? = null,
+        /** The full-weight reps' volume when they were done at more than one weight ([MixedWeightSet]); null: all at [weightLb]. */
+        fullVolumeLb: Double? = null,
         /** Called once the set transaction commits, before rotation or other follow-up work. */
         onCommitted: (SwonalDatabase.DbLoggedSetOutcome) -> Unit = {}
     ): SetLogResponse {
@@ -914,7 +916,9 @@ class LocalWorkoutEngine(
         val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
         val safeAssistedReps = SetVolume.assistedReps(assistedReps, safeReps)
         val safeAssistedVolumeLb = SetVolume.assistedVolumeLb(safeWeight, safeAssistedReps, assistedVolumeLb)
-        val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb)
+        val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb) +
+            // The part above the set's weight, its lightest: never less than all reps at that
+            Math.round(((fullVolumeLb ?: 0.0) - safeWeight * safeReps).coerceAtLeast(0.0) * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val (state, revision) = withSessionStateLocked { it to workInRevision() }
         // An explicit lifter must be a live profile (the session owner included), as on the server.

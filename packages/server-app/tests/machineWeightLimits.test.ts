@@ -460,7 +460,7 @@ describe('askedPctForShown (a weight change starts from the % asked, as stock re
     expect(hook).toContain(
       'modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,\n          weightLb: loggedWeight,'
     );
-    expect(hook).toContain('const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
+    expect(hook).toContain('loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
     // The modifier buttons step the % shown and name it.
     const companion = read('../src/client/src/components/CompanionView.tsx');
     expect(companion).toContain('liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);');

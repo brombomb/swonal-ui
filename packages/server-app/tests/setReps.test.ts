@@ -485,6 +485,28 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       expect(engagement(t, 2, Infinity, LOAD, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(2);
     });
 
+    it('goes on at a changed weight on a routine step, and says which reps were done at which', () => {
+      const t = new SetRepTracker();
+      const lift = (reps: number, lb: number, mode = 'standard') => {
+        const load = { ...LOAD, target_weight_lb: lb, profile_mode: mode };
+        for (let r = 0; r <= reps; r++) t.onFrame(r, KEY, true, 12, load, true);
+        return t.onFrame(0, KEY, false, 12, load, true);
+      };
+      expect(lift(4, 30)).toBe(4);
+      expect(t.weightParts(4)).toBeNull();
+      expect(lift(2, 35)).toBe(6);
+      expect(t.pausedReps).toBe(4);
+      expect(lift(6, 35)).toBe(12);
+      expect(t.weightParts(12)).toEqual([{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 8 }]);
+      expect(t.weightParts(11)).toEqual([{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 7 }]);
+      expect(t.weightParts(4)).toBeNull();
+      t.reset();
+      expect(lift(3, 35)).toBe(3);
+      expect(t.weightParts(3)).toBeNull();
+      expect(lift(1, 35, 'chains')).toBe(1);
+      expect(t.weightParts(1)).toBeNull();
+    });
+
     it('goes on by the exercise: not off the Tonal, not on a one-side move in Free Lift', () => {
       const ex = (over: object) => ({ unilateral: false, ...over });
       expect(continueBelowOf(ex({ sides: 'together' }), false, null)).toBe(Infinity);

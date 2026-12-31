@@ -207,6 +207,28 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     expect(JSON.stringify(history)).toContain('"timing":{"workSec":32,"breakSec":48.5,"plannedBreakSec":45,"breakKind":"rest"}');
   });
 
+  it('saves a set whose weight changed partway at its lightest, with the volume lifted, and never a false record', async () => {
+    const sid = await newSession();
+    await prisma.personalRecord.deleteMany({ where: { userId, exerciseId } });
+    const weightParts = [{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 8 }];
+    const { setLog, totalVolume } = (await logSet(sid, { mode: 'standard', weightLb: 35, repsCompleted: 12, weightParts })) as {
+      setLog: { id: string; weightLb: number; volumeLb: number };
+      totalVolume: number;
+    };
+    expect([setLog.weightLb, setLog.volumeLb, totalVolume]).toEqual([30, 400, 400]);
+    expect(await prisma.personalRecord.findUniqueOrThrow({ where: { userId_exerciseId: { userId, exerciseId } } })).toMatchObject({
+      maxWeightLb: 30,
+      oneRepMaxEst: estimateOneRepMaxLb(30, 12),
+    });
+    const parts = '"parts":[{"weight":30,"reps":4},{"weight":35,"reps":8}]';
+    expect(JSON.stringify(await getWorkoutHistory({ userId, limit: 50 }))).toContain(parts);
+    // Edited since: the parts no longer say what it is
+    await prisma.setLog.update({ where: { id: setLog.id }, data: { repsCompleted: 10 } });
+    expect(JSON.stringify(await getWorkoutHistory({ userId, limit: 50 }))).not.toContain(parts);
+    await prisma.personalRecord.deleteMany({ where: { userId, exerciseId } });
+    await prisma.setLog.delete({ where: { id: setLog.id } });
+  });
+
   it('saves lighter reps apart, counts their volume, and keeps the record on full reps', async () => {
     const publish = vi.spyOn(homeAssistantBus, 'publishSessionEvent');
     try {

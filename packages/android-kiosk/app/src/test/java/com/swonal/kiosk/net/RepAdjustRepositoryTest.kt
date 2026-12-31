@@ -6,7 +6,9 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.model.CableData
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -581,7 +583,7 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
-    fun `Reset Reps and a re-grip at another weight clear the correction, a paused set keeps it`() = withRepo {
+    fun `Reset Reps clears the correction, a paused set keeps it, also at another weight`() = withRepo {
         startRoutine(targetReps = 10)
         lift(listOf(1, 2, 3, 4))
         repo.adjustSetReps(+1)
@@ -600,10 +602,53 @@ class RepAdjustRepositoryTest {
         assertEquals(5, repo.setRepCountFlow.value)
         assertEquals(1, repo.setRepAdjustmentFlow.value)
         weightOff()
-        // At another weight the new engagement's first rep replaces the held count and its +1.
+        // The weight changed in the pause: still the same set.
         lift(listOf(1), lb = 40.0)
-        assertEquals(1, repo.setRepCountFlow.value)
-        assertEquals(0, repo.setRepAdjustmentFlow.value)
+        assertEquals(6, repo.setRepCountFlow.value)
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
+    }
+
+    private suspend fun Harness.loggedSets() = repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }
+
+    @Test
+    fun `a routine set whose weight changed partway counts on, and is saved as it was lifted`() = withRepo {
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3, 4), lb = 30.0)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = 30.0))
+        lift((1..8).toList(), lb = 35.0)
+        assertEquals(12, repo.setRepCountFlow.value)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = 35.0))
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        val set = loggedSets().single()
+        assertEquals(12, set.repsCompleted)
+        assertEquals(30.0, set.weightLb, "never 12 reps at 35")
+        assertEquals(4 * 30.0 + 8 * 35.0, set.volumeLb)
+        assertEquals(listOf(SetTiming.Part(30.0, 4), SetTiming.Part(35.0, 8)), set.timing?.parts)
+        val record = repo.localEngine.getPrs("u-alex").single()
+        assertEquals(30.0, record.maxWeightLb)
+        assertEquals(Units.estimateEpley1Rm(30.0, 12), record.oneRepMaxEst)
+    }
+
+    @Test
+    fun `a weight changed while it is on is saved the same way, and a set at one weight has no parts`() = withRepo {
+        freeLift(calfId)
+        lift(listOf(1, 2, 3), lb = 20.0)
+        listOf(4, 5).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it, targetWeightLb = 25.0)) }
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = 25.0))
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        loggedSets().single().let {
+            assertEquals(20.0, it.weightLb)
+            assertEquals(110.0, it.volumeLb)
+        }
+        lift(listOf(1, 2, 3), lb = 25.0)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = 25.0))
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().size < 2) delay(20) }
+        val second = loggedSets().single { it.repsCompleted == 3 }
+        assertEquals(25.0, second.weightLb)
+        assertEquals(75.0, second.volumeLb)
+        assertEquals(null, second.timing?.parts)
     }
 
     @Test

@@ -139,7 +139,7 @@ describe("the web client's own weight controls off the Tonal", () => {
   });
 
   it("logs a set at the step's own weight, in standard", () => {
-    expect(hook).toContain('const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
+    expect(hook).toContain('loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);');
     expect(hook).toContain('weightLb: loggedWeight,');
     expect(hook).toContain("mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,");
   });

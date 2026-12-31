@@ -19,11 +19,17 @@ data class SetTiming(
     val breakSec: Double? = null,
     val plannedBreakSec: Int? = null,
     /** What the break was planned as: "setup" before a group's first set, else "rest". */
-    val breakKind: String? = null
+    val breakKind: String? = null,
+    /** Which weight the full-weight reps were done at, in order; only when it changed in the set. */
+    val parts: List<Part>? = null
 ) {
+    @Serializable
+    data class Part(val weightLb: Double, val reps: Int)
+
     private fun isValid(): Boolean =
         listOf(workSec, pausedSec, repsSec, breakSec).all { it == null || it >= 0.0 } &&
-            (plannedBreakSec ?: 0) >= 0 && (breakKind == null || breakKind == SETUP || breakKind == REST)
+            (plannedBreakSec ?: 0) >= 0 && (breakKind == null || breakKind == SETUP || breakKind == REST) &&
+            (parts == null || parts.size <= MAX_PARTS && parts.all { it.weightLb in 0.0..500.0 && it.reps in 0..SetRepsPolicy.MAX_REPS })
 
     fun toJson(): String = SwonalJson.encodeToString(this)
 
@@ -31,6 +37,7 @@ data class SetTiming(
         const val SETUP = "setup"
         const val REST = "rest"
         const val MAX_JSON = 4_000
+        const val MAX_PARTS = 50
 
         fun parse(json: String?): SetTiming? =
             json?.takeIf { it.length <= MAX_JSON }?.let { runCatching { SwonalJson.decodeFromString<SetTiming>(it) }.getOrNull() }
@@ -40,7 +47,7 @@ data class SetTiming(
 
 /**
  * Times the set [SetRepTracker] counts, from live frames. Only engagements that counted a rep belong to a set, so
- * trying the weight during a break is still the break. Allocates nothing per frame. Not thread-safe:
+ * trying the weight during a break is still the break. Allocates only when a rep is counted. Not thread-safe:
  * SwonalRepository calls it under its telemetry lock.
  */
 class SetTimingTracker {
@@ -62,13 +69,19 @@ class SetTimingTracker {
     /** The count held goes on from the replaced one after a pause: when that lift's weight came on, and its first rep. */
     private var resumedOn = NONE
     private var resumedRep = NONE
+    private var resumedAfterReps = 0
+    /** The reps held by the weight they were counted at, in order. */
+    private val parts = ArrayList<SetTiming.Part>()
     /** When the weight went off after the last set. */
     private var previousEnd = NONE
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
     private var endsAtRelease = false
 
     /** [carriedReps]: reps the count held goes on from after a pause ([SetRepTracker.carriedReps]). */
-    fun onFrame(weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0) {
+    fun onFrame(
+        weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, weightLb: Double, nowMs: Long,
+        carriedReps: Int = 0
+    ) {
         if (setGeneration != generation) {
             val lifted = firstOn != NONE
             generation = setGeneration
@@ -90,6 +103,7 @@ class SetTimingTracker {
                 // A paused set goes on: its times stay, unless what was held turns out to be logged ([logged])
                 resumedOn = if (weightOn && !weightWasOn) nowMs else engagedAt
                 resumedRep = nowMs
+                resumedAfterReps = carriedReps
             } else {
                 clear(0)
                 // Started over with the weight still on: the new count's work starts here
@@ -108,6 +122,11 @@ class SetTimingTracker {
             }
             if (firstRep == NONE) firstRep = nowMs
             lastRep = nowMs
+            countAt(weightLb, countedReps - lastCounted)
+        } else if (countedReps < lastCounted && parts.isNotEmpty()) {
+            val kept = MixedWeightSet.fit(parts, countedReps)
+            parts.clear()
+            parts += kept
         }
         lastCounted = countedReps
         if (!weightOn && weightWasOn) {
@@ -115,6 +134,15 @@ class SetTimingTracker {
             endsAtRelease = false
         }
         weightWasOn = weightOn
+    }
+
+    private fun countAt(weightLb: Double, reps: Int) {
+        val last = parts.lastOrNull()
+        if (last == null || (last.weightLb != weightLb && parts.size < SetTiming.MAX_PARTS)) {
+            parts += SetTiming.Part(weightLb, reps)
+        } else {
+            parts[parts.lastIndex] = SetTiming.Part(minOf(last.weightLb, weightLb), last.reps + reps)
+        }
     }
 
     /** The next set's break starts as the weight went off, or goes off if it is still on. */
@@ -138,6 +166,7 @@ class SetTimingTracker {
                 firstRep = resumedRep
                 pausedMs = 0L
                 resumedOn = NONE
+                dropFirst(resumedAfterReps)
             }
             return
         }
@@ -189,8 +218,18 @@ class SetTimingTracker {
             workSec = seconds(end - firstOn - pausedMs),
             pausedSec = seconds(pausedMs).takeIf { it > 0.0 },
             repsSec = seconds(lastRep - firstRep),
-            breakSec = if (previousEnd == NONE) null else seconds(firstOn - previousEnd)
+            breakSec = if (previousEnd == NONE) null else seconds(firstOn - previousEnd),
+            parts = parts.toList().takeIf { it.size > 1 }
         )
+    }
+
+    private fun dropFirst(reps: Int) {
+        var over = reps
+        while (over > 0 && parts.isNotEmpty()) {
+            val first = parts.removeAt(0)
+            if (first.reps > over) parts.add(0, first.copy(reps = first.reps - over))
+            over -= first.reps
+        }
     }
 
     private fun clear(counted: Int) {
@@ -202,11 +241,45 @@ class SetTimingTracker {
         pausedMs = 0L
         repsThisEngagement = false
         lastCounted = counted
+        parts.clear()
     }
 
     private fun seconds(ms: Long) = Math.round(ms.coerceAtLeast(0L) / 100.0) / 10.0
 
     private companion object {
         const val NONE = Long.MIN_VALUE
+    }
+}
+
+/**
+ * How a set whose weight changed partway is saved: at its lightest weight, which every rep was done at or above, with
+ * the volume really lifted. So a record, or a reader that doesn't know [SetTiming.parts], never sees reps at a weight
+ * they weren't done at. Mirrors server-app's `mixedWeightSet`.
+ */
+object MixedWeightSet {
+    data class Saved(val weightLb: Double, val volumeLb: Double, val parts: List<SetTiming.Part>) {
+        /** The reps before those at the weight the set ended at. */
+        val earlierReps: Int get() = parts.dropLast(1).sumOf { it.reps }
+    }
+
+    /** Null unless the [reps] full-weight reps logged were done at more than one weight. */
+    fun of(parts: List<SetTiming.Part>?, reps: Int): Saved? {
+        if (parts == null || parts.size < 2) return null
+        val fitted = fit(parts, reps)
+        if (fitted.distinctBy { it.weightLb }.size < 2) return null
+        return Saved(fitted.minOf { it.weightLb }, fitted.sumOf { it.weightLb * it.reps }, fitted)
+    }
+
+    /** [parts] summing to [reps]: a correction made by hand is taken from, or added to, the end. */
+    fun fit(parts: List<SetTiming.Part>, reps: Int): List<SetTiming.Part> {
+        val out = parts.filterTo(ArrayList()) { it.reps > 0 }
+        var over = out.sumOf { it.reps } - reps.coerceAtLeast(0)
+        while (over > 0) {
+            val last = out.removeAt(out.lastIndex)
+            if (last.reps > over) out += last.copy(reps = last.reps - over)
+            over = (over - last.reps).coerceAtLeast(0)
+        }
+        if (over < 0 && out.isNotEmpty()) out[out.lastIndex] = out.last().let { it.copy(reps = it.reps - over) }
+        return out
     }
 }

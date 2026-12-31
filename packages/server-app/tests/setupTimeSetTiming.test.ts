@@ -3,7 +3,7 @@ import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
 import type { WorkoutBlock } from '../src/client/src/types';
 import { plannedBreakForLog, restFieldForStep } from '../src/client/src/utils/setPlan';
 import { WorkoutBlockSchema } from '../src/server/mcp/mcpServer';
-import { parseSetTiming, storedSetTiming } from '../src/server/setTiming';
+import { mixedWeightSet, parseSetTiming, storedSetTiming } from '../src/server/setTiming';
 import { flattenPlanSteps } from '../src/server/services/workoutHistory';
 
 const item = (exerciseId: string, sets: number) => ({ exerciseId, sets, targetReps: 10, targetWeightLb: 30, mode: 'standard' as const, modifierPct: 0 });
@@ -79,6 +79,17 @@ describe('set timing', () => {
   it('nothing measured is stored as none, but a 0 is a measurement', () => {
     for (const json of ['{}', '{"other":1}', '{"workSec":null,"breakKind":null}']) expect(storedSetTiming(json)).toBeNull();
     expect(parseSetTiming('{"breakSec":0}')).toMatchObject({ breakSec: 0 });
+  });
+
+  it('works out a set whose weight changed partway as the kiosk does', () => {
+    const parts = [{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 8 }];
+    expect(mixedWeightSet(parts, 12)).toMatchObject({ weightLb: 30, volumeLb: 400 });
+    expect(mixedWeightSet(parts, 11)?.volumeLb).toBe(365);
+    expect(mixedWeightSet(parts, 13)?.volumeLb).toBe(435);
+    for (const [p, reps] of [[parts, 4], [parts, 0], [null, 12], [[parts[0], parts[0]], 8]] as const) {
+      expect(mixedWeightSet(p, reps)).toBeNull();
+    }
+    expect(parseSetTiming(storedSetTiming(JSON.stringify({ parts })))).toMatchObject({ parts });
   });
 
   it('stores what reads as timing, else nothing', () => {

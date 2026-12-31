@@ -10,7 +10,7 @@ class SetTimingTest {
     private var count = 1L
 
     private fun at(sec: Double, on: Boolean, reps: Int = 0) =
-        tracker.onFrame(on, reps, generation, count, (sec * 1000).toLong())
+        tracker.onFrame(on, reps, generation, count, 30.0, (sec * 1000).toLong())
 
     private fun take(sec: Double) = tracker.take(generation, count, (sec * 1000).toLong())
 
@@ -43,7 +43,7 @@ class SetTimingTest {
         val reps = SetRepTracker()
         fun frame(sec: Int, on: Boolean, board: Int) {
             reps.onFrame(board, "set", on)
-            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, 30.0, sec * 1000L)
         }
         fun taken(sec: Int) = tracker.take(reps.generation, reps.countId, sec * 1000L)
         frame(0, false, 0)
@@ -66,7 +66,7 @@ class SetTimingTest {
         val reps = SetRepTracker()
         fun frame(sec: Int, on: Boolean, board: Int, lb: Double = 40.0) {
             reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb)
-            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, lb, sec * 1000L, reps.carriedReps)
         }
         fun taken(sec: Int) = tracker.take(reps.generation, reps.countId, sec * 1000L)
         frame(0, false, 0)
@@ -102,7 +102,7 @@ class SetTimingTest {
         val reps = SetRepTracker()
         fun frame(sec: Int, on: Boolean, board: Int) {
             reps.onFrame(board, "set", on, continueBelow = 12, targetLb = 40.0)
-            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, 30.0, sec * 1000L, reps.carriedReps)
         }
         frame(0, false, 0)
         frame(10, true, 0)
@@ -122,7 +122,7 @@ class SetTimingTest {
         val reps = SetRepTracker()
         fun frame(sec: Int, on: Boolean, board: Int, lb: Double) {
             reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb)
-            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, lb, sec * 1000L, reps.carriedReps)
         }
         frame(0, false, 0, 40.0)
         frame(10, true, 0, 40.0)
@@ -133,6 +133,71 @@ class SetTimingTest {
         frame(57, false, 0, 50.0)
         assertEquals(1, reps.setReps)
         assertEquals(SetTiming(workSec = 15.0, repsSec = 0.0), tracker.take(reps.generation, reps.countId, 58_000L))
+    }
+
+    @Test
+    fun `reps are kept with the weight they were counted at, across a pause and with the weight on`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int, lb: Double) {
+            reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb, anyWeight = true)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, lb, sec * 1000L, reps.carriedReps)
+        }
+        frame(0, false, 0, 30.0)
+        frame(10, true, 0, 30.0)
+        for (r in 1..4) frame(10 + r, true, r, 30.0)
+        frame(20, false, 0, 30.0)
+        assertNull(tracker.take(reps.generation, reps.countId, 21_000L)?.parts, "one weight so far")
+        frame(30, true, 0, 35.0)
+        for (r in 1..3) frame(30 + r, true, r, 35.0)
+        frame(34, true, 4, 40.0)
+        frame(40, false, 0, 40.0)
+        assertEquals(8, reps.setReps)
+        val timing = tracker.take(reps.generation, reps.countId, 41_000L)
+        assertEquals(listOf(SetTiming.Part(30.0, 4), SetTiming.Part(35.0, 3), SetTiming.Part(40.0, 1)), timing?.parts)
+        assertEquals(10.0, timing?.pausedSec)
+        assertEquals(timing, SetTiming.parse(timing?.toJson()))
+        reps.reset()
+        frame(50, true, 1, 40.0)
+        assertNull(tracker.take(reps.generation, reps.countId, 51_000L)?.parts, "the next set starts over")
+    }
+
+    @Test
+    fun `reps another client logged are not among the parts of the count that went on`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int, lb: Double) {
+            reps.onFrame(board, "set", on, continueBelow = 12, targetLb = lb, anyWeight = true)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, lb, sec * 1000L, reps.carriedReps)
+        }
+        frame(0, false, 0, 30.0)
+        for (r in 0..4) frame(10 + r, true, r, 30.0)
+        frame(20, false, 0, 30.0)
+        val logged = reps.countId
+        for (r in 0..2) frame(30 + r, true, r, 35.0)
+        tracker.logged(logged, 33_000L)
+        assertNull(tracker.take(reps.generation, reps.countId, 34_000L)?.parts, "only the reps at 35 are left")
+    }
+
+    @Test
+    fun `a set at two weights is saved at the lightest, with the volume really lifted`() {
+        val parts = listOf(SetTiming.Part(30.0, 4), SetTiming.Part(35.0, 8))
+        MixedWeightSet.of(parts, 12)!!.let {
+            assertEquals(listOf(30.0, 400.0, 4.0), listOf(it.weightLb, it.volumeLb, it.earlierReps.toDouble()))
+        }
+        // A rep taken away or added by hand: at the weight the set ended at
+        assertEquals(365.0, MixedWeightSet.of(parts, 11)!!.volumeLb)
+        assertEquals(435.0, MixedWeightSet.of(parts, 13)!!.volumeLb)
+        assertNull(MixedWeightSet.of(parts, 4), "all of what is left was at one weight")
+        assertNull(MixedWeightSet.of(parts, 0))
+        assertNull(MixedWeightSet.of(null, 12))
+        assertNull(MixedWeightSet.of(listOf(SetTiming.Part(30.0, 4), SetTiming.Part(30.0, 4)), 8))
+        assertEquals(30.0, MixedWeightSet.of(listOf(SetTiming.Part(35.0, 8), SetTiming.Part(30.0, 4)), 12)!!.weightLb)
+    }
+
+    @Test
+    fun `parts out of range make the timing unreadable`() {
+        assertNull(SetTiming.parse("""{"workSec":3,"parts":[{"weightLb":-1.0,"reps":4}]}"""))
+        assertNull(SetTiming.parse("""{"workSec":3,"parts":[{"weightLb":30.0,"reps":501}]}"""))
+        assertEquals(2, SetTiming.parse("""{"parts":[{"weightLb":30.0,"reps":4},{"weightLb":35.0,"reps":8}]}""")?.parts?.size)
     }
 
     @Test
