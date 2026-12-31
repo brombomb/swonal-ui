@@ -36,6 +36,19 @@ export interface QueuedWorkoutPayload {
   queuedAt: string;
 }
 
+export interface PausedWorkoutSummary {
+  sessionId: string;
+  userId: string;
+  templateId: string | null;
+  templateName: string | null;
+  pausedAt: string;
+  stepIndex: number | null;
+  totalSteps: number | null;
+  exerciseId: string | null;
+  exerciseName: string | null;
+  setsLogged: number;
+}
+
 export interface SharedSessionState {
   activeUserId: string;
   partnerModeEnabled: boolean;
@@ -44,6 +57,7 @@ export interface SharedSessionState {
   activeSessionId: string | null;
   activeExerciseId: string | null;
   queuedWorkout: QueuedWorkoutPayload | null;
+  pausedWorkout: PausedWorkoutSummary | null;
   restTimerEndsAt: number | null;
 }
 
@@ -60,6 +74,7 @@ class SessionCoordinator extends EventEmitter {
     activeSessionId: null,
     activeExerciseId: null,
     queuedWorkout: null,
+    pausedWorkout: null,
     restTimerEndsAt: null,
   };
 
@@ -255,6 +270,22 @@ class SessionCoordinator extends EventEmitter {
 
   clearQueuedWorkout(): SharedSessionState {
     this.state.queuedWorkout = null;
+    this.emit('state_changed', this.getState());
+    return this.getState();
+  }
+
+  setPausedWorkout(paused: PausedWorkoutSummary | null): SharedSessionState {
+    const prev = this.state.pausedWorkout;
+    const same =
+      prev === paused ||
+      (prev !== null &&
+        paused !== null &&
+        prev.sessionId === paused.sessionId &&
+        prev.pausedAt === paused.pausedAt &&
+        prev.stepIndex === paused.stepIndex &&
+        prev.setsLogged === paused.setsLogged);
+    if (same) return this.getState();
+    this.state.pausedWorkout = paused;
     this.emit('state_changed', this.getState());
     return this.getState();
   }

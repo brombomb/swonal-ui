@@ -213,6 +213,9 @@ export interface WorkoutSession {
   templateId?: string | null;
   startedAt: string;
   completedAt?: string | null;
+  pausedAt?: string | null;
+  pausedStepIndex?: number | null;
+  pausedExerciseId?: string | null;
   totalVolume: number;
   template?: { name: string } | null;
   setLogs?: SetLogEntry[];
@@ -296,6 +299,19 @@ export interface QueuedWorkout {
   queuedAt: string;
 }
 
+export interface PausedWorkoutSummary {
+  sessionId: string;
+  userId: string;
+  templateId: string | null;
+  templateName: string | null;
+  pausedAt: string;
+  stepIndex: number | null;
+  totalSteps: number | null;
+  exerciseId: string | null;
+  exerciseName: string | null;
+  setsLogged: number;
+}
+
 export interface SharedSessionState {
   activeUserId: string;
   partnerModeEnabled: boolean;
@@ -304,6 +320,7 @@ export interface SharedSessionState {
   activeSessionId: string | null;
   activeExerciseId: string | null;
   queuedWorkout: QueuedWorkout | null;
+  pausedWorkout?: PausedWorkoutSummary | null;
   restTimerEndsAt: number | null;
 }
 

@@ -391,6 +391,7 @@ export function useSwonalState() {
     activeSessionId: null,
     activeExerciseId: null,
     queuedWorkout: null,
+    pausedWorkout: null,
     restTimerEndsAt: null,
   });
 
@@ -3010,6 +3011,221 @@ export function useSwonalState() {
     }
   }, [sessionState.activeSessionId, activeUser, completeWorkout, refreshUserHistory, showMotorNotice]);
 
+  const pauseActiveWorkout = useCallback(async (): Promise<boolean> => {
+    const sessionId = sessionState.activeSessionId;
+    if (!sessionId) return false;
+    if (telemetry.weight_enabled) {
+      showMotorNotice('Turn weight off before pausing workout.');
+      return false;
+    }
+    setBusy('finish');
+    type PauseResponse = { error?: string; pausedWorkout?: SharedSessionState['pausedWorkout'] };
+    let resp: Response | null = null;
+    let body: PauseResponse | null = null;
+    try {
+      resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stepIndex: routineSteps.length > 0 ? currentStepIdx : null,
+          exerciseId: activeExercise?.id ?? null,
+        }),
+      });
+      body = (await resp.json().catch(() => null)) as PauseResponse | null;
+    } catch {
+      resp = null;
+    } finally {
+      setBusy(null);
+    }
+    const pauseData = body as PauseResponse | null;
+    if (!resp || !resp.ok) {
+      showMotorNotice(pauseData?.error || 'Could not pause workout. Try again once the trainer is ready.');
+      return false;
+    }
+    workoutStartSeqRef.current += 1;
+    sendDeclaration(accessoryDeclaration.workoutEnded());
+    owedStepLoad.clear();
+    unverifiedSession.current = null;
+    installedSession.current = null;
+    setRoutineSessionId(null);
+    setActiveTemplateName(null);
+    setRoutineSteps([]);
+    setCurrentStepIdx(0);
+    resetSetReps();
+    setSessionState((prev) => ({
+      ...prev,
+      activeSessionId: prev.activeSessionId === sessionId ? null : prev.activeSessionId,
+      restTimerEndsAt: null,
+      pausedWorkout: pauseData?.pausedWorkout ?? prev.pausedWorkout ?? null,
+    }));
+    return true;
+  }, [
+    sessionState.activeSessionId,
+    telemetry.weight_enabled,
+    routineSteps.length,
+    currentStepIdx,
+    activeExercise,
+    showMotorNotice,
+    sendDeclaration,
+    accessoryDeclaration,
+    owedStepLoad,
+    resetSetReps,
+  ]);
+
+  const resumePausedWorkout = useCallback(
+    async (explicitSessionId?: string | null): Promise<boolean> => {
+      const targetId = explicitSessionId ?? sessionState.pausedWorkout?.sessionId ?? null;
+      if (!targetId) return false;
+      if (telemetry.weight_enabled) {
+        showMotorNotice('Turn weight off before resuming workout.');
+        return false;
+      }
+      setBusy('start');
+      type ResumeResponse = {
+        error?: string;
+        session?: WorkoutSession;
+        stepIndex?: number | null;
+        exerciseId?: string | null;
+        template?: WorkoutTemplate | null;
+      };
+      let resp: Response | null = null;
+      let body: ResumeResponse | null = null;
+      try {
+        resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}/resume`, {
+          method: 'POST',
+        });
+        body = (await resp.json().catch(() => null)) as ResumeResponse | null;
+      } catch {
+        resp = null;
+      } finally {
+        setBusy(null);
+      }
+      const resumeData = body as ResumeResponse | null;
+      if (!resp || !resp.ok || !resumeData?.session) {
+        showMotorNotice(resumeData?.error || 'Could not resume paused workout.');
+        return false;
+      }
+      const resumed = resumeData.session;
+      const tpl =
+        resumeData.template ??
+        (resumed.templateId ? templates.find((t) => t.id === resumed.templateId) ?? null : null);
+      const steps = tpl ? flattenTemplateBlocks(tpl.blocks ?? []) : [];
+      const clampedIdx =
+        steps.length > 0
+          ? Math.max(0, Math.min(resumeData.stepIndex ?? 0, steps.length - 1))
+          : 0;
+      const step = steps.length > 0 ? steps[clampedIdx] : null;
+      const resumeExerciseId = step?.exerciseId ?? resumeData.exerciseId ?? null;
+
+      workoutStartSeqRef.current += 1;
+      unverifiedSession.current = null;
+      installedSession.current = resumed.id;
+      setRoutineSessionId(steps.length > 0 ? resumed.id : null);
+      setActiveTemplateName(steps.length > 0 ? tpl?.name ?? null : null);
+      setRoutineSteps(steps);
+      setCurrentStepIdx(clampedIdx);
+      if (resumeExerciseId) {
+        setSelectedExerciseId(resumeExerciseId);
+      }
+      resetSetReps();
+      setSessionState((prev) => ({
+        ...prev,
+        activeSessionId: resumed.id,
+        activeExerciseId: resumeExerciseId ?? prev.activeExerciseId,
+        pausedWorkout: prev.pausedWorkout?.sessionId === resumed.id ? null : prev.pausedWorkout ?? null,
+        restTimerEndsAt: null,
+      }));
+      if (step && resumeExerciseId) {
+        const ex = exercises.find((e) => e.id === resumeExerciseId);
+        if (ex && canLoadExercise(ex, step.accessory)) {
+          sendStepIntent(
+            resolveAccessory(ex.accessory, step.accessory),
+            loadForExercise(ex, routineStepLoad(step, steps.length)),
+            activeUser?.id,
+            undefined,
+            resumed.id
+          );
+        }
+      }
+      return true;
+    },
+    [
+      sessionState.pausedWorkout?.sessionId,
+      telemetry.weight_enabled,
+      showMotorNotice,
+      templates,
+      exercises,
+      activeUser?.id,
+      resetSetReps,
+      sendStepIntent,
+    ]
+  );
+
+  const discardActiveWorkout = useCallback(
+    async (explicitSessionId?: string | null): Promise<boolean> => {
+      const targetId = explicitSessionId ?? sessionState.activeSessionId ?? null;
+      if (!targetId) return false;
+      if (targetId === sessionState.activeSessionId && telemetry.weight_enabled) {
+        showMotorNotice('Turn weight off before discarding workout.');
+        return false;
+      }
+      setBusy('finish');
+      type DiscardResponse = { error?: string };
+      let resp: Response | null = null;
+      let body: DiscardResponse | null = null;
+      try {
+        resp = await fetch(`/api/sessions/${encodeURIComponent(targetId)}/discard`, {
+          method: 'POST',
+        });
+        body = (await resp.json().catch(() => null)) as DiscardResponse | null;
+      } catch {
+        resp = null;
+      } finally {
+        setBusy(null);
+      }
+      const discardData = body as DiscardResponse | null;
+      if (!resp || !resp.ok) {
+        showMotorNotice(discardData?.error || 'Could not discard workout.');
+        return false;
+      }
+      const { rest: otherSessionsPrs } = takeSessionPrs(sessionPrsRef.current, targetId);
+      sessionPrsRef.current = otherSessionsPrs;
+      if (targetId === sessionState.activeSessionId) {
+        workoutStartSeqRef.current += 1;
+        sendDeclaration(accessoryDeclaration.workoutEnded());
+        owedStepLoad.clear();
+        unverifiedSession.current = null;
+        installedSession.current = null;
+        setRoutineSessionId(null);
+        setActiveTemplateName(null);
+        setRoutineSteps([]);
+        setCurrentStepIdx(0);
+        resetSetReps();
+      }
+      setSessionState((prev) => ({
+        ...prev,
+        activeSessionId: prev.activeSessionId === targetId ? null : prev.activeSessionId,
+        pausedWorkout: prev.pausedWorkout?.sessionId === targetId ? null : prev.pausedWorkout ?? null,
+        restTimerEndsAt: prev.activeSessionId === targetId ? null : prev.restTimerEndsAt,
+      }));
+      if (activeUser) {
+        await refreshUserHistory(activeUser.id);
+      }
+      return true;
+    },
+    [
+      sessionState.activeSessionId,
+      telemetry.weight_enabled,
+      showMotorNotice,
+      sendDeclaration,
+      accessoryDeclaration,
+      owedStepLoad,
+      resetSetReps,
+      activeUser,
+      refreshUserHistory,
+    ]
+  );
+
   /** Reset the board's rep counter and start the current set's count at 0. */
   const resetReps = useCallback(() => {
     sendWs({ type: 'reset_reps' });
@@ -3538,6 +3754,9 @@ export function useSwonalState() {
     confirmRepCount,
     cancelRepConfirm,
     finishActiveWorkout,
+    pauseActiveWorkout,
+    resumePausedWorkout,
+    discardActiveWorkout,
     lastCompletedWorkoutSummary,
     motorNotice,
     // The notice shown says a delivery couldn't be confirmed (isUnconfirmedLoadNotice): the lifter dismisses it.

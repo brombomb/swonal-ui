@@ -412,19 +412,29 @@ describe('the Companion has a Finish Workout button, as the kiosk has', () => {
     return companion.slice(companion.lastIndexOf('<button', at), companion.indexOf('</button>', at));
   }
 
-  it('shows it while a session is active and runs the same finish', () => {
-    const at = companion.indexOf('onClick={() => void finishActiveWorkout()}');
-    expect(at, 'no Finish Workout on the Companion').toBeGreaterThanOrEqual(0);
+  it('shows it while a session is active and opens the finish interstitial wired to save/pause/discard', () => {
+    const at = companion.indexOf('setShowFinishModal(true)');
+    expect(at, 'no Finish Workout interstitial trigger on the Companion').toBeGreaterThanOrEqual(0);
     const shown = companion.lastIndexOf('{sessionState.activeSessionId && (', at);
     expect(shown, 'shown while a session is active').toBeGreaterThanOrEqual(0);
     expect(companion.slice(shown, at)).not.toContain('</button>');
-    expect(button('void finishActiveWorkout()')).toContain('Finish Workout');
+    const finishBtn = companion.slice(companion.lastIndexOf('<button', at), companion.indexOf('</button>', at));
+    expect(finishBtn).toContain('Finish Workout');
+    expect(companion).toContain('<FinishWorkoutModal');
+    expect(companion).toContain('await finishActiveWorkout()');
+    expect(companion).toContain('await pauseActiveWorkout()');
+    expect(companion).toContain('await discardActiveWorkout()');
     const destructured = companion.slice(0, companion.indexOf('} = swonal;'));
     expect(destructured).toMatch(/^\s+finishActiveWorkout,\s*$/m);
+    expect(destructured).toMatch(/^\s+pauseActiveWorkout,\s*$/m);
+    expect(destructured).toMatch(/^\s+discardActiveWorkout,\s*$/m);
   });
 
   it('greys it and the step buttons while a start or finish is out', () => {
-    for (const onClick of ['void finishActiveWorkout()', 'stepRoutine(-1)', 'stepRoutine(1)']) {
+    const at = companion.indexOf('setShowFinishModal(true)');
+    const finishBtn = companion.slice(companion.lastIndexOf('<button', at), companion.indexOf('</button>', at));
+    expect(finishBtn).toContain('swonal.busy !== null');
+    for (const onClick of ['stepRoutine(-1)', 'stepRoutine(1)']) {
       expect(button(onClick), onClick).toContain('disabled={swonal.busy !== null}');
     }
   });

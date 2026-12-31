@@ -101,10 +101,13 @@ export async function ensureSetLogColumns(
   return addMissingColumns(client, 'SetLog', SET_LOG_COLUMNS, log);
 }
 
-/** WorkoutSession columns added for history edits (PR 14b), nullable. */
+/** WorkoutSession columns added for history edits (PR 14b) and paused/resume-later sessions, nullable. */
 const WORKOUT_SESSION_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
   ['deletedAtMs', 'REAL'],
   ['revisionMs', 'REAL'],
+  ['pausedAt', 'DATETIME'],
+  ['pausedStepIndex', 'INTEGER'],
+  ['pausedExerciseId', 'TEXT'],
 ];
 
 /** Adds any missing WorkoutSession column from [WORKOUT_SESSION_COLUMNS]. Returns the columns added. */

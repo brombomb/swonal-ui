@@ -4,7 +4,10 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.HistoryEditStatus
 import com.swonal.kiosk.db.history.HistoryEditSync
+import com.swonal.kiosk.db.history.InProgressWorkouts
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
 import com.swonal.kiosk.db.history.PrLog
@@ -16,6 +19,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ExerciseName
 import com.swonal.kiosk.model.MissingExercise
 import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.PausedWorkoutSummary
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.ArchivedFilter
@@ -344,6 +348,9 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         ensureColumnUnlocked(c, "workout_sessions", "heart_rate_summary_json", "TEXT")
         ensureColumnUnlocked(c, "workout_sessions", "program_clocks", "TEXT")
+        ensureColumnUnlocked(c, "workout_sessions", "paused_at", "TEXT")
+        ensureColumnUnlocked(c, "workout_sessions", "paused_step_index", "INTEGER")
+        ensureColumnUnlocked(c, "workout_sessions", "paused_exercise_id", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -2263,7 +2270,7 @@ class SwonalDatabase(
         // no completion event or hook runs for it. The engine still clears it if it was active.
         c.prepare(
             // The revision never moves back (see insertSetAndEvaluatePr).
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 " +
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 " +
                 "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
@@ -2314,6 +2321,244 @@ class SwonalDatabase(
             finalSummary = heartRate.second
         }
         row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId), heartRateSummary = finalSummary)
+    }
+
+    data class ResumedSessionData(
+        val session: WorkoutSession,
+        val stepIndex: Int?,
+        val exerciseId: String?,
+        val template: WorkoutTemplate?
+    )
+
+    private fun countBlocksSteps(blocksJson: String?): Int? {
+        if (blocksJson.isNullOrBlank()) return null
+        val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrNull() ?: return null
+        val total = Units.flattenTemplateBlocks(blocks).size
+        return if (total > 0) total else null
+    }
+
+    suspend fun latestPausedWorkout(userId: String): PausedWorkoutSummary? = withDb { c ->
+        if (userId.isBlank()) return@withDb null
+        latestPausedWorkoutUnlocked(c, userId)
+    }
+
+    private fun latestPausedWorkoutUnlocked(c: SQLiteConnection, userId: String): PausedWorkoutSummary? {
+        return c.prepare(
+            """
+            SELECT ws.id, ws.user_id, ws.template_id, wt.name, wt.blocks_json,
+                   ws.paused_at, ws.paused_step_index, ws.paused_exercise_id,
+                   (SELECT COUNT(*) FROM set_logs sl WHERE sl.session_id = ws.id AND sl.deleted_at_ms IS NULL),
+                   (SELECT sl.exercise_id FROM set_logs sl WHERE sl.session_id = ws.id AND sl.deleted_at_ms IS NULL ORDER BY sl.timestamp DESC LIMIT 1)
+            FROM workout_sessions ws
+            LEFT JOIN workout_templates wt ON wt.id = ws.template_id
+            WHERE ws.user_id = ?
+              AND ws.completed_at IS NULL
+              AND ws.paused_at IS NOT NULL
+              AND ws.deleted_at_ms IS NULL
+            ORDER BY ws.paused_at DESC, ws.started_at DESC
+            LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            if (!s.step()) return@useStmt null
+            val sid = s.getText(0)
+            val uid = s.getText(1)
+            val tplId = getNullableText(s, 2)
+            val tplName = getNullableText(s, 3)
+            val blocksJson = getNullableText(s, 4)
+            val pausedAt = s.getText(5)
+            val stepIdx = if (s.isNull(6)) null else s.getInt(6)
+            val exId = getNullableText(s, 7) ?: getNullableText(s, 9)
+            val setsLogged = s.getInt(8)
+            val exName = exId?.let { id ->
+                c.prepare("SELECT name FROM exercises WHERE id = ?").useStmt { es ->
+                    es.bindText(1, id)
+                    if (es.step()) es.getText(0) else null
+                }
+            }
+            PausedWorkoutSummary(
+                sessionId = sid,
+                userId = uid,
+                templateId = tplId,
+                templateName = tplName,
+                pausedAt = pausedAt,
+                stepIndex = stepIdx,
+                totalSteps = countBlocksSteps(blocksJson),
+                exerciseId = exId,
+                exerciseName = exName,
+                setsLogged = setsLogged
+            )
+        }
+    }
+
+    /**
+     * Parks an uncompleted live workout for Resume Later, preserving routine step and active exercise.
+     * Returns the updated [WorkoutSession] and its [PausedWorkoutSummary], or null if missing/completed/deleted.
+     */
+    suspend fun pauseSession(
+        sessionId: String,
+        stepIndex: Int?,
+        exerciseId: String?
+    ): Pair<WorkoutSession, PausedWorkoutSummary?>? = withTx { c ->
+        val existsOpen = c.prepare(
+            "SELECT user_id FROM workout_sessions WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) s.getText(0) else null
+        } ?: return@withTx null
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        c.prepare(
+            "UPDATE workout_sessions SET paused_at = ?, paused_step_index = ?, paused_exercise_id = ?, " +
+                "prepared = 0, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
+                "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+        ).useStmt { s ->
+            s.bindText(1, nowIso)
+            if (stepIndex != null) s.bindInt(2, stepIndex) else s.bindNull(2)
+            if (exerciseId != null) s.bindText(3, exerciseId) else s.bindNull(3)
+            s.bindLong(4, nowMs)
+            s.bindText(5, sessionId)
+            s.step()
+        }
+        val session = readSessionRowUnlocked(c, sessionId) ?: return@withTx null
+        val pausedSummary = latestPausedWorkoutUnlocked(c, existsOpen)
+        session to pausedSummary
+    }
+
+    /**
+     * Resumes a paused/unfinished live workout, returning its saved step index, exercise id, and template,
+     * and clearing its paused columns in the database.
+     */
+    suspend fun resumeSession(sessionId: String): ResumedSessionData? = withTx { c ->
+        val meta = c.prepare(
+            "SELECT template_id, paused_step_index, paused_exercise_id FROM workout_sessions " +
+                "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) {
+                Triple(
+                    getNullableText(s, 0),
+                    if (s.isNull(1)) null else s.getInt(1),
+                    getNullableText(s, 2)
+                )
+            } else {
+                null
+            }
+        } ?: return@withTx null
+        val nowMs = System.currentTimeMillis()
+        c.prepare(
+            "UPDATE workout_sessions SET paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL, " +
+                "prepared = 0, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
+                "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+        ).useStmt { s ->
+            s.bindLong(1, nowMs)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        val session = readSessionRowUnlocked(c, sessionId) ?: return@withTx null
+        val template = meta.first?.let { tplId -> getTemplateByIdUnlocked(c, tplId) }
+        val fallbackExercise = meta.third ?: session.setLogs.lastOrNull()?.exerciseId
+        ResumedSessionData(
+            session = session,
+            stepIndex = meta.second,
+            exerciseId = fallbackExercise,
+            template = template
+        )
+    }
+
+    /**
+     * Discards an uncompleted live workout (and its live sets) via soft-delete so it never pollutes
+     * workout history, streaks, volume, or personal records.
+     */
+    suspend fun discardSession(sessionId: String): Boolean {
+        val open = withDb { c ->
+            c.prepare(
+                "SELECT 1 FROM workout_sessions WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+            ).useStmt { s ->
+                s.bindText(1, sessionId)
+                s.step()
+            }
+        }
+        if (!open) return false
+        val res = deleteHistoryWorkout(sessionId, InProgressWorkouts.of())
+        if (res.status != HistoryEditStatus.DONE) return false
+        withTx { c ->
+            c.prepare(
+                "UPDATE workout_sessions SET paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL WHERE id = ?"
+            ).useStmt { s ->
+                s.bindText(1, sessionId)
+                s.step()
+            }
+        }
+        return true
+    }
+
+    private fun readSessionRowUnlocked(c: SQLiteConnection, sessionId: String): WorkoutSession? {
+        val row = c.prepare(
+            """
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at,
+                   ws.paused_at, ws.paused_step_index, ws.paused_exercise_id,
+                   $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
+            FROM workout_sessions ws
+            LEFT JOIN workout_templates wt ON wt.id = ws.template_id
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) {
+                val tplName = getNullableText(s, 9)
+                val existingHr = getNullableText(s, 10)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
+                WorkoutSession(
+                    id = s.getText(0),
+                    userId = s.getText(1),
+                    templateId = getNullableText(s, 2),
+                    startedAt = s.getText(3),
+                    completedAt = getNullableText(s, 4),
+                    pausedAt = getNullableText(s, 5),
+                    pausedStepIndex = if (s.isNull(6)) null else s.getInt(6),
+                    pausedExerciseId = getNullableText(s, 7),
+                    totalVolume = s.getDouble(8),
+                    template = tplName?.let { SessionTemplateSummary(it) },
+                    setLogs = emptyList(),
+                    heartRateSummary = existingHr
+                )
+            } else {
+                null
+            }
+        } ?: return null
+        return row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
+    }
+
+    private fun getTemplateByIdUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? {
+        return c.prepare(
+            """
+            SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, archived_at_ms
+            FROM workout_templates
+            WHERE id = ? AND deleted_at_ms IS NULL
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, templateId)
+            if (!s.step()) return@useStmt null
+            val blocksJson = s.getText(4)
+            val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrDefault(emptyList())
+            val scheduleDays = getNullableText(s, 5)?.let {
+                runCatching { SwonalJson.decodeFromString<List<Int>>(it) }.getOrNull()
+            }
+            val archivedAt = if (s.isNull(7)) null else IsoTime.formatUtc(s.getLong(7))
+            WorkoutTemplate(
+                id = s.getText(0),
+                userId = s.getText(1),
+                name = s.getText(2),
+                description = getNullableText(s, 3),
+                blocksJson = blocksJson,
+                blocks = blocks,
+                scheduleDays = scheduleDays.orEmpty(),
+                createdAt = s.getText(6),
+                archivedAt = archivedAt
+            )
+        }
     }
 
     /**

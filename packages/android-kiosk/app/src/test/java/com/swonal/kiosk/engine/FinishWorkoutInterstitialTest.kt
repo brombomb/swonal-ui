@@ -1,0 +1,174 @@
+package com.swonal.kiosk.engine
+
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Path
+
+class FinishWorkoutInterstitialTest {
+
+    @TempDir
+    lateinit var tempDir: Path
+
+    private lateinit var db: SwonalDatabase
+    private lateinit var engine: LocalWorkoutEngine
+    private val events = mutableListOf<String>()
+
+    @BeforeEach
+    fun setUp() {
+        val dbFile = tempDir.resolve("swonal_interstitial_test.db").toFile()
+        db = SwonalDatabase(dbFile.absolutePath)
+        events.clear()
+        engine = LocalWorkoutEngine(
+            db = db,
+            onSessionEvent = { type, _ -> events += type }
+        )
+    }
+
+    @AfterEach
+    fun tearDown() {
+        db.close()
+    }
+
+    private suspend fun seedAndCreateRoutine(): Triple<String, String, String> {
+        val seedFile = File("src/main/assets/seed/seed_catalog.json")
+        val catalog = com.swonal.kiosk.db.ExerciseCatalog.load(
+            File("../../catalog/exercises.json").readText(),
+            File("../../catalog/legacy-seed.json").readText()
+        )
+        engine.initialize(seedFile.readText(), includeDemoUsersAndRoutines = false, catalog = catalog)
+        val user = engine.createUser("Interstitial Lifter", "#00F0FF")
+        val userId = user.id
+        engine.setActiveUser(userId)
+        val exerciseId = db.listExercises().first().id
+        val tpl = engine.createTemplate(
+            userId = userId,
+            name = "Push Day",
+            description = null,
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(
+                        WorkoutBlockItem(
+                            exerciseId = exerciseId,
+                            sets = 4,
+                            targetReps = 10,
+                            mode = "standard",
+                            modifierPct = 0,
+                            targetWeightLb = 40.0
+                        )
+                    )
+                )
+            )
+        )
+        return Triple(userId, exerciseId, tpl.id)
+    }
+
+    @Test
+    fun `save workout completes session and emits workout_completed`() = runBlocking {
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        val session = engine.createSession(userId, templateId)
+        engine.logSet(
+            sessionId = session.id,
+            exerciseId = exerciseId,
+            setNumber = 1,
+            mode = "standard",
+            modifierPct = 0,
+            weightLb = 45.0,
+            repsCompleted = 10
+        )
+
+        val completed = engine.completeSession(session.id)
+        assertNotNull(completed)
+        assertNotNull(completed!!.completedAt)
+        assertEquals(1, completed.setLogs.size)
+        assertNull(engine.getSessionState().activeSessionId)
+        assertTrue("workout_completed" in events)
+        assertTrue(engine.listSessions(userId).any { it.id == session.id })
+    }
+
+    @Test
+    fun `resume later pauses session preserving step and logged sets then resume restores it`() = runBlocking {
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        val session = engine.createSession(userId, templateId)
+        engine.logSet(
+            sessionId = session.id,
+            exerciseId = exerciseId,
+            setNumber = 1,
+            mode = "standard",
+            modifierPct = 0,
+            weightLb = 50.0,
+            repsCompleted = 8
+        )
+
+        val pausedPair = engine.pauseSession(session.id, stepIndex = 2, exerciseId = exerciseId)
+        assertNotNull(pausedPair)
+        val (pausedSession, summary) = pausedPair!!
+        assertNotNull(pausedSession.pausedAt)
+        assertEquals(2, pausedSession.pausedStepIndex)
+        assertNull(pausedSession.completedAt)
+        assertNull(engine.getSessionState().activeSessionId)
+        assertNotNull(summary)
+        assertEquals(session.id, summary!!.sessionId)
+        assertEquals(2, summary.stepIndex)
+        assertEquals(4, summary.totalSteps)
+        assertEquals(1, summary.setsLogged)
+        assertEquals(session.id, engine.getSessionState().pausedWorkout?.sessionId)
+        assertFalse("workout_completed" in events)
+
+        // Refreshing paused workout for the user still finds it persisted in SQLite
+        engine.setPausedWorkout(null)
+        engine.refreshPausedWorkout(userId)
+        assertEquals(session.id, engine.getSessionState().pausedWorkout?.sessionId)
+        assertEquals(2, engine.getSessionState().pausedWorkout?.stepIndex)
+
+        // Resume restores activeSessionId, stepIndex, exerciseId, template, and clears pausedWorkout
+        val resumed = engine.resumeSession(session.id)
+        assertNotNull(resumed)
+        assertEquals(session.id, resumed!!.session.id)
+        assertNull(resumed.session.pausedAt)
+        assertEquals(2, resumed.stepIndex)
+        assertEquals(exerciseId, resumed.exerciseId)
+        assertEquals(templateId, resumed.template?.id)
+        assertEquals(1, resumed.session.setLogs.size)
+        assertEquals(session.id, engine.getSessionState().activeSessionId)
+        assertNull(engine.getSessionState().pausedWorkout)
+    }
+
+    @Test
+    fun `discard workout soft-deletes session and sets without polluting history or PRs`() = runBlocking {
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        val session = engine.createSession(userId, templateId)
+        engine.logSet(
+            sessionId = session.id,
+            exerciseId = exerciseId,
+            setNumber = 1,
+            mode = "standard",
+            modifierPct = 0,
+            weightLb = 120.0,
+            repsCompleted = 10
+        )
+        assertTrue(engine.getPrs(userId).any { it.exerciseId == exerciseId })
+
+        val discarded = engine.discardSession(session.id)
+        assertTrue(discarded)
+        assertNull(engine.getSessionState().activeSessionId)
+        assertNull(engine.getSessionState().pausedWorkout)
+        assertFalse("workout_completed" in events)
+        assertFalse(engine.listSessions(userId).any { it.id == session.id })
+        // PR derived from the discarded session's set is removed
+        assertFalse(engine.getPrs(userId).any { it.exerciseId == exerciseId })
+    }
+}

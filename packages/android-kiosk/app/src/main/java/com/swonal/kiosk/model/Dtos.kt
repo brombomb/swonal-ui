@@ -398,6 +398,20 @@ data class QueuedWorkoutPayload(
 )
 
 @Serializable
+data class PausedWorkoutSummary(
+    val sessionId: String = "",
+    val userId: String = "",
+    val templateId: String? = null,
+    val templateName: String? = null,
+    val pausedAt: String = "",
+    val stepIndex: Int? = null,
+    val totalSteps: Int? = null,
+    val exerciseId: String? = null,
+    val exerciseName: String? = null,
+    val setsLogged: Int = 0
+)
+
+@Serializable
 data class SharedSessionState(
     val activeUserId: String = "",
     val partnerModeEnabled: Boolean = false,
@@ -406,6 +420,7 @@ data class SharedSessionState(
     val activeSessionId: String? = null,
     val activeExerciseId: String? = null,
     val queuedWorkout: QueuedWorkoutPayload? = null,
+    val pausedWorkout: PausedWorkoutSummary? = null,
     val restTimerEndsAt: Long? = null
 )
 
@@ -469,6 +484,9 @@ data class WorkoutSession(
     val templateId: String? = null,
     val startedAt: String = "",
     val completedAt: String? = null,
+    val pausedAt: String? = null,
+    val pausedStepIndex: Int? = null,
+    val pausedExerciseId: String? = null,
     val totalVolume: Double = 0.0,
     val template: SessionTemplateSummary? = null,
     val setLogs: List<SetLog> = emptyList(),
