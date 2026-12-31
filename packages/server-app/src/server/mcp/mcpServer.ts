@@ -23,6 +23,7 @@ import {
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { isBarMove, Place, PLACES, Sides, SIDES, toApiExerciseRow, Tracking, TRACKING } from '../utils/exerciseFields';
+import { catalogMuscleProfile } from '../services/muscleReadiness';
 import {
   createExercise,
   CreateExerciseSchema,
@@ -199,7 +200,11 @@ export async function getExercisesCatalog(filters?: {
     orderBy: [{ muscleGroup: 'asc' }, { name: 'asc' }],
   });
   return rows
-    .map(toApiExerciseRow)
+    .map((row) => {
+      const apiRow = toApiExerciseRow(row);
+      const muscleProfile = catalogMuscleProfile(row.catalogKey);
+      return muscleProfile ? { ...apiRow, muscleProfile } : apiRow;
+    })
     .filter(
       (e) =>
         (!filters?.sides || e.sides === filters.sides) &&

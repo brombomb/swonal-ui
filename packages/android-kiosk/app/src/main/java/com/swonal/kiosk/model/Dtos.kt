@@ -195,7 +195,9 @@ data class Exercise(
     /** "together", "alternating" or "one-side"; [unilateral] is always sides != together. */
     val sides: String = ExerciseFields.defaultSides(unilateral),
     /** "reps" or "time". */
-    val tracking: String = ExerciseFields.TRACKING_REPS
+    val tracking: String = ExerciseFields.TRACKING_REPS,
+    /** Anatomical primary/secondary muscles from the built-in catalog when available. */
+    val muscleProfile: com.swonal.kiosk.history.MuscleReadiness.MuscleProfile? = null
 )
 
 /**

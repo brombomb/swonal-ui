@@ -2,6 +2,7 @@ import { isTimedOnly } from '../utils/setPlan';
 import { shouldQueueAfterStart } from '../utils/workoutStart';
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
 import { ProgramInterval } from './ProgramInterval';
+import { ExerciseMuscleFocusMap } from './ExerciseMuscleFocusMap';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -2181,6 +2182,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
 
                 {!cameraEnabled && <div className="mt-3">{workoutControls}</div>}
+                {!cameraEnabled && (
+                  <div className="mt-3">
+                    <ExerciseMuscleFocusMap
+                      exercise={activeExercise}
+                      userId={activeUser?.id}
+                      refreshKey={`${sessions.length}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
+                      variant="companion"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className={`flex items-center justify-between gap-4 ${

@@ -2722,6 +2722,7 @@ class SwonalDatabase(
         val muscleGroup = getNullableText(s, offset + 2) ?: ""
         val unilateral = s.getInt(offset + 7) != 0
         val stored = readStoredExerciseFields(s, offset + 15)
+        val catalogKey = getNullableText(s, offset + 13)
         return Exercise(
             id = s.getText(offset),
             name = getNullableText(s, offset + 1) ?: "",
@@ -2736,12 +2737,13 @@ class SwonalDatabase(
             allowedHeights = getAllowedList(s, offset + 10, ArmPositionSets.HEIGHT_RANGE),
             allowedRotations = getAllowedList(s, offset + 11, ArmPositionSets.ROTATION_RANGE),
             allowedAngles = getAllowedList(s, offset + 12, ArmPositionSets.ANGLE_RANGE),
-            catalogKey = getNullableText(s, offset + 13),
+            catalogKey = catalogKey,
             catalogRev = if (s.isNull(offset + 14)) null else s.getInt(offset + 14),
             muscleGroups = ExerciseFields.effectiveMuscleGroups(stored.muscleGroups, muscleGroup),
             place = stored.place ?: ExerciseFields.PLACE_TONAL,
             sides = stored.sides ?: ExerciseFields.defaultSides(unilateral),
-            tracking = stored.tracking ?: ExerciseFields.TRACKING_REPS
+            tracking = stored.tracking ?: ExerciseFields.TRACKING_REPS,
+            muscleProfile = catalogKey?.let { readinessProfiles[it] }
         )
     }
 

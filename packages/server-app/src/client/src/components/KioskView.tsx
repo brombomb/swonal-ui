@@ -6,6 +6,7 @@ import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { KioskCableBar } from './KioskCableBar';
+import { ExerciseMuscleFocusMap } from './ExerciseMuscleFocusMap';
 
 const DIAL_TICKS = Array.from({ length: 60 }, (_, idx) => {
   const angle = (idx * 6 * Math.PI) / 180;
@@ -1736,8 +1737,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
 
+          <ExerciseMuscleFocusMap
+            exercise={activeExercise}
+            userId={activeUser?.id}
+            refreshKey={`${sessions.length}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
+            variant="kiosk"
+          />
+
           {activeExercise?.mediaUrl && showDemoPip && (
-            <div className="relative w-[380px] shrink-0 flex flex-col gap-2">
+            <div className="relative w-[320px] shrink-0 flex flex-col gap-2">
               <div className="flex-1 min-h-0 rounded-xl overflow-hidden bg-slate-950 shrink-0 flex items-center justify-center">
                 {/\.(mp4|webm)(\?|$)/i.test(activeExercise.mediaUrl) ? (
                   <video
