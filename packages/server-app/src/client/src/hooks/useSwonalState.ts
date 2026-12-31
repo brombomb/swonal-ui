@@ -3501,7 +3501,7 @@ export function useSwonalState() {
     pausedRest,
     toggleRestPause: () => {
       if (pausedRest) {
-        if (sendWs({ type: 'start_rest_timer', seconds: pausedRest })) rememberRest(0);
+        if (sendWs({ type: 'start_rest_timer', seconds: pausedRest, ...(currentStep?.setupSeconds ? { restIsSetup: true } : {}) })) rememberRest(0);
       } else if (restSecondsRemaining && sendWs({ type: 'skip_rest_timer' })) rememberRest(restSecondsRemaining);
     },
     /** Free Lift on a one-side move: the side the next set is for (1 or 2); null otherwise. */

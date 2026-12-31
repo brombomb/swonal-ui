@@ -298,7 +298,10 @@ class RepAdjustRepositoryTest {
         weightOff()
         delay(600)
         assertTrue(repo.uiStateFlow.value.restSecondsRemaining > 0)
-        lift(listOf(1))
+        // Also with a rep added by hand first
+        lift(emptyList())
+        repo.adjustSetReps(+1)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 1))
         restOver()
         // The rest after this set, started with the weight still on, is its own
         repo.addRestSeconds(60)

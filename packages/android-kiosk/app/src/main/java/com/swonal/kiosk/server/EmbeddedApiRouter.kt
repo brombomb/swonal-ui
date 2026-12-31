@@ -1097,7 +1097,7 @@ class EmbeddedApiRouter(
                 assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull
             )
             // The rest it starts is the setup of the Companion's next block, which the kiosk has no step of
-            if (inRoutine && (b["restIsSetup"] as? JsonPrimitive)?.booleanOrNull == true) repo.noteCompanionSetup()
+            if (inRoutine && (b["restIsSetup"] as? JsonPrimitive)?.booleanOrNull == true) repo.noteCompanionSetup(sessionId)
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }

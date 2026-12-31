@@ -1956,6 +1956,9 @@ class SwonalRepository(
      */
     private var repsCountedThisLift = false
 
+    /** The board counted a rep in this lift ([repsCountedThisLift] can also be one added by hand). Guarded by [telemetryLock]. */
+    private var boardRepThisLift = false
+
     /**
      * A mid-lift log's reps, while they are still in the held set count ([SetRepTracker.setReps]):
      * recorded only if the logged set is still the one counting when the log is remembered
@@ -9208,6 +9211,7 @@ class SwonalRepository(
             it.session == localEngine.getSessionState().activeSessionId && it.user == activeLifterKey()
         }
         repsCountedThisLift = false
+        boardRepThisLift = false
         // A new engagement's count replaces the held one ([SetRepTracker.noteLogged]: also below the step's
         // target): a logged lift's reps no longer in it
         consumedRepsGeneration = -1L
@@ -9223,7 +9227,8 @@ class SwonalRepository(
     private fun noteLiftRepsLocked(frame: TelemetryFrame, oldReps: Int, wasEnabled: Boolean) {
         if ((frame.weightEnabled || wasEnabled) && frame.repCount > oldReps) {
             // The next set began before its rest was up: that rest is over (a rest that starts later has another end)
-            if (!repsCountedThisLift) restLiftedOver = _uiStateFlow.value.sessionState.restTimerEndsAt
+            if (!boardRepThisLift) restLiftedOver = _uiStateFlow.value.sessionState.restTimerEndsAt
+            boardRepThisLift = true
             repsCountedThisLift = true
         }
     }
@@ -14586,10 +14591,14 @@ class SwonalRepository(
         }
     }
 
-    /** The countdown a phone's logged set just started is the next block's setup: like [startCompanionSetup], for the later blocks. */
-    fun noteCompanionSetup() {
-        val endsAt = localEngine.getSessionState().restTimerEndsAt
-        _uiStateFlow.update { it.copy(companionSetupEndsAt = endsAt) }
+    /**
+     * The countdown a phone just started in [sessionId] is a block's setup: like [startCompanionSetup], for the later
+     * blocks and one going on after a pause. Another workout's log started none here.
+     */
+    fun noteCompanionSetup(sessionId: String?) {
+        val session = localEngine.getSessionState()
+        if (session.activeSessionId != sessionId) return
+        _uiStateFlow.update { it.copy(companionSetupEndsAt = session.restTimerEndsAt) }
     }
 
     private suspend fun startSetup(uid: String, seconds: Int, companion: Boolean = false, stillWanted: (KioskUiState) -> Boolean) {
