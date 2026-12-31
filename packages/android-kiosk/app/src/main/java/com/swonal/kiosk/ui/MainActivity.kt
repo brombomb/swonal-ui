@@ -411,8 +411,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        app.bleHeartRateMonitor.onKioskPaused()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        app.bleHeartRateMonitor.onKioskResumed()
         applyImmersiveFullscreen()
         com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
         // Put the lifter's DEVICE volume (and mute, or Silent Mode's 0) back: something outside Swonal
@@ -4129,11 +4135,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             accentHex = null
             text = when (ble.connection) {
-                com.swonal.kiosk.heartrate.HeartRateConnection.SCANNING -> "♥ Scanning for wearable…"
-                com.swonal.kiosk.heartrate.HeartRateConnection.CONNECTING -> "♥ Connecting to ${ble.sensorName ?: "wearable"}…"
-                com.swonal.kiosk.heartrate.HeartRateConnection.BONDING -> "♥ Confirm pairing on ${ble.sensorName ?: "watch"}…"
+                com.swonal.kiosk.heartrate.HeartRateConnection.SCANNING ->
+                    if (ble.attempt > 0 && ble.sensorName != null) "♥ Looking for ${ble.sensorName}…" else "♥ Scanning for wearable…"
+                com.swonal.kiosk.heartrate.HeartRateConnection.CONNECTING ->
+                    "♥ Connecting to ${ble.sensorName ?: "wearable"}…" +
+                        if (ble.attempt > 1) " (${ble.attempt}/${ble.maxAttempts})" else ""
+                com.swonal.kiosk.heartrate.HeartRateConnection.BONDING -> "♥ Pair on the Tonal and on ${ble.sensorName ?: "the watch"}…"
                 com.swonal.kiosk.heartrate.HeartRateConnection.STREAMING -> "♥ ${ble.sensorName ?: "Wearable"} · Waiting for BPM"
-                com.swonal.kiosk.heartrate.HeartRateConnection.IDLE -> "♥ Heart Rate · Connect Wearable"
+                com.swonal.kiosk.heartrate.HeartRateConnection.IDLE ->
+                    ble.stripNote?.let { "♥ $it" } ?: "♥ Heart Rate · Connect Wearable"
             }
         }
         if (binding.btnHeartRatePill.text?.toString() != text) {

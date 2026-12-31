@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -57,6 +58,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
         private set
     lateinit var mediaStageController: com.swonal.kiosk.media.NativeMediaStageController
+        private set
+    lateinit var heartRateAutoReconnect: com.swonal.kiosk.heartrate.HeartRateAutoReconnect
         private set
 
     /**
@@ -146,6 +149,30 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 if (!uid.isNullOrBlank()) {
                     prefs.setHeartRateSensor(uid, address, name)
                 }
+            },
+            // A pairing prompt may cover the kiosk only while a fresh frame reads the weight off (unknown
+            // or old isn't off) and the screen is awake.
+            pairingPromptAllowed = {
+                repository.workoutScreenMayChange() && !repository.asleepFlow.value && isScreenOn()
+            },
+            bringKioskToFront = {
+                runCatching {
+                    startActivity(
+                        android.content.Intent(this, com.swonal.kiosk.ui.MainActivity::class.java).addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                        )
+                    )
+                }
+            },
+            nameIsShared = { owner, name ->
+                com.swonal.kiosk.heartrate.HrDeviceMatcher.nameShared(
+                    owner,
+                    name,
+                    repository.uiStateFlow.value.users.mapNotNull { user ->
+                        prefs.getHeartRateSensor(user.id)?.let { user.id to it.second }
+                    }
+                )
             }
         )
         val mediaConfigStore = com.swonal.kiosk.media.MediaSourceConfigStore(
@@ -166,8 +193,22 @@ class SwonalApp : Application(), ImageLoaderFactory {
             backend = com.swonal.kiosk.media.ExoPlayerMediaBackend(this, tlsConfig),
             isWeightEngaged = { repository.isWeightCurrentlyEngaged() }
         )
+        heartRateAutoReconnect = com.swonal.kiosk.heartrate.HeartRateAutoReconnect(
+            monitor = bleHeartRateMonitor,
+            activeUserIdFlow = repository.uiStateFlow.map { it.activeUser?.id },
+            activeUserId = { repository.uiStateFlow.value.activeUser?.id },
+            asleepFlow = repository.asleepFlow,
+            screenOn = ::isScreenOn,
+            rememberedSensor = { uid -> prefs.getHeartRateSensor(uid) },
+            userDisconnected = prefs::isHeartRateDisconnectedByUser,
+            setUserDisconnected = prefs::setHeartRateDisconnectedByUser,
+            weightEngaged = { repository.isWeightCurrentlyEngaged() }
+        ).also { it.start() }
         startEmbeddedCompanionServer()
     }
+
+    private fun isScreenOn(): Boolean =
+        (getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
 
     private fun isMainProcess(): Boolean {
         val cmdlineName = runCatching {
