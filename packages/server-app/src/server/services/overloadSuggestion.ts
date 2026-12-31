@@ -24,6 +24,8 @@ export interface OverloadSetInput {
   /** 1 or 2 for one side of a one-side move's set. */
   side?: number | null;
   setNumber?: number;
+  /** The routine's block the set was a step of; null in Free Lift. */
+  blockIndex?: number | null;
   sessionId?: string;
 }
 
@@ -39,6 +41,7 @@ function mergeSides(newestFirst: readonly OverloadSetInput[]): { sets: OverloadS
     exerciseId: String(s.sessionId),
     setNumber: s.setNumber ?? 0,
     side: s.side,
+    blockIndex: s.blockIndex,
   }));
   const setOf = setOfRows(rows.reverse());
   const sets = new Map<string, OverloadSetInput>();

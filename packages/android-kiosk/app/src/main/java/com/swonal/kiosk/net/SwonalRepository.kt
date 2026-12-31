@@ -13054,7 +13054,9 @@ class SwonalRepository(
             val loggedSide = resp.setLog.side
             _uiStateFlow.update {
                 it.copy(
-                    restIsSideSwitch = step?.side == 1,
+                    // Not when the lifter has moved on to another set while this one saved.
+                    restIsSideSwitch = step?.side == 1 && it.routineSteps === ui.routineSteps &&
+                        (it.currentStepIdx == ui.currentStepIdx || PerSide.isSideSwitch(step, it.currentStep)),
                     // Not over a newer tag: another move picked, and its side tapped, while this set saved.
                     freeLiftSide = if (loggedSteps.isEmpty() && loggedSide != null && it.freeLiftSide == ui.freeLiftSide) PerSide.otherSide(exercise.id, loggedSide).copy(userId = resp.setLog.userId) else it.freeLiftSide
                 )

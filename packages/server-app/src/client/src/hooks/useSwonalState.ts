@@ -835,11 +835,11 @@ export function useSwonalState() {
   intervalFrame.current = interval.frame;
 
 
-  // The Free Lift side tag starts at Side 1 for each exercise picked (and when a routine ends).
+  // The Free Lift side tag starts at Side 1 for each exercise picked (and when a routine ends), and for each lifter.
   const freeLiftExerciseId = currentStep ? null : (activeExercise?.id ?? null);
   useEffect(() => {
     setFreeLiftSide(1);
-  }, [freeLiftExerciseId]);
+  }, [freeLiftExerciseId, activeUser?.id]);
   const toggleFreeLiftSide = useCallback(() => setFreeLiftSide((s) => otherSide(s)), []);
   const freeLiftExerciseRef = useRef(freeLiftExerciseId);
   freeLiftExerciseRef.current = freeLiftExerciseId;
@@ -912,11 +912,17 @@ export function useSwonalState() {
   }, [setKey, resetSetReps]);
   // A provisional session change hides the step without retiring its load.
   // Preserve both pending replies and sticky refusals until the actual step changes.
+  /** The step a side switch just moved to, until its commit ([isSideSwitch]). */
+  const sideSwitchToRef = useRef<number | null>(null);
   const stepKey = `${installedIndex}:${installedSteps[installedIndex]?.exerciseId ?? activeExercise?.id ?? 'none'}`;
   // A layout effect, so it runs in the commit that shows the step: a Next pressed after that commit, whose load goes
   // out before a passive effect would have run, can't have its load counted as this step change's
   // (appLoadSeqAtStepChangeRef), which would drop that load from the next step's list and lose its AUTO_UNKNOWN notice.
   useLayoutEffect(() => {
+    // Side 1 -> side 2 of a set keeps the load, so also what is known about it: a refusal's notice and its records.
+    const sideOnly = sideSwitchToRef.current === installedIndex;
+    sideSwitchToRef.current = null;
+    if (sideOnly) return;
     // New routine step or exercise, or a workout started or ended (new routineSteps, even on the same step index and
     // exercise): a notice that the previous step's load was refused no longer holds (not one about this step's own
     // loads, refused before this effect ran).
@@ -2896,6 +2902,7 @@ export function useSwonalState() {
           // Nor on a side switch (side 1 -> side 2 of the same set): nothing changes but the side, and the
           // lifter swaps sides with the weight off. What is still owed for side 1 is owed for side 2.
           if (isSideSwitch(currentStep, nextStep)) {
+            sideSwitchToRef.current = nextIdx;
             owedStepLoad.stepKept(workoutStartSeqRef.current - 1, workoutStartSeqRef.current);
           } else if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
@@ -3184,6 +3191,7 @@ export function useSwonalState() {
         // Side 1 -> side 2 of the same set changes nothing on the motor: nothing is sent, and what is still owed
         // for side 1 is owed for side 2.
         if (isSideSwitch(routineSteps[currentStepIdx], step)) {
+          sideSwitchToRef.current = nextIdx;
           owedStepLoad.stepKept(workoutStartSeqRef.current - 1, workoutStartSeqRef.current);
           return 'moved';
         }

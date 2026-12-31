@@ -734,9 +734,13 @@ class RepAdjustRepositoryTest {
         repo.localDaemon.stop()
         repo.motorLinkGraceMs = -1L // past the time a motor is still expected without a link
         withTimeout(5_000) { while (repo.uiStateFlow.value.hardwareConnected || repo.localDaemon.connected.value) delay(20) }
+        // The row is stored before the log decides whether to advance: wait for the end of it.
+        val logDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logDone.set(true) }
         repo.logCompletedSet()
-        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
-        delay(300)
+        withTimeout(5_000) { while (!logDone.get()) delay(20) }
+        repo.beforeLogSetFinishForTest = null
+        assertEquals(1, loggedReps().size)
         assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "the last reading says nothing about the weight now")
         repo.stepRoutine(1)
         delay(300)
