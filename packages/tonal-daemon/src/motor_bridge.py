@@ -2234,6 +2234,8 @@ class MotorBridge:
         # When the check's last disengage ended: the weight counts as on until a sample sent after it
         # shows it off (_check_silent_engage_stop).
         self._engage_silent_stop_at: Optional[float] = None
+        # Since when every look at that disengage found _cmd_lock held.
+        self._engage_stop_held_since: Optional[float] = None
         self._connected_ble_accessories: dict[int, dict[str, Any]] = {}
         self._recent_aux_frames: list[dict[str, Any]] = []
         # The board's profile echo (0x1023) against the latest profile write: report only.
@@ -7068,6 +7070,8 @@ class MotorBridge:
             await self._try_reconnect()
 
     UNCOMMANDED_LATCH_GRACE_SEC = 0.5
+    # How long the next disengage of an unconfirmed engage lets commands on _cmd_lock go first.
+    ENGAGE_STOP_LOCK_WAIT_SEC = 0.5
     ENABLE_CMD_SETTLE_SEC = 1.5
 
     async def _check_uncommanded_engage(self, hw_enabled: bool) -> bool:
@@ -7146,18 +7150,31 @@ class MotorBridge:
         the weight off only once a sample sent after the disengage reads the latch off. Until
         then it is sent again every ENGAGE_CONFIRM_GRACE_SEC, and as soon as the uncommanded-engage
         guard would when such a sample reads the latch on (the board took the enable late).
-        Returns True when it sent one."""
+        Returns True when it sent one.
+
+        While _cmd_lock is held it waits, as that may be a new enable, but for no longer than
+        ENGAGE_STOP_LOCK_WAIT_SEC: commands that follow each other without a gap hand the lock on
+        and never leave it free. Then it takes its place in the queue. An enable still ahead of it
+        there is refused (_refuse_engage_during_unconfirmed_stop()), not turned off unseen."""
         if self._engage_silent_stop_at is None:
+            self._engage_stop_held_since = None
             return False
         if not self.weight_enabled or self.state != "ACTIVE_WEIGHT_ON":
             self._engage_silent_stop_at = None  # turned off, or FAULT / STOCK_MODE
+            self._engage_stop_held_since = None
             return False
         now = time.monotonic()
         if self._loop_stop_busy(now):
             self._engage_silent_stop_at = now  # the next one counts from when this one ended
+            self._engage_stop_held_since = None
             return False
-        if self._cmd_lock.locked():
-            return False  # maybe a new enable: a stop queued behind it would turn that one off
+        if not self._cmd_lock.locked():
+            self._engage_stop_held_since = None
+        else:
+            if self._engage_stop_held_since is None:
+                self._engage_stop_held_since = now
+            if now - self._engage_stop_held_since < self.ENGAGE_STOP_LOCK_WAIT_SEC:
+                return False
         confirmed = self._latest_disengage_write_confirmed()
         wait = ENGAGE_CONFIRM_GRACE_SEC
         sample = getattr(self._controller, "telemetry", None)
@@ -7169,6 +7186,7 @@ class MotorBridge:
         if not confirmed and now - self._engage_silent_stop_at < wait:
             return False
         self._engage_silent_stop_at = None if confirmed else now
+        self._engage_stop_held_since = None
         self._dispatch_loop_stop(
             "Engage-confirm check", now, report_off=confirmed, escalates=False
         )

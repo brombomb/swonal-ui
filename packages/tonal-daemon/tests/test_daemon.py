@@ -17190,6 +17190,48 @@ async def test_a_silent_engages_stop_waits_while_a_command_holds_the_lock():
     assert ctrl.calls == [("disable",), ("disable",)]
 
 
+@pytest.mark.parametrize("ahead", ["load changes", "a new enable"])
+async def test_commands_without_a_gap_do_not_hold_off_a_silent_engages_stop(ahead):
+    """CodeRabbit on #422: each command hands the lock to the next, so no tick finds it free."""
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    _board_frame(ctrl, device_enabled=True)  # the board took the enable late
+    bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    await bridge._cmd_lock.acquire()  # the command running now
+    if ahead == "load changes":
+        queued = asyncio.ensure_future(bridge.set_target_weight(12.0))
+    else:
+        queued = asyncio.ensure_future(bridge.enable_resistance())
+    await asyncio.sleep(0)
+    assert await bridge._check_engage_confirmed() is False  # they go first
+    bridge._engage_stop_held_since -= bridge.ENGAGE_STOP_LOCK_WAIT_SEC + 0.01
+    assert await bridge._check_engage_confirmed() is True  # now it has its place in the queue
+    await asyncio.sleep(0)
+    behind = asyncio.ensure_future(bridge.set_target_weight(14.0))
+    await asyncio.sleep(0)
+    assert bridge._cmd_lock.locked() and ctrl.calls == [("disable",)]
+    bridge._cmd_lock.release()
+    results = await asyncio.gather(queued, behind, return_exceptions=True)
+    await bridge._settle_loop_stop()
+    names = [call[0] for call in ctrl.calls]
+    assert names.count("disable") == 2 and "enable" not in names
+    if ahead == "load changes":
+        assert results[0] is None or not isinstance(results[0], Exception)
+        assert names.index("disable", 1) < len(names) - 1  # ahead of the change that came later
+    else:
+        assert "was not confirmed" in str(results[0])  # refused, not turned off unseen
+    assert bridge.weight_enabled is True  # until the board reads off
+    await _off_once_the_board_says_so(ctrl, bridge)
+
+
+async def test_a_silent_engages_stop_waits_afresh_once_the_lock_was_free():
+    ctrl, bridge, _ = await _silent_engage_stopped()
+    async with bridge._cmd_lock:
+        assert await bridge._check_engage_confirmed() is False
+    assert bridge._engage_stop_held_since is not None
+    assert await bridge._check_engage_confirmed() is False  # not due yet, and the lock is free
+    assert bridge._engage_stop_held_since is None
+
+
 async def test_a_silent_engages_next_stop_counts_from_the_end_of_the_last_one():
     ctrl, bridge, _ = await _silent_engage_stopped()
     bridge._engage_silent_stop_at -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
