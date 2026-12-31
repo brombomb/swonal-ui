@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -80,5 +81,13 @@ class WidgetPanelWiringTest {
             assertFalse(it in builder)
         }
         assertFalse("repo" in host.lowercase().replace("report", ""))
+    }
+
+    @Test
+    fun `the Today and Free Lift side buttons go together wherever the navigate row is, in a panel too`() {
+        val navigate = source("ui/WorkoutScreenBuilder.kt").substringAfter("LayoutWidget.NAVIGATE -> {").substringBefore("LayoutWidget.DEMO -> {")
+        assertTrue("addView(today," in navigate && "addView(side," in navigate)
+        val placed = Regex("""slot\.addView\((\w+),""").findAll(navigate).map { it.groupValues[1] }.toList()
+        assertEquals(listOf("buttons", "buttons", "buttons"), placed)
     }
 }

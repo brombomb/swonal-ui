@@ -290,7 +290,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                     // Under the row, or the row's own words are cut short; and only its room when it shows.
                     take(navigateRow, margins = noMargins())
                     place.topMargin = dp(6)
-                    slot.addView(today, place)
+                    slot.addView(buttons, place)
                     box.addView(slot, LayoutParams(match, wrap))
                 } else if (fullWidth) {
                     horizontal()
