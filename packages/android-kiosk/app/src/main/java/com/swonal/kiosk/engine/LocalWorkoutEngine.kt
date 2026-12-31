@@ -855,6 +855,7 @@ class LocalWorkoutEngine(
      *   here but the saved set and the rest timer. No lifter rotation, weight or rep reset: the
      *   repository decides what applies to the kiosk ([com.swonal.kiosk.net.SwonalRepository.logRemoteSet]).
      *   The rotation that is due is still returned, and only if the set was the active lifter's.
+     *   Also a held Free Lift count the kiosk saves while the lifter is already on the next one.
      * @param partnerWeightStillValid whether the set being logged is still the one shown (its
      *   exercise or routine step, session and load), passed to [daemonSetLifterWeight] to be checked
      *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step

@@ -363,6 +363,66 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a held count replaced at another load is reported once, with its correction`() {
+        val tracker = SetRepTracker()
+        fun frame(reps: Int, on: Boolean, lb: Double = 15.0, mode: String = "standard", pct: Int = 0, below: Int? = Int.MAX_VALUE) {
+            tracker.onFrame(reps, KEY, on, below, lb, mode, pct)
+        }
+        frame(3, true)
+        frame(0, false)
+        assertTrue(tracker.adjust(+1))
+        val countId = tracker.countId
+        frame(0, true, lb = 16.0)
+        assertNull(tracker.replaced, "no rep yet at the new load")
+        frame(1, true, lb = 16.0)
+        assertEquals(SetRepTracker.Replaced(4, countId, tracker.generation), tracker.replaced)
+        assertEquals(1, tracker.setReps)
+        frame(2, true, lb = 16.0)
+        assertNull(tracker.replaced)
+
+        for ((mode, pct) in listOf("eccentric" to 0, "standard" to 10)) {
+            tracker.reset()
+            frame(0, false)
+            frame(3, true)
+            frame(0, false)
+            frame(1, true, mode = mode, pct = pct)
+            assertEquals(3, tracker.replaced?.reps, "$mode $pct")
+        }
+        // A one-side move and a routine step past its target never go on: only another load is reported.
+        for (below in listOf(null, 2)) {
+            tracker.reset()
+            frame(0, false)
+            frame(3, true, below = below)
+            frame(0, false, below = below)
+            frame(1, true, below = below)
+            assertNull(tracker.replaced, "same load, below $below")
+            frame(0, false, below = below)
+            frame(1, true, lb = 16.0, below = below)
+            assertEquals(1, tracker.replaced?.reps, "other load, below $below")
+        }
+    }
+
+    @Test
+    fun `a count already logged, taken back to 0 or reset is not reported as replaced`() {
+        val logged = SetRepTracker()
+        logged.engagement(3, 8)
+        logged.noteLogged()
+        logged.onFrame(1, KEY, true, 8, 50.0, "standard", 0)
+        assertNull(logged.replaced)
+
+        val emptied = SetRepTracker()
+        emptied.engagement(2, 8)
+        repeat(2) { assertTrue(emptied.adjust(-1)) }
+        emptied.onFrame(1, KEY, true, 8, 50.0, "standard", 0)
+        assertNull(emptied.replaced)
+
+        val other = SetRepTracker()
+        other.engagement(3, 8)
+        other.onFrame(1, "other", true, 8, 50.0, "standard", 0)
+        assertNull(other.replaced)
+    }
+
+    @Test
     fun `a count logged while its set goes on is never added to`() {
         val tracker = SetRepTracker()
         tracker.engagement(3, 8)
