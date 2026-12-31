@@ -698,4 +698,27 @@ class AutoAdjustFirstSetOnlyRepositoryTest {
             }
         """.trimIndent()
     }
+
+    @Test
+    fun `First Set Only judges set 1 by both of its sides, and set 2 changes nothing`() {
+        autoAdjust(true)
+        firstSetOnly(true)
+        frame(on = false, lb = 50.0)
+        startRoutine(listOf(WorkoutBlockItem(BENCH, sets = 2, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)))
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        liftAndTap(12, 20.0)
+        awaitTrue("Side 2") { step() == 1 }
+        awaitLiftsSaved(1)
+        assertTrue(autoRow().let { it == null || it.weightLb == 20.0 }, "Side 1 alone adjusts nothing: ${autoRow()}")
+        // Side 2 is 2 short: the set goes down, though Side 1 beat the goal
+        liftAndTap(8, 20.0)
+        awaitTrue("set 2") { step() == 2 }
+        awaitTrue("adjusted by set 1") { autoRow()?.weightLb == 18.0 }
+        liftAndTap(12, 18.0)
+        awaitTrue("set 2, Side 2") { step() == 3 }
+        liftAndTap(12, 18.0)
+        awaitLiftsSaved(4)
+        Thread.sleep(300)
+        assertEquals(18.0, autoRow()?.weightLb)
+    }
 }

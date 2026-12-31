@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.CableData
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -87,6 +88,7 @@ class RepAdjustRepositoryTest {
           ],
           "exercises": [
             { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
             { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
@@ -203,7 +205,7 @@ class RepAdjustRepositoryTest {
     }
 
     /** Starts a calf raise routine of two sets of [targetReps], weight off, and clears the start's motor commands. */
-    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null) {
+    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null, perSide: Boolean? = null) {
         val ui = repo.uiStateFlow.value
         repo.startWorkoutTemplate(
             WorkoutTemplate(
@@ -217,7 +219,8 @@ class RepAdjustRepositoryTest {
                         items = listOf(
                             WorkoutBlockItem(
                                 exerciseId = ui.exercises.first { it.name == "Resisted Calf Raise" }.id,
-                                sets = 2,
+                                // Per side, one set is the two steps the other routines' two sets are
+                                sets = if (perSide == true) 1 else 2, perSide = perSide,
                                 targetReps = targetReps, targetSeconds = duration,
                                 targetWeightLb = 20.0
                             )
@@ -572,6 +575,30 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
+    fun `a set paused on Side 1 goes on as Side 1, and Side 2 starts at 0`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        assertEquals(listOf(1, 2), repo.uiStateFlow.value.routineSteps.map { it.side })
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(5, repo.setRepCountFlow.value)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "still Side 1")
+        weightOff()
+        // The switch to Side 2 waits for a fresh reading from the daemon that the weight is off
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value, "Side 1's reps are not added to Side 2's")
+        weightOff()
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().size < 2) delay(20) }
+        val sets = repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }.sortedBy { it.stepIndex }
+        assertEquals(listOf(1 to 5, 2 to 2), sets.map { it.side to it.repsCompleted })
+    }
+
+    @Test
     fun `a paused set logged by hand with the weight on takes all its reps`() = withRepo {
         startRoutine(targetReps = 10)
         lift(listOf(1, 2, 3))
@@ -677,6 +704,54 @@ class RepAdjustRepositoryTest {
         weightOff()
         lift(listOf(1, 2))
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a phone log on the other side's tag still ends the Free Lift set shown`() = withRepo {
+        // The phone's own side tag doesn't follow the kiosk's: its log is of the set just lifted, whatever it is called.
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-pallof" })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != "ex-pallof") delay(20) }
+        repo.logCompletedSet(10) // Side 1, on the kiosk: the tag moves to Side 2
+        withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 2) delay(20) }
+        lift(listOf(1, 2, 3))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logRemoteSet(sessionId, "ex-pallof", "u-alex", setNumber = 1, side = 1) { lifterId ->
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = "ex-pallof", setNumber = 1,
+                weightLb = 20.0, repsCompleted = 3, remote = true, plan = SetPlan(side = 1)
+            )
+        }.getOrThrow()
+        assertEquals(0, repo.setRepCountFlow.value, "not left to be logged a second time")
+    }
+
+    @Test
+    fun `with the motor's link gone for good the switch to Side 2 waits until the weight reads off again`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.localDaemon.stop()
+        repo.motorLinkGraceMs = -1L // past the time a motor is still expected without a link
+        withTimeout(5_000) { while (repo.uiStateFlow.value.hardwareConnected || repo.localDaemon.connected.value) delay(20) }
+        // The row is stored before the log decides whether to advance: wait for the end of it.
+        val logDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logDone.set(true) }
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (!logDone.get()) delay(20) }
+        repo.beforeLogSetFinishForTest = null
+        assertEquals(1, loggedReps().size)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "the last reading says nothing about the weight now")
+        repo.stepRoutine(1)
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "Next waits too")
+
+        repo.localDaemon.start()
+        withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
     }
 
     @Test

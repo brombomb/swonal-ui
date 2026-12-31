@@ -53,6 +53,18 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Puts [rows] (children of this column) in this order, after the children not named. The views stay the same
+     * ones, with their listeners and state. Only for when nobody can be lifting: a row under a finger would move.
+     */
+    fun arrange(rows: List<View>) {
+        require(rows.toSet().size == rows.size && rows.all { it.parent === this }) { "not rows of this column" }
+        val first = childCount - rows.size
+        if (rows.indices.all { getChildAt(first + it) === rows[it] }) return
+        rows.forEach { removeView(it) }
+        rows.forEach { addView(it, it.layoutParams) }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         foldedCount = 0
         for (i in yieldingRows.indices) setTopMargin(i, rowTopMargins[i])

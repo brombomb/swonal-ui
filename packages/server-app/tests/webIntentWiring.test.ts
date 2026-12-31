@@ -380,11 +380,23 @@ describe('a workout start or finish changes this client only once the server sai
     expect(callback('logCompletedSet')).toContain('await completeWorkout(sessionId, !result.partnerRotation);');
   });
 
-  it('a logged set advances and asks for the next load, except on a partner rotation', () => {
+  it('a logged set advances and asks for the next load, except on a partner rotation or a side switch', () => {
     const body = callback('logCompletedSet');
-    const rotation = body.indexOf('if (!result.partnerRotation) {');
-    expect(rotation).toBeGreaterThanOrEqual(0);
+    // Side 1 -> side 2 of the same set sends nothing, and keeps what is owed for side 1.
+    const sideSwitch = body.indexOf('if (isSideSwitch(currentStep, nextStep)) {');
+    expect(sideSwitch).toBeGreaterThanOrEqual(0);
+    const rotation = body.indexOf('} else if (!result.partnerRotation) {', sideSwitch);
+    expect(rotation).toBeGreaterThan(sideSwitch);
+    expect(body.slice(sideSwitch, rotation)).toContain('owedStepLoad.stepKept(');
+    expect(body.slice(sideSwitch, rotation)).not.toContain('sendStepIntent(');
     expect(body.indexOf('sendStepIntent(', rotation)).toBeGreaterThan(rotation);
+    const step = callback('stepRoutine');
+    const kept = step.indexOf('if (isSideSwitch(routineSteps[currentStepIdx], step)) {');
+    expect(kept).toBeGreaterThanOrEqual(0);
+    const keptEnd = step.indexOf("return 'moved';", kept);
+    expect(keptEnd).toBeGreaterThan(kept);
+    expect(step.slice(kept, keptEnd)).toContain('owedStepLoad.stepKept(');
+    expect(step.slice(0, keptEnd)).not.toContain('sendStepIntent(');
   });
 });
 
@@ -680,5 +692,31 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(heldBody).toContain('showMotorNotice(held);');
     expect(heldBody).toContain('return;');
     expect(heldBody).not.toContain('playSafetyCutout');
+  });
+});
+
+describe('the Free Lift side tag', () => {
+  it('moves on only for the move and lifter whose set was logged', () => {
+    const log = callback('logCompletedSet');
+    expect(log).toContain('freeLiftExerciseRef.current === activeExercise.id');
+    expect(log).toContain('(loggedFreeLiftSide === 2 || lifterSeq === lifterChangeSeqRef.current)');
+  });
+
+  it('starts at Side 1 for another move and for another lifter', () => {
+    expect(hook).toContain('setFreeLiftSide(1);\n  }, [freeLiftExerciseId, activeUser?.id]);');
+  });
+});
+
+describe('a switch from Side 1 to Side 2', () => {
+  it('keeps the notice and the records of the load both sides share', () => {
+    for (const path of ['logCompletedSet', 'stepRoutine']) {
+      const body = callback(path);
+      const at = body.indexOf('sideSwitchToRef.current = nextIdx;');
+      expect(at, path).toBeGreaterThan(body.indexOf('if (isSideSwitch('));
+      expect(at, path).toBeLessThan(body.indexOf('owedStepLoad.stepKept('));
+    }
+    const kept = hook.indexOf('if (sideOnly) return;');
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(hook.indexOf('stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current'));
   });
 });

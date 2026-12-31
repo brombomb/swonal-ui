@@ -149,13 +149,13 @@ class AutoAdjustRepositoryTest {
         awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
     }
 
-    private fun startBench(auto: Boolean, weightLb: Double = 45.0, sets: Int = 3) {
+    private fun startBench(auto: Boolean, weightLb: Double = 45.0, sets: Int = 3, perSide: Boolean? = null) {
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "t-auto", userId = "u-alex", name = "Auto",
                 blocks = listOf(
                     WorkoutBlock(
-                        items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = weightLb, autoWeight = auto))
+                        items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = weightLb, autoWeight = auto, perSide = perSide))
                     )
                 )
             )
@@ -187,6 +187,27 @@ class AutoAdjustRepositoryTest {
         awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
         // A routine set never becomes Free Lift memory
         assertNull(savedPref("u-alex", BENCH))
+    }
+
+    @Test
+    fun `a pause on Side 1 never raises the AUTO weight once Side 2 is logged`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, sets = 1, perSide = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // Side 1: 8, weight off, 4 more. 12 of 10, but only past the goal because of the rest
+        lift(reps = 8, lb = 20.0)
+        lift(reps = 4, lb = 20.0)
+        repo.logCompletedSet()
+        awaitTrue("on Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // Side 2: 12 in one go
+        lift(reps = 12, lb = 20.0)
+        repo.logCompletedSet()
+        // Side 1 already saved its own row: wait for Side 2's log, then its save
+        awaitTrue("Side 2 logged") { runBlocking { repo.localEngine.listSessions("u-alex").sumOf { it.setLogs.size } } == 2 }
+        Thread.sleep(500)
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
     }
 
     @Test
@@ -1733,5 +1754,182 @@ class AutoAdjustRepositoryTest {
               ]
             }
         """.trimIndent()
+    }
+
+    private fun startBenchPerSide(sets: Int = 2) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-sides", userId = "u-alex", name = "Sides",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(
+                            WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)
+                        )
+                    )
+                )
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.map { it.side } == List(sets) { listOf(1, 2) }.flatten() }
+    }
+
+    @Test
+    fun `an AUTO set's two sides are lifted at one weight, and the weaker side adjusts the next set`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 8, lb = 20.0)
+        repo.logCompletedSet(8)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        drainSaves()
+        assertEquals(20.0, telemetry().targetWeightLb, "Side 2 is lifted at Side 1's weight")
+        // Side 2 beats the goal, but Side 1 was 2 short: -10% for the next set, not more
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 18.0 }
+        awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
+    }
+
+    @Test
+    fun `a safety cutout on Side 1 keeps the whole set from adjusting`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `Side 1 alone never adjusts, also when Side 2 is logged with nothing lifted`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 14, lb = 20.0)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+        repo.logCompletedSet(3)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a weak Side 1 entered by hand still counts for its set`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        repo.logCompletedSet(5)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        lift(reps = 14, lb = 20.0)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        drainSaves()
+        assertTrue(savedPref("u-alex", BENCH, ExercisePref.routineScope(10))!!.weightLb < 20.0)
+    }
+
+    @Test
+    fun `an AUTO weight still being read for Side 1 loads on Side 2 after Next`() {
+        relaunchWithSavedAutoWeight()
+        val readsFail = AtomicBoolean(true)
+        repo.beforeRememberedReadForTest = { if (readsFail.get()) throw java.io.IOException("read failed") }
+        runBlocking { repo.refreshAppState() }
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("lowest weight") { telemetry().targetWeightLb == lowestLb() }
+        repo.stepRoutine(1)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        readsFail.set(false)
+        awaitTrue("saved weight", timeoutMs = 10_000) { telemetry().targetWeightLb == 30.0 }
+    }
+
+    /** The AUTO weight saved for the per-side bench after a strong Side 2: still the first-time one, not adjusted. */
+    private fun finishSetStrongAndExpectNoAdjust(expectedIdx: Int) {
+        lift(reps = 12, lb = 20.0)
+        awaitTrue("Side 2 logged") { repo.uiStateFlow.value.currentStepIdx == expectedIdx }
+        drainSaves()
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a Work-In partner's side doesn't take the place of a lifter's Side 1`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        repo.setPartnerMode(true, "u-sam")
+        awaitTrue("Work In") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // Sam takes Side 1 of the same set in between.
+        repo.switchUser("u-sam")
+        awaitTrue("Sam") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        repo.stepRoutine(-1)
+        awaitTrue("Sam on Side 1") { repo.uiStateFlow.value.currentStepIdx == 0 }
+        frame(on = false, lb = 20.0)
+        repo.logCompletedSet(10)
+        awaitTrue("Sam's Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        repo.switchUser("u-alex")
+        awaitTrue("Alex") { repo.uiStateFlow.value.activeUser?.id == "u-alex" }
+        finishSetStrongAndExpectNoAdjust(expectedIdx = 2)
+    }
+
+    @Test
+    fun `another set's Side 1 doesn't take the place of a set's own`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // On to set 2's Side 1, logged, then back for set 1's Side 2.
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        frame(on = false, lb = 20.0)
+        repo.logCompletedSet(10)
+        awaitTrue("set 2, Side 2") { repo.uiStateFlow.value.currentStepIdx == 3 }
+        repo.stepRoutine(-1)
+        awaitTrue("back on set 2, Side 1") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        repo.stepRoutine(-1)
+        awaitTrue("set 1, Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        finishSetStrongAndExpectNoAdjust(expectedIdx = 2)
+    }
+
+    @Test
+    fun `the switch-sides rest label doesn't follow the lifter to another set`() {
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        repo.logCompletedSet(10)
+        awaitTrue("Side 2") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        assertTrue(repo.uiStateFlow.value.restIsSideSwitch)
+        repo.stepRoutine(1)
+        awaitTrue("set 2") { repo.uiStateFlow.value.currentStepIdx == 2 }
+        assertEquals(false, repo.uiStateFlow.value.restIsSideSwitch)
+    }
+
+    @Test
+    fun `a Side 1 that saves after the lifter moved on to another set brings no switch-sides label`() {
+        frame(on = false, lb = 50.0)
+        startBenchPerSide()
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.stepRoutine(1)
+            repo.stepRoutine(1)
+        }
+        val before = repo.setsLoggedFlow.value
+        repo.logCompletedSet(10)
+        awaitTrue("the set is logged") { repo.setsLoggedFlow.value > before }
+        assertEquals(2, repo.uiStateFlow.value.currentStepIdx)
+        Thread.sleep(200)
+        assertEquals(false, repo.uiStateFlow.value.restIsSideSwitch)
     }
 }
