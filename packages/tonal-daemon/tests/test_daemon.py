@@ -17636,6 +17636,29 @@ async def test_dropped_latch_is_timed_by_the_samples_not_by_the_ticks():
     assert bridge.weight_enabled is True and events == []
 
 
+async def test_dropped_latch_does_not_count_a_presss_time_no_tick_came_in():
+    ctrl, bridge, events = await _latched_bridge()
+    now = time.monotonic()
+    bridge._latch_off_after = now - 20.0
+    bridge._last_mcb_button_ts = now - 0.55  # its time ended 0.05 s ago, and the loop stood still
+    _rx_record(ctrl)._latch_off_times.extend([now - 0.54, now - 0.3, now - 0.01])
+    assert await bridge._check_dropped_latch() is False
+    assert bridge.weight_enabled is True and events == [] and ctrl.calls == []
+
+
+async def test_dropped_latch_is_noticed_at_any_frame_rate(monkeypatch):
+    ctrl, bridge, _ = await _latched_bridge()
+    clock = [time.monotonic() + 1.0]
+    monkeypatch.setattr(motor_bridge_mod.time, "monotonic", lambda: clock[0])
+    rx = _rx_record(ctrl)
+    ctrl.telemetry = SimpleNamespace(device_enabled=False, applied_resistance_lb=0.0)
+    for _ in range(12_000):  # 2000 a second for 6 s
+        clock[0] += 0.0005
+        rx.on_frame(_RX_MOTOR_FRAME)
+    samples, off_for = rx.latch_off_run(0.0)
+    assert samples <= 10_001 and off_for >= motor_bridge_mod.LATCH_DROP_DEBOUNCE_SEC
+
+
 async def test_no_engage_slips_in_before_a_dropped_latchs_disengage():
     """Reviewed on #468: it would report the weight on, just to be turned off by that disengage."""
     ctrl, bridge, _ = await _latched_bridge()

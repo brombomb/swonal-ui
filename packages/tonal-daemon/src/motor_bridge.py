@@ -207,6 +207,7 @@ ENGAGE_CONFIRM_GRACE_SEC = 2.0
 # latch off before the daemon has handled that press, so this has to outlast the press.
 LATCH_DROP_DEBOUNCE_SEC = 0.5
 LATCH_DROP_SAMPLES = 3
+LATCH_OFF_KEEP_SEC = 5.0  # by age, not by number: any number could be too few at some frame rate
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -966,9 +967,9 @@ class _RxOrder:
         self._last_issue_quiet = True  # nothing read yet: the tty was just opened
         self._latest: tuple = (None, None)  # (newest motor sample, its position)
         self._positions: Dict[int, tuple] = {}  # id(sample) -> (sample, position), recent ones
-        # When each sample of the current run reading the latch off arrived (monotonic), the
-        # latest ones; emptied by a sample that reads it on or unknown.
-        self._latch_off_times: collections.deque = collections.deque(maxlen=256)
+        # When each sample of the current run reading the latch off arrived (monotonic), for
+        # LATCH_OFF_KEEP_SEC; emptied by a sample that reads it on or unknown.
+        self._latch_off_times: collections.deque = collections.deque()
 
     def mark(self) -> _RxMark:
         with self._lock:
@@ -1017,7 +1018,10 @@ class _RxOrder:
                 return
             self._latest = (sample, position)
             if getattr(sample, "device_enabled", None) is False:
-                self._latch_off_times.append(time.monotonic())
+                now = time.monotonic()
+                self._latch_off_times.append(now)
+                while self._latch_off_times[0] < now - LATCH_OFF_KEEP_SEC:
+                    self._latch_off_times.popleft()
             else:
                 self._latch_off_times.clear()
             self._positions[id(sample)] = (sample, position)
@@ -7395,7 +7399,9 @@ class MotorBridge:
             self._latch_off_after = now  # a sample from before this has passed starts nothing
             return False
         rx = _rx_order_of(ctrl)
-        samples, off_for = (0, 0.0) if rx is None else rx.latch_off_run(self._latch_off_after)
+        # Not within a press's time either, also when no tick came then.
+        after = max(self._latch_off_after, self._last_mcb_button_ts + LATCH_DROP_DEBOUNCE_SEC)
+        samples, off_for = (0, 0.0) if rx is None else rx.latch_off_run(after)
         if off_for < LATCH_DROP_DEBOUNCE_SEC or samples < LATCH_DROP_SAMPLES:
             return False
         if self._loop_stop_busy(now):
