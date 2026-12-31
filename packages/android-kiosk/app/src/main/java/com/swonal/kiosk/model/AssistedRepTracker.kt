@@ -36,8 +36,11 @@ class AssistedRepTracker {
     var frameAssist: String? = null
         private set
 
-    /** [pausedLighterReps] of the count before this one. */
+    /** What the count before this one held, for a -1 that brings it back. */
     private var pausedLighterBefore = 0
+    private var lighterRepsBefore = 0
+    private var lighterVolumeBefore = 0.0
+    private var lighterAssistBefore: String? = null
     private var generation = Long.MIN_VALUE
     private var countId = Long.MIN_VALUE
     private var lastCounted = 0
@@ -82,15 +85,21 @@ class AssistedRepTracker {
         if (setGeneration != generation || setCountId != countId) {
             generation = setGeneration
             countId = setCountId
-            if (!continued && !restored) {
-                lighterReps = 0
-                lighterVolumeLb = 0.0
-                lighterAssist = null
-            }
             if (restored) {
+                lighterReps = lighterRepsBefore
+                lighterVolumeLb = lighterVolumeBefore
+                lighterAssist = lighterAssistBefore
                 pausedLighterReps = pausedLighterBefore
             } else {
+                lighterRepsBefore = lighterReps
+                lighterVolumeBefore = lighterVolumeLb
+                lighterAssistBefore = lighterAssist
                 pausedLighterBefore = pausedLighterReps
+                if (!continued) {
+                    lighterReps = 0
+                    lighterVolumeLb = 0.0
+                    lighterAssist = null
+                }
                 pausedLighterReps = lighterReps
             }
             lastCounted = if (restored) countedReps else if (continued) carriedReps else 0

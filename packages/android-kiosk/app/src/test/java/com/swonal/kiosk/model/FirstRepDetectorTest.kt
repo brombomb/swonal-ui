@@ -207,6 +207,13 @@ class FirstRepDetectorTest {
     }
 
     @Test
+    fun `a start just past the 6 in limit may come back to just under it`() {
+        assertEquals(1, Path(62.0).hold(1_500).to(260.0).to(57.0).hold(1_200).reps)
+        assertEquals(1, Path(74.0).hold(1_500).to(260.0).to(59.5).hold(1_200).reps)
+        assertEquals(0, Path(62.0).hold(1_500).to(260.0).to(0.0).hold(2_000).reps)
+    }
+
+    @Test
     fun `handles in and out from the arm before the set are no rep`() {
         assertEquals(0, Path(0.0).hold(1_500).to(80.0).to(0.0).hold(1_500).to(150.0).to(0.0).hold(2_000).reps)
     }

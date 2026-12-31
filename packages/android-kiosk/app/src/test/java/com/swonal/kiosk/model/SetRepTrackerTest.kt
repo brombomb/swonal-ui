@@ -578,4 +578,43 @@ class SetRepTrackerTest {
         assertEquals(5, t.setReps)
         assertEquals(2, lighter.lighterRepsFor(t.generation))
     }
+
+    @Test
+    fun `taking back a lighter rep seen in the cables takes its lightness back too`() {
+        for (heldLighter in listOf(0, 2)) {
+            val t = SetRepTracker()
+            val lighter = AssistedRepTracker()
+            var ms = 0L
+            fun frame(board: Int, on: Boolean = true, assisted: Boolean = false, firstRep: Boolean = false) {
+                ms += 1_000
+                t.onFrame(board, "k", on, Int.MAX_VALUE, 30.0, "burnout", 0, firstRep)
+                lighter.onFrame(
+                    on, false, 30.0, "burnout", if (assisted) 20.0 else 30.0, 0.0,
+                    t.countedReps, t.generation, t.countId, ms, t.carriedReps
+                )
+            }
+            // Three reps, the last [heldLighter] lighter, then a pause
+            for (rep in 1..3) {
+                val assisted = rep > 3 - heldLighter
+                repeat(3) { frame(rep - 1, assisted = assisted) }
+                frame(rep, assisted = assisted)
+            }
+            frame(0, on = false)
+            val volume = lighter.lighterVolumeLbFor(t.generation)
+            val assist = lighter.lighterAssist
+            assertEquals(heldLighter, lighter.lighterRepsFor(t.generation))
+            // The weight drops during the rep the cables show, and that rep is taken back
+            frame(0)
+            repeat(3) { frame(0, assisted = true) }
+            frame(0, assisted = true, firstRep = true)
+            assertEquals(heldLighter + 1, lighter.lighterRepsFor(t.generation))
+            assertTrue(t.adjust(-1))
+            lighter.trimTo(t.generation, t.setReps)
+            frame(0)
+            assertEquals(3, t.setReps)
+            assertEquals(heldLighter, lighter.lighterRepsFor(t.generation))
+            assertEquals(volume, lighter.lighterVolumeLbFor(t.generation), 1e-9)
+            assertEquals(assist, lighter.lighterAssist)
+        }
+    }
 }

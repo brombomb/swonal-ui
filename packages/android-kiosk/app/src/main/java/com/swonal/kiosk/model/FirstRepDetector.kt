@@ -115,7 +115,7 @@ class FirstRepDetector {
                 if (abs(pos - startPos) <= TURN) startHeld = nowMs - startMs >= NEAR_HOLD_MS
                 else leftStart = true
             }
-            if (!startHeld || startPos >= HOME || low < NEAR || startPos - low > SLOP) return false
+            if (!startHeld || startPos >= HOME + SLOP || low < NEAR || startPos - low > SLOP) return false
             if (pos - backAt >= MIN_TRAVEL) return true
             val travel = high - startPos
             if (travel < MIN_TRAVEL || abs(pos - startPos) > SLOP || high - pos < travel * MIN_RETURN) return false
