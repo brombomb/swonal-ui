@@ -16925,6 +16925,55 @@ async def test_engage_not_confirmed_turns_weight_off_and_reports(caplog):
     assert await bridge._check_engage_confirmed() is False
 
 
+async def test_a_repeated_enable_running_when_the_engage_check_fires_does_not_report_on():
+    """Its write can't be called back, but the check's disengage is queued behind it: the caller gets
+    the refusal, not an "on" that is turned off a moment later."""
+    ctrl = ProfileFakeController(latches=False)
+    bridge = _live_bridge(ctrl)
+    await bridge.enable_resistance()
+    _board_frame(ctrl)  # sent after the enable: the latch reads off
+    writing, release = threading.Event(), threading.Event()
+    enable = ctrl.enable_resistance
+
+    def slow_enable():
+        writing.set()
+        assert release.wait(5)
+        enable()
+
+    ctrl.enable_resistance = slow_enable
+    again = asyncio.ensure_future(bridge.enable_resistance())
+    assert await asyncio.get_running_loop().run_in_executor(None, writing.wait, 5)
+    bridge._engage_pending_since -= motor_bridge_mod.ENGAGE_CONFIRM_GRACE_SEC + 0.1
+    assert await bridge._check_engage_confirmed() is True
+    release.set()
+    with pytest.raises(RuntimeError, match="was not confirmed"):
+        await again
+    await bridge._settle_loop_stop()
+    assert ctrl.calls[-2:] == [("enable",), ("disable",)]
+    assert bridge.weight_enabled is False and bridge.state == "IDLE_WEIGHT_OFF"
+
+
+async def test_a_load_accepted_at_the_limit_can_be_turned_on():
+    """75.18 lb + 33 % is 99.99 lb, but the stored 75.2 lb + 33 % is 100.02 lb. The motor gets 100.0
+    in its 0.1 lb steps both times, so the resend at the enable takes it too."""
+    ctrl = ProfileFakeController()
+    bridge = _live_bridge(ctrl)
+    bridge.max_weight = 100.0
+    await bridge.set_target_weight(75.18, "chains", 33)
+    assert bridge.target_weight_lb == 75.2
+    await bridge.enable_resistance()
+    assert ctrl.calls[-2:] == [("profile", 75.2), ("enable",)]
+    assert ctrl.configured_profile.peak_tenths_lb == 1000
+    # A request for that weight is still judged as before, and so is a stored load over a lowered limit.
+    with pytest.raises(ValueError, match="exceeds safety bounds"):
+        await bridge.set_target_weight(75.2, "chains", 33)
+    await bridge.disable_resistance()
+    bridge.max_weight = 90.0
+    with pytest.raises(ValueError, match="exceeds safety bounds"):
+        await bridge.enable_resistance()
+    assert bridge.weight_enabled is False
+
+
 async def test_engage_not_confirmed_by_a_latch_on_sample_from_before_the_enable(caplog):
     """Only telemetry sent after the enable counts: a stale latch-on sample doesn't confirm. With
     none, nothing shows the weight off either: it counts as on although the disengage went out."""
@@ -17119,8 +17168,8 @@ async def test_no_enable_is_sent_after_the_engage_check_fired(monkeypatch, when)
     else:
         write_profile = bridge._set_target_weight_unlocked
 
-        async def fire_during_write(*args):
-            await write_profile(*args)
+        async def fire_during_write(*args, **kwargs):
+            await write_profile(*args, **kwargs)
             assert await bridge._check_engage_confirmed() is True
 
         monkeypatch.setattr(bridge, "_set_target_weight_unlocked", fire_during_write)
