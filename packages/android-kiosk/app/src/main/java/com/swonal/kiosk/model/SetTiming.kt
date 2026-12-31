@@ -88,7 +88,7 @@ class SetTimingTracker {
             countId = setCountId
             if (carriedReps > 0) {
                 // A paused set goes on: its times stay, unless what was held turns out to be logged ([logged])
-                resumedOn = engagedAt
+                resumedOn = if (weightOn && !weightWasOn) nowMs else engagedAt
                 resumedRep = nowMs
             } else {
                 clear(0)

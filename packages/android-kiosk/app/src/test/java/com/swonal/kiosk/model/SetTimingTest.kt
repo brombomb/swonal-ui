@@ -98,6 +98,26 @@ class SetTimingTest {
     }
 
     @Test
+    fun `a paused set that goes on with a rep in the frame the weight comes on keeps only its own time`() {
+        val reps = SetRepTracker()
+        fun frame(sec: Int, on: Boolean, board: Int) {
+            reps.onFrame(board, "set", on, continueBelow = 12, targetLb = 40.0)
+            tracker.onFrame(on, reps.countedReps, reps.generation, reps.countId, sec * 1000L, reps.carriedReps)
+        }
+        frame(0, false, 0)
+        frame(10, true, 0)
+        frame(20, true, 3)
+        frame(22, false, 0)
+        val held = reps.countId
+        frame(42, true, 1)
+        frame(55, true, 5)
+        frame(57, false, 0)
+        assertEquals(8, reps.setReps)
+        tracker.logged(held, 58_000L)
+        assertEquals(SetTiming(workSec = 15.0, repsSec = 13.0, breakSec = 20.0), tracker.take(reps.generation, reps.countId, 58_000L))
+    }
+
+    @Test
     fun `reps at another weight after a pause are a set of their own`() {
         val reps = SetRepTracker()
         fun frame(sec: Int, on: Boolean, board: Int, lb: Double) {
