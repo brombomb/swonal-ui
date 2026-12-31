@@ -67,6 +67,14 @@ class FirstRepDetectorTest {
     }
 
     @Test
+    fun `recorded sets done seated close to the machine, the start held near the arm`() {
+        // Back at the start and held there
+        assertEarly("seated_hold_then_curl", 7_590)
+        // Back at the start and straight out again
+        assertEarly("seated_two_curls", 5_050)
+    }
+
+    @Test
     fun `recorded moves that are no rep`() {
         for (name in listOf("pull_to_start_and_hold", "handles_put_back", "slack_only", "slack_then_pull_in")) {
             assertNull(seenAt(name, boardBlind = true), name)
@@ -178,6 +186,40 @@ class FirstRepDetectorTest {
     @Test
     fun `half way back is no rep`() {
         assertEquals(0, Path(200.0).to(400.0).to(300.0).hold().reps)
+    }
+
+    @Test
+    fun `a rep from a start held near the arm counts once it is held there or pulled out again`() {
+        assertEquals(1, Path(40.0).hold(1_500).to(260.0).to(40.0).hold(1_200).reps)
+        assertEquals(1, Path(40.0).hold(1_500).to(260.0).to(40.0).to(120.0).reps)
+        // Not on the way through: put back to the arm, also with a short stop or a twitch there
+        assertEquals(0, Path(40.0).hold(1_500).to(260.0).to(40.0).to(0.0).hold(2_000).reps)
+        assertEquals(0, Path(40.0).hold(1_500).to(260.0).to(40.0).hold(600).to(0.0).hold(2_000).reps)
+        assertEquals(0, Path(40.0).hold(1_500).to(260.0).to(40.0).to(50.0, 200).to(0.0).hold(2_000).reps)
+    }
+
+    @Test
+    fun `near the arm the start must be held, clear of the arm, and pulled out from`() {
+        assertEquals(0, Path(40.0).hold(400).to(260.0).to(40.0).hold(2_000).reps)
+        assertEquals(0, Path(20.0).hold(1_500).to(260.0).to(20.0).hold(2_000).reps)
+        // Handles let in from a start farther out and back
+        assertEquals(0, Path(260.0).hold(1_500).to(40.0).to(260.0).hold(2_000).reps)
+    }
+
+    @Test
+    fun `handles in and out from the arm before the set are no rep`() {
+        assertEquals(0, Path(0.0).hold(1_500).to(80.0).to(0.0).hold(1_500).to(150.0).to(0.0).hold(2_000).reps)
+    }
+
+    @Test
+    fun `handles put back after one rep are no rep on the way`() {
+        assertEquals(0, Path(0.0).to(260.0).hold(1_500).to(0.0).hold(2_000).reps)
+    }
+
+    @Test
+    fun `a slow pull to the start with a hold near the arm is no rep`() {
+        assertEquals(0, Path(0.0).hold(1_500).to(40.0, 2_000).hold(2_000).to(260.0, 3_000).hold(3_000).reps)
+        assertEquals(0, Path(40.0).hold(1_500).to(260.0, 3_000).hold(3_000).reps)
     }
 
     @Test

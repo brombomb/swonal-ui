@@ -21,6 +21,11 @@ import kotlin.math.min
  * - The cable stays at least [HOME] out all the way. A pull from the arm and back reads the same as
  *   putting the handle back, so such a rep is left to the board. The zero the board measures from is
  *   never short of the arm, so a reading of [HOME] is at least that far out.
+ * - One exception, for a lifter seated close to the machine, whose start position is only 3 to 5 in
+ *   out: a rep out and back from where the weight came on, if the cable was held there for
+ *   [NEAR_HOLD_MS] first, stays at least [NEAR] out all the way, ends within [SLOP] of it, and then
+ *   stays there for [NEAR_HOLD_MS] or pulls out [MIN_TRAVEL] again. A handle going back into the arm
+ *   does neither. One held still there for that long on its way in reads as a rep.
  *
  * At most one rep per engagement, and none once the board counts. Anything that makes the positions
  * or the set doubtful ([onFrame]'s `blocked`, a frame gap, a set that changed) gives up until the
@@ -41,6 +46,15 @@ class FirstRepDetector {
         private var stillSinceMs = 0L
         private var engagedAt = 0.0
         private var engagedAtMs = 0L
+        // Where the path starts, for a rep from a start position near the arm
+        private var startPos = 0.0
+        private var startMs = 0L
+        private var startHeld = false
+        private var leftStart = false
+        private var low = 0.0
+        private var high = 0.0
+        /** The nearest to the arm it has been since it came back to the start, or NaN before that. */
+        private var backAt = Double.NaN
 
         fun start(pos: Double, nowMs: Long) {
             engagedAt = pos
@@ -55,6 +69,13 @@ class FirstRepDetector {
             extreme = pos
             stillAt = pos
             stillSinceMs = nowMs
+            startPos = pos
+            startMs = nowMs
+            startHeld = false
+            leftStart = false
+            low = pos
+            high = pos
+            backAt = Double.NaN
         }
 
         /** Returns true when this frame completes a rep. */
@@ -83,7 +104,23 @@ class FirstRepDetector {
             } else if (nowMs - stillSinceMs >= STOP_MS) {
                 completed = add(pos) || completed
             }
-            return completed
+            return isNearArmRep(pos, nowMs) || completed
+        }
+
+        /** The exception to [HOME]: out from a start held near the arm and back to it. */
+        private fun isNearArmRep(pos: Double, nowMs: Long): Boolean {
+            low = min(low, pos)
+            high = max(high, pos)
+            if (!leftStart) {
+                if (abs(pos - startPos) <= TURN) startHeld = nowMs - startMs >= NEAR_HOLD_MS
+                else leftStart = true
+            }
+            if (!startHeld || startPos >= HOME || low < NEAR || startPos - low > SLOP) return false
+            if (pos - backAt >= MIN_TRAVEL) return true
+            val travel = high - startPos
+            if (travel < MIN_TRAVEL || abs(pos - startPos) > SLOP || high - pos < travel * MIN_RETURN) return false
+            backAt = if (backAt.isNaN()) pos else min(backAt, pos)
+            return nowMs - stillSinceMs >= NEAR_HOLD_MS
         }
 
         private fun add(pos: Double): Boolean {
@@ -177,6 +214,8 @@ class FirstRepDetector {
         const val SLOP = 15.0
         const val MIN_RETURN = 0.75
         const val HOME = 60.0
+        const val NEAR = 25.0
+        const val NEAR_HOLD_MS = 1_000L
         const val TURN = 5.0
         const val STOP_MS = 400L
         const val SLACK = 25.0
