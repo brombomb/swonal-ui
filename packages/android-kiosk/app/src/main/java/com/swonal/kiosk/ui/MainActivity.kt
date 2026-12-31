@@ -296,6 +296,8 @@ class MainActivity : AppCompatActivity() {
     private var completeSetLabel = COMPLETE_SET_LABEL
     private var shownSide: Int? = null
     private var shownSideStatus: SideStatus? = null
+    /** Whether either telemetry source showed the weight on when [renderSideCue] last ran. */
+    private var sideCueEngaged = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1905,6 +1907,7 @@ class MainActivity : AppCompatActivity() {
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
+                        if (repo.isWeightCurrentlyEngaged() != sideCueEngaged) renderSideCue()
                         if (engagedNow) {
                             profileMenu?.dismiss()
         quickPrefsMenu?.dismiss()
@@ -1928,6 +1931,7 @@ class MainActivity : AppCompatActivity() {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
+                        if (repo.isWeightCurrentlyEngaged() != sideCueEngaged) renderSideCue()
                         if (engagedNow) {
                             profileMenu?.dismiss()
         quickPrefsMenu?.dismiss()
@@ -3470,8 +3474,11 @@ class MainActivity : AppCompatActivity() {
         val status = shownSideStatus
         val side = shownSide
         val awaitingSwitch = status?.awaitingSwitch == true
+        // The dial goes by the frame it shows; the local daemon may already read the weight on
+        sideCueEngaged = app.repository.isWeightCurrentlyEngaged()
         binding.loadDialView.setSideNote(
             SideCue.dialNote(side, awaitingSwitch, status?.currentDone == true, app.repository.setRepCountFlow.value)
+                .takeUnless { sideCueEngaged }
         )
         val button = binding.btnCompleteSet
         val label = SideCue.logLabel(side, awaitingSwitch)
