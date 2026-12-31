@@ -356,6 +356,7 @@ class MainActivity : AppCompatActivity() {
                 binding.motorUnreachableBanner,
                 binding.bootMotorNoticeBanner,
                 binding.startPointBanner,
+                binding.prNotificationBanner,
                 binding.centerLoadStage
             )
         )

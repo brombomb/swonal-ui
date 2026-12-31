@@ -41,7 +41,7 @@ class PrNotificationBannerView @JvmOverloads constructor(
     var onUserInteraction: (() -> Unit)? = null
 
     private val queue = PrNotificationQueue()
-    private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#CCFF00")
+    private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var progressAnimator: ValueAnimator? = null
     private var dismissing = false
 

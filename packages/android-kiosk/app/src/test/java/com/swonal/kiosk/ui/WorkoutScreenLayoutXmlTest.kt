@@ -50,7 +50,7 @@ class WorkoutScreenLayoutXmlTest {
         assertEquals("include", include.tagName)
         assertEquals("@layout/trainer_camera_panel", include.getAttribute("layout"))
         val layers = root.children().map { it.id() }
-        assertEquals(listOf("backdropView", "mainColumn", "trainerCameraPanel", "mediaStageOverlay", "authLockScrim"), layers)
+        assertEquals(listOf("backdropView", "mainColumn", "trainerCameraPanel", "mediaStageOverlay", "prNotificationBanner", "authLockScrim"), layers)
         val panel = DocumentBuilderFactory.newInstance().newDocumentBuilder()
             .parse(File("src/main/res/layout/trainer_camera_panel.xml")).documentElement
         assertEquals("LinearLayout", panel.tagName)
