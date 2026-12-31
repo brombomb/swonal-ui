@@ -307,9 +307,10 @@ It lists every mistake it finds: first those in the names and the shape of the f
 - rows fit side by side, and the rows with required widgets leave the weight control large enough
 - the file is plain JSON without comments, at most 32 KiB
 
-**So that a file made for a newer swonal still loads**, three things only get a warning:
+**So that a file made for a newer swonal still loads**, four things only get a warning:
 
 - an unknown key at the top of the file is ignored
+- an unknown key on a widget or panel is ignored too, and the widget or panel is shown. Showing too much is safer than hiding something.
 - a widget this swonal doesn't have is skipped. A row that ends up empty goes too. A misspelled required widget is then reported as missing, and the warning names what you typed.
 - a version this swonal doesn't have is drawn as one that fits the area. If the widget has none that does, the file is refused.
 

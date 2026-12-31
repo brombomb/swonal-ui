@@ -24,9 +24,10 @@ sealed class LayoutParseResult {
  * Reads layout files. The format is described in `docs/LAYOUTS.md`.
  *
  * Like a theme pack, the text must be strict JSON ([StrictJson]). So that a file made for a newer swonal can still
- * load, three things are passed over with a warning: an unknown key at the top of the file, a widget this app doesn't
- * have (a required one is then caught as missing) and a version it doesn't have (the usual one is drawn). Everything
- * else unknown refuses the file, so that typing mistakes are found. Of `screens`, only `workout` is read.
+ * load, four things are passed over with a warning: an unknown key at the top of the file, an unknown key on a widget
+ * or panel (it is shown without what the key asks), a widget this app doesn't have (a required one is then caught as
+ * missing) and a version it doesn't have (the usual one is drawn). Everything else unknown refuses the file, so that
+ * typing mistakes are found. Of `screens`, only `workout` is read.
  *
  * The file is read in two steps. First its shape and names, here; only when those are right, the rules
  * ([ScreenLayoutChecker]): what has to be on the screen, and whether it fits.
@@ -148,6 +149,14 @@ object ScreenLayoutCodec {
         private fun unknownKeys(obj: JsonObject, known: Set<String>, prefix: String) {
             for (key in obj.keys - known) {
                 problems += "`$prefix${shown(key)}` isn't a key a layout file has there. Remove it, or check the spelling." + closest(key, known)
+            }
+        }
+
+        /** Keys on one widget or panel that this app doesn't know: a newer swonal's. It is shown as if they weren't there. */
+        private fun ignoredKeys(obj: JsonObject, known: Set<String>, where: String) {
+            for (key in obj.keys - known) {
+                val on = (obj["widget"].text() ?: obj["panel"].text())?.let { " on `${shown(it)}`" }.orEmpty()
+                warnings += "$where: `${shown(key)}`$on isn't something this swonal reads, so it was ignored." + closest(key, known)
             }
         }
 
@@ -340,7 +349,7 @@ object ScreenLayoutCodec {
          */
         private fun widget(element: JsonElement, where: String, area: LayoutArea?): LayoutItem.Widget? {
             val obj = element as? JsonObject
-            if (obj != null) unknownKeys(obj, setOf("widget", "version"), "widget.")
+            if (obj != null) ignoredKeys(obj, setOf("widget", "version"), where)
             val id = (if (obj != null) obj["widget"] else element).text()
                 ?: return problem("$where: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
             if (id in WEIGHT_NAMES) {
@@ -364,7 +373,7 @@ object ScreenLayoutCodec {
         }
 
         private fun panel(area: LayoutArea, obj: JsonObject, where: String): LayoutItem? {
-            unknownKeys(obj, setOf("panel", "opens"), "panel.")
+            ignoredKeys(obj, setOf("panel", "opens"), where)
             if (area == LayoutArea.EDGES) return problem("$where: a panel's button can't go there.", null)
             val label = label(obj["panel"], "$where: a panel's name", MAX_LABEL_LENGTH)
             val list = obj["opens"] as? JsonArray

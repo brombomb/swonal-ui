@@ -288,7 +288,35 @@ class ScreenLayoutCodecTest {
     }
 
     @Test
-    fun `an unknown key deeper down is refused, so typing mistakes are found`() {
+    fun `an unknown key on a widget or panel is ignored with a warning, and it is shown`() {
+        fun read(text: String) = (ScreenLayoutCodec.parse(text) as LayoutParseResult.Ok).layout.guided
+        fun bottom(entry: String) = file(areaChanges = mapOf("bottom" to "[$entry]"))
+        val plain = bottom("\"up-next\"")
+        val newer = bottom("""{ "widget": "up-next", "when": ["rest-over", { "not": "data-on" }], "verson": "row" }""")
+        assertEquals(read(plain), read(newer))
+        assertEquals(
+            listOf(
+                "`areas`, `bottom`: `when` on `up-next` isn't something this swonal reads, so it was ignored.",
+                "`areas`, `bottom`: `verson` on `up-next` isn't something this swonal reads, so it was ignored. Did you mean `version`?"
+            ),
+            warnings(newer) - warnings(plain)
+        )
+
+        fun left(extra: String, inside: String = "\"records\"") =
+            file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": [$inside]$extra }]"""))
+        val panel = left(""", "icon": "x" """, """{ "widget": "records", "when": "data-on" }""")
+        assertEquals(read(left("")), read(panel))
+        assertEquals(
+            listOf(
+                "`areas`, `left`: `icon` on `More` isn't something this swonal reads, so it was ignored.",
+                "`areas`, `left`, panel \"More\": `when` on `records` isn't something this swonal reads, so it was ignored."
+            ),
+            warnings(panel) - warnings(left(""))
+        )
+    }
+
+    @Test
+    fun `an unknown key anywhere else is refused, so typing mistakes are found`() {
         fun key(path: String, meant: String = "") = "`$path` isn't a key a layout file has there. Remove it, or check the spelling.$meant"
         assertProblem(key("screens.workout.moment", " Did you mean `moments`?"), file(mapOf("moments" to null)).replace("\"areas\":", "\"moment\": {}, \"areas\":"))
         assertProblem(
@@ -297,10 +325,9 @@ class ScreenLayoutCodecTest {
         )
         assertProblem(key("freeLift.area", " Did you mean `areas`?"), file(mapOf("freeLift" to """{ "area": {} }""")))
         assertProblem(key("back.dimm"), file(areaChanges = mapOf("back" to """{ "show": "demo", "dimm": 4 }""")))
-        assertProblem(key("widget.verson", " Did you mean `version`?"), file(areaChanges = mapOf("bottom" to """[{ "widget": "up-next", "verson": "compact" }]""")))
-        assertProblem(key("panel.icon"), file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": ["records"], "icon": "x" }]""")))
+        // Without its name there is nothing to show.
         assertEquals(
-            listOf(key("widget.module"), "`areas`, `bottom`: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`."),
+            listOf("`areas`, `bottom`: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`."),
             problems(file(areaChanges = mapOf("bottom" to """[{ "module": "up-next" }]""")))
         )
     }
