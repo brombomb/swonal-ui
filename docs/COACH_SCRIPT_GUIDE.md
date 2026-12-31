@@ -172,4 +172,4 @@ These are the `blocks` to send:
 ]
 ```
 
-With `create_custom_workout`, send them with the lifter's `userId` and a `name`. In this example the fact plays while the bench is brought in.
+With `create_custom_workout`, send them with the lifter's `userId`, a `name` and `unit: "LB"` (these weights are pounds). In this example the fact plays while the bench is brought in.

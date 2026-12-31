@@ -12136,7 +12136,11 @@ class SwonalRepository(
             refreshOverload(uid, step0.exerciseId)
             if (initialIndex == 0 && resumeId == null) {
                 // A coach with a script says hello first ([startCoachedSetup])
-                if (isSpokenCues(uid) && CoachScript.has(steps)) setupAfterIntro = steps else startFirstSetup(uid, steps)
+                if (isSpokenCues(uid) && CoachScript.has(steps)) {
+                    synchronized(telemetryLock) { if (_uiStateFlow.value.routineSteps === steps) setupAfterIntro = steps }
+                } else {
+                    startFirstSetup(uid, steps)
+                }
             }
             notifyDirtySync()
             afterWorkoutStartedForTest?.invoke()
@@ -14623,7 +14627,7 @@ class SwonalRepository(
     private suspend fun startFirstSetup(uid: String, steps: List<RoutineStep>) =
         startSetup(uid, steps.first().setupSeconds) { it.routineSteps === steps && it.currentStepIdx == 0 && it.activeUser?.id == uid }
 
-    /** The routine whose first setup time waits for the coach's intro. */
+    /** The routine whose first setup time waits for the coach's intro. Set and taken under [telemetryLock]. */
     @Volatile
     private var setupAfterIntro: List<RoutineStep>? = null
 
@@ -14632,7 +14636,10 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         val steps = ui.routineSteps
         if (steps.isEmpty() || steps !== setupAfterIntro) return
-        setupAfterIntro = null
+        synchronized(telemetryLock) {
+            if (steps !== setupAfterIntro) return
+            setupAfterIntro = null
+        }
         val uid = ui.activeUser?.id ?: return
         scope.launch { startFirstSetup(uid, steps) }
     }

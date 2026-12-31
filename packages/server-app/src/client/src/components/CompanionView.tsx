@@ -1387,7 +1387,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
       return;
     }
-    const validBlocks = blocks.filter((b) => b.items.length > 0);
+    // The coach's lines about the whole routine sit on its first block, whichever that is now
+    const coachDays = currentTemplate?.blocks[0]?.coachDays;
+    const validBlocks = blocks
+      .filter((b) => b.items.length > 0)
+      .map((b, i) => (coachDays && i === 0 ? { ...b, coachDays } : b));
     if (!routineName.trim() || validBlocks.length === 0) {
       showToast('Enter a routine name and add at least one exercise.');
       return;

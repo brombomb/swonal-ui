@@ -38,7 +38,8 @@ object RoutineCues {
         val attachments = steps.filter { it.setNumber == 1 }.mapNotNull { s -> exerciseOf(s.exerciseId)?.let { attachmentName(accessoryOf(it, s)) } }
             .fold(emptyList<String>()) { seen, a -> if (seen.lastOrNull() == a) seen else seen + a }
         val use = if (attachments.isEmpty()) "" else " You'll use ${attachments.joinToString(", then ")}."
-        return "This workout has $blocks parts and ${steps.size} sets.$use"
+        // A set done per side is two steps, and one set
+        return "This workout has $blocks parts and ${steps.count { it.side != 1 }} sets.$use"
     }
 
     /** "Superset, 3 rounds. Goblet Squat, then Seated Cable Row, and repeat. Rest 60 seconds between sets." */
@@ -66,24 +67,29 @@ object RoutineCues {
         }
         // The last set's is the next block's setup time, when that has one
         val rests = if (steps.getOrNull(idx + block.size)?.setupSeconds?.let { it > 0 } == true) block.dropLast(1) else block
-        val rest = rests.map { it.restSeconds }.distinct().singleOrNull()?.takeIf { restOn && it > 0 && block.size > 1 }
+        // Side 1's is only the switch to Side 2
+        val rest = rests.filter { it.side != 1 }.map { it.restSeconds }.distinct().singleOrNull()?.takeIf { restOn && it > 0 && block.size > 1 }
         return if (rest == null) body else "$body Rest $rest seconds between sets."
     }
 
     private class Move(val name: String, val sets: Int, val eachSide: Boolean)
 
-    /** The block's moves in order; a one-side move listed twice in a row, once per side, is one. Null: one is unknown. */
+    /**
+     * The block's moves in order; a one-side move done per side ([RoutineStep.side]), or listed twice in a row, once per
+     * side, is one. Null: one is unknown.
+     */
     private fun moves(block: List<RoutineStep>, exerciseOf: (String) -> Exercise?): List<Move>? {
         val items = block.distinctBy { it.itemIndex }.sortedBy { it.itemIndex }
         val moves = ArrayList<Move>()
         var i = 0
         while (i < items.size) {
             val ex = exerciseOf(items[i].exerciseId) ?: return null
+            val perSide = items[i].side != null
             val pair = items.getOrNull(i + 1)?.takeIf {
-                it.exerciseId == ex.id && it.totalSetsInItem == items[i].totalSetsInItem &&
+                !perSide && it.side == null && it.exerciseId == ex.id && it.totalSetsInItem == items[i].totalSetsInItem &&
                     SidesLabel.sidesOf(ex) == ExerciseFields.SIDES_ONE_SIDE
             }
-            moves += Move(ex.name, items[i].totalSetsInItem, pair != null)
+            moves += Move(ex.name, items[i].totalSetsInItem, perSide || pair != null)
             i += if (pair != null) 2 else 1
         }
         return moves.ifEmpty { null }

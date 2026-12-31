@@ -41,6 +41,18 @@ class RoutineCuesTest {
     }
 
     @Test
+    fun `a move done per side is one set with both sides, also at the routine's own start`() {
+        val warm = WorkoutBlock("STRAIGHT_SET", 45, listOf(item("abd", 2)))
+        val run = Units.flattenTemplateBlocks(listOf(warm, superset), Units.oneSideLookup(exercises.values.toList()))
+        assertEquals(10, run.size)
+        assertEquals(
+            "This workout has 2 parts and 8 sets. You'll use the ankle straps, then the handles. " +
+                "2 sets of Hip Abduction on each side. Rest 45 seconds between sets.",
+            text(run)
+        )
+    }
+
+    @Test
     fun `a superset that swaps attachments names each once`() {
         val swap = WorkoutBlock("SUPERSET", 60, listOf(item("pull", 3), item("row", 3)))
         assertEquals(

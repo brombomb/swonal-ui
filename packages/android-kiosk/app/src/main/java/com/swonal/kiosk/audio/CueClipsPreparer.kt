@@ -37,7 +37,8 @@ internal fun cueLines(ui: KioskUiState, voices: Map<String, CueVoice>, today: St
     }
     val active = ui.activeUser?.id
     val users = ui.users.map { it.id }.filter { it in voices }.sortedBy { it != active }
-    val saved = ui.templates.filter { it.archivedAt == null }.map { it.userId to Units.flattenTemplateBlocks(it.blocks) }
+    val oneSide = Units.oneSideLookup(ui.exercises)
+    val saved = ui.templates.filter { it.archivedAt == null }.map { it.userId to Units.flattenTemplateBlocks(it.blocks, oneSide) }
     return (
         users.flatMap { lines(it, ui.routineSteps) } +
             users.flatMap { user -> saved.filter { it.first == user }.flatMap { lines(user, it.second) } } +
@@ -76,7 +77,11 @@ fun CoroutineScope.prepareCueClips(
         var wait = firstRetryMs
         var before = Int.MAX_VALUE
         while (true) {
-            val url = server() ?: return@collectLatest
+            val url = server()
+            if (url == null) { // none set yet
+                delay(firstRetryMs)
+                continue
+            }
             val missing = clips.fetch(url, lines)
             if (missing == 0) return@collectLatest
             wait = if (missing < before) firstRetryMs else (wait * 2).coerceAtMost(LAST_RETRY_MS)

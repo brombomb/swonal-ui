@@ -599,6 +599,7 @@ class MainActivity : AppCompatActivity() {
         quickPrefsMenu?.dismiss()
         super.onStop()
         cueJob?.cancel()
+        cueShownFor = null // one stopped before it was read is due again on the way back
         cueSpeaker.stop()
         audioPopup?.dismiss()
         app.repository.markUiHeartbeat(false)

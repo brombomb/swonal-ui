@@ -30,6 +30,8 @@ class CueSpeaker(private val context: Context, private val onDucked: (Boolean) -
     private var ready = false
     private var pending: String? = null
     private var pendingFailed: (() -> Unit)? = null
+    /** The same for the cue the engine reads now. */
+    private var readingFailed: (() -> Unit)? = null
     private var utterance = 0
     private var player: MediaPlayer? = null
     var playing = false
@@ -109,6 +111,7 @@ class CueSpeaker(private val context: Context, private val onDucked: (Boolean) -
     fun stop() {
         pending = null
         pendingFailed = null
+        readingFailed = null
         utterance++
         if (playing) {
             releasePlayer()
@@ -135,11 +138,17 @@ class CueSpeaker(private val context: Context, private val onDucked: (Boolean) -
         engine.setAudioAttributes(speech())
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
-            override fun onDone(utteranceId: String?) = ended(utteranceId)
+            override fun onDone(utteranceId: String?) = ended(utteranceId, failed = false)
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) = ended(utteranceId)
-            private fun ended(id: String?) {
-                main.post { if (playing && id == idOf(utterance)) finished() }
+            override fun onError(utteranceId: String?) = ended(utteranceId, failed = true)
+            private fun ended(id: String?, failed: Boolean) {
+                main.post {
+                    if (!playing || id != idOf(utterance)) return@post
+                    val onFailed = readingFailed
+                    readingFailed = null
+                    finished()
+                    if (failed) onFailed?.invoke()
+                }
             }
         })
         keepEngineRunning(engine)
@@ -172,6 +181,8 @@ class CueSpeaker(private val context: Context, private val onDucked: (Boolean) -
         if (queued != TextToSpeech.SUCCESS) {
             finished()
             failed?.invoke()
+        } else {
+            readingFailed = failed
         }
     }
 
