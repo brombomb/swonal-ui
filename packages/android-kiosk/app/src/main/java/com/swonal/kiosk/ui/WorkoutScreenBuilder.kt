@@ -72,7 +72,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         // In the menu's place, before the lifter's partner button.
         plan.topPanel?.let {
             val bar = binding.topStatusBar
-            val at = bar.indexOfChild(binding.btnCalendar)
+            val at = bar.indexOfChild(binding.btnHome)
             bar.addView(panel(it, buttonWidth = wrap), at, LayoutParams(wrap, wrap))
         }
 
@@ -379,6 +379,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             LayoutWidget.MENU -> {
                 horizontal()
                 box.gravity = Gravity.CENTER
+                take(binding.btnHome, width = wrap)
                 take(binding.btnCalendar, width = wrap)
                 take(binding.btnCompanionQr, width = wrap)
                 take(binding.btnSwocial, width = binding.btnSwocial.layoutParams.width)

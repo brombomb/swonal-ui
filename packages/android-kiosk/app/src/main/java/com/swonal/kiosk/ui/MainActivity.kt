@@ -291,6 +291,8 @@ class MainActivity : AppCompatActivity() {
     private var lastAutoCompleteActive: Boolean = false
     private var lastAutoCompleteLabel: String = ""
 
+    private var profilePickerPending = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         savedInstanceState?.let {
@@ -305,6 +307,9 @@ class MainActivity : AppCompatActivity() {
         // A summary closed: the next waiting one (if any) may show now.
         supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
             override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (profilePickerPending && f is androidx.fragment.app.DialogFragment) {
+                    window.decorView.post { showPendingProfiles() }
+                }
                 if (f is WorkoutLibraryDialog && !isFinishing && !isDestroyed) programStrip.invalidate()
                 if (f.tag == SUMMARY_TAG && !isFinishing && !isDestroyed && !isChangingConfigurations) {
                     window.decorView.post { if (!isFinishing && !isDestroyed) maybeShowPendingWorkoutSummary() }
@@ -324,7 +329,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         app = application as SwonalApp
-        screenSleepController = ScreenSleepController(this).also { it.attach() }
+        screenSleepController = ScreenSleepController(this, ::onTrainerWake).also { it.attach() }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, screenOnReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_ON),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        profilePickerPending = savedInstanceState == null
         binding = ActivityKioskBinding.inflate(layoutInflater)
         screenStyle = WorkoutScreenStyle.of(app.prefs.workoutScreenLayoutId)
         screen = WorkoutScreenArranger.arrange(binding) {
@@ -418,13 +428,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+        binding.btnHome.setOnClickListener { showHome() }
         binding.btnCalendar.setOnClickListener { showProgram(null, null) }
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
         // this activity opened: refresh the notice when it lands.
         bootMotorOutcomeListener = app.prefs.registerBootMotorOutcomeListener {
-            runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
+            runOnUiThread { if (!isFinishing && !isDestroyed) onBootMotorNoticeChanged() }
         }
 
         // An update an earlier process didn't settle (it died, or the new APK replaced it): finish
@@ -550,7 +561,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var dispatchingNoticeDismiss = false
+
     override fun onUserInteraction() {
+        if (!dispatchingNoticeDismiss) profilePickerPending = false
+        dispatchingNoticeDismiss = false
         super.onUserInteraction()
         com.swonal.kiosk.util.IdleActivityTracker.noteActivity()
     }
@@ -567,7 +582,16 @@ class MainActivity : AppCompatActivity() {
         }
         // Closes an open panel; the touch goes on unchanged.
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) panelHost?.onTouchDown(ev.rawX, ev.rawY)
+        // Activity calls onUserInteraction on DOWN, before the notice click can retry the picker.
+        dispatchingNoticeDismiss = ev.actionMasked == MotionEvent.ACTION_DOWN && profilePickerPending &&
+            ::binding.isInitialized && binding.btnDismissBootMotorNotice.isShown && isNoticeDismissTouch(ev)
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun isNoticeDismissTouch(ev: MotionEvent): Boolean {
+        val bounds = android.graphics.Rect()
+        return binding.btnDismissBootMotorNotice.getGlobalVisibleRect(bounds) &&
+            bounds.contains(ev.x.toInt(), ev.y.toInt())
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -731,6 +755,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvBootMotorNoticeTitle.text = notice.title
         binding.tvBootMotorNoticeBody.text = notice.body
         binding.bootMotorNoticeBanner.visibility = View.VISIBLE
+        deferWakePickerForMotorWarning()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -963,6 +988,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOnReceiver)
         audioPopup?.dismiss()
         audioPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
@@ -1137,6 +1163,7 @@ class MainActivity : AppCompatActivity() {
         val sansBlack = SwonalFonts.sans(this, family, FontRole.BLACK)
 
         // Display & label weights
+        binding.btnHome.typeface = sansBold
         binding.btnCalendar.typeface = sansBold
         binding.tvExerciseTitle.typeface = sansBlack
         binding.tvRoutinePill.typeface = sansExtraBold
@@ -1288,7 +1315,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnDismissBootMotorNotice.setOnClickListener {
             app.prefs.bootMotorNoticeDismissed = true
-            renderBootMotorNotice()
+            onBootMotorNoticeChanged()
         }
 
         // Exercise Header Action Column
@@ -2191,6 +2218,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
         binding.loadDialView.setMotorStatusUnknown(unreachable)
+        if (unreachable) deferWakePickerForMotorWarning() else showPendingProfiles()
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
         renderStartPointNotice(app.repository.telemetryFlow.value)
@@ -2610,6 +2638,8 @@ class MainActivity : AppCompatActivity() {
         if (ui.authRequired) {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
+
+        showPendingProfiles()
 
         // 2. Theme, Accent & Theme Pack Palette (honors "dark" | "light" | "system")
         renderThemePalette(ui)
@@ -3344,7 +3374,77 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.btnCalendar.visibility = if (ui.activeUser == null) View.GONE else View.VISIBLE
+        binding.btnHome.visibility = binding.btnCalendar.visibility
+        binding.btnHome.setTextColor(currentPalette.textPrimary)
         binding.btnCalendar.setTextColor(currentPalette.textPrimary)
+    }
+
+    // System display wake and Swonal's backlight overlay are separate wake paths.
+    private val screenOnReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_ON) onTrainerWake()
+        }
+    }
+
+    private fun onTrainerWake() {
+        profilePickerPending = true
+        showPendingProfiles()
+    }
+
+    override fun onResumeFragments() {
+        super.onResumeFragments()
+        window.decorView.post { showPendingProfiles() }
+    }
+
+    // Resume retries through onResumeFragments. Only live notice changes need a separate retry.
+    private fun onBootMotorNoticeChanged() {
+        renderBootMotorNotice()
+        showPendingProfiles()
+    }
+
+    private fun motorWarningVisible() = app.repository.motorUnreachableFlow.value ||
+        binding.bootMotorNoticeBanner.visibility == View.VISIBLE
+
+    // A warning can arrive after the picker transaction was posted, including during restore.
+    internal fun deferWakePickerForMotorWarning() {
+        if (!motorWarningVisible()) return
+        val library = supportFragmentManager.findFragmentByTag("library") as? WorkoutLibraryDialog ?: return
+        if (library.isWakePicker) {
+            profilePickerPending = true
+            library.dismissAllowingStateLoss()
+        }
+    }
+
+    private fun showPendingProfiles() {
+        if (!profilePickerPending || isFinishing || isDestroyed) return
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val session = ui.sessionState
+        if (session.activeSessionId != null || ui.routineSteps.isNotEmpty() || session.partnerModeEnabled ||
+            session.queuedWorkout != null || ui.restSecondsRemaining > 0 || ui.safetyEvent != null ||
+            repo.isWeightCurrentlyEngaged()) {
+            profilePickerPending = false
+            return
+        }
+        if (motorWarningVisible()) return
+        val fm = supportFragmentManager
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || fm.isStateSaved ||
+            ui.activeUser == null || ui.authChecking || ui.authRequired || !app.prefs.hasAcceptedSafetyDisclaimer) return
+        val dialogs = fm.fragments.filterIsInstance<androidx.fragment.app.DialogFragment>()
+        if (dialogs.any { it !is WorkoutLibraryDialog || it.isRemoving }) return
+        profilePickerPending = false
+        val library = dialogs.filterIsInstance<WorkoutLibraryDialog>().firstOrNull()
+        if (library != null) library.showWakeProfiles() else showHome(wake = true)
+    }
+
+    private fun showHome(wake: Boolean = false) {
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        if (ui.activeUser == null || ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
+            repo.isWeightCurrentlyEngaged() || !app.prefs.hasAcceptedSafetyDisclaimer) return
+        showDialogOnce("library") { WorkoutLibraryDialog().apply {
+            arguments = Bundle().apply { putBoolean("home", true); putBoolean("wake", wake) }
+        } }
     }
 
     private fun showProgram(planId: String?, date: Long?) {
@@ -3359,7 +3459,7 @@ class MainActivity : AppCompatActivity() {
         } }
     }
 
-    private fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {
+    internal fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {
         val p = currentPalette
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -3843,7 +3943,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resolveMediaUrl(serverUrl: String, mediaUrl: String?): String? {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal fun prepareFormVideo(player: ExoPlayer, fullUrl: String) {
+        val item = MediaItem.fromUri(fullUrl)
+        val calls = app.repository.cloudSyncManager.catalogClipCalls(fullUrl)
+        if (calls == null) {
+            player.setMediaItem(item)
+        } else {
+            val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+                .setDataSourceFactory(androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(calls))
+                .createMediaSource(item)
+            player.setMediaSource(source)
+        }
+        player.prepare()
+    }
+
+    internal fun resolveMediaUrl(serverUrl: String, mediaUrl: String?): String? {
         if (mediaUrl.isNullOrBlank()) return null
         val trimmed = mediaUrl.trim()
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("file://")) {
@@ -3877,7 +3992,6 @@ class MainActivity : AppCompatActivity() {
         return "${serverUrl.trimEnd('/')}/$rel"
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun loadFormDemoMedia(fullUrl: String, epoch: Long) {
         val generation = app.prefs.syncGeneration
         if (fullUrl == lastMediaUrl && generation == lastMediaGeneration && epoch == lastMediaEpoch) return
@@ -3900,17 +4014,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 })
             }
-            val item = MediaItem.fromUri(fullUrl)
-            val calls = app.repository.cloudSyncManager.catalogClipCalls(fullUrl)
-            if (calls == null) {
-                player.setMediaItem(item)
-            } else {
-                val source = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
-                    .setDataSourceFactory(androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(calls))
-                    .createMediaSource(item)
-                player.setMediaSource(source)
-            }
-            player.prepare()
+            prepareFormVideo(player, fullUrl)
             player.playWhenReady = true
         } else {
             // Pause any active ExoPlayer WITHOUT resetting lastMediaUrl (prevents Coil reload loop!)

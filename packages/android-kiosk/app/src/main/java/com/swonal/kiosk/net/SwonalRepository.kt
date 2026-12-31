@@ -122,6 +122,8 @@ data class KioskUiState(
     val activeExerciseId: String? = null,
     val activeTemplateName: String? = null,
     val routineSteps: List<RoutineStep> = emptyList(),
+    /** Manual substitutions for previewed Default steps, scoped to this run, lifter and exercise. */
+    val previewPicks: Map<Pair<String, String>, String> = emptyMap(),
     val currentStepIdx: Int = 0,
     val prs: List<PersonalRecord> = emptyList(),
     /** The lifter [prs] belong to: a lifter switch publishes the new lifter before their records are read. */
@@ -316,13 +318,32 @@ data class KioskUiState(
      * The attachment [exercise] uses as [step] of the routine (or as a free lift when [step] is null)
      * for [userId], who defaults to the active lifter.
      */
-    fun accessoryFor(exercise: Exercise, step: RoutineStep? = null, userId: String? = activeUser?.id): String =
-        ExerciseSettingsPolicy.resolveAccessory(
+    fun accessoryFor(exercise: Exercise, step: RoutineStep? = null, userId: String? = activeUser?.id): String {
+        val preview = step?.previewAttachment?.takeIf { it.userId == userId }
+        if (preview != null) {
+            // A previewed bar requires tilt protection even when it came from the lifter's
+            // preferences. Only a deliberate pick on that set can switch away from it.
+            if (preview.accessory == Accessories.BAR) return Accessories.BAR
+            // A substitution carried to another set is a remembered choice, never an explicit
+            // prescription. In particular a non-bar pick cannot override a catalog bar move.
+            return ExerciseSettingsPolicy.resolveAccessory(
+                exercise.accessory,
+                remembered = previewPicks[preview.userId to exercise.id],
+                userDefault = preview.accessory
+            )
+        }
+        return ExerciseSettingsPolicy.resolveAccessory(
             exercise.accessory,
             itemAccessory = step?.accessory,
             remembered = userId?.let { rememberedAccessories[ExerciseSettingsPolicy.rememberedAccessoryKey(it, exercise.id)] },
             userDefault = userId?.let { preferredAccessories[it] }
         )
+    }
+
+    internal fun previewAccessories(steps: List<RoutineStep>, owner: String): List<String?> {
+        val catalog = exercises.associateBy { it.id }
+        return steps.map { step -> catalog[step.exerciseId]?.let { accessoryFor(it, step, owner) } }
+    }
 
     val currentStep: RoutineStep?
         get() = routineSteps.getOrNull(currentStepIdx)
@@ -400,8 +421,13 @@ data class KioskUiState(
     val nextExercise: Exercise?
         get() = nextStep?.let { step -> exercises.firstOrNull { it.id == step.exerciseId } }
 
+    // The displayed profile can change before its records arrive. Keep the raw cache
+    // available to owner-specific callers (including a queued workout for another lifter).
+    val profilePrs: List<PersonalRecord>
+        get() = if (prsUserId != null && prsUserId == activeUser?.id) prs else emptyList()
+
     val activeExercisePr: PersonalRecord?
-        get() = activeExercise?.let { ex -> prs.firstOrNull { it.exerciseId == ex.id } }
+        get() = activeExercise?.let { ex -> profilePrs.firstOrNull { it.exerciseId == ex.id } }
 
     val musicConfigured: Boolean
         get() = musicProviders.any { it.configured } || musicState.isConnected
@@ -8288,6 +8314,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired || loadBlockedNow()) return MotorSend.REFUSED
         synchronized(telemetryLock) {
             if (!sendCompanionPickLocked(accessory)) return MotorSend.REFUSED
+            rememberPreviewPickLocked(accessory)
             // The lifter's own pick from a Companion, so the launch restore no longer applies to it.
             noteLifterTookOverLaunchRestore()
             // Newer than the attachment a Companion's step load still owes, which no longer goes out.
@@ -8327,6 +8354,16 @@ class SwonalRepository(
         return true
     }
 
+    // Under telemetryLock. A manual pick supersedes the preview even before a lift updates
+    // memory. Automatic step loads (including Companion step loads) must not do this.
+    private fun rememberPreviewPickLocked(accessory: String) {
+        val ui = _uiStateFlow.value
+        val owner = ui.activeUser?.id ?: return
+        val exercise = ui.activeExercise?.id ?: return
+        if (ui.routineSteps.none { it.exerciseId == exercise && it.previewAttachment?.userId == owner }) return
+        _uiStateFlow.update { it.copy(previewPicks = it.previewPicks + ((owner to exercise) to accessory)) }
+    }
+
     /**
      * The lifter's own pick ([setAccessory] with `allowWhileEngaged`): a different attachment
      * picked while resistance may be on turns the weight off first.
@@ -8338,6 +8375,8 @@ class SwonalRepository(
         synchronized(telemetryLock) {
             pendingAttachmentResend = null
             lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+            // Even a held kiosk pick is the declared choice until the gate can deliver it.
+            rememberPreviewPickLocked(accessory)
             // The pick is what is shown now: declared before it is sent, like a step's.
             declareAccessory(accessory)
             // The lifter's own pick wins over the attachment a Companion's step load still owes.
@@ -10642,7 +10681,7 @@ class SwonalRepository(
                     .also { sent = it } == MotorSend.SENT
             },
             change = {
-                it.copy(activeTemplateName = null, routineSteps = emptyList(), currentStepIdx = 0, activeExerciseId = restoredId)
+                it.copy(activeTemplateName = null, routineSteps = emptyList(), previewPicks = emptyMap(), currentStepIdx = 0, activeExerciseId = restoredId)
             }
         )
         if (!applied) {
@@ -10861,8 +10900,7 @@ class SwonalRepository(
             refreshUserScopedData(userId)
             if (!isWeightCurrentlyEngaged()) {
                 if (loadRememberedFreeLiftAfterSwitch(seq, userId, lifterChangeAtPublish)) return@launch
-                val exId = _uiStateFlow.value.activeExercise?.id
-                val pr = _uiStateFlow.value.prs.firstOrNull { it.exerciseId == exId }
+                val pr = _uiStateFlow.value.takeIf { it.activeUser?.id == userId }?.activeExercisePr
                 if (pr != null && pr.maxWeightLb > 0) {
                     val suggested = (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
                         .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
@@ -11545,10 +11583,14 @@ class SwonalRepository(
 
     internal fun exerciseSelectionGeneration(): Long = exerciseChangeSeq.get()
 
-    internal fun startWorkoutTemplateIfCurrent(template: WorkoutTemplate, generation: Long, resumeId: String? = null): Boolean =
-        startWorkoutTemplateInternal(template, resumeId, generation)
+    internal fun startWorkoutTemplateIfCurrent(
+        template: WorkoutTemplate, generation: Long, resumeId: String? = null,
+        previewAccessories: List<String?>? = null
+    ): Boolean = startWorkoutTemplateInternal(template, resumeId, generation, previewAccessories)
 
-    private fun startWorkoutTemplateInternal(template: WorkoutTemplate, resumeId: String?, generation: Long?): Boolean {
+    private fun startWorkoutTemplateInternal(
+        template: WorkoutTemplate, resumeId: String?, generation: Long?, previewAccessories: List<String?>? = null
+    ): Boolean {
         if (_uiStateFlow.value.let { it.authRequired || (generation != null && it.authChecking) }) return false
         val blocks = template.blocks.ifEmpty {
             runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(template.blocksJson) }
@@ -11558,7 +11600,8 @@ class SwonalRepository(
             templateId = template.id.takeIf { it.isNotBlank() },
             templateName = template.name,
             blocks = blocks,
-            preferredUserId = template.userId.takeIf { it.isNotBlank() }, resumeId = resumeId, expectedGeneration = generation
+            preferredUserId = template.userId.takeIf { it.isNotBlank() }, resumeId = resumeId, expectedGeneration = generation,
+            previewAccessories = previewAccessories
         )
     }
 
@@ -11833,7 +11876,8 @@ class SwonalRepository(
         disengage: Boolean = true,
         queued: QueuedWorkoutPayload? = null,
         resumeId: String? = null,
-        expectedGeneration: Long? = null
+        expectedGeneration: Long? = null,
+        previewAccessories: List<String?>? = null
     ): Boolean {
         if (!Units.validProgramTargets(blocks)) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has invalid program targets"))
@@ -11844,6 +11888,17 @@ class SwonalRepository(
         if (steps.isEmpty()) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Routine has no exercise steps"))
             return false
+        }
+        fun matchesPreview(state: KioskUiState): Boolean = previewAccessories == null ||
+            (preferredUserId != null && state.activeUser?.id == preferredUserId &&
+                null !in previewAccessories && state.previewAccessories(steps, preferredUserId) == previewAccessories)
+        if (!matchesPreview(_uiStateFlow.value)) return false
+        // Logging a set updates attachment memory. Keep the choices shown at Start for this
+        // lifter only. Other Work In lifters still resolve Default against their own settings.
+        val runSteps = if (previewAccessories == null || preferredUserId == null) steps else steps.mapIndexed { i, step ->
+            if (Accessories.normalize(step.accessory) != null) step else step.copy(
+                previewAttachment = RoutineStep.PreviewAttachment(preferredUserId, requireNotNull(previewAccessories[i]))
+            )
         }
         if (preferredUserId == null && _uiStateFlow.value.activeUser == null) return false
         // A remote start can't take the weight shown as off while a motor is expected and its frames
@@ -11915,10 +11970,13 @@ class SwonalRepository(
                 }
                 LocalWorkoutEngine.PreparedSession(session,localEngine.db.getUserById(uid) ?: return@launch)
             }
+            // The first send precedes publication of the new run. Use the original step and
+            // the revalidated live settings, never substitutions from the outgoing run.
             val step0 = steps[initialIndex]
             var sendResult = MotorSend.SENT
             // Refused because this queued workout's start already applied (in its locked step).
             var alreadyStarted = false
+            var previewChanged = false
             // The tracker's generation once this start ended the set shown (in its locked step).
             var resetGen = -1L
             val applied = try {
@@ -11950,7 +12008,14 @@ class SwonalRepository(
                             alreadyStarted = true
                             return@send false
                         }
-                        val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
+                        // Defaults may have been reloaded during session preparation. Check the same
+                        // snapshot used for the first send, including the later steps shown in preview.
+                        val live = _uiStateFlow.value
+                        if (!matchesPreview(live) || (previewAccessories != null && uid != preferredUserId)) {
+                            previewChanged = true
+                            return@send false
+                        }
+                        val accessory = ex0?.let { live.accessoryFor(it, step0, uid) }
                         // A remote start never turns the weight off, also not for a weight refused after
                         // its attachment went out: that weight stays owed.
                         sendResult = sendAttachmentAndWeight(accessory, loadFor = step0.exerciseId, disengageIfRefused = disengage) {
@@ -11964,7 +12029,8 @@ class SwonalRepository(
                     change = {
                         it.copy(
                             activeTemplateName = templateName,
-                            routineSteps = steps,
+                            routineSteps = runSteps,
+                            previewPicks = emptyMap(),
                             currentStepIdx = initialIndex,
                             // A routine's steps carry their own side; Free Lift after it starts at Side 1
                             freeLiftSide = FreeLiftSide(),
@@ -12011,7 +12077,8 @@ class SwonalRepository(
                 // says nothing on the kiosk: the phone was refused, and the workout stays queued.
                 if (prepared != null && resumeId==null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
                 if (disengage && !alreadyStarted && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
-                    val msg = changeRefusedMessage(sendResult)
+                    val msg = if (previewChanged) "Workout attachment changed. Reopen the preview."
+                        else changeRefusedMessage(sendResult)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }
                 return@launch
@@ -12080,19 +12147,23 @@ class SwonalRepository(
     /** Unit tests only: sends [payload] on the server socket (as [sendWs]); false if not sent. */
     internal fun sendWsForTest(payload: JsonObject): Boolean = sendWs(payload)
 
-    fun selectFreeExercise(exercise: Exercise) {
+    /** True only if applied synchronously. Unscoped controls can still retry after disengagement. */
+    fun selectFreeExercise(exercise: Exercise, expectedUserId: String? = null): Boolean {
+        val switch = switchUserSeq.get()
         val ui = _uiStateFlow.value
-        if (ui.authRequired) return
-        val pr = ui.prs.firstOrNull { it.exerciseId == exercise.id }
-        val suggested = if (pr != null && pr.maxWeightLb > 0) {
-            (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
-                .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-        } else null
-        changeExerciseWhenWeightOff(
+        if (ui.authRequired || (expectedUserId != null && expectedUserId != ui.activeUser?.id)) return false
+        return changeExerciseWhenWeightOff(
+            retryWithWeightOff = expectedUserId == null,
+            // Browser rows belong to the displayed profile. Ordinary workout controls
+            // follow the current lifter during Work In, as before.
+            stillCurrent = { now ->
+                expectedUserId == null || (switchUserSeq.get() == switch && now.activeUser?.id == expectedUserId)
+            },
             change = {
                 it.copy(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
+                    previewPicks = emptyMap(),
                     currentStepIdx = 0,
                     freeLiftSide = if (exercise.id == it.activeExerciseId) it.freeLiftSide else FreeLiftSide(),
                     activeExerciseId = exercise.id
@@ -12103,6 +12174,12 @@ class SwonalRepository(
                 // their default, else the exercise's own), read as it is sent. So is the load: their
                 // remembered Free Lift settings on it, else the suggestion ([freeLiftSettingsLocked]).
                 val now = _uiStateFlow.value
+                // Resolve again under the exercise-change lock on each attempt.
+                val pr = now.profilePrs.firstOrNull { it.exerciseId == exercise.id }
+                val suggested = if (pr != null && pr.maxWeightLb > 0) {
+                    (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+                        .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
+                } else null
                 val settings = freeLiftSettingsLocked(now.activeUser?.id, exercise, suggested)
                 sendAttachmentAndWeight(now.accessoryFor(exercise), loadFor = exercise.id) { sendFreeLiftLoad(settings) }
             },
@@ -12202,12 +12279,13 @@ class SwonalRepository(
      * and the lifter is told.
      */
     private fun changeExerciseWhenWeightOff(
+        retryWithWeightOff: Boolean = true,
         stillCurrent: (KioskUiState) -> Boolean = { true },
         change: (KioskUiState) -> KioskUiState,
         send: () -> MotorSend,
         onApplied: () -> Unit = {},
         afterChange: () -> Unit
-    ) {
+    ): Boolean {
         val request = exerciseChangeSeq.incrementAndGet()
         var sendResult = MotorSend.SENT
         val sendAndNote = {
@@ -12216,7 +12294,15 @@ class SwonalRepository(
         }
         if (applyExerciseChange(request, stillCurrent, sendAndNote, change, onApplied = onApplied)) {
             afterChange()
-            return
+            return true
+        }
+        // A profile-bound library pick is only offered with resistance off. Never carry
+        // its failed attempt into an asynchronous disengagement for another lifter.
+        if (!retryWithWeightOff) {
+            if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value)) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(changeRefusedMessage(sendResult)))
+            }
+            return false
         }
         scope.launch {
             disableWeightForChange()
@@ -12232,6 +12318,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
             }
         }
+        return false
     }
 
     /**
@@ -14368,6 +14455,7 @@ class SwonalRepository(
                 it.copy(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
+                    previewPicks = emptyMap(),
                     currentStepIdx = 0,
                     freeLiftSide = FreeLiftSide(),
                     sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)

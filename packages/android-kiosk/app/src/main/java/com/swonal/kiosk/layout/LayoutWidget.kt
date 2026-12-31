@@ -182,10 +182,10 @@ enum class LayoutWidget(
         listOf("btnHardwareStatus")
     ),
     MENU(
-        "menu", "Calendar, phone, friends, history, settings",
+        "menu", "Home, calendar, phone, friends, history, settings",
         LayoutLevel.Reachable(),
         listOf(WidgetVersion("bar", 330, 48, BAR)),
-        listOf("btnCalendar", "btnCompanionQr", "btnSwocial", "btnHistory", "btnQuickPrefs")
+        listOf("btnHome", "btnCalendar", "btnCompanionQr", "btnSwocial", "btnHistory", "btnQuickPrefs")
     ),
 
     // Optional

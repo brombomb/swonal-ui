@@ -46,6 +46,15 @@
             </HorizontalScrollView>
 
             <TextView
+                android:id="@+id/btnHome"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:gravity="center"
+                android:text="Home" />
+
+            <TextView
                 android:id="@+id/btnCalendar"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"

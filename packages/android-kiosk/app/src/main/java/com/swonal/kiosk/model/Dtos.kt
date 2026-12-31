@@ -372,8 +372,12 @@ data class RoutineStep(
     val programLoadPct: Double? = null,
     val note: String? = null,
     /** 1 or 2 on the two steps of a per-side set ([WorkoutBlockItem.perSide]); null on any other step. */
-    val side: Int? = null
+    val side: Int? = null,
+    /** Run-only choice for the lifter who reviewed this step. Never saved to the template. */
+    val previewAttachment: PreviewAttachment? = null
 ) {
+    data class PreviewAttachment(val userId: String, val accessory: String)
+
     // Reduced and timed steps still load personalized weights, but don't train the saved
     // rep-goal weight or use up this exercise's First Set Only allowance.
     val progressionEligible: Boolean

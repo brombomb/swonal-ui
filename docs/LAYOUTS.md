@@ -184,7 +184,7 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 | `finish` | Finish the workout | Reachable: `setup`, `ready`, `set`, `rest` | `upper`, `left`, `right`, `lower`, `bottom` | 96 x 52 |
 | `lifter` | Who's lifting, switching, and taking turns | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 220 x 48 |
 | `status` | Whether the Tonal is connected | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 40 x 48 |
-| `menu` | Calendar, phone, friends, history, settings | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 330 x 48 |
+| `menu` | Home, calendar, phone, friends, history, settings | Reachable: `setup`, `ready`, `set`, `rest` | `top` | 330 x 48 |
 <!-- /GENERATED:required -->
 
 `modes` comes in two versions: `buttons` (the usual block, two by two) and `row` (all six in one line, with a "+" before the assists).

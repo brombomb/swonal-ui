@@ -3,6 +3,8 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.AutoAdjust
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.ExerciseSettingsPolicy
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SafetyEvent
@@ -66,13 +68,16 @@ class AutoAdjustRepositoryTest {
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
     private lateinit var prefs: SwonalPreferences
+    private val disableRequests = CopyOnWriteArrayList<String>()
     private var messagesJob: Job? = null
 
     @BeforeEach
     fun setUp() {
         mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
-            override fun serve(session: IHTTPSession): Response =
-                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+            override fun serve(session: IHTTPSession): Response {
+                if (session.uri == "/api/motor/disable") disableRequests += session.uri
+                return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+            }
         }
         mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
         localDaemon = LocalDaemonFailSafeClient(
@@ -962,6 +967,145 @@ class AutoAdjustRepositoryTest {
         awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 2 }
         // That set adjusted nothing: the next set gets the first-time weight from the records
         awaitTrue("first-time weight") { telemetry().targetWeightLb == expected }
+    }
+
+    private fun cacheAlexRowRecord() {
+        runBlocking {
+            val engine = repo.localEngine
+            val session = engine.createSession("u-alex")
+            engine.logSet(session.id, "u-alex", ROW, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+            engine.completeSession(session.id)
+            repo.refreshAppState()
+        }
+        assertEquals(100.0, repo.uiStateFlow.value.profilePrs.first { it.exerciseId == ROW }.maxWeightLb)
+    }
+
+    @Test
+    fun `preview and start share the owner default remembered and explicit attachments`() {
+        val owner = "u-alex"
+        runBlocking { repo.localEngine.setPreferredAccessory(owner, "BAR") }
+        remember(requireNotNull(ExerciseSettingsPolicy.attachmentAfterSet(owner, ROW, 30.0, "ROPE")))
+        frame(on = false)
+        val template = WorkoutTemplate(id = "preview", userId = owner, name = "Preview", blocks = listOf(
+            WorkoutBlock(items = listOf(WorkoutBlockItem(BENCH, sets = 1), WorkoutBlockItem(ROW, sets = 1),
+                WorkoutBlockItem(ROW, sets = 1, accessory = "HANDLES")))
+        ))
+        val attachments = repo.uiStateFlow.value.previewAccessories(Units.flattenTemplateBlocks(template.blocks), owner)
+        assertEquals(listOf("BAR", "ROPE", "HANDLES"), attachments)
+        assertTrue(repo.startWorkoutTemplateIfCurrent(template, repo.exerciseSelectionGeneration(), previewAccessories = attachments))
+        awaitTrue("preview started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+        val live = repo.uiStateFlow.value
+        assertEquals(attachments, live.routineSteps.map { live.accessoryFor(exercise(it.exerciseId), it, owner) })
+    }
+
+    @Test
+    fun `reloading a different attachment during preparation refuses the preview until reopened`() {
+        val owner = "u-alex"
+        frame(on = false)
+        val template = WorkoutTemplate(id = "preview", userId = owner, name = "Preview", blocks = listOf(
+            WorkoutBlock(items = listOf(WorkoutBlockItem(ROW, sets = 1)))
+        ))
+        val steps = Units.flattenTemplateBlocks(template.blocks)
+        val shown = repo.uiStateFlow.value.previewAccessories(steps, owner)
+        repo.afterWorkoutSessionCreatedForTest = { repo.localEngine.setPreferredAccessory(owner, "BAR") }
+        assertTrue(repo.startWorkoutTemplateIfCurrent(template, repo.exerciseSelectionGeneration(), previewAccessories = shown))
+        awaitTrue("stale preview refused") { messages.any { it.contains("attachment changed") } }
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty())
+        assertFalse(repo.startWorkoutTemplateIfCurrent(template, repo.exerciseSelectionGeneration(), previewAccessories = shown))
+        repo.afterWorkoutSessionCreatedForTest = null
+        val updated = repo.uiStateFlow.value.previewAccessories(steps, owner)
+        assertEquals(listOf("BAR"), updated)
+        assertTrue(repo.startWorkoutTemplateIfCurrent(template, repo.exerciseSelectionGeneration(), previewAccessories = updated))
+        awaitTrue("fresh preview started") { repo.uiStateFlow.value.activeExerciseId == ROW }
+    }
+
+    @Test
+    fun `a refused browser pick stays unapplied until the lifter retries with weight off`() {
+        cacheAlexRowRecord()
+        val row = exercise(ROW)
+        frame(on = true, lb = 50.0)
+        val parent = requireNotNull(scope.coroutineContext[Job])
+        val existing = parent.children.toSet()
+        assertFalse(repo.selectFreeExercise(row, expectedUserId = "u-alex"))
+        assertEquals(BENCH, repo.uiStateFlow.value.activeExerciseId)
+        frame(on = false, lb = 50.0)
+        // Wait out any fallback launched by the pick, excluding the fixture's long-lived collectors.
+        runBlocking { withTimeout(5_000) { parent.children.filterNot { it in existing }.forEach { it.join() } } }
+        assertEquals(BENCH, repo.uiStateFlow.value.activeExerciseId)
+        assertTrue(disableRequests.isEmpty())
+        assertTrue(repo.selectFreeExercise(row, expectedUserId = "u-alex"))
+        assertEquals(ROW, repo.uiStateFlow.value.activeExerciseId)
+        assertTrue(disableRequests.isEmpty())
+    }
+
+    @Test
+    fun `a Free Lift pick cannot follow a profile switch between tapping and applying the exercise`() {
+        cacheAlexRowRecord()
+        frame(on = false, lb = 50.0)
+        val row = exercise(ROW)
+        val generation = repo.exerciseSelectionGeneration()
+        val picked = CompletableDeferred<Boolean>()
+        // The switch owns the application lock but the UI still shows Alex. Wait until
+        // the selection has registered its change, then publish Sam.
+        repo.afterSwitchActivatedForTest = {
+            scope.launch {
+                picked.complete(repo.selectFreeExercise(row, expectedUserId = "u-alex"))
+            }
+            awaitTrue("pick registered") { repo.exerciseSelectionGeneration() != generation }
+        }
+        repo.switchUser("u-sam")
+        awaitTrue("Sam published") { repo.uiStateFlow.value.prsUserId == "u-sam" && picked.isCompleted }
+        awaitTrue("switch settled") { !repo.switchLoadWaitingForTest() }
+        assertEquals(BENCH, repo.uiStateFlow.value.activeExerciseId)
+        assertEquals(50.0, telemetry().targetWeightLb)
+        val current = repo.exerciseSelectionGeneration()
+        assertFalse(runBlocking { picked.await() })
+        assertFalse(repo.selectFreeExercise(row, expectedUserId = "u-alex"))
+        assertEquals(current, repo.exerciseSelectionGeneration())
+        assertTrue(repo.selectFreeExercise(row, expectedUserId = "u-sam"))
+        awaitTrue("Sam can select row") { repo.uiStateFlow.value.activeExerciseId == ROW }
+        assertTrue(disableRequests.isEmpty(), "A stale selection must not disable Sam’s resistance")
+        assertEquals(50.0, telemetry().targetWeightLb)
+    }
+
+    @Test
+    fun `Free Lift hides another profile's records without erasing the AUTO cache during a delayed or failed read`() {
+        cacheAlexRowRecord()
+        val cached = repo.uiStateFlow.value.prs
+        assertNull(savedPref("u-sam", ROW))
+        val reading = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        repo.beforePrsReadForTest = {
+            reading.complete(Unit)
+            release.await()
+            throw java.io.IOException("records unavailable")
+        }
+        frame(on = false, lb = 50.0)
+        try {
+            repo.switchUser("u-sam")
+            awaitTrue("Sam's record read") { reading.isCompleted && repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+            assertTrue(repo.uiStateFlow.value.profilePrs.isEmpty())
+            assertEquals("u-alex", repo.uiStateFlow.value.prsUserId)
+            assertSame(cached, repo.uiStateFlow.value.prs)
+            repo.selectFreeExercise(exercise(ROW))
+            awaitTrue("row selected") { repo.uiStateFlow.value.activeExerciseId == ROW }
+            assertNull(repo.uiStateFlow.value.activeExercisePr)
+            assertEquals(50.0, telemetry().targetWeightLb)
+            release.complete(Unit)
+            awaitTrue("switch completed", SWITCH_STEP_TIMEOUT_MS) { !repo.switchLoadWaitingForTest() }
+            assertTrue(repo.uiStateFlow.value.profilePrs.isEmpty())
+            assertEquals("u-alex", repo.uiStateFlow.value.prsUserId)
+            assertSame(cached, repo.uiStateFlow.value.prs)
+            assertEquals(50.0, telemetry().targetWeightLb)
+        } finally {
+            release.complete(Unit)
+            repo.beforePrsReadForTest = null
+        }
+        runBlocking { repo.refreshAppState() }
+        assertEquals("u-sam", repo.uiStateFlow.value.prsUserId)
+        assertNull(repo.uiStateFlow.value.activeExercisePr)
+        repo.switchUser("u-alex")
+        awaitTrue("Alex's own record restored") { repo.uiStateFlow.value.activeExercisePr?.maxWeightLb == 100.0 }
     }
 
     @Test

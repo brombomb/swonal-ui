@@ -1,18 +1,14 @@
 package com.swonal.kiosk.ui.dialogs
 
 import android.content.Context
-import android.graphics.Typeface
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.FrameLayout
+import android.util.TypedValue
 import android.widget.TextView
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
 import com.swonal.kiosk.R
+import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.db.LibraryProgram
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -29,126 +25,129 @@ internal fun programsByGoal(plans: List<LibraryProgram>): Map<String, List<Libra
     return (order + grouped.keys.sorted()).distinct().filter { it in grouped }.associateWith { grouped.getValue(it) }
 }
 
-/** Horizontal lists recycle cards independently. Keep offsets only for this library visit. */
-internal class GoalPositions {
-    var top = 0
-    val offsets = mutableMapOf<String, Pair<Int, Int>>()
+/** The catalog uses one recycled tile per program, including in the single-column view. */
+internal class CatalogTile(context: Context, private val colors: SwonalPalette, wide: Boolean) : FrameLayout(context) {
+    private val scale = resources.displayMetrics.widthPixels / 941f
+    private val widthUnits = if (wide) 885 else 433
+    private val middle = widthUnits / 2
+    private fun px(n: Int) = (n * scale).toInt()
+    private fun place(view: View, x: Int, y: Int, w: Int, h: Int) {
+        addView(view, LayoutParams(px(w), px(h)).apply { leftMargin = px(x); topMargin = px(y) })
+    }
+    private fun label(x: Int, y: Int, w: Int, h: Int, size: Int, muted: Boolean = false) =
+        androidx.appcompat.widget.AppCompatTextView(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            typeface = SwonalFonts.interExtraBold(context)
+            setTextColor(if (muted) colors.textMuted else colors.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, size * scale)
+            androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                this, px(size*7/10).coerceAtLeast(1), px(size), 1, TypedValue.COMPLEX_UNIT_PX)
+            place(this,x,y,w,h)
+        }
+    private fun rule(x: Int,y: Int,w: Int,h: Int) {
+        place(View(context).apply { setBackgroundColor(ColorMath.withAlpha(colors.textMuted,0.55f)) },x,y,w,h)
+    }
+    private val topic = label(24,10,widthUnits-100,45,20,true)
+    private val name = label(24,56,widthUnits-48,96,39)
+    private val weeks = label(27,171,middle-34,36,28)
+    private val days = label(27,208,middle-34,29,23,true)
+    private val workouts = label(middle+22,177,middle-34,57,25)
+    private val duration = label(23,252,middle-38,42,21)
+    private val level = label(middle+16,252,middle-55,42,21)
+    private val heart = label(widthUnits-72,0,70,68,42)
+    init {
+        layoutParams = android.widget.AbsListView.LayoutParams(-1,px(313))
+        background = colors.elevatedPillDrawable(scale,16f)
+        name.maxLines = 2
+        name.typeface = SwonalFonts.interBlack(context)
+        days.typeface = SwonalFonts.sansRegular(context)
+        level.typeface = SwonalFonts.sansBold(context)
+        heart.gravity = Gravity.CENTER
+        heart.isFocusable = true
+        topic.compoundDrawablePadding = px(14)
+        duration.compoundDrawablePadding = px(10)
+        duration.setCompoundDrawablesWithIntrinsicBounds(CatalogIcon("clock",colors.textPrimary,px(25)),null,null,null)
+        level.compoundDrawablePadding = px(10)
+        level.setCompoundDrawablesWithIntrinsicBounds(CatalogIcon("level",colors.textPrimary,px(24)),null,null,null)
+        label(widthUnits-37,248,32,48,38).text = "›"
+        rule(20,164,widthUnits-40,1)
+        rule(20,242,widthUnits-40,1)
+        rule(middle,176,1,54)
+        rule(middle-3,255,1,36)
+    }
+
+    fun bind(plan: LibraryProgram, favorite: Boolean, open: () -> Unit, toggle: () -> Unit) {
+        topic.text = (plan.goals?.substringBefore(',')?.takeIf { it.isNotBlank() } ?: plan.trainingType ?: "Training").uppercase()
+        topic.setCompoundDrawablesWithIntrinsicBounds(catalogGoalIcon(context,topic.text.toString(),colors.textPrimary,px(30)),null,null,null)
+        name.text = plan.name
+        weeks.text = if (plan.weeks == 1) "1 week" else "${plan.weeks} weeks"
+        days.text = "${plan.workoutsPerWeek} days/wk"
+        workouts.text = if (plan.workouts == 1) "1 workout" else "${plan.workouts} workouts"
+        duration.text = plan.maxSeconds?.takeIf { it>0 }?.let { "Up to ${(it+59)/60} min" } ?: "Time varies"
+        level.text = plan.level.ifBlank { "All levels" }
+        heart.text = if (favorite) "♥" else "♡"
+        heart.setTextColor(if (favorite) colors.accentInk else colors.textPrimary)
+        heart.contentDescription = if (favorite) "Remove ${plan.name} from favorites" else "Favorite ${plan.name}"
+        heart.setOnClickListener { toggle() }
+        setOnClickListener { open() }
+    }
 }
 
-internal class ProgramGoalRows(
-    context: Context,
-    private val colors: SwonalPalette,
-    private val positions: GoalPositions,
-    private val onOpen: (LibraryProgram) -> Unit,
-    private val onViewAll: (String) -> Unit
-) : ScrollView(context) {
-    private val scale = resources.displayMetrics.density
-    private fun dp(value: Int) = (scale * value).toInt()
-    private val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val layouts = mutableMapOf<String, LinearLayoutManager>()
+internal fun catalogGoalIcon(context: Context, goal: String, color: Int, size: Int) = when (goal.uppercase()) {
+    "GET LEAN", "STRENGTH" -> CatalogIcon(goal.uppercase(),color,size)
+    else -> context.getDrawable(R.drawable.ic_program_dumbbell)?.mutate()?.apply { setTint(color) }
+}
 
-    init {
-        addView(body, -1, -2)
-        isVerticalScrollBarEnabled = false
+internal class CatalogIcon(private val kind: String, color: Int, private val size: Int) : android.graphics.drawable.Drawable() {
+    private val ink = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        strokeWidth = size * .1f
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
     }
-
-    private fun remember() {
-        positions.top = scrollY
-        for ((goal, manager) in layouts) {
-            val first = manager.findFirstVisibleItemPosition()
-            if (first >= 0) positions.offsets[goal] = first to (manager.findViewByPosition(first)?.left ?: 0)
-        }
-    }
-
-    private fun label(size: Float, font: Typeface, color: Int) = TextView(context).apply {
-        textSize = size
-        typeface = font
-        setTextColor(color)
-        includeFontPadding = false
-    }
-
-    fun show(groups: Map<String, List<LibraryProgram>>, restore: Boolean) {
-        body.removeAllViews()
-        layouts.clear()
-        if (!restore) {
-            positions.offsets.clear()
-            positions.top = 0
-        }
-        for ((goal, plans) in groups) {
-            if (body.childCount > 0) {
-                body.addView(View(context).apply { setBackgroundColor(colors.borderTopHighlight) },
-                    LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(36); bottomMargin = dp(22); marginEnd = dp(22) })
+    override fun draw(canvas: android.graphics.Canvas) {
+        canvas.save()
+        canvas.scale(size/30f,size/30f)
+        ink.strokeWidth = 2.4f
+        when (kind) {
+            "clock" -> {
+                canvas.drawCircle(15f,15f,13f,ink)
+                canvas.drawLine(15f,7f,15f,15f,ink)
+                canvas.drawLine(15f,15f,21f,19f,ink)
             }
-            val header = LinearLayout(context).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 0, dp(18), 0)
+            "level" -> {
+                ink.strokeWidth = 5f
+                ink.strokeCap = android.graphics.Paint.Cap.BUTT
+                for (i in 0..2) canvas.drawLine(5f+10*i,28f,5f+10*i,19f-8*i,ink)
             }
-            header.addView(label(34f, SwonalFonts.sansBlack(context), colors.textPrimary).apply {
-                text = goal
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.END
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            header.addView(label(24f, SwonalFonts.sansExtraBold(context), colors.accentInk).apply {
-                text = "View all"
-                contentDescription = "View all ${plans.size} $goal programs"
-                gravity = Gravity.CENTER
-                setPadding(dp(12), 0, 0, 0)
-                setCompoundDrawablesRelativeWithIntrinsicBounds(null, null,
-                    context.getDrawable(R.drawable.ic_chevron_right)?.mutate()?.apply { setTint(colors.accentInk) }, null)
-                isFocusable = true
-                setOnClickListener { remember(); onViewAll(goal) }
-            }, LinearLayout.LayoutParams(-2, dp(58)))
-            body.addView(header, -1, -2)
-            val manager = LinearLayoutManager(context, RecyclerView.HORIZONTAL, false)
-            layouts[goal] = manager
-            val rail = RecyclerView(context).apply {
-                layoutManager = manager
-                itemAnimator = null
-                adapter = object : RecyclerView.Adapter<Card>() {
-                    override fun getItemCount() = plans.size
-                    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = Card()
-                    override fun onBindViewHolder(holder: Card, position: Int) = holder.bind(plans[position])
+            "GET LEAN" -> {
+                for (side in 0..1) {
+                    canvas.drawPath(android.graphics.Path().apply {
+                        moveTo(5f,2f); quadTo(10f,9f,5f,17f); quadTo(2f,22f,4f,28f)
+                        moveTo(5f,17f); lineTo(15f,21f); lineTo(15f,26f)
+                    },ink)
+                    canvas.scale(-1f,1f,15f,15f)
                 }
+                canvas.drawPoint(15f,12f,ink)
             }
-            positions.offsets[goal]?.let { manager.scrollToPositionWithOffset(it.first, it.second) }
-            body.addView(rail, LinearLayout.LayoutParams(-1, dp(166)).apply { topMargin = dp(14) })
-        }
-        post { if (isAttachedToWindow) scrollTo(0, positions.top) }
-    }
-
-    private inner class Card : RecyclerView.ViewHolder(LinearLayout(context)) {
-        private val title = label(25f, SwonalFonts.sansExtraBold(context), colors.textPrimary)
-        private val schedule = label(17f, SwonalFonts.sansRegular(context), colors.textMuted)
-        private val details = label(17f, SwonalFonts.sansRegular(context), colors.textMuted)
-
-        init {
-            (itemView as LinearLayout).apply {
-                layoutParams = RecyclerView.LayoutParams(dp(266), -1).apply { marginEnd = dp(14) }
-                orientation = LinearLayout.VERTICAL
-                background = colors.elevatedPillDrawable(scale, 14f)
-                setPadding(dp(20), dp(16), dp(14), dp(15))
-                val heading = LinearLayout(context)
-                title.maxLines = 3
-                title.ellipsize = TextUtils.TruncateAt.END
-                heading.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-                heading.addView(ImageView(context).apply {
-                    setImageResource(R.drawable.ic_chevron_right)
-                    setColorFilter(colors.textPrimary)
-                }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginStart = dp(6); topMargin = dp(6) })
-                addView(heading, LinearLayout.LayoutParams(-1, 0, 1f))
-                addView(schedule)
-                addView(details, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-                isFocusable = true
+            "STRENGTH" -> {
+                canvas.drawLine(3f,15f,27f,15f,ink)
+                for (x in listOf(2f,6f,24f,28f)) canvas.drawLine(x,6f,x,24f,ink)
+            }
+            else -> {
+                canvas.drawCircle(12f,12f,10f,ink)
+                canvas.drawLine(19f,19f,28f,28f,ink)
             }
         }
-
-        fun bind(plan: LibraryProgram) {
-            title.text = plan.name
-            val weeks = if (plan.weeks == 1) "1 week" else "${plan.weeks} weeks"
-            schedule.text = "$weeks   ·   ${plan.workoutsPerWeek}/wk"
-            val time = plan.maxSeconds?.takeIf { it > 0 }?.let { "Up to ${(it + 59) / 60} min" }
-            details.text = listOfNotNull(plan.level, time).joinToString("  ·  ")
-            itemView.setOnClickListener { remember(); onOpen(plan) }
-        }
+        canvas.restore()
     }
+    override fun getIntrinsicWidth() = size
+    override fun getIntrinsicHeight() = size
+    override fun setAlpha(alpha: Int) { ink.alpha = alpha }
+    override fun setColorFilter(filter: android.graphics.ColorFilter?) { ink.colorFilter = filter }
+    @Deprecated("Deprecated in Android")
+    override fun getOpacity() = android.graphics.PixelFormat.TRANSLUCENT
 }
