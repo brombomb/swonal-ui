@@ -694,3 +694,11 @@ describe("on server-app the web client declares a refused step's attachment to t
     expect(heldBody).not.toContain('playSafetyCutout');
   });
 });
+
+describe('the Free Lift side tag', () => {
+  it('moves on only for the move and lifter whose set was logged', () => {
+    const log = callback('logCompletedSet');
+    expect(log).toContain('freeLiftExerciseRef.current === activeExercise.id');
+    expect(log).toContain('(loggedFreeLiftSide === 2 || lifterSeq === lifterChangeSeqRef.current)');
+  });
+});

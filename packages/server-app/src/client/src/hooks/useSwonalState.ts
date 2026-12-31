@@ -801,6 +801,8 @@ export function useSwonalState() {
     setFreeLiftSide(1);
   }, [freeLiftExerciseId]);
   const toggleFreeLiftSide = useCallback(() => setFreeLiftSide((s) => otherSide(s)), []);
+  const freeLiftExerciseRef = useRef(freeLiftExerciseId);
+  freeLiftExerciseRef.current = freeLiftExerciseId;
 
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
@@ -2777,8 +2779,15 @@ export function useSwonalState() {
       if (resetRepsIfSameSet(isSameCount, resetSetReps)) {
         loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
       }
-      // Free Lift on a one-side move: the next set is for the other side.
-      if (loggedFreeLiftSide !== null) setFreeLiftSide(otherSide(loggedFreeLiftSide));
+      // Free Lift on a one-side move: the next set is for the other side. Not once another move shows, nor, after a
+      // Side 1, another lifter: the tag is theirs. (After a Side 2 it goes back to Side 1, a rotation or not.)
+      if (
+        loggedFreeLiftSide !== null &&
+        freeLiftExerciseRef.current === activeExercise.id &&
+        (loggedFreeLiftSide === 2 || lifterSeq === lifterChangeSeqRef.current)
+      ) {
+        setFreeLiftSide(otherSide(loggedFreeLiftSide));
+      }
 
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.

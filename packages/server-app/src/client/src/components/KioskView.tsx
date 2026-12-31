@@ -1672,7 +1672,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     routine.
                   </span>
                 ) : currentStep ? (
-                  <span>{routineSetLine(currentStep, sidesOf(activeExercise))}</span>
+                  // With the weight on, the live stats take the switch-sides rest's row, so its instruction shows here.
+                  <span>
+                    {(telemetry.weight_enabled && switchSidesHint(currentStep, restSecondsRemaining, true)) ||
+                      routineSetLine(currentStep, sidesOf(activeExercise))}
+                  </span>
                 ) : (
                   <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
                 )}
