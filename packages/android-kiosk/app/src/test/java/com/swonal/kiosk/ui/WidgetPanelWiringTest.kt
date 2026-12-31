@@ -27,6 +27,17 @@ class WidgetPanelWiringTest {
     }
 
     @Test
+    fun `SAFETY a panel that changes size takes no touches until it has its new size and place`() {
+        val resize = function(host, "private fun place()").substringAfter("if (card.layoutParams.height != spot.height").substringBefore("\n        }")
+        assertTrue("card.visibility = View.INVISIBLE" in resize)
+        assertTrue("return false" in resize)
+        // Moved only once the size is right, and shown only after that.
+        val after = function(host, "private fun place()").substringAfter("if (card.layoutParams.height != spot.height")
+        assertTrue(after.indexOf("card.requestLayout()") in 0 until after.indexOf("card.translationY = spot.top.toFloat()"))
+        assertTrue(after.indexOf("card.translationY = spot.top.toFloat()") < after.indexOf("card.visibility = View.VISIBLE"))
+    }
+
+    @Test
     fun `SAFETY a touch outside an open panel reaches the screen unchanged`() {
         val touch = function(activity, "override fun dispatchTouchEvent(")
         assertTrue("if (ev.actionMasked == MotionEvent.ACTION_DOWN) panelHost?.onTouchDown(ev.rawX, ev.rawY)" in touch)

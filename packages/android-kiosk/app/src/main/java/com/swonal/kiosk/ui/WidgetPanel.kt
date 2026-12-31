@@ -118,8 +118,9 @@ internal class PanelHost(
         if (content.width == 0 && !placed) return true
         // Nothing in it has anything to show now, such as music without a player.
         if (content.height == 0) {
+            val never = !placed
             close()
-            onEmpty()
+            if (never) onEmpty()
             return true
         }
         val origin = IntArray(2)
@@ -150,13 +151,17 @@ internal class PanelHost(
             return true
         }
         if (placed && (card.translationX != spot.left.toFloat() || card.translationY != spot.top.toFloat())) cancelPress(card)
-        card.translationX = spot.left.toFloat()
-        card.translationY = spot.top.toFloat()
         if (card.layoutParams.height != spot.height || card.height != spot.height) {
+            // Not touchable until it has its new size: at its new place with the old one it could lie over WEIGHT OFF
+            // and take the tap. Nothing is drawn in between, so nothing blinks.
+            cancelPress(card)
+            card.visibility = View.INVISIBLE
             card.layoutParams.height = spot.height
             card.requestLayout()
             return false
         }
+        card.translationX = spot.left.toFloat()
+        card.translationY = spot.top.toFloat()
         placed = true
         card.visibility = View.VISIBLE
         return true
