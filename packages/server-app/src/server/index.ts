@@ -341,10 +341,21 @@ export async function createSwonalServer(
     },
   };
 
-  const cancelRestIfWeightEngaged = (frame: Record<string, unknown>): void => {
+  const prevConfirmedWeightEngaged: Record<'daemon' | 'kiosk_sync', boolean> = {
+    daemon: false,
+    kiosk_sync: false,
+  };
+
+  const cancelRestIfWeightEngaged = (
+    source: 'daemon' | 'kiosk_sync',
+    frame: Record<string, unknown>
+  ): void => {
     const engaged =
       typeof frame.weight_enabled === 'boolean' ? frame.weight_enabled : frame.device_enabled === true;
-    if (engaged && frame.held_press_confirming !== true) {
+    const confirmedEngaged = engaged && frame.held_press_confirming !== true;
+    const wasConfirmedEngaged = prevConfirmedWeightEngaged[source];
+    prevConfirmedWeightEngaged[source] = confirmedEngaged;
+    if (!wasConfirmedEngaged && confirmedEngaged) {
       sessionCoordinator.clearRestTimerIfActive();
     }
   };
@@ -695,7 +706,7 @@ export async function createSwonalServer(
               return;
             }
             latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
-            cancelRestIfWeightEngaged(msg);
+            cancelRestIfWeightEngaged('daemon', msg);
             publishHaState();
           } else if (msg.type === 'error') {
             // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
@@ -792,6 +803,7 @@ export async function createSwonalServer(
         daemonConnected = false;
         daemonLinkId = null;
         commandDaemon.reset();
+        prevConfirmedWeightEngaged.daemon = false;
         daemonWs = null;
         // A load forwarded on that link is never answered on the next one.
         loadAckRoutes.clear();
@@ -1228,7 +1240,7 @@ export async function createSwonalServer(
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
           latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
-          cancelRestIfWeightEngaged(msg);
+          cancelRestIfWeightEngaged('kiosk_sync', msg);
           // The kiosk's frame, not the daemon's, though merged over its last one (daemonDecision.ts).
           broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
@@ -1280,6 +1292,9 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       tonalSyncClients.delete(client);
+      if (tonalSyncClients.size === 0) {
+        prevConfirmedWeightEngaged.kiosk_sync = false;
+      }
       broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     });
   });

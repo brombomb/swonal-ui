@@ -1440,6 +1440,7 @@ class SwonalRepository(
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
     private var prevWeightEnabled = false
+    private var prevConfirmedWeightEnabled = false
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
@@ -2267,6 +2268,7 @@ class SwonalRepository(
                                 put("link_lost", frame.linkLost)
                                 frame.motorState?.let { put("motor_state", it) }
                                 put("start_point_moved", frame.startPointMoved)
+                                put("held_press_confirming", frame.heldPressConfirming)
                             }
                         )
                     )
@@ -3584,6 +3586,8 @@ class SwonalRepository(
             activeTelemetrySource = source
 
             val wasEnabled = prevWeightEnabled
+            val wasConfirmedEnabled = prevConfirmedWeightEnabled
+            val isConfirmedEnabled = frame.weightEnabled && !frame.heldPressConfirming
             val oldReps = prevRepCount
 
             // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
@@ -3649,7 +3653,7 @@ class SwonalRepository(
             _vbtFlow.value = vbtTracker.update(frame)
 
             if (live && !wasEnabled && frame.weightEnabled) onEngageLocked()
-            if (live && frame.weightEnabled && !frame.heldPressConfirming && (!wasEnabled || hasActiveRestTimer())) {
+            if (live && !wasConfirmedEnabled && isConfirmedEnabled) {
                 shouldCancelRest = true
             }
             if (live) noteLiftRepsLocked(frame, oldReps, wasEnabled)
@@ -3703,6 +3707,7 @@ class SwonalRepository(
 
             if (live) {
                 prevWeightEnabled = frame.weightEnabled
+                prevConfirmedWeightEnabled = isConfirmedEnabled
                 prevRepCount = frame.repCount
                 // Quiet only from a quiet engage to its own weight off within the daemon's confirmation: never past a frame
                 // reading off, a source switch, or a frame the daemon no longer marks (a confirmation that ended with the
@@ -4619,7 +4624,10 @@ class SwonalRepository(
             while (isActive) {
                 tickInterval()
                 val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
-                val weightEngaged = isWeightCurrentlyEngaged()
+                val weightEngaged = isConfirmedWeightEngaged()
+                if (weightEngaged && endsAt != null && endsAt <= System.currentTimeMillis()) {
+                    cancelRestTimerIfActive()
+                }
                 val remaining = if (weightEngaged) {
                     0
                 } else if (frozenRest > 0) {
@@ -4698,6 +4706,23 @@ class SwonalRepository(
     fun isWeightCurrentlyEngaged(): Boolean {
         if (_telemetryFlow.value.weightEnabled) return true
         if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
+        val now = monotonicNowMs()
+        val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
+            localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)
+        if (localFresh) return true
+        val serverTelemetryLive = (now - lastServerTelemetryAtMs) in 0L..500L
+        return localDaemon.connected.value || !serverTelemetryLive
+    }
+
+    /**
+     * Same engagement check as [isWeightCurrentlyEngaged] for rest-timer display, excluding a
+     * refused handle-press latch (`heldPressConfirming`) so countdown completion is not suppressed.
+     */
+    private fun isConfirmedWeightEngaged(): Boolean {
+        val shown = _telemetryFlow.value
+        if (shown.weightEnabled && !shown.heldPressConfirming) return true
+        val local = localDaemon.lastLocalTelemetry.value
+        if (local == null || !local.weightEnabled || local.heldPressConfirming) return false
         val now = monotonicNowMs()
         val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
             localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)
@@ -5014,10 +5039,7 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
             return
         }
-        if (engaged) {
-            cancelRestTimerIfActive()
-            return
-        }
+        if (engaged) return
         val stranded = motorAccessoryGate.stranded
         val msg = if (stranded != null) {
             // Its connection closed before telemetry showed it; it may still land, so don't
@@ -14503,7 +14525,7 @@ class SwonalRepository(
         frozenRest = 0
         restOwner = null
         prevRestCountdown = 0
-        localEngine.clearRestTimerIfActive()
+        localEngine.setRestTimer(null)
         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
         _uiStateFlow.update {
             it.copy(

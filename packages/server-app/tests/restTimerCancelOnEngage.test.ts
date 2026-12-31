@@ -126,7 +126,60 @@ describe('Rest timer auto-cancellation on weight engage and set start', () => {
       expect(sessionCoordinator.getState().restTimerEndsAt).toBeNull();
     });
 
+    it('cancels active rest timer when held_press_confirming transitions into confirmed engagement', async () => {
+      daemonFrame({ weight_enabled: false });
+      await until('disengaged frame', () => browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === false));
+      browser.got.length = 0;
+
+      sessionCoordinator.setRestTimer(Date.now() + 90_000);
+      await until('active rest broadcast', () =>
+        browser.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt !== null)
+      );
+      browser.got.length = 0;
+
+      // Refused handle press latch must not cancel rest timer.
+      daemonFrame({ weight_enabled: true, held_press_confirming: true });
+      await until('held press frame', () => browser.got.some((m) => m.type === 'telemetry' && m.held_press_confirming === true));
+      expect(sessionCoordinator.getState().restTimerEndsAt).not.toBeNull();
+
+      // Transitioning from held_press_confirming into confirmed engagement cancels rest timer.
+      daemonFrame({ weight_enabled: true, held_press_confirming: false });
+      await until('rest cleared after held press confirms', () =>
+        browser.got.some(
+          (m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt === null
+        )
+      );
+      expect(sessionCoordinator.getState().restTimerEndsAt).toBeNull();
+    });
+
+    it('preserves rest timer started while weight is already engaged across subsequent engaged frames', async () => {
+      daemonFrame({ weight_enabled: false });
+      await until('disengaged frame', () => browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === false));
+      daemonFrame({ weight_enabled: true, held_press_confirming: false });
+      await until('initial engaged frame', () => browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true));
+      browser.got.length = 0;
+
+      // Start a rest timer while weight is already engaged (e.g. logging a set before release).
+      const endsAt = Date.now() + 90_000;
+      sessionCoordinator.setRestTimer(endsAt);
+      await until('active rest broadcast', () =>
+        browser.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt === endsAt)
+      );
+      browser.got.length = 0;
+
+      // Subsequent engaged frames must not cancel the preserved rest timer.
+      daemonFrame({ weight_enabled: true, rep_count: 1, held_press_confirming: false });
+      daemonFrame({ weight_enabled: true, rep_count: 2, held_press_confirming: false });
+      await until('second engaged frame', () => browser.got.some((m) => m.type === 'telemetry' && m.rep_count === 2));
+      expect(sessionCoordinator.getState().restTimerEndsAt).toBe(endsAt);
+      expect(browser.got.filter((m) => m.type === 'session_state')).toHaveLength(0);
+    });
+
     it('cancels active rest timer on device_enabled=true and ignores held_press_confirming=true', async () => {
+      daemonFrame({ weight_enabled: false });
+      await until('disengaged frame', () => browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === false));
+      browser.got.length = 0;
+
       sessionCoordinator.setRestTimer(Date.now() + 90_000);
       await until('active rest broadcast', () =>
         browser.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt !== null)

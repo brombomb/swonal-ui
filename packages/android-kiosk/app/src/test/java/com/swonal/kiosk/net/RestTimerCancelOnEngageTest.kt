@@ -234,7 +234,57 @@ class RestTimerCancelOnEngageTest {
     }
 
     @Test
-    fun `dial tap engage cancels active rest timer`() = withRepo {
+    fun `held press confirming transitioning into confirmed engagement cancels active rest timer`() = withRepo {
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+
+        repo.addRestSeconds(60)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
+        val endsAt = repo.localEngine.getSessionState().restTimerEndsAt
+        assertNotNull(endsAt)
+
+        // Refused latch arrives first: rest timer stays active.
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = 0, heldPressConfirming = true)
+        )
+        assertEquals(endsAt, repo.localEngine.getSessionState().restTimerEndsAt)
+
+        // Subsequent frame confirms engagement (heldPressConfirming = false): rest timer cancels.
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = 0, heldPressConfirming = false)
+        )
+        assertNull(repo.localEngine.getSessionState().restTimerEndsAt)
+        assertEquals(0, repo.uiStateFlow.value.restSecondsRemaining)
+    }
+
+    @Test
+    fun `rest timer started while weight is already engaged survives subsequent engaged frames`() = withRepo {
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+
+        // Engage weight first (confirmed).
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = 0, heldPressConfirming = false)
+        )
+        assertTrue(repo.telemetryFlow.value.weightEnabled)
+
+        // Start a rest timer while weight is still engaged (e.g. logging a set before release).
+        repo.addRestSeconds(60)
+        val endsAt = repo.localEngine.getSessionState().restTimerEndsAt
+        assertNotNull(endsAt)
+
+        // Subsequent already-engaged frames must not cancel the preserved rest timer.
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = 1, heldPressConfirming = false)
+        )
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = 2, heldPressConfirming = false)
+        )
+        assertEquals(endsAt, repo.localEngine.getSessionState().restTimerEndsAt)
+    }
+
+    @Test
+    fun `dial tap engage cancels active rest timer once confirmed by telemetry`() = withRepo {
         daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
         withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
         delay(50)
@@ -242,9 +292,21 @@ class RestTimerCancelOnEngageTest {
 
         repo.addRestSeconds(60)
         withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
-        assertNotNull(repo.localEngine.getSessionState().restTimerEndsAt)
+        val endsAt = repo.localEngine.getSessionState().restTimerEndsAt
+        assertNotNull(endsAt)
 
+        // Command alone defers cancellation until confirmed non-held telemetry arrives.
         repo.toggleWeight()
+        assertEquals(endsAt, repo.localEngine.getSessionState().restTimerEndsAt)
+
+        daemonSends("""{"type":"telemetry","weight_enabled":true,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.sessionState.restTimerEndsAt != null ||
+                repo.uiStateFlow.value.restSecondsRemaining != 0
+            ) {
+                delay(20)
+            }
+        }
         assertNull(repo.localEngine.getSessionState().restTimerEndsAt)
         assertEquals(0, repo.uiStateFlow.value.restSecondsRemaining)
     }

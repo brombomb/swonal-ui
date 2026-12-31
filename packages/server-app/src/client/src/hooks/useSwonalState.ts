@@ -738,6 +738,7 @@ export function useSwonalState() {
 
   const prevRepCountRef = useRef<number>(0);
   const prevWeightEnabledRef = useRef<boolean>(false);
+  const prevConfirmedWeightEnabledRef = useRef<boolean>(false);
   const prevCountdownTickRef = useRef<number>(0);
   const autoLogCallbackRef = useRef<(reps: number) => void>(() => {});
   const telemetryRef = useRef<TelemetryFrame>(DEFAULT_TELEMETRY);
@@ -1587,11 +1588,25 @@ export function useSwonalState() {
   restTimerEndsAtRef.current = sessionState.restTimerEndsAt;
 
   // Live Rest Timer ticker + 3-2-1 audio cue
+  const confirmedWeightEngaged =
+    telemetry.weight_enabled && telemetry.held_press_confirming !== true;
   useEffect(() => {
     const updateTimer = () => {
-      if (!sessionState.restTimerEndsAt || telemetry.weight_enabled) {
+      if (!sessionState.restTimerEndsAt) {
         setRestSecondsRemaining(0);
         prevCountdownTickRef.current = 0;
+        return;
+      }
+      if (confirmedWeightEngaged) {
+        setRestSecondsRemaining(0);
+        prevCountdownTickRef.current = 0;
+        if (restTimerEndsAtRef.current !== null && sessionState.restTimerEndsAt <= Date.now()) {
+          restTimerEndsAtRef.current = null;
+          setSessionState((prev) =>
+            prev.restTimerEndsAt !== null ? { ...prev, restTimerEndsAt: null } : prev
+          );
+          sendWs({ type: 'skip_rest_timer' });
+        }
         return;
       }
       const rem = Math.max(0, Math.ceil((sessionState.restTimerEndsAt - Date.now()) / 1000));
@@ -1608,7 +1623,7 @@ export function useSwonalState() {
     updateTimer();
     const timer = setInterval(updateTimer, 250);
     return () => clearInterval(timer);
-  }, [sessionState.restTimerEndsAt, telemetry.weight_enabled, sendWs]);
+  }, [sessionState.restTimerEndsAt, confirmedWeightEngaged, sendWs]);
 
   const refreshPlaybackState = useCallback(async (userId: string, providerId: string) => {
     if (!userId) return;
@@ -1773,9 +1788,11 @@ export function useSwonalState() {
                   autoLogCallbackRef.current(setReps);
                 }
               }
+              const confirmedWeightEnabled =
+                frame.weight_enabled && frame.held_press_confirming !== true;
               if (
-                frame.weight_enabled &&
-                frame.held_press_confirming !== true &&
+                confirmedWeightEnabled &&
+                !prevConfirmedWeightEnabledRef.current &&
                 restTimerEndsAtRef.current !== null
               ) {
                 restTimerEndsAtRef.current = null;
@@ -1830,12 +1847,14 @@ export function useSwonalState() {
                 }));
               }
               prevWeightEnabledRef.current = frame.weight_enabled;
+              prevConfirmedWeightEnabledRef.current = confirmedWeightEnabled;
               prevRepCountRef.current = frame.rep_count;
             }
 
             const prev = telemetryRef.current;
             const discreteChanged =
               prev.weight_enabled !== frame.weight_enabled ||
+              prev.held_press_confirming !== frame.held_press_confirming ||
               prev.target_weight_lb !== frame.target_weight_lb ||
               prev.applied_resistance_lb !== frame.applied_resistance_lb ||
               prev.profile_mode !== frame.profile_mode ||
