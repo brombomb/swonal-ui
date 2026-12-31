@@ -53,6 +53,7 @@ import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.HeldWorkout
 import com.swonal.kiosk.model.RoutineCopy
 import com.swonal.kiosk.model.RoutineListOrder
 import com.swonal.kiosk.model.RoutineSort
@@ -277,8 +278,10 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 launch { repo.uiStateFlow.collect {
                     refreshRecoveryAction()
                     refreshProgramOwner()
+                    refreshPaused()
                 } }
                 launch { repo.localDaemon.connected.collect { refreshRecoveryAction() } }
+                launch { repo.heldWorkouts.collect { refreshPaused() } }
                 // Freshness can expire or recover without a distinct UI/telemetry value.
                 launch {
                     while (isActive) {
@@ -1874,6 +1877,8 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36))
         })
         contentContainer.addView(topControls)
+        shownHeld = pausedFor(activeUserId)
+        shownHeld.forEach { contentContainer.addView(pausedCard(it)) }
 
         val lifterTemplates = ui.templates.filter { tpl ->
             when (selectedLifterFilter) {
@@ -1929,6 +1934,43 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             }
             contentContainer.addView(row)
         }
+    }
+
+    /** The lifter's paused workouts as last drawn. */
+    private var shownHeld = emptyList<HeldWorkout>()
+
+    private fun pausedFor(lifterId: String?) = repo.heldWorkouts.value.filter { it.lifterId == lifterId }
+
+    /** One ended or another lifter now: their cards. */
+    private fun refreshPaused() {
+        if (selectedTab == 0 && !repo.isWeightCurrentlyEngaged() && pausedFor(repo.uiStateFlow.value.activeUser?.id) != shownHeld) renderContent()
+    }
+
+    /** A workout paused partway: on with it, or done with it. */
+    private fun pausedCard(held: HeldWorkout): LinearLayout = LinearLayout(requireContext()).apply {
+        val p = palette
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = p.elevatedPillDrawable(resources.displayMetrics.density, 14f, p.accentPrimary, interactive = false)
+        setPadding(dp(16), dp(12), dp(12), dp(12))
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(12) }
+        addView(
+            makeCardHeading("Paused · ${held.name}", "Set ${held.stepIdx + 1} of ${held.steps.size} is next"),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        addView(makePillButton("End") {
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag("end_workout") == null) EndWorkoutDialog.forHeld(held).show(fm, "end_workout")
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply { marginEnd = dp(8) })
+        addView(makeAccentButton("Resume") {
+            if (!repo.isWeightCurrentlyEngaged()) {
+                repo.resumeHeldWorkout(held)
+                dismiss()
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
     }
 
     private fun buildRoutineCard(tpl: WorkoutTemplate, d: Float): LinearLayout {

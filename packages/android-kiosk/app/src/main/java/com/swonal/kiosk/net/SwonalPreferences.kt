@@ -300,6 +300,13 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_STOCK_TONAL_DISABLED, value).apply()
         }
 
+    /** Workouts paused to be picked up later ([com.swonal.kiosk.model.HeldWorkout]), kept over a restart. */
+    var heldWorkouts: List<com.swonal.kiosk.model.HeldWorkout>
+        get() = com.swonal.kiosk.model.HeldWorkout.fromJson(prefs.getString(KEY_HELD_WORKOUTS, null))
+        set(value) {
+            prefs.edit().putString(KEY_HELD_WORKOUTS, com.swonal.kiosk.model.HeldWorkout.toJson(value)).apply()
+        }
+
     /**
      * "Turn the screen fully off while sleeping" (default on). Needs root: Sleep then writes 0 to
      * the backlight node instead of stopping at Android's minimum brightness. Without root it has
@@ -653,6 +660,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SCREEN_SLEEP_TIMEOUT_MIN = "screen_sleep_timeout_min"
         private const val KEY_SCREEN_SLEEP_BACKLIGHT_OFF = "screen_sleep_backlight_off"
         private const val KEY_SCREEN_BRIGHTNESS_PCT = "screen_brightness_pct"
+        private const val KEY_HELD_WORKOUTS = "held_workouts"
         private const val KEY_STOCK_TONAL_DISABLED = "stock_tonal_disabled"
         private const val KEY_BOOT_TAKE_OVER_MOTOR = "boot_take_over_motor"
         private const val KEY_BOOT_KEEP_WIFI_ADB = "boot_keep_wifi_adb"

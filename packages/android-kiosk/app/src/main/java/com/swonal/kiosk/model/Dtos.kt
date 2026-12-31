@@ -351,6 +351,7 @@ data class WorkoutTemplate(
     val lastCompletedAt: String? = null
 )
 
+@Serializable
 data class RoutineStep(
     val blockIndex: Int,
     val blockType: String,
