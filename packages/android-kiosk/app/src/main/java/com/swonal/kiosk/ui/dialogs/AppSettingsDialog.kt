@@ -941,6 +941,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 }.also { it.sync(ui.coachConfigured) }
             }
             val note = when (card) {
+                WorkoutCard.REP_BARS ->
+                    "One bar per rep, in watts. Takes the Symmetry/Velocity row's place; their settings come back when hidden."
                 WorkoutCard.PROGRESS ->
                     "Where you are in a routine: block, round and sets. Compact is one thin line. On the Standard screen it gives up its place first when the screen is full."
                 WorkoutCard.VELOCITY ->

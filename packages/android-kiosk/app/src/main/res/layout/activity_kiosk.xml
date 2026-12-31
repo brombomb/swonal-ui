@@ -1748,6 +1748,14 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- Optional "Rep bars" card: takes the strip's place while the lifter shows it -->
+            <com.swonal.kiosk.ui.views.RepBarsView
+                android:id="@+id/repBarsView"
+                android:layout_width="match_parent"
+                android:layout_height="@dimen/kiosk_rep_bars_height"
+                android:importantForAccessibility="yes"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:id="@+id/restTimerOverlay"
                 android:layout_width="match_parent"

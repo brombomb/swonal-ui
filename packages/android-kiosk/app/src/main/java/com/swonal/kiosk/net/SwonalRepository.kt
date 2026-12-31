@@ -1437,6 +1437,10 @@ class SwonalRepository(
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
     private val assistedRepTracker = AssistedRepTracker()
+    /** The "Rep bars" card's per-rep power. Under [telemetryLock], like the trackers it follows. */
+    private val repBars = com.swonal.kiosk.model.RepBarsModel()
+    private val _repBarsFlow = MutableStateFlow(com.swonal.kiosk.model.RepBarsState.EMPTY)
+    val repBarsFlow: StateFlow<com.swonal.kiosk.model.RepBarsState> = _repBarsFlow.asStateFlow()
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
     private var prevWeightEnabled = false
@@ -3616,6 +3620,12 @@ class SwonalRepository(
                     setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock(),
                     setRepTracker.carriedReps
                 )
+                if (sourceSwitched) repBars.restart()
+                repBars.onSample(
+                    if (clock == null) arrivedAtMs else clock(), frame.weightEnabled,
+                    frame.snapshot || frame.linkLost || frame.startPointMoved, frame.appliedResistanceLb,
+                    frame.leftCable.position, frame.rightCable.position
+                )
             }
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
@@ -4425,6 +4435,14 @@ class SwonalRepository(
         if (shown.fullReps != full || shown.lighterReps != lighter || shown.assist != assist || shown.slot != slot) {
             _lighterRepsFlow.value = AssistedRepTracker.Shown(full, lighter, assist, slot)
         }
+        val ui = _uiStateFlow.value
+        repBars.sync(
+            setRepTracker.setReps, setRepTracker.countedReps, setRepTracker.generation, setRepTracker.countId,
+            lighter, assist, ui.currentStep, setRepTracker.carriedReps, setRepTracker.pausedReps,
+            SidesLabel.sidesOf(ui.activeExercise) == ExerciseFields.SIDES_ALTERNATING &&
+                ui.activeAccessory.equals(Accessories.HANDLES, ignoreCase = true)
+        )
+        _repBarsFlow.value = repBars.state()
     }
 
     /** Whether [claim] still names the current set: same generation, and the same workout. */

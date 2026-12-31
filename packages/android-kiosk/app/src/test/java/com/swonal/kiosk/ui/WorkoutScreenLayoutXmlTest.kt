@@ -148,7 +148,7 @@ class WorkoutScreenLayoutXmlTest {
     fun `the rest timer takes the telemetry strip's place, never the dial's`() {
         val slot = byId("telemetrySlot")!!
         assertEquals("FrameLayout", slot.tagName)
-        assertEquals(listOf("telemetryStrip", "restTimerOverlay"), slot.children().map { it.id() })
+        assertEquals(listOf("telemetryStrip", "repBarsView", "restTimerOverlay"), slot.children().map { it.id() })
         assertTrue("restTimerOverlay" !in byId("centerLoadStage")!!.descendantIds(), "the timer is over the load stage")
         // The slot always keeps the timer's height, so a rest never moves the dial, strip or no strip
         assertEquals("@dimen/kiosk_rest_timer_height", slot.getAttribute("android:minHeight"))
@@ -196,6 +196,8 @@ class WorkoutScreenLayoutXmlTest {
         val folding = Regex("""YIELDING_ROWS = intArrayOf\(([^)]*)\)""").find(source)!!.groupValues[1]
             .split(",").map { it.trim().removePrefix("R.id.") }
         val rows = byId("mainColumn")!!.children().map { it.id() }
+        // Holds the Rep bars card, taller than the strip it replaces: it has to give way to the dial
+        assertTrue("telemetrySlot" in folding)
         folding.forEach { id ->
             assertTrue(id in rows, "$id is not a row of the main column, so it can't fold")
             assertTrue("Banner" !in id, "$id is a warning")

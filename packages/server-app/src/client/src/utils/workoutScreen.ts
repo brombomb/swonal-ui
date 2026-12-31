@@ -10,6 +10,7 @@ export const WORKOUT_SCREEN_CARDS = [
   { id: 'prLine', title: 'PR & overload line', modes: [shown(), hidden()] },
   { id: 'symmetry', title: 'Form symmetry', modes: [shown(), hidden()] },
   { id: 'velocity', title: 'Velocity (VBT)', modes: [shown(), hidden()] },
+  { id: 'repBars', title: 'Rep bars', modes: [hidden(), shown()] },
   { id: 'upNext', title: 'Up Next', modes: [shown(), { id: 'compact', label: 'Compact' }, hidden()] },
   { id: 'routineProgress', title: 'Routine progress', modes: [shown(), { id: 'compact', label: 'Compact' }, hidden()] },
   { id: 'coach', title: 'AI coach bar', modes: [shown(), hidden()] },

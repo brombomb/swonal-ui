@@ -32,7 +32,7 @@ enum class CardMode(val wire: String, val footprint: Int) {
  * Complete & Log Set, Finish and the mode buttons have no entry, so no stored layout, sync payload
  * or bug can reach them. [views] names the layout ids each card controls (checked against
  * [SAFETY_SPINE_VIEWS] and `activity_kiosk.xml` by unit tests). The first of [modes] is today's
- * layout and the default.
+ * layout and the default ([REP_BARS] is new, so it starts hidden).
  */
 enum class WorkoutCard(
     val wire: String,
@@ -44,6 +44,8 @@ enum class WorkoutCard(
     PR_LINE("prLine", "PR & overload line", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("prBadgePill", "overloadReadyPill")),
     SYMMETRY("symmetry", "Form symmetry", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("symmetryColumn")),
     VELOCITY("velocity", "Velocity (VBT)", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("velocityColumn")),
+    /** Takes the Symmetry/Velocity row's place while shown ([TelemetryRow]); hidden unless the lifter picks it. */
+    REP_BARS("repBars", "Rep bars", listOf(CardMode.HIDDEN, CardMode.SHOWN), setOf("repBarsView")),
     UP_NEXT("upNext", "Up Next", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("upNextCard")),
     PROGRESS("routineProgress", "Routine progress", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("routineProgressStrip")),
     COACH("coach", "AI coach bar", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("inlineCoachRow")),
@@ -150,6 +152,23 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
         fun of(modes: Map<WorkoutCard, CardMode>): WorkoutLayout {
             val kept = modes.filter { (card, mode) -> mode != card.defaultMode && mode in card.modes }
             return if (kept.isEmpty()) DEFAULT else WorkoutLayout(kept)
+        }
+    }
+}
+
+/** What the row between the reps and the dial shows (the rest timer still takes its place between sets). */
+enum class TelemetryRow {
+    NONE, SYMMETRY_VELOCITY, REP_BARS;
+
+    companion object {
+        /**
+         * [telemetryOn] is the kiosk's VBT & Symmetry Telemetry switch, which is about that row only. Rep bars
+         * replaces it without touching the Symmetry and Velocity settings.
+         */
+        fun of(layout: WorkoutLayout, telemetryOn: Boolean): TelemetryRow = when {
+            layout.isShown(WorkoutCard.REP_BARS) -> REP_BARS
+            telemetryOn && (layout.isShown(WorkoutCard.SYMMETRY) || layout.isShown(WorkoutCard.VELOCITY)) -> SYMMETRY_VELOCITY
+            else -> NONE
         }
     }
 }
