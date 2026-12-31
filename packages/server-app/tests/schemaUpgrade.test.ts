@@ -229,7 +229,7 @@ describe('runStartupSchemaUpgrades', () => {
 // database with either, both or neither. Each must end with every SetLog column, its rows intact,
 // and nothing left for `prisma db push` to change.
 describe('SetLog columns from a database with the lifter column, the plan columns, both or neither', () => {
-  const PLAN = ['targetReps', 'targetWeightLb', 'blockIndex', 'stepIndex'];
+  const PLAN = ['targetReps', 'targetWeightLb', 'blockIndex', 'stepIndex', 'side'];
   let tmpDir: string;
   let template: string;
 
@@ -245,8 +245,8 @@ describe('SetLog columns from a database with the lifter column, the plan column
     );
     await db.$executeRawUnsafe(`INSERT INTO "WorkoutSession" ("id", "userId", "updatedAt") VALUES ('sess', 'owner', 1000)`);
     await db.$executeRawUnsafe(
-      `INSERT INTO "SetLog" ("id", "sessionId", "exerciseId", "setNumber", "weightLb", "repsCompleted", "volumeLb", "updatedAt", "userId", "targetReps", "targetWeightLb", "blockIndex", "stepIndex")
-       VALUES ('set', 'sess', 'ex', 1, 50, 9, 450, 1000, 'partner', 10, 55, 1, 4)`
+      `INSERT INTO "SetLog" ("id", "sessionId", "exerciseId", "setNumber", "weightLb", "repsCompleted", "volumeLb", "updatedAt", "userId", "targetReps", "targetWeightLb", "blockIndex", "stepIndex", "side")
+       VALUES ('set', 'sess', 'ex', 1, 50, 9, 450, 1000, 'partner', 10, 55, 1, 4, 2)`
     );
     await db.$disconnect();
   }, 60_000);
@@ -259,7 +259,15 @@ describe('SetLog columns from a database with the lifter column, the plan column
     ['the plan columns only (no lifter)', ['userId'], { userId: null, targetReps: 10, stepIndex: 4 }],
     ['the lifter column only (no plan)', PLAN, { userId: 'partner', targetReps: null, stepIndex: null }],
     ['neither', ['userId', ...PLAN], { userId: null, targetReps: null, stepIndex: null }],
-    ['both', [], { userId: 'partner', targetReps: 10, stepIndex: 4 }],
+    // An earlier per-side build's database: the column and its values, but not the lighter reps added since.
+    [
+      'an earlier per-side build (no lighter reps)',
+      ['assistedReps', 'assistedVolumeLb'],
+      { userId: 'partner', targetReps: 10, stepIndex: 4, side: 2, assistedReps: null },
+    ],
+    ['the side column only', ['side'], { userId: 'partner', targetReps: 10, stepIndex: 4, side: null }],
+    // Also a database an earlier per-side build already gave the column: its values stay.
+    ['both', [], { userId: 'partner', targetReps: 10, stepIndex: 4, side: 2 }],
   ];
 
   it.each(cases)('from %s', async (label, drop, expected) => {

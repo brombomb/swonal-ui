@@ -1,5 +1,6 @@
 package com.swonal.kiosk.net
 
+import com.swonal.kiosk.model.SafetyEvent
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.audio.SwonalSoundEngine
@@ -14,6 +15,7 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.model.RoutineProgress
 import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
@@ -44,6 +46,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -2770,10 +2773,12 @@ class StepChangeWeightOffTest {
         userId: String,
         exerciseId: String,
         weightLb: Double = 50.0,
-        setNumber: Int = 1
+        setNumber: Int = 1,
+        side: Int? = null
     ): Pair<Int, JsonObject> =
         withContext(Dispatchers.IO) {
-            val body = """{"userId":"$userId","exerciseId":"$exerciseId","setNumber":$setNumber,"weightLb":$weightLb,"repsCompleted":8}"""
+            val sideField = side?.let { ""","side":$it""" }.orEmpty()
+            val body = """{"userId":"$userId","exerciseId":"$exerciseId","setNumber":$setNumber,"weightLb":$weightLb,"repsCompleted":8$sideField}"""
             OkHttpClient().newCall(
                 Request.Builder()
                     .url("http://127.0.0.1:$port/api/sessions/$sessionId/sets")
@@ -10973,4 +10978,418 @@ class StepChangeWeightOffTest {
                 ws.close(1000, null)
             }
         }
+
+    /** Starts a one-set Bench Press routine run per side (Side 1, Side 2), weight off, and clears the commands. */
+    private suspend fun Harness.startPerSideRoutine() {
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Sides",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(
+                            WorkoutBlockItem(exerciseId = bench.id, sets = 1, targetReps = 10, targetWeightLb = 30.0, perSide = true)
+                        )
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Sides" || commands("set_weight").isEmpty() ||
+                "reset_reps" !in commandTypes()
+            ) delay(20)
+        }
+        assertEquals(listOf(1, 2), repo.uiStateFlow.value.routineSteps.map { it.side })
+        clearCommands()
+    }
+
+    /** The daemon's stream ([whileDaemonStreamsLive]) reads the weight [on] from here; returns once the kiosk has it. */
+    private suspend fun Harness.weightReads(weightOn: AtomicBoolean, on: Boolean) {
+        weightOn.set(on)
+        withTimeout(5_000) { while (repo.telemetryFlow.value.weightEnabled != on || repo.weightOffConfirmedForTest() == on) delay(10) }
+    }
+
+    @Test
+    fun `Side 1 logged under load is held for the switch, with nothing sent and the weight not turned off`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        val weightOn = AtomicBoolean(true)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, true)
+            assertEquals(listOf(SET_LOGGED_SWITCH_SIDES), messagesFrom(1) { repo.logCompletedSet(10) })
+            assertOnStep(0, "Bench Press")
+            assertEquals(1, setsLogged())
+            // The switch never turns the weight off by itself, never engages it, and sends no load.
+            assertEquals(0, disableRequests(), "the weight must not be turned off by the advance")
+            assertEquals(emptyList<String>(), motorLog())
+            assertTrue(commandTypes().none { it.contains("disable") || it.contains("enable") }, "${commandTypes()}")
+            // The rest that started is the switch.
+            assertTrue(repo.uiStateFlow.value.restIsSideSwitch)
+
+            // The screen knows, for as long as the step is held, that Side 1 is done and the switch is due.
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeSessionSets.isNullOrEmpty()) delay(20) }
+            val ui = repo.uiStateFlow.value
+            val logs = ui.activeSessionSets!!.filter { it.userId == ui.activeUser?.id }
+            val own = RoutineProgress.loggedStepIndices(ui.routineSteps, logs)
+            assertTrue(RoutineProgress.sideStatus(ui.routineSteps, ui.currentStepIdx, own)!!.awaitingSwitch)
+
+            // Held: another tap logs nothing and says the same.
+            assertEquals(listOf(SET_LOGGED_SWITCH_SIDES), messagesFrom(1) { repo.logCompletedSet(10) })
+            assertEquals(1, setsLogged())
+
+            // Weight off, Next: Side 2, still with nothing engaged, and at Side 1's load (no weight sent,
+            // so a weight dialled or Auto-Adjusted after Side 1 doesn't make the sides differ).
+            weightReads(weightOn, false)
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertEquals(2, repo.uiStateFlow.value.currentStep?.side)
+            delay(150)
+            assertTrue(commands("enable_weight").isEmpty())
+            assertTrue(commands("set_weight").isEmpty(), "${motorLog()}")
+            val logged = allSetLogs().single()
+            assertEquals(listOf<Any?>(1, 0, 1), listOf(logged.side, logged.stepIndex, logged.setNumber))
+        }
+    }
+
+    @Test
+    fun `Side 1 logged with the weight off moves to Side 2 and sends nothing to the motor`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, false)
+            assertEquals(listOf(SWITCH_SIDES_NOW), messagesFrom(1) { repo.logCompletedSet(10) })
+            assertOnStep(1, "Bench Press")
+            assertEquals(2, repo.uiStateFlow.value.currentStep?.side)
+            assertEquals(emptyList<String>(), motorLog(), "same exercise, attachment and load: nothing to send")
+            assertEquals(0, disableRequests())
+            assertTrue(repo.uiStateFlow.value.restIsSideSwitch)
+
+            // Side 2 is the last step: logging it finishes the workout. Both sides are stored as their own set.
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (allSetLogs().size < 2) delay(20) }
+            assertEquals(
+                listOf(listOf<Any?>(1, 0, 1), listOf<Any?>(2, 1, 1)),
+                allSetLogs().sortedBy { it.stepIndex }.map { listOf(it.side, it.stepIndex, it.setNumber) }
+            )
+            assertTrue(commands("enable_weight").isEmpty())
+        }
+    }
+
+    @Test
+    fun `a workout resumed on Side 2 still counts its Side 1, and one whose sides don't fit isn't resumed`() = withRepo {
+        startRepo()
+        val alex = userId("Alex")
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+        repo.localEngine.setAutoAdjustWeights(alex, true)
+        repo.refreshAppState()
+        val db = repo.localEngine.db
+        val item = WorkoutBlockItem(bench, sets = 2, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)
+        val template = db.createTemplate(alex, "Sides", null, listOf(WorkoutBlock(items = listOf(item))))
+        suspend fun loggedSession(side: Int?): String {
+            val session = db.createSession(alex, template.id)
+            db.insertSetAndEvaluatePr(
+                session.id, alex, bench, 1, "standard", 0, 20.0, 6, 120.0, null, 24.0,
+                com.swonal.kiosk.model.SetPlan(targetReps = 10, targetWeightLb = 20.0, blockIndex = 0, stepIndex = 0, side = side)
+            )
+            return session.id
+        }
+        whileDaemonStreams(weightOn = false) {
+            // Logged when the routine ran one step per set: its step numbers aren't this plan's
+            val before = loggedSession(side = null)
+            assertTrue(messagesFrom(1) { repo.startWorkoutTemplate(template, before) }.single().startsWith("Cannot resume"))
+            assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty())
+
+            repo.startWorkoutTemplate(template, loggedSession(side = 1))
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStep?.side != 2) delay(20) }
+        }
+        val lb = repo.telemetryFlow.value.targetWeightLb
+        fun frame(on: Boolean, reps: Int) = repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = "standard", modifierPct = 0)
+        )
+        frame(false, 0); frame(true, 0); frame(true, 14); frame(false, 14)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+        repo.awaitRememberedSavesForTest()
+        // Side 1 was 4 short: down, though Side 2 beat the goal
+        val saved = repo.localEngine.getExercisePref(alex, bench, com.swonal.kiosk.model.ExercisePref.routineScope(10))!!.weightLb
+        assertTrue(saved < lb, "$saved from $lb")
+    }
+
+    @Test
+    fun `a phone's log of the other side of the set shown is saved but leaves that side to log`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, false)
+            val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+            val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+            // The kiosk shows Side 1; a phone logs Side 2 of set 1: saved, but not the set shown.
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1, side = 2) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, 1, "standard", 0, 30.0, 10, restSeconds = 0,
+                    remote = true, plan = com.swonal.kiosk.model.SetPlan(side = 2))
+            }
+            assertTrue(result.isSuccess, "$result")
+            assertEquals(2, result.getOrThrow().setLog.side)
+            // Side 1 is still the kiosk's to log, and logs.
+            assertOnStep(0, "Bench Press")
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertEquals(listOf(1, 2), allSetLogs().mapNotNull { it.side }.sorted())
+        }
+    }
+
+    /**
+     * Work-In (Alex, then Bea) on a routine of Bench Press, 2 sets run per side, then Front Squat, 2 sets
+     * (not per side), weight off; the commands are cleared.
+     */
+    private suspend fun Harness.startWorkInPerSideRoutine() {
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        val ui = repo.uiStateFlow.value
+        val bench = ui.exercises.first { it.name == "Bench Press" }
+        val squat = ui.exercises.first { it.name == "Front Squat" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Sides",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET", restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = bench.id, sets = 2, targetReps = 10, targetWeightLb = 30.0, perSide = true))
+                    ),
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET", restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = squat.id, sets = 2, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Sides" || commands("set_weight").isEmpty() ||
+                "reset_reps" !in commandTypes()
+            ) delay(20)
+        }
+        assertEquals(listOf(1, 2, 1, 2, null, null), repo.uiStateFlow.value.routineSteps.map { it.side })
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        clearCommands()
+    }
+
+    /** Waits for the step at [idx] with [lifter] up, on the kiosk and in the engine. */
+    private suspend fun Harness.awaitStep(idx: Int, lifter: String) {
+        withTimeoutOrNull(5_000) {
+            while (repo.uiStateFlow.value.currentStepIdx != idx ||
+                repo.uiStateFlow.value.activeUser?.id != userId(lifter) ||
+                repo.localEngine.getSessionState().activeUserId != userId(lifter)
+            ) delay(20)
+        }
+        val ui = repo.uiStateFlow.value
+        val state = "step ${ui.currentStepIdx}, shown ${ui.activeUser?.name}, engine ${repo.localEngine.getSessionState().activeUserId}, " +
+            "messages $messages, motor ${motorLog()}"
+        assertEquals(idx, ui.currentStepIdx, state)
+        assertEquals(userId(lifter), ui.activeUser?.id, state)
+        assertEquals(userId(lifter), repo.localEngine.getSessionState().activeUserId, state)
+    }
+
+    @Test
+    fun `in Work-In each lifter does both sides of a one-side set before the rotation, and a together move rotates every set`() = withRepo {
+        startRepo()
+        startWorkInPerSideRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, false)
+            // Up next on Side 1 is the same lifter's Side 2.
+            assertEquals(userId("Alex"), repo.uiStateFlow.value.nextLifterId)
+
+            // Alex Side 1 -> Alex Side 2: no rotation, and nothing goes to the motor at the switch.
+            assertEquals(listOf(SWITCH_SIDES_NOW), messagesFrom(1) { repo.logCompletedSet(10) })
+            awaitStep(1, "Alex")
+            assertEquals(2, repo.uiStateFlow.value.currentStep?.side)
+            assertEquals(emptyList<String>(), motorLog())
+            assertEquals(0, disableRequests())
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.nextLifterId)
+
+            // Alex Side 2 -> Bea Side 1 (set 2): the rotation.
+            repo.logCompletedSet(10)
+            awaitStep(2, "Bea")
+            assertEquals(listOf(2, 1), repo.uiStateFlow.value.currentStep.let { listOf(it?.setNumber, it?.side) })
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.nextLifterId)
+
+            // Bea Side 1 -> Bea Side 2: hers, at her Side 1 load (nothing sent).
+            clearCommands()
+            assertEquals(listOf(SWITCH_SIDES_NOW), messagesFrom(1) { repo.logCompletedSet(10) })
+            awaitStep(3, "Bea")
+            assertEquals(emptyList<String>(), motorLog())
+
+            // Bea Side 2 -> Alex on the next item (Front Squat, not per side).
+            repo.logCompletedSet(10)
+            awaitStep(4, "Alex")
+            assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.nextLifterId)
+            // A together move rotates after each set, as before.
+            repo.logCompletedSet(10)
+            awaitStep(5, "Bea")
+
+            val lifters = allSetLogs().sortedBy { it.stepIndex }.map { listOf(it.stepIndex, it.side, it.userId) }
+            assertEquals(
+                listOf(
+                    listOf(0, 1, userId("Alex")), listOf(1, 2, userId("Alex")),
+                    listOf(2, 1, userId("Bea")), listOf(3, 2, userId("Bea")),
+                    listOf(4, null, userId("Alex"))
+                ),
+                lifters
+            )
+        }
+    }
+
+    @Test
+    fun `in Work-In a phone's Side 1 log keeps the lifter's turn, and its Side 2 rotates`() = withRepo {
+        startRepo()
+        startWorkInPerSideRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, false)
+            val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+            withEmbeddedServer { port ->
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 30.0, side = 1)
+                assertEquals(201, code, "$body")
+                assertEquals(1, body["setLog"]!!.jsonObject["side"]!!.jsonPrimitive.int)
+                assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation: $body")
+                // Alex's own turn: the logging web client goes on to Side 2.
+                assertTrue(body["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull != true, "turn held: $body")
+                delay(300) // room for a switch to commit
+                assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+                assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+                // The kiosk holds Side 1 as logged, as for any phone's log; Next goes to Alex's Side 2.
+                assertOnStep(0, "Bench Press")
+                repo.stepRoutine(1)
+                awaitStep(1, "Alex")
+                // No rotation weight and no load change at the switch (Next resends only the same attachment).
+                assertTrue(commands("set_weight").isEmpty(), "${motorLog()}")
+                assertTrue(commands("enable_weight").isEmpty())
+
+                // The phone's Side 2: the rotation to Bea.
+                val (code2, body2) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 30.0, side = 2)
+                assertEquals(201, code2, "$body2")
+                assertEquals(userId("Bea"), body2["partnerRotation"]!!.jsonObject["rotatedToUserId"]!!.jsonPrimitive.content)
+                withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            }
+            assertEquals(listOf(1, 2), allSetLogs().sortedBy { it.stepIndex }.map { it.side })
+        }
+    }
+
+    @Test
+    fun `an attachment and weight picked by hand on Side 1 stay for Side 2`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        whileDaemonStreams(weightOn = false, accessory = "ROPE", targetLb = 15.0) {
+            assertEquals(MotorSend.SENT, repo.setAccessory("ROPE"))
+            assertEquals(MotorSend.SENT, repo.setWeight(15.0, allowWhileEngaged = false))
+            withTimeout(5_000) { while (motorLog().size < 2) delay(20) }
+            delay(150)
+            clearCommands()
+            assertEquals(listOf(SWITCH_SIDES_NOW), messagesFrom(1) { repo.logCompletedSet(10) })
+            assertOnStep(1, "Bench Press")
+            // The step's own 30 lb and HANDLES must not come back for Side 2.
+            assertEquals(emptyList<String>(), motorLog())
+            assertEquals("ROPE", repo.localDaemon.accessoryDeclaration()?.second)
+        }
+    }
+
+    @Test
+    fun `Next from Side 1 keeps the load a refusal left owed, and it lands on Side 2`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        whileDaemonStreams(weightOn = false) {
+            // The weight is refused (it came on as it was sent): owed, and refused again on each try.
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.setWeight(35.0, allowWhileEngaged = false)
+            awaitOwedWeight(35.0)
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertEquals(2, repo.uiStateFlow.value.currentStep?.side)
+            awaitOwedWeight(35.0)
+            refuseLoads.set(null)
+            withTimeout(10_000) { while (repo.owedWeightForTest() != null) delay(20) }
+            assertEquals("set_weight:35.0!", motorLog().last())
+            assertTrue(motorLog().none { it.startsWith("set_weight:30.0") }, "${motorLog()}")
+            assertTrue(commands("enable_weight").isEmpty())
+        }
+    }
+
+    @Test
+    fun `Next from Side 1 is held while the weight is on or the board link is down`() = withRepo {
+        startRepo()
+        startPerSideRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            weightReads(weightOn, true)
+            // Wait for this Next to give up: while it still waits for the weight to go off, it would move on once it did.
+            messagesFrom(1) { repo.stepRoutine(1) }
+            assertOnStep(0, "Bench Press")
+            weightReads(weightOn, false)
+        }
+        // The stream stopped, so nothing puts the link back: weight off, board link down.
+        daemonReports(weightOn = false, linkLost = true)
+        assertTrue(repo.telemetryFlow.value.linkLost && !repo.telemetryFlow.value.weightEnabled)
+        repo.stepRoutine(1)
+        delay(300)
+        assertOnStep(0, "Bench Press")
+        assertTrue(commands("enable_weight").isEmpty())
+        assertTrue(commands("set_weight").isEmpty(), "${motorLog()}")
+    }
+
+    @Test
+    fun `an AUTO set resumed on Side 2 in the same run keeps its Side 1's safety cutout`() = withRepo {
+        startRepo()
+        val alex = userId("Alex")
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.setAutoAdjustWeights(true)
+        withTimeout(5_000) { while (!repo.localEngine.getAutoAdjustWeights(alex)) delay(20) }
+        // A saved routine: only such a session can be resumed
+        val template = repo.localEngine.createTemplate(
+            alex, "Sides", null,
+            listOf(WorkoutBlock(items = listOf(
+                WorkoutBlockItem(bench.id, sets = 2, targetReps = 10, targetWeightLb = 45.0, autoWeight = true, perSide = true)
+            )))
+        )
+        fun lift(reps: Int, cutout: Boolean = false) {
+            fun frame(on: Boolean, count: Int = 0) = repo.handleLocalTelemetryFrame(
+                TelemetryFrame(weightEnabled = on, repCount = count, targetWeightLb = 20.0, accessory = "HANDLES")
+            )
+            frame(false)
+            frame(true)
+            frame(true, reps)
+            if (cutout) repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent()))
+            frame(false)
+        }
+        val off = AtomicBoolean(false)
+        whileDaemonStreamsLive(off) {
+            repo.startWorkoutTemplate(template)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        }
+        lift(reps = 4, cutout = true)
+        repo.logCompletedSet(4)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        // Left without finishing, then resumed in the same run of the app.
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.localEngine.clearActiveSessionIf(sessionId)
+        whileDaemonStreamsLive(off) {
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id != bench.id })
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isNotEmpty()) delay(20) }
+            repo.mirrorSessionStateForTest()
+            repo.startWorkoutTemplate(template, resumeId = sessionId)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isEmpty()) delay(20) }
+        }
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        lift(reps = 12)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+        repo.awaitRememberedSavesForTest()
+        assertEquals(20.0, repo.localEngine.getExercisePref(alex, bench.id, ExercisePref.routineScope(10))?.weightLb)
+    }
 }

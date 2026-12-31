@@ -226,6 +226,7 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
           target_weight_lb REAL,
           block_index INTEGER,
           step_index INTEGER,
+          side INTEGER,
           user_id TEXT,
           user_id_inferred INTEGER NOT NULL DEFAULT 0,
           deleted_at_ms INTEGER,
@@ -393,7 +394,7 @@ async function buildAndroidKioskSqliteBuffer(opts: { legacySchema?: boolean } = 
         nowMs
       );
       await client.$executeRawUnsafe(
-        `INSERT INTO set_logs (id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index, user_id, user_id_inferred, assisted_reps, assisted_volume_lb) VALUES (?, ?, ?, 1, 'chains', 15, 100, 10, 1000, ?, ?, 10, 100, 0, 0, ?, 0, 2, 140)`,
+        `INSERT INTO set_logs (id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index, side, user_id, user_id_inferred, assisted_reps, assisted_volume_lb) VALUES (?, ?, ?, 1, 'chains', 15, 100, 10, 1000, ?, ?, 10, 100, 0, 0, 1, ?, 0, 2, 140)`,
         ids.setLogId,
         ids.sessionId,
         ids.exerciseId,
@@ -863,6 +864,7 @@ describe('Admin JSON & SQLite Restore Endpoints', () => {
     expect(explicitSet?.userId).toBe(ids.userId);
     expect(explicitSet?.assistedReps).toBe(2);
     expect(explicitSet?.assistedVolumeLb).toBe(140);
+    expect(explicitSet?.side).toBe(1);
 
     const inferredSet = await prisma.setLog.findUnique({ where: { id: ids.inferredSetLogId } });
     expect(inferredSet?.userId).toBeNull();

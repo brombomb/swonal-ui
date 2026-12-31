@@ -485,6 +485,24 @@
                                     android:textSize="11.5sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
+
+                            <!-- Free Lift side tag (one-side moves): which side the next set is for; tap to switch -->
+                            <TextView
+                                android:id="@+id/btnFreeLiftSide"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="8dp"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:minWidth="72dp"
+                                android:paddingStart="12dp"
+                                android:paddingEnd="12dp"
+                                android:text="Side 1 ↔"
+                                android:textSize="12sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
                         </LinearLayout>
 
                         <!-- Prev | Routines & Exercises | Next -->
@@ -662,7 +680,6 @@
 
                         <!-- Fallback centered step progress & inline Show Form Demo restore chip -->
                         <LinearLayout
-                            android:id="@+id/stepperCenterFallback"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_gravity="center"

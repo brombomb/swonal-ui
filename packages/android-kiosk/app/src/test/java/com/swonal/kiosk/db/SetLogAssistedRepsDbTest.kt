@@ -361,7 +361,7 @@ class SetLogAssistedRepsDbTest {
             db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, setLogs = listOf(raised))) { emptySet() }
             assertEquals(listOf<Any?>(44_550.0 + 450.0, 12, 960.0), db.storedSet(set.id).let { listOf(it.volumeLb, it.assistedReps, it.assistedVolumeLb) })
             // Exports show the lighter reps the volume counts.
-            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",5,450"))
+            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",5,450,"))
             // Lowering the reps of such a set is always allowed: 490 x 90 + 10 lighter reps at most 90 lb.
             assertEquals(HistoryEditStatus.DONE, db.editHistorySet(set.id, null, 490, InProgressWorkouts.of()).status)
             assertEquals(44_100.0 + 900.0, db.storedSet(set.id).volumeLb)
@@ -378,7 +378,7 @@ class SetLogAssistedRepsDbTest {
     }
 
     @Test
-    fun `exports add the lighter reps at the end of each set`() = runBlocking {
+    fun `exports add the lighter reps after the columns each set had before`() = runBlocking {
         val db = SwonalDatabase(":memory:", PlaintextTestCipher)
         val engine = LocalWorkoutEngine(db)
         try {
@@ -388,9 +388,9 @@ class SetLogAssistedRepsDbTest {
             engine.logSet(sess.id, "u-1", "ex-1", 2, "standard", 0, 100.0, 8, restSeconds = 0)
 
             val csv = engine.exportSessionsCsv("u-1").trim().lines()
-            assertTrue(csv[0].endsWith(",Timestamp,AssistedReps,AssistedVolume(LB)"), csv[0])
-            assertTrue(csv[1].endsWith(",12,960"), csv[1])
-            assertTrue(csv[2].endsWith("\",,"), csv[2])
+            assertTrue(csv[0].endsWith(",Timestamp,AssistedReps,AssistedVolume(LB),Side"), csv[0])
+            assertTrue(csv[1].endsWith(",12,960,"), csv[1])
+            assertTrue(csv[2].endsWith("\",,,"), csv[2])
 
             val sets = SwonalJson.parseToJsonElement(engine.exportSessionsJson("u-1")).jsonObject["sessions"]!!
                 .jsonArray.single().jsonObject["sets"]!!.jsonArray.map { it.jsonObject }
@@ -403,7 +403,7 @@ class SetLogAssistedRepsDbTest {
             // After an edit to 50 lb the export shows the lighter volume the set's volume counts (12 x 50).
             val burnoutId = db.getSessionWithLogs(sess.id)!!.setLogs.first().id
             db.editHistorySet(burnoutId, 50.0, null, InProgressWorkouts.of())
-            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",12,600"))
+            assertTrue(engine.exportSessionsCsv("u-1").trim().lines()[1].endsWith(",12,600,"))
             val edited = SwonalJson.parseToJsonElement(engine.exportSessionsJson("u-1")).jsonObject["sessions"]!!
                 .jsonArray.single().jsonObject["sets"]!!.jsonArray.first().jsonObject
             assertEquals(600.0, edited["assistedVolume"]!!.jsonPrimitive.double)

@@ -17,6 +17,7 @@ import com.swonal.kiosk.db.history.TOTAL_REPS_SQL
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -313,7 +314,7 @@ private val LIFTED_LB = "CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.we
  * ?1. Columns: session, start, exercise, mode, the lifted weight (NULL for sets without reps or with a
  * non-finite weight), sets, reps (full-weight plus lighter, [TOTAL_REPS_SQL]), finite volume, the most
  * full-weight reps among them, and the most full-weight reps among those with reps ≥ 1 (NULL when none has
- * reps). Splitting by weight is what gives each exercise its top set
+ * reps), and the rows logged as side 1 and as side 2. Splitting by weight is what gives each exercise its top set
  * (the most reps at its heaviest weight) in one sorted pass; most groups hold one or a few weights.
  */
 internal val AWARD_WORKOUTS_SQL = """
@@ -322,7 +323,8 @@ internal val AWARD_WORKOUTS_SQL = """
            COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0),
            COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
            MAX(sl.reps_completed),
-           MAX(CASE WHEN sl.reps_completed >= 1 THEN sl.reps_completed END)
+           MAX(CASE WHEN sl.reps_completed >= 1 THEN sl.reps_completed END),
+           ${PerSide.SIDE_1_ROWS_SQL}, ${PerSide.SIDE_2_ROWS_SQL}
     FROM live_ws ws
     JOIN set_logs sl ON sl.session_id = ws.id
     WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
@@ -347,7 +349,10 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
             val exerciseId = s.getText(2)
             val exercise = exercises[exerciseId]
             val lifted = if (s.isNull(4)) null else s.getDouble(4)
-            w.sets += s.getInt(5)
+            val rows = w.setRows.getOrPut(exerciseId) { IntArray(3) }
+            rows[0] += s.getInt(5)
+            rows[1] += s.getInt(10)
+            rows[2] += s.getInt(11)
             w.reps += s.getLong(6)
             w.volumeLb += s.getDouble(7)
             val bodyweight = exercise?.bodyweight == true
@@ -471,7 +476,7 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
     c.prepare(
         """
         SELECT sl.id, sl.exercise_id, sl.weight_lb, sl.reps_completed, COALESCE(sl.volume_lb, 0.0), sl.mode,
-               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, $LIGHTER_REPS_SQL
+               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL, $LIGHTER_REPS_SQL, sl.side
         $AWARD_OWN_SETS
           AND sl.session_id = ?2
         ORDER BY ${awardUtcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -491,7 +496,8 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
                 catalogGroup = if (s.isNull(6)) null else s.getText(6),
                 bodyweight = s.getLong(7) != 0L,
                 isPr = s.getLong(8) != 0L,
-                assistedReps = s.getInt(9)
+                assistedReps = s.getInt(9),
+                side = if (s.isNull(10)) null else s.getInt(10)
             )
         }
         out
@@ -499,7 +505,8 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
 
 /** Running aggregates of one workout's grouped rows. */
 private class WorkoutBuilder(val sessionId: String, val startMs: Long) {
-    var sets = 0
+    /** Per exercise: rows, Side 1 rows, Side 2 rows ([PerSide.setCount]'s arguments). */
+    val setRows = HashMap<String, IntArray>()
     var reps = 0L
     var volumeLb = 0.0
     var prs = 0
@@ -510,7 +517,7 @@ private class WorkoutBuilder(val sessionId: String, val startMs: Long) {
     val topSets = HashMap<String, TopSetTally>()
 
     fun build(partnerJoinMs: Long?) = AwardWorkout(
-        sessionId, startMs, sets, reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs,
+        sessionId, startMs, setRows.values.sumOf { (rows, side1, side2) -> PerSide.setCount(rows, side1, side2) }, reps, volumeLb, prs, heaviestLb, exerciseIds, catalogGroups, modes, partnerJoinMs,
         topSets.mapValues { it.value.topSet() }
     )
 }
