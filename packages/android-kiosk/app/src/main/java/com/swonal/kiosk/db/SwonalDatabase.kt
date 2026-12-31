@@ -33,6 +33,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutLayoutCodec
 import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.history.MuscleReadiness
 import com.swonal.kiosk.model.WorkoutSession
@@ -62,6 +63,17 @@ internal const val LOCAL_AUTH_API_TOKEN_SETTING = "local_api_token"
 private val LOCAL_AUTH_SETTINGS = setOf(
     LOCAL_AUTH_HASH_SETTING, LOCAL_AUTH_TRUST_LOCALHOST_SETTING, LOCAL_AUTH_API_TOKEN_SETTING
 )
+
+/** The layout revision of a value moved from SharedPreferences: older than any change made since. */
+internal const val LEGACY_SCREEN_PREFS_REVISION = 1L
+
+/** SystemClock.elapsedRealtime() on a device; System.nanoTime() in JVM tests, where android.jar's stubs throw. */
+private val DEFAULT_ELAPSED_CLOCK: () -> Long =
+    if (runCatching { android.os.SystemClock.elapsedRealtime() }.isSuccess) {
+        { android.os.SystemClock.elapsedRealtime() }
+    } else {
+        { System.nanoTime() / 1_000_000L }
+    }
 
 /**
  * Thread-safe bundled SQLite (3.46+) persistence layer for Standalone-First Swonal Kiosk.
@@ -191,6 +203,9 @@ class SwonalDatabase(
             opened.execSQL("PRAGMA foreign_keys = ON;")
             opened.execSQL("PRAGMA busy_timeout = 5000;")
             migrateSchemaUnlocked(opened)
+            // Routines and friends left live by a lifter removed before removal flagged them. Best effort:
+            // a failure rolls back and leaves them hidden (the lists skip them) instead of blocking the DB.
+            runCatching { inTxUnlocked(opened) { sweepOrphanedLifterRowsUnlocked(opened) } }
             if (!preparedSweepDone) {
                 preparedSweepDone = true
                 runCatching { sweepPreparedSessionsUnlocked(opened) }
@@ -226,7 +241,10 @@ class SwonalDatabase(
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
                 dirty_sync INTEGER NOT NULL DEFAULT 0,
-                week_start INTEGER
+                week_start INTEGER,
+                screen_prefs_json TEXT,
+                screen_prefs_updated_at_ms INTEGER,
+                screen_prefs_resent_rev INTEGER
             );
             """.trimIndent()
         )
@@ -278,6 +296,13 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "tracking", "TEXT")
         // Existing installs: per-profile week start (Calendar day constant, NULL = region default).
         ensureColumnUnlocked(c, "users", "week_start", "INTEGER")
+        // Existing installs: per-profile Workout Screen layout (WorkoutLayoutCodec JSON, NULL = never set: today's
+        // screen). Older builds kept it in SharedPreferences; importLegacyScreenPrefs moves it here once.
+        ensureColumnUnlocked(c, "users", "screen_prefs_json", "TEXT")
+        // Its own revision: the layout merges by this, not by the profile's updated_at_ms (see updateScreenPrefsJson).
+        ensureColumnUnlocked(c, "users", "screen_prefs_updated_at_ms", "INTEGER")
+        // The layout revision last sent again because a pull showed the server older (applyPulledSync): not again.
+        ensureColumnUnlocked(c, "users", "screen_prefs_resent_rev", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -983,6 +1008,10 @@ class SwonalDatabase(
         return maxOf(System.currentTimeMillis(), stored + 1)
     }
 
+    /**
+     * Removes the lifter, with their saved routines and friends (as the server's delete does). All
+     * are soft-deleted and marked for sync, so a peer can't bring the routines back.
+     */
     suspend fun deleteUser(userId: String): Boolean = withTx { c ->
         val count = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
         if (count <= 1L) return@withTx false
@@ -994,8 +1023,46 @@ class SwonalDatabase(
                 s.bindText(3, userId)
                 s.step()
             }
+        for (table in LIFTER_OWNED_TABLES) {
+            // Strictly after the row's own revision: a routine stamped ahead of this clock still goes.
+            c.prepare("UPDATE $table SET deleted_at_ms = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 WHERE user_id = ? AND deleted_at_ms IS NULL")
+                .useStmt { s ->
+                    s.bindLong(1, nowMs)
+                    s.bindLong(2, nowMs)
+                    s.bindText(3, userId)
+                    s.step()
+                }
+        }
         true
     }
+
+    /**
+     * Soft-deletes live routines and friends whose lifter is deleted, marked for sync; returns how
+     * many. Catches what [deleteUser] didn't flag: rows left by older versions, and a pull that brings
+     * a lifter's deletion with (or without) their routines. Idempotent; runs at open and after a pull.
+     *
+     * Only for a deletion with nothing left to push (`dirty_sync = 0`): a server may hold a newer edit
+     * that keeps the lifter, and their routines must not be deleted there before that is known. Until
+     * then the list hides them; a server removes its own copies when it applies the deletion.
+     */
+    internal fun sweepOrphanedLifterRowsUnlocked(c: SQLiteConnection, nowMs: Long = System.currentTimeMillis()): Int {
+        var flagged = 0L
+        for (table in LIFTER_OWNED_TABLES) {
+            c.prepare(
+                "UPDATE $table SET deleted_at_ms = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
+                    "WHERE deleted_at_ms IS NULL AND user_id IN " +
+                    "(SELECT id FROM users WHERE deleted_at_ms IS NOT NULL AND dirty_sync = 0)"
+            ).useStmt { s ->
+                s.bindLong(1, nowMs)
+                s.bindLong(2, nowMs)
+                s.step()
+            }
+            flagged += queryLongUnlocked(c, "SELECT changes()")
+        }
+        return flagged.toInt()
+    }
+
+    suspend fun sweepOrphanedLifterRows(): Int = withTx { c -> sweepOrphanedLifterRowsUnlocked(c) }
 
     suspend fun getDemoPip(userId: String): Boolean = withDb { c ->
         c.prepare("SELECT demo_pip_enabled FROM users WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
@@ -1015,6 +1082,138 @@ class SwonalDatabase(
         }
         enabled
     }
+
+    /** [userId]'s stored Workout Screen value ([WorkoutLayoutCodec] JSON), or null for none (today's screen). */
+    suspend fun getScreenPrefsJson(userId: String): String? = withDb { c ->
+        c.prepare("SELECT screen_prefs_json FROM users WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) getNullableText(s, 0) else null
+        }
+    }
+
+    /** Every live profile's stored Workout Screen value by user id; profiles with none are left out. */
+    suspend fun screenPrefsJsonByUser(): Map<String, String> = withDb { c ->
+        val out = LinkedHashMap<String, String>()
+        c.prepare("SELECT id, screen_prefs_json FROM users WHERE deleted_at_ms IS NULL AND screen_prefs_json IS NOT NULL")
+            .useStmt { s -> while (s.step()) out[s.getText(0)] = s.getText(1) }
+        out
+    }
+
+    /**
+     * Sets [userId]'s Workout Screen value to [transform] of the stored one in one transaction. The
+     * layout has its own revision (`screen_prefs_updated_at_ms`), and sync merges it by that alone,
+     * last writer wins, whatever happens to the rest of the profile: so the profile's own revision is
+     * left alone (a layout change never wins over a newer edit of the profile's other fields
+     * elsewhere), and an unrelated profile edit never sends an old layout over a newer one. The new
+     * revision is after the stored one ([nextScreenPrefsRevision]); the row is marked for sync. A
+     * value that isn't a Workout Screen value within [WorkoutLayoutCodec.MAX_WIRE_CHARS] is refused.
+     * Returns the value stored after, or null when there's no such profile or the value was refused.
+     * An unchanged value makes no new revision.
+     */
+    suspend fun updateScreenPrefsJson(userId: String, transform: (String?) -> String): String? = withTx { c ->
+        var found = false
+        var stored: String? = null
+        var storedRev: Long? = null
+        c.prepare("SELECT screen_prefs_json, screen_prefs_updated_at_ms FROM users WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) {
+                found = true
+                stored = getNullableText(s, 0)
+                storedRev = getNullableLong(s, 1)
+            }
+        }
+        if (!found) return@withTx null
+        val next = WorkoutLayoutCodec.normalizeWire(transform(stored)) ?: return@withTx null
+        if (next == stored) return@withTx stored
+        c.prepare("UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+            s.bindText(1, next)
+            s.bindLong(2, nextScreenPrefsRevision(storedRev))
+            s.bindText(3, userId)
+            s.step()
+        }
+        next
+    }
+
+    /**
+     * Moves Workout Screen values kept in SharedPreferences by older builds ([byUser]: user id to
+     * JSON) into the profiles: each goes into a live profile that has none yet, with a new layout
+     * revision that counts as the oldest ([LEGACY_SCREEN_PREFS_REVISION]) and marked for sync: a layout
+     * the sync server already has for that lifter (from the Companion, or another kiosk) is never
+     * overwritten by it. The profile's own revision stays as it is. A profile that already has a value
+     * here keeps it, a deleted profile gets nothing, and a value that
+     * can't be read was today's screen anyway. Returns the user ids done, whose old entries can go;
+     * an id with no profile here at all is not done, so its entry is kept.
+     */
+    suspend fun importLegacyScreenPrefs(byUser: Map<String, String>): Set<String> = withTx { c ->
+        val done = LinkedHashSet<String>()
+        for ((userId, raw) in byUser) {
+            var present = false
+            var live = false
+            c.prepare("SELECT deleted_at_ms FROM users WHERE id = ?").useStmt { s ->
+                s.bindText(1, userId)
+                if (s.step()) {
+                    present = true
+                    live = getNullableLong(s, 0) == null
+                }
+            }
+            if (!present) continue
+            val value = WorkoutLayoutCodec.normalizeWire(raw)
+            if (live && value != null) {
+                c.prepare(
+                    "UPDATE users SET screen_prefs_json = ?, screen_prefs_updated_at_ms = ?, dirty_sync = 1 " +
+                        "WHERE id = ? AND deleted_at_ms IS NULL AND screen_prefs_json IS NULL"
+                ).useStmt { s ->
+                    s.bindText(1, value)
+                    s.bindLong(2, LEGACY_SCREEN_PREFS_REVISION)
+                    s.bindText(3, userId)
+                    s.step()
+                }
+            }
+            done += userId
+        }
+        done
+    }
+
+    /**
+     * Marks every live profile with a Workout Screen value for sync, so each is sent again: used once
+     * a sync server is first seen to keep the field (see CloudSyncManager). The server keeps whichever
+     * layout revision is newer, so sending one again never overwrites a newer change.
+     */
+    suspend fun markScreenPrefsForResend(): Int = withTx { c ->
+        c.execSQL(
+            "UPDATE users SET dirty_sync = 1 WHERE deleted_at_ms IS NULL AND screen_prefs_json IS NOT NULL"
+        )
+        queryLongUnlocked(c, "SELECT changes()").toInt()
+    }
+
+    /**
+     * The sync server's time from the last pull (CloudSyncManager) and [elapsedClock] when that pull came
+     * in, so a layout change here is stamped on the server's time even with this clock running behind,
+     * and a wall-clock jump after the pull can't skew it. None (this clock) until a pull since sync last
+     * started, in standalone mode, and after the server URL changes ([clearServerTime]).
+     */
+    @Volatile
+    private var serverTimeAt: LongArray? = null
+
+    /** A monotonic ms clock that keeps counting in deep sleep (SystemClock.elapsedRealtime); injectable for tests. */
+    @Volatile
+    var elapsedClock: () -> Long = DEFAULT_ELAPSED_CLOCK
+
+    /** Notes the server's time [serverTimeMs], read when [elapsedClock] said [receivedAtElapsedMs]. */
+    fun noteServerTime(serverTimeMs: Long, receivedAtElapsedMs: Long) {
+        serverTimeAt = if (serverTimeMs > 0L) longArrayOf(serverTimeMs, receivedAtElapsedMs) else null
+    }
+
+    fun clearServerTime() {
+        serverTimeAt = null
+    }
+
+    /** Now on the server's time if a pull told it ([noteServerTime]), else this clock. */
+    internal fun serverNowMs(): Long =
+        serverTimeAt?.let { (serverMs, elapsedAt) -> serverMs + (elapsedClock() - elapsedAt) } ?: System.currentTimeMillis()
+
+    /** The revision for a layout change: now (on the server's time), but always after [stored]. */
+    internal fun nextScreenPrefsRevision(stored: Long?): Long = maxOf(serverNowMs(), (stored?.takeIfScreenPrefsRevision() ?: 0L) + 1)
 
     // --- Exercises ---
 
@@ -1315,6 +1514,8 @@ class SwonalDatabase(
         val sql = buildString {
             append("SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN ")
             append("FROM workout_templates wt WHERE wt.deleted_at_ms IS NULL")
+            // Not a removed lifter's, even before the orphan sweep has run.
+            append(" AND wt.user_id NOT IN (SELECT id FROM users WHERE deleted_at_ms IS NOT NULL)")
             if (!userId.isNullOrBlank()) append(" AND wt.user_id = ?")
             append(" ORDER BY wt.created_at DESC")
         }
@@ -2571,6 +2772,9 @@ class SwonalDatabase(
 
         /** Number of columns in [TEMPLATE_COLUMNS]. */
         const val TEMPLATE_COLUMN_COUNT = 9
+
+        /** Soft-deletable tables whose rows belong to one lifter and go when the lifter is removed. */
+        val LIFTER_OWNED_TABLES = listOf("workout_templates", "friends")
     }
 
     /**

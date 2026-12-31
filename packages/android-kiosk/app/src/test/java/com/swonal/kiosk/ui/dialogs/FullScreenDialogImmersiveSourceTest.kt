@@ -85,4 +85,10 @@ class FullScreenDialogImmersiveSourceTest {
             "touches and keys in a dialog still feed the screen-sleep idle clock")
         assertTrue(body("onDismiss").contains("reapplyImmersiveFullscreen()"))
     }
+
+    @Test
+    fun `every dialog holds the display on, as a full-screen one hides the main screen that does`() {
+        assertTrue(onCreateDialog.contains("dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)"),
+            "without it Android times the display out under a full-screen page, which cuts the motor link")
+    }
 }

@@ -749,6 +749,9 @@ model User {
   accentColor             String             @default("#00F0FF") // Custom hex accent color per user
   weightUnit              String             @default("LB") // "LB" | "KG"
   weekStart               Int?               // Calendar day (1 = Sunday, 2 = Monday); null = kiosk region default
+  screenPrefsJson         String?            // Workout Screen layout {"v":1,"cards":{...}} (kiosk WorkoutLayoutCodec); null = never set
+  screenPrefsUpdatedAtMs  Float?             // screenPrefsJson's own revision (ms); sync merges the layout by it, newer wins
+  screenPrefsChangedAt    DateTime?          // server time the layout was last stored (layout-only writes keep updatedAt); in delta pulls
   createdAt               DateTime           @default(now())
   updatedAt               DateTime           @updatedAt
   musicIntegrations       MusicIntegration[]

@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.CableData
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -85,7 +86,8 @@ class RepAdjustRepositoryTest {
             { "id": "u-sam", "name": "Sam", "avatarColor": "#10B981", "weightUnit": "LB" }
           ],
           "exercises": [
-            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -600,14 +602,126 @@ class RepAdjustRepositoryTest {
         assertEquals(1, repo.setRepCountFlow.value, "the 3 logged reps are not counted again")
     }
 
+    private suspend fun Harness.freeLift(id: String) {
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == id })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != id) delay(20) }
+    }
+
     @Test
-    fun `a Free Lift set is still replaced by the next engagement`() = withRepo {
-        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == calfId })
-        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != calfId) delay(20) }
+    fun `a Free Lift set goes on across pauses until it is logged`() = withRepo {
+        freeLift(calfId)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(5, repo.setRepCountFlow.value)
+        weightOff()
+        repo.adjustSetReps(-1)
+        lift(listOf(1, 2, 3))
+        assertEquals(7, repo.setRepCountFlow.value)
+        weightOff()
+        delay(300)
+        assertEquals(emptyList<Int>(), loggedReps(), "Free Lift never logs itself at weight off")
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().isEmpty() || repo.setRepCountFlow.value != 0) delay(20) }
+        assertEquals(listOf(7), loggedReps())
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value, "logged: the next set is its own")
+    }
+
+    @Test
+    fun `a paused Free Lift set is replaced at another weight, mode or modifier`() = withRepo {
+        freeLift(calfId)
+        fun engage(lb: Double = 40.0, mode: String = "eccentric", pct: Int = 20) {
+            listOf(0, 1, 2).forEach {
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it, targetWeightLb = lb, profileMode = mode, modifierPct = pct))
+            }
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = lb, profileMode = mode, modifierPct = pct))
+        }
+        engage()
+        engage()
+        assertEquals(4, repo.setRepCountFlow.value)
+        engage(lb = 45.0)
+        assertEquals(2, repo.setRepCountFlow.value)
+        engage(lb = 45.0, mode = "chains")
+        assertEquals(2, repo.setRepCountFlow.value)
+        engage(lb = 45.0, mode = "chains", pct = 25)
+        assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a paused Free Lift count never goes on for another exercise or lifter`() = withRepo {
+        freeLift(calfId)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        freeLift("ex-row")
+        lift(listOf(1))
+        assertEquals(1, repo.setRepCountFlow.value)
+        weightOff()
+        freeLift(calfId)
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value)
+        weightOff()
+        repo.switchUser("u-sam")
+        awaitLifter("u-sam")
+        lift(listOf(1))
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `on a move done off the Tonal a later engagement still replaces the count`() = withRepo {
+        repo.localEngine.updateExercise("ex-row", place = "off-tonal")
+        repo.refreshAppState()
+        freeLift("ex-row")
+        assertEquals("off-tonal", repo.uiStateFlow.value.activeExercise?.place)
         lift(listOf(1, 2, 3))
         weightOff()
         lift(listOf(1, 2))
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a one-side move in Free Lift starts over at the next engagement, an alternating one goes on`() = withRepo {
+        for ((sides, second) in listOf("one-side" to 2, "alternating" to 5)) {
+            repo.localEngine.updateExercise("ex-row", sides = sides)
+            repo.refreshAppState()
+            freeLift("ex-row")
+            assertEquals(sides, repo.uiStateFlow.value.activeExercise?.sides)
+            repo.resetReps()
+            lift(listOf(1, 2, 3))
+            weightOff()
+            lift(listOf(1, 2))
+            assertEquals(second, repo.setRepCountFlow.value, sides)
+            weightOff()
+        }
+    }
+
+    @Test
+    fun `a resumed Free Lift set learns its rest point again and its countdown logs every rep`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        freeLift(calfId)
+        fun at(reps: Int, pos: Double) = repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = reps, leftCable = CableData(position = pos), rightCable = CableData(position = pos))
+        )
+        at(0, 0.0)
+        repeat(3) { at(it, 50.0); at(it + 1, 0.0) }
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        // Back on, standing still where the bottom was before the pause: not known to be rest any more.
+        val until = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < until) {
+            at(0, 0.0)
+            delay(50)
+        }
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        lift(listOf(1, 2))
+        weightOff()
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(5), loggedReps())
     }
 
     @Test

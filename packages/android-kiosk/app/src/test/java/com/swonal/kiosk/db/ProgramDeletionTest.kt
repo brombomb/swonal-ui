@@ -331,8 +331,13 @@ class ProgramDeletionTest {
         db.delete(second)
         val after = shown()
         assertTrue(after.state.revision > before.state.revision)
+        // The part of this run's prior windows that lies in the time the deleted one was active is left out of them.
+        // There is one only when both programs started in the same millisecond.
+        val excluded = before.state.prior
+            .map { (start, end, closed) -> listOf(maxOf(start, second.state.since), end, closed) }
+            .filter { it[0] < it[1] }
         assertEquals(before.copy(run = before.state.copy(
-            revision = after.state.revision, activationDependency = null
+            revision = after.state.revision, activationDependency = null, priorExclusions = excluded
         )), after)
         assertEquals(1, db.listPrograms(user.id).size)
     }

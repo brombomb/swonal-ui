@@ -500,6 +500,18 @@ class AssistedRepsRepositoryTest {
     }
 
     @Test
+    fun `a paused Free Lift set keeps its lighter reps and logs them all`() {
+        lift(full = 3, lighter = 2)
+        lift(full = 2, lighter = 1)
+        assertEquals(8, repo.setRepCountFlow.value)
+        assertEquals(AssistedRepTracker.Shown(5, 3, "burnout", true), repo.lighterRepsFlow.value)
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        assertEquals(5, loggedSets.single().int("repsCompleted"))
+        assertEquals(3, loggedSets.single().int("assistedReps"))
+    }
+
+    @Test
     fun `COMPLETED REPS shows the lighter reps apart while they are held`() {
         startBench(targetReps = 20)
         lift(full = 5, lighter = 3, release = false)
