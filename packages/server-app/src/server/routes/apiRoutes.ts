@@ -60,6 +60,7 @@ import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { nextScreenPrefsRevision, readStoredScreenPrefs, ScreenPrefsSchema } from '../utils/screenPrefs';
 import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
+import { evaluatePrAchievements } from '../services/prAchievements';
 import { rotationWeightHold } from '../services/rotationWeight';
 import {
   cappedModifierPct,
@@ -1247,6 +1248,39 @@ const PUBLIC_USER_SELECT = {
           },
         },
       });
+      // Evaluate structured Pelotonal-style PR achievements (1RM, max weight, rep PR, set volume)
+      // against prior live sets for this lifter + exercise.
+      const [priorSetsForPr, exerciseForPr] = await Promise.all([
+        prisma.setLog.findMany({
+          where: {
+            exerciseId: parsed.exerciseId,
+            id: { not: setLog.id },
+            repsCompleted: { gte: 1 },
+            ...LIVE_SET,
+            OR: [
+              { userId: effectiveUserId },
+              { userId: null, session: { userId: effectiveUserId } },
+            ],
+          },
+          select: { weightLb: true, repsCompleted: true, volumeLb: true },
+        }),
+        prisma.exercise.findUnique({
+          where: { id: parsed.exerciseId },
+          select: { name: true, accessory: true },
+        }),
+      ]);
+      const isBodyweightExercise =
+        (exerciseForPr?.accessory ?? '').trim().toUpperCase() === 'BODYWEIGHT';
+      const prAchievements = evaluatePrAchievements({
+        weightLb: parsed.weightLb,
+        repsCompleted: parsed.repsCompleted,
+        volumeLb,
+        bodyweight: isBodyweightExercise,
+        priorSets: priorSetsForPr,
+        storedFallback: before
+          ? { maxWeightLb: before.maxWeightLb, oneRepMaxEst: before.oneRepMaxEst }
+          : null,
+      });
 
       if (
         parsed.repsCompleted >= 1 &&
@@ -1511,6 +1545,8 @@ const PUBLIC_USER_SELECT = {
         // client takes another lifter's set as its own lifter's.
         setLog: { ...setLog, userId: effectiveUserId },
         newPr,
+        prAchievements,
+        exerciseName: exerciseForPr?.name ?? null,
         totalVolume: updatedSession.totalVolume,
       });
 
@@ -1527,6 +1563,7 @@ const PUBLIC_USER_SELECT = {
       res.status(201).json({
         setLog,
         newPr,
+        prAchievements,
         totalVolume: updatedSession.totalVolume,
         partnerRotation,
         partnerRotationSuperseded,

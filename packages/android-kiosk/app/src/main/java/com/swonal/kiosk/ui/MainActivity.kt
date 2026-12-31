@@ -385,6 +385,7 @@ class MainActivity : AppCompatActivity() {
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
             .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
+        binding.prNotificationBanner.onUserInteraction = { com.swonal.kiosk.util.IdleActivityTracker.noteActivity() }
 
         handleLaunchIntent(intent)
 
@@ -1022,6 +1023,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTypographyAndClipping() {
         applyUiFonts(ThemeStyleGate.shown.fontFamily)
+        binding.prNotificationBanner.applyTypography()
         val monoBold = SwonalFonts.monoBold(this)
         val monoExtraBold = SwonalFonts.monoExtraBold(this)
 
@@ -2124,6 +2126,9 @@ class MainActivity : AppCompatActivity() {
                                     if (!visible) celebrationGuard.onShown(weightOn, l.position, r.position, replayed)
                                 }
                             }
+                            is KioskEffect.ShowPrNotification -> if (!repo.uiStateFlow.value.authRequired) {
+                                binding.prNotificationBanner.enqueue(effect.notification)
+                            }
                             is KioskEffect.DismissRepPrompt -> {
                                 // Its set ended elsewhere (a phone's log, the workout's end), or the
                                 // weight may be coming on: it is modal and must not cover WEIGHT OFF.
@@ -2601,6 +2606,7 @@ class MainActivity : AppCompatActivity() {
             app.mediaStageController.minimize()
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
+            binding.prNotificationBanner.clearAll()
             audioPopup?.dismiss()
             panelHost?.close()
             hideWorkoutSummaryForLock()
@@ -3679,6 +3685,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvWeightCenterInfo.setTextColor(p.textMuted)
 
         // PR & Overload Pills
+        binding.prNotificationBanner.applyTheme(p)
         binding.prBadgePill.background = p.elevatedPillDrawable(d, 10f)
         binding.prCelebrationPill.background = p.accentPillDrawable(d, 10f, interactive = false)
         binding.ivPrSparkle.setColorFilter(p.accentTextColor)

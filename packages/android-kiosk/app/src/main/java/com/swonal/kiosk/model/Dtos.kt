@@ -498,9 +498,20 @@ data class PartnerRotation(
 )
 
 @Serializable
+data class PrAchievementDto(
+    val type: String,
+    val value: Double,
+    val previousBest: Double? = null,
+    val delta: Double? = null,
+    val unit: String = "lb",
+    val firstTime: Boolean = false
+)
+
+@Serializable
 data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
+    val prAchievements: List<PrAchievementDto> = emptyList(),
     val totalVolume: Double = 0.0,
     val partnerRotation: PartnerRotation? = null,
     /**

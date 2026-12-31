@@ -89,6 +89,7 @@ import {
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
+import { PrNotificationBanner } from './PrNotificationBanner';
 import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
@@ -171,6 +172,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     safetyEvent,
     clearSafetyEvent,
     lastPrBanner,
+    activePrNotification,
+    dismissPrNotification,
     soundMuted,
     toggleSoundMuted,
     showDemoPip,
@@ -1240,6 +1243,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         aria-hidden="true"
         className="absolute -bottom-44 -left-44 w-[520px] h-[520px] rounded-full opacity-40 pointer-events-none z-0"
         style={{ background: 'radial-gradient(circle, var(--accent-muted) 0%, transparent 70%)' }}
+      />
+
+      {/* Pelotonal-style non-blocking PR celebration banner pinned to upper stage (never obscures dial / WEIGHT OFF) */}
+      <PrNotificationBanner
+        notification={activePrNotification}
+        onDismiss={dismissPrNotification}
+        topOffsetClassName="top-24"
       />
 
       {/* TOP STATUS BAR */}

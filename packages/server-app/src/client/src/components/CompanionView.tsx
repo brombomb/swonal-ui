@@ -53,6 +53,7 @@ import { LiveRepAnalysis } from './LiveRepAnalysis';
 import { tracksLegs } from '../utils/poseOverlay';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { HealthBanner } from './HealthBanner';
+import { PrNotificationBanner } from './PrNotificationBanner';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
@@ -208,6 +209,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     exercises,
     templates,
     personalRecords,
+    activePrNotification,
+    dismissPrNotification,
     sessions,
     sessionState,
     telemetry,
@@ -1612,6 +1615,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         aria-hidden="true"
         className="absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full blur-[140px] opacity-80 pointer-events-none z-0 transition-colors duration-500"
         style={{ backgroundColor: 'var(--accent-muted)' }}
+      />
+
+      {/* Pelotonal-style non-blocking PR celebration banner pinned below header (never obscures weight controls) */}
+      <PrNotificationBanner
+        notification={activePrNotification}
+        onDismiss={dismissPrNotification}
+        topOffsetClassName="top-16"
       />
 
       {/* Responsive Header (Mobile compact + Desktop full-width with inline nav) */}

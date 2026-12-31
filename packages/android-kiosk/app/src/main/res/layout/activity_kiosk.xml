@@ -2755,6 +2755,17 @@
         </FrameLayout>
     </LinearLayout>
 
+    <!-- Pelotonal-style non-blocking PR celebration banner pinned to upper stage (never obscures dial / WEIGHT OFF) -->
+    <com.swonal.kiosk.ui.views.PrNotificationBannerView
+        android:id="@+id/prNotificationBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginStart="24dp"
+        android:layout_marginTop="76dp"
+        android:layout_marginEnd="24dp"
+        android:visibility="gone" />
+
     <!-- Layer 2: Opaque Auth Lock Privacy Scrim (covers profiles/PRs/controls while locked) -->
     <View
         android:id="@+id/authLockScrim"
