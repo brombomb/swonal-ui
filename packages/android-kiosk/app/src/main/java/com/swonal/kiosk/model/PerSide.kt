@@ -94,20 +94,28 @@ object PerSide {
     fun loggedSetCount(logs: Collection<SetLog>): Int =
         setCountPer(logs, { Triple(it.sessionId, it.userId, it.exerciseId.ifBlank { it.exercise?.name.orEmpty() }) }, SetLog::side)
 
-    /** A logged row as far as pairing sides goes. Only rows of the same [group] pair. */
-    data class SideRow(val side: Int?, val setNumber: Int = 0, val group: Any? = null)
+    /**
+     * A logged row as far as pairing sides goes. Only rows of the same [group] pair. [blockIndex]: the routine's block
+     * it was a step of; null in Free Lift and for older sets.
+     */
+    data class SideRow(val side: Int?, val setNumber: Int = 0, val group: Any? = null, val blockIndex: Int? = null) {
+        /** Whether [other] can be this set's other side at all: a routine step's is the one of the same block and set. */
+        fun mayPair(other: SideRow): Boolean = group == other.group && side != other.side &&
+            (blockIndex == null && other.blockIndex == null || blockIndex == other.blockIndex && setNumber == other.setNumber)
+    }
 
     /**
      * For each of [rows], in the order lifted, the index of its set's first row: a side and the last unpaired row
-     * of the other side are one set, with the same set number first. Either side may be lifted first. Same rule as
-     * server-app's setOfRows.
+     * of the other side are one set, with the same set number first. In a routine only the two sides of one set pair
+     * ([SideRow.mayPair]), so sides left over by skipping steps stay apart. Either side may be lifted first. Same
+     * rule as server-app's setOfRows.
      */
     fun setOfRows(rows: List<SideRow>): IntArray {
         val setOf = IntArray(rows.size) { it }
         val waiting = ArrayList<Int>()
         rows.forEachIndexed { i, row ->
             if (row.side != 1 && row.side != 2) return@forEachIndexed
-            val others = waiting.filter { rows[it].group == row.group && rows[it].side != row.side }
+            val others = waiting.filter { row.mayPair(rows[it]) }
             val other = others.lastOrNull { rows[it].setNumber == row.setNumber } ?: others.lastOrNull()
             if (other != null) {
                 waiting.remove(other)
@@ -132,7 +140,7 @@ object PerSide {
     const val OVERLOAD_RECENT_ROWS = 64
 
     private fun setsOf(newestFirst: List<SetLog>): IntArray =
-        setOfRows(newestFirst.asReversed().map { SideRow(it.side, it.setNumber, it.sessionId) })
+        setOfRows(newestFirst.asReversed().map { SideRow(it.side, it.setNumber, it.sessionId, it.blockIndex) })
 
     /**
      * [newestFirst] with the two sides of each set as one, where its later side was: the fewer reps and the lower
