@@ -4600,15 +4600,20 @@ class MotorBridge:
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
         if self._timed_off_pending and not self.mock_mode:
-            off = await self._weight_reads_off() and await self._switch_timed_off_off(
-                self._controller, self._timed_off_must_wait
+            # Never for a handle press: the board latches on by itself for it, which the telemetry
+            # may not show yet.
+            off = (
+                not from_button
+                and await self._weight_reads_off()
+                and await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
             )
             if self._weight_off_waits():
                 raise RuntimeError("Cannot enable resistance: WEIGHT OFF was asked for")
-            if not off and (self.weight_enabled or self._hardware_reports_engaged()):
-                # Most often the board's own latch for the handle press that asked for this. The
-                # press's answer turns that off (disengage_after_refused_press()), else the
-                # uncommanded-engage guard does; then the feature goes off, for the next press.
+            if from_button or (
+                not off and (self.weight_enabled or self._hardware_reports_engaged())
+            ):
+                # The press's answer turns its latch off (disengage_after_refused_press()), else
+                # the uncommanded-engage guard does; then the feature goes off, for the next one.
                 self._start_clearing_timed_off()
                 raise RuntimeError(
                     "Cannot enable resistance: the motor board's Deep sleep auto weight-off is "
@@ -6450,11 +6455,16 @@ class MotorBridge:
         return self._weight_off_waits() or self._hardware_reports_engaged()
 
     async def _weight_reads_off(self) -> bool:
-        """The weight is confirmed off. Waits a moment for the sample after a disengage that has
-        only just gone out, but not with the weight on or a WEIGHT OFF waiting."""
+        """The weight is confirmed off, by a sample that came after this was asked: the last
+        disengage may be long ago, and the board may have latched on since. Waits a moment for it,
+        but not with the weight on or a WEIGHT OFF waiting."""
+        before = getattr(self._controller, "telemetry", None)
         deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
         while not self.weight_enabled and not self._timed_off_must_wait():
-            if self._latest_disengage_write_confirmed():
+            if (
+                getattr(self._controller, "telemetry", None) is not before
+                and self._latest_disengage_write_confirmed()
+            ):
                 return True
             if time.monotonic() >= deadline:
                 break
@@ -6462,11 +6472,13 @@ class MotorBridge:
         return False
 
     def _start_clearing_timed_off(self) -> None:
-        task = self._timed_off_clear_task
-        if task is None or task.done():
-            self._timed_off_clear_task = asyncio.ensure_future(
-                self._clear_timed_off_once_off(self._controller)
-            )
+        """Caller holds _cmd_lock, so a task still running from an earlier press isn't writing: a
+        new one takes over, with its own time and on this link."""
+        if self._timed_off_clear_task is not None:
+            self._timed_off_clear_task.cancel()
+        self._timed_off_clear_task = asyncio.ensure_future(
+            self._clear_timed_off_once_off(self._controller)
+        )
 
     async def _clear_timed_off_once_off(self, ctrl: Any) -> None:
         """After an engage refused because the weight was on with Timed Weight Off still on: the
@@ -6479,11 +6491,20 @@ class MotorBridge:
                 and ctrl is self._controller
                 and time.monotonic() < deadline
             ):
-                if self.state == "IDLE_WEIGHT_OFF" and self._board_disengage_confirmed():
-                    async with self._cmd_lock:
-                        if ctrl is self._controller and self.state == "IDLE_WEIGHT_OFF":
-                            await self._undo_timed_off_unlocked()
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.05)  # first: the press's own disengage goes out now
+                if self.state != "IDLE_WEIGHT_OFF" or not self._board_disengage_confirmed():
+                    continue
+                async with self._cmd_lock:
+                    if (
+                        ctrl is not self._controller
+                        or self.state != "IDLE_WEIGHT_OFF"
+                        or not self._timed_off_pending
+                        or self._timed_off_must_wait()
+                    ):
+                        continue
+                    await self._undo_timed_off_unlocked()
+                    if not self._timed_off_must_wait():
+                        return  # the board had its say: no more until the next engage
         except Exception as exc:  # still pending: the next engage tries again
             logger.warning("Could not switch the auto weight-off off after a press: %s", exc)
 

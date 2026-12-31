@@ -1386,12 +1386,70 @@ async def test_the_auto_off_stays_on_while_a_refused_presss_latch_does(tablet):
     tablet.first.disable_takes_effect = True
 
 
-async def test_an_engage_right_after_a_weight_off_waits_for_the_boards_word(tablet):
+@pytest.mark.parametrize("answers", [True, False], ids=["it_comes", "it_never_comes"])
+async def test_an_engage_waits_for_the_boards_word_before_it_switches_the_auto_off_off(
+    tablet, monkeypatch, answers
+):
+    """The last disengage may be long ago: only a sample from after the engage was asked counts."""
     await tablet.bridge.initialize()
     tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
-    await tablet.bridge.disable_resistance()
-    await tablet.bridge.enable_resistance()
-    assert tablet.setting["enabled"] == 0 and tablet.bridge.weight_enabled
+    if answers:
+        monkeypatch.setattr(mb, "SLEEP_FRESH_SAMPLE_WAIT_SEC", 5.0)
+    tablet.first.streaming = False
+    await asyncio.sleep(0.05)
+    tablet.log.clear()
+    engage = asyncio.ensure_future(tablet.bridge.enable_resistance())
+    await asyncio.sleep(0.2)
+    assert not engage.done() and _writes(tablet.log, "first") == []
+    if answers:
+        tablet.first.streaming = True
+        await engage
+        assert tablet.setting["enabled"] == 0 and tablet.bridge.weight_enabled
+    else:
+        with pytest.raises(RuntimeError, match="auto weight-off"):
+            await engage
+        assert _writes(tablet.log, "first") == [] and tablet.setting["enabled"] == 1
+        tablet.first.streaming = True
+
+
+async def test_a_press_the_telemetry_does_not_show_yet_leaves_the_auto_off_on(tablet):
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.log.clear()
+    with pytest.raises(RuntimeError, match="auto weight-off is still on"):
+        await tablet.bridge.toggle_resistance(from_button=True)  # the latest sample reads off
+    assert _writes(tablet.log, "first") == []
+    assert await _wait_for(lambda: not tablet.bridge._timed_off_pending)
+
+
+async def test_a_later_press_gets_its_own_time_to_clear_the_auto_off(tablet, monkeypatch):
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.first.disable_takes_effect = False
+    tablet.first.press_handle()
+    tasks = []
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="auto weight-off is still on"):
+            await tablet.bridge.toggle_resistance(from_button=True)
+        tasks.append(tablet.bridge._timed_off_clear_task)
+    await asyncio.sleep(0)
+    assert tasks[0].cancelled() and not tasks[1].done()
+    tablet.first.disable_takes_effect = True
+    assert await tablet.bridge.disengage_after_refused_press()
+    assert await _wait_for(lambda: not tablet.bridge._timed_off_pending)
+
+
+async def test_a_silent_board_is_asked_once_after_a_refused_press(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 0.02)
+    await tablet.bridge.initialize()
+    tablet.bridge._timed_off_pending = True
+    tablet.first.answers = _mute
+    tablet.log.clear()
+    with pytest.raises(RuntimeError, match="auto weight-off is still on"):
+        await tablet.bridge.toggle_resistance(from_button=True)
+    await asyncio.wait_for(tablet.bridge._timed_off_clear_task, 3.0)
+    assert _writes(tablet.log, "first").count("timed_off") == mb.TIMED_OFF_CLEAR_ATTEMPTS
+    assert tablet.bridge._timed_off_pending
 
 
 @pytest.mark.parametrize("disengages", [True, False], ids=["guard_off", "stays_on"])
