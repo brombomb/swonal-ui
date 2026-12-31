@@ -243,7 +243,7 @@ object ThemePackCodec {
      * Plane. An explicit list (not Unicode's category table, which changes between versions), the same
      * as the server's. ZWNJ and ZWJ (U+200C, U+200D) are allowed: scripts and emoji need them.
      */
-    private fun hasHiddenCharacters(text: String): Boolean = text.any { c ->
+    internal fun hasHiddenCharacters(text: String): Boolean = text.any { c ->
         Character.isISOControl(c) || c == '\u00AD' || c in '\u0600'..'\u0605' || c == '\u061C' ||
             c == '\u06DD' || c == '\u070F' || c in '\u0890'..'\u0891' || c == '\u08E2' || c == '\u180E' ||
             c == '\u200B' || c in '\u200E'..'\u200F' || c in '\u2028'..'\u202E' || c in '\u2060'..'\u2064' ||
@@ -255,7 +255,7 @@ object ThemePackCodec {
      * selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF), which only picks how the character before it
      * looks. All three are fine next to a visible character, as in an emoji name.
      */
-    private fun hasVisibleCharacter(text: String): Boolean {
+    internal fun hasVisibleCharacter(text: String): Boolean {
         var i = 0
         while (i < text.length) {
             val cp = text.codePointAt(i)

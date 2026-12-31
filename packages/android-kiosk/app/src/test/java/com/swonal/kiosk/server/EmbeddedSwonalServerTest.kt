@@ -967,7 +967,7 @@ class EmbeddedSwonalServerTest {
             http.newCall(
                 Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")
                     .post(
-                        """{"exerciseId":"ex-bench","setNumber":2,"weightLb":135,"repsCompleted":7,"targetReps":10,"targetWeightLb":135,"blockIndex":0,"stepIndex":1,"assistedReps":3.0,"assistedVolumeLb":300}"""
+                        """{"exerciseId":"ex-bench","setNumber":2,"weightLb":135,"repsCompleted":7,"targetReps":10,"targetWeightLb":135,"blockIndex":0,"stepIndex":1,"side":2.0,"assistedReps":3.0,"assistedVolumeLb":300}"""
                             .toRequestBody(jsonType)
                     )
                     .build()
@@ -976,6 +976,8 @@ class EmbeddedSwonalServerTest {
                 val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
                 assertEquals(10, setLog["targetReps"]!!.jsonPrimitive.int)
                 assertEquals(1, setLog["stepIndex"]!!.jsonPrimitive.int)
+                // A side written as 2.0 is side 2, as server-app reads it.
+                assertEquals(2, setLog["side"]!!.jsonPrimitive.int)
                 // Lighter reps are saved apart (3.0 is a count, as server-app reads it); the volume counts them: 7 x 135 + 300.
                 assertEquals(3, setLog["assistedReps"]!!.jsonPrimitive.int)
                 assertEquals(300.0, setLog["assistedVolumeLb"]!!.jsonPrimitive.double)

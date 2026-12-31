@@ -2,6 +2,7 @@ package com.swonal.kiosk.db.history
 
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.util.IsoTime
 import java.util.Calendar
@@ -58,7 +59,9 @@ object ExerciseChartRules {
         val startMs: Long,
         val set: ExerciseHistoryRules.SetRow,
         val volumeLb: Double,
-        val lighterReps: Int = 0
+        val lighterReps: Int = 0,
+        /** Side 1 or 2 of a one-side move's set, else null: both sides count as one set. */
+        val side: Int? = null
     )
 
     /**
@@ -88,7 +91,7 @@ object ExerciseChartRules {
                     estimated1RmMode = top.mode,
                     maxReps = full.maxOf { it.reps },
                     volumeLb = rows.sumOf { it.volumeLb },
-                    setCount = rows.size,
+                    setCount = PerSide.setCount(rows.map { it.side }),
                     hadPr = sessionId in prSessions
                 )
             }
@@ -132,7 +135,7 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
     c.prepare(
         """
         SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode, COALESCE(sl.volume_lb, 0.0),
-               $LIGHTER_REPS_SQL
+               $LIGHTER_REPS_SQL, sl.side
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
@@ -159,7 +162,8 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
                 startMs = lastStartMs,
                 set = ExerciseHistoryRules.SetRow(s.getDouble(2), s.getInt(3), s.getText(4)),
                 volumeLb = s.getDouble(5),
-                lighterReps = s.getInt(6)
+                lighterReps = s.getInt(6),
+                side = getNullableInt(s, 7)
             )
         }
     }

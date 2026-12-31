@@ -152,6 +152,12 @@ android {
             // when either changes.
             it.inputs.dir(file("../licenses/fonts")).withPropertyName("fontLicenseTexts")
             it.inputs.file(file("build.gradle.kts")).withPropertyName("appBuildScript")
+            // The layout tests read these as files; UPDATE_LAYOUT_DOCS has LayoutGuideTest write the guide.
+            it.inputs.files(
+                file("../../../docs/LAYOUTS.md"), file("src/main/assets/layouts"),
+                file("src/main/res/layout/activity_kiosk.xml"), file("src/main/res/values/dimens.xml")
+            ).withPropertyName("layoutTestFiles")
+            it.inputs.property("updateLayoutDocs", System.getenv("UPDATE_LAYOUT_DOCS").orEmpty())
             // A failed test prints its full assertion message and stack trace, so a CI log says why
             // it failed (the default shows only the exception class and line).
             it.testLogging {

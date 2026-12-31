@@ -19,6 +19,7 @@ import com.swonal.kiosk.db.recordNostrDeletionSend
 import com.swonal.kiosk.db.updateFriendLastSeen
 import com.swonal.kiosk.db.upsertFriend
 import com.swonal.kiosk.db.upsertFriendActivity
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.SharedExerciseRef
 import com.swonal.kiosk.model.SharedRoutineExercises
 import com.swonal.kiosk.model.SwonalJson
@@ -244,7 +245,7 @@ class LocalNostrSwocialEngine(
 
         // Partner mode: share only this lifter's sets (no lifter = older peer, counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
-        val setsCount = ownSets.size
+        val setsCount = PerSide.loggedSetCount(ownSets)
         val repsCount = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val ownVolumeLb = if (ownSets.size == session.setLogs.size) session.totalVolume else ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         val startedMs = IsoTime.parseUtcMs(session.startedAt, System.currentTimeMillis())
