@@ -1,6 +1,10 @@
 import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
 import { useProgramInterval } from './useProgramInterval';
-import { isOffTonalTimedExercise, nextFreeLiftTimedDuration } from '../utils/timedSet';
+import {
+  isOffTonalTimedExercise,
+  nextFreeLiftTimedDuration,
+  resolveEffectiveTimedSeconds,
+} from '../utils/timedSet';
 import { requiresProgramTargets } from '../../../routineCompatibility';
 import { programWeight } from '../../../programModes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -827,11 +831,14 @@ export function useSwonalState() {
     }
     return exercises[0] ?? null;
   }, [exercises, currentStep, selectedExerciseId]);
+  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
+  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
+  const [setGeneration, setSetGeneration] = useState(0);
   const [freeLiftTimedSeconds, setFreeLiftTimedSeconds] = useState<number | null>(null);
   const cycleFreeLiftTimedSeconds = useCallback(() => {
     setFreeLiftTimedSeconds((prev) => nextFreeLiftTimedDuration(prev));
   }, []);
-  const effectiveTimedSeconds = currentStep?.targetSeconds ?? freeLiftTimedSeconds ?? 0;
+  const effectiveTimedSeconds = resolveEffectiveTimedSeconds(currentStep, freeLiftTimedSeconds);
   const interval = useProgramInterval(
     JSON.stringify([
       sessionState.activeSessionId,
@@ -839,6 +846,7 @@ export function useSwonalState() {
       currentStepIdx,
       currentStep?.exerciseId ?? selectedExerciseId,
       effectiveTimedSeconds,
+      currentStep ? 0 : setGeneration,
     ]),
     effectiveTimedSeconds,
     {
@@ -883,9 +891,6 @@ export function useSwonalState() {
   const setRepTrackerRef = useRef(new SetRepTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
-  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
-  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
-  const [setGeneration, setSetGeneration] = useState(0);
   const setKey = setKeyOf({
     userId: activeUser?.id,
     stepIdx: currentStepIdx,
@@ -3550,10 +3555,11 @@ export function useSwonalState() {
     cycleFreeLiftTimedSeconds,
     skipTimedSet: () => {
       if (telemetry.weight_enabled) return;
-      interval.reset();
       if (currentStep && currentStepIdx < routineSteps.length - 1) {
         stepRoutine(1);
+        return;
       }
+      interval.reset();
     },
     logCompletedSet,
     completeSet,

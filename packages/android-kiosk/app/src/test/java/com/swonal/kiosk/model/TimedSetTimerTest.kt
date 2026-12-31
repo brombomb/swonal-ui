@@ -28,14 +28,22 @@ class TimedSetTimerTest {
     }
 
     @Test
-    fun `isOffTonalTimed detects off-Tonal place and bodyweight attachment`() {
-        val matPlank = Exercise(id = "p", name = "Plank", muscleGroup = "Core", accessory = Accessories.BODYWEIGHT, place = ExerciseFields.PLACE_OFF_TONAL)
+    fun `isOffTonalTimed detects off-Tonal place independently of bodyweight attachment`() {
+        val offTonalNonBw = Exercise(id = "p", name = "Band Pull-Apart", muscleGroup = "Back", accessory = Accessories.HANDLES, place = ExerciseFields.PLACE_OFF_TONAL)
         val bwWarmup = Exercise(id = "w", name = "Arm Circles", muscleGroup = "Shoulders", accessory = Accessories.BODYWEIGHT, place = ExerciseFields.PLACE_TONAL)
         val cableHold = Exercise(id = "c", name = "Iso Row", muscleGroup = "Back", accessory = Accessories.HANDLES, place = ExerciseFields.PLACE_TONAL)
 
-        assertTrue(TimedSetFormat.isOffTonalTimed(matPlank))
+        assertTrue(TimedSetFormat.isOffTonalTimed(offTonalNonBw))
         assertTrue(TimedSetFormat.isOffTonalTimed(bwWarmup))
         assertFalse(TimedSetFormat.isOffTonalTimed(cableHold))
+    }
+
+    @Test
+    fun `resolveEffectiveTimedSeconds uses Free Lift duration only outside routines`() {
+        assertEquals(45, TimedSetFormat.resolveEffectiveTimedSeconds(stepTargetSeconds = null, inRoutine = false, freeLiftTimedSeconds = 45))
+        assertNull(TimedSetFormat.resolveEffectiveTimedSeconds(stepTargetSeconds = null, inRoutine = true, freeLiftTimedSeconds = 45))
+        assertNull(TimedSetFormat.resolveEffectiveTimedSeconds(stepTargetSeconds = 0, inRoutine = true, freeLiftTimedSeconds = 45))
+        assertEquals(30, TimedSetFormat.resolveEffectiveTimedSeconds(stepTargetSeconds = 30, inRoutine = true, freeLiftTimedSeconds = 45))
     }
 
     @Test
@@ -143,5 +151,72 @@ class TimedSetTimerTest {
         assertEquals(TimedSetPhase.COMPLETED, completedAfterOff.state.phase)
         assertEquals("0s", completedAfterOff.state.formattedSeconds())
         assertEquals("TIME UP", completedAfterOff.state.phaseLabel(weightEngaged = false))
+    }
+
+    @Test
+    fun `startOrToggle during count-in delegates to skipCountIn and emits FINAL cue`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("off-tonal-start-now", targetSeconds = 25, isOffTonal = true, blocked = false)
+
+        controller.startOrToggle(nowMs = 1_000L)
+        assertEquals(TimedSetPhase.COUNT_IN, controller.currentPhase())
+
+        val skipped = controller.startOrToggle(nowMs = 3_000L)
+        assertEquals(TimedSetPhase.WORK, skipped.state.phase)
+        assertEquals("25s", skipped.state.formattedSeconds())
+        assertEquals(TimedSetCue.FINAL, skipped.cue)
+    }
+
+    @Test
+    fun `manual pause on Tonal is preserved while weight stays engaged`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("on-tonal-manual-pause", targetSeconds = 30, isOffTonal = false, blocked = false)
+
+        controller.tick(nowMs = 1_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        val paused = controller.startOrToggle(nowMs = 6_000L)
+        assertEquals(TimedSetPhase.PAUSED, paused.state.phase)
+        assertEquals("25s", paused.state.formattedSeconds())
+
+        // Subsequent ticks while weight is still engaged must NOT auto-resume
+        val stillPaused = controller.tick(nowMs = 7_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        assertEquals(TimedSetPhase.PAUSED, stillPaused.state.phase)
+        assertEquals("25s", stillPaused.state.formattedSeconds())
+
+        // Explicit resume restarts work countdown
+        val resumed = controller.startOrToggle(nowMs = 8_000L)
+        assertEquals(TimedSetPhase.WORK, resumed.state.phase)
+        assertEquals("25s", resumed.state.formattedSeconds())
+    }
+
+    @Test
+    fun `connected engaged weight tick clears manualStartedOnTonal so later disengage pauses`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("on-tonal-manual-start", targetSeconds = 30, isOffTonal = false, blocked = false)
+
+        val started = controller.startOrToggle(nowMs = 1_000L)
+        assertEquals(TimedSetPhase.WORK, started.state.phase)
+
+        // Real connected engaged weight arrives during WORK -> clears manual-start override
+        val engaged = controller.tick(nowMs = 4_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        assertEquals(TimedSetPhase.WORK, engaged.state.phase)
+        assertEquals("27s", engaged.state.formattedSeconds())
+
+        // Subsequent weight disengage automatically pauses
+        val paused = controller.tick(nowMs = 6_000L, weightEnabled = false, hardwareConnected = true, resting = false, blocked = false)
+        assertEquals(TimedSetPhase.PAUSED, paused.state.phase)
+        assertEquals("25s", paused.state.formattedSeconds())
+    }
+
+    @Test
+    fun `late completion tick records workDeadlineMs as completedAtMs`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("late-tick", targetSeconds = 30, isOffTonal = false, blocked = false)
+
+        controller.tick(nowMs = 1_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        // Deadline is 31_000L; tick arrives 40s late at 71_000L
+        val done = controller.tick(nowMs = 71_000L, weightEnabled = false, hardwareConnected = true, resting = false, blocked = false)
+        assertEquals(TimedSetPhase.COMPLETED, done.state.phase)
+        assertEquals(31_000L, done.workCompletedAtMs)
+        assertEquals(31_000L, controller.completedTimestampMs())
     }
 }

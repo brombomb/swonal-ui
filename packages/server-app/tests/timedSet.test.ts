@@ -3,6 +3,7 @@ import {
   formatTimedSeconds,
   isOffTonalTimedExercise,
   nextFreeLiftTimedDuration,
+  resolveEffectiveTimedSeconds,
   timedPhaseLabel,
   TimedSetMachine,
 } from '../src/client/src/utils/timedSet';
@@ -25,10 +26,18 @@ describe('timedSet formatting and helpers', () => {
     expect(nextFreeLiftTimedDuration(90)).toBeNull();
   });
 
-  it('identifies off-Tonal and bodyweight exercises for timed count-in', () => {
-    expect(isOffTonalTimedExercise({ place: 'off_tonal', accessory: 'BODYWEIGHT' })).toBe(true);
+  it('identifies canonical off-tonal place independently of bodyweight attachment', () => {
+    expect(isOffTonalTimedExercise({ place: 'off-tonal', accessory: 'HANDLES' })).toBe(true);
     expect(isOffTonalTimedExercise({ place: 'tonal', accessory: 'BODYWEIGHT' })).toBe(true);
     expect(isOffTonalTimedExercise({ place: 'tonal', accessory: 'HANDLES' })).toBe(false);
+  });
+
+  it('uses Free Lift timed duration only outside routines', () => {
+    expect(resolveEffectiveTimedSeconds(null, 45)).toBe(45);
+    expect(resolveEffectiveTimedSeconds(undefined, 45)).toBe(45);
+    expect(resolveEffectiveTimedSeconds({ targetSeconds: undefined }, 45)).toBe(0);
+    expect(resolveEffectiveTimedSeconds({ targetSeconds: null }, 45)).toBe(0);
+    expect(resolveEffectiveTimedSeconds({ targetSeconds: 30 }, 45)).toBe(30);
   });
 });
 
@@ -135,5 +144,57 @@ describe('TimedSetMachine', () => {
     expect(doneOff.state.phase).toBe('completed');
     expect(doneOff.state.displaySeconds).toBe(0);
     expect(timedPhaseLabel(doneOff.state.phase, false, false)).toBe('TIME UP');
+  });
+
+  it('emits final cue when startOrToggle skips count-in', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('off-tonal-start-now', 25, true, false);
+
+    m.startOrToggle(1000, true);
+    const skipped = m.startOrToggle(3000, true);
+    expect(skipped.state.phase).toBe('work');
+    expect(skipped.state.displaySeconds).toBe(25);
+    expect(skipped.cue).toBe('final');
+  });
+
+  it('preserves manual pause while weight remains engaged until resumed', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('on-tonal-manual-pause', 30, false, false);
+
+    // Weight engages -> starts work
+    m.tick(1000, { weightEnabled: true, hardwareConnected: true, resting: false });
+    // User presses Pause at 5s elapsed
+    const paused = m.startOrToggle(6000);
+    expect(paused.state.phase).toBe('paused');
+    expect(paused.state.displaySeconds).toBe(25);
+
+    // Next ticks with weight still engaged must NOT auto-resume
+    const nextTick = m.tick(7000, { weightEnabled: true, hardwareConnected: true, resting: false });
+    expect(nextTick.state.phase).toBe('paused');
+    expect(nextTick.state.displaySeconds).toBe(25);
+
+    // Explicit user resume restarts countdown
+    const resumed = m.startOrToggle(8000);
+    expect(resumed.state.phase).toBe('work');
+    expect(resumed.state.displaySeconds).toBe(25);
+  });
+
+  it('clears manualStartedOnTonal once connected engaged weight arrives so later disengage pauses', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('on-tonal-manual-start', 30, false, false);
+
+    // User manually starts while weight is off
+    const started = m.startOrToggle(1000);
+    expect(started.state.phase).toBe('work');
+
+    // Connected engaged weight arrives during WORK -> clears manual-start override
+    const engaged = m.tick(4000, { weightEnabled: true, hardwareConnected: true, resting: false });
+    expect(engaged.state.phase).toBe('work');
+    expect(engaged.state.displaySeconds).toBe(27);
+
+    // Subsequent weight disengage must safely pause automatically
+    const disengaged = m.tick(6000, { weightEnabled: false, hardwareConnected: true, resting: false });
+    expect(disengaged.state.phase).toBe('paused');
+    expect(disengaged.state.displaySeconds).toBe(25);
   });
 });

@@ -36,6 +36,21 @@ object TimedSetFormat {
     fun isOffTonalTimed(exercise: Exercise?): Boolean =
         OffTonal.isOffTonal(exercise) || exercise?.accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
 
+    /**
+     * Resolves the active timed duration in seconds.
+     * Inside a routine, only the current step's `targetSeconds` applies (rep-only steps never inherit
+     * Free Lift timing). Outside a routine, `freeLiftTimedSeconds` applies.
+     */
+    fun resolveEffectiveTimedSeconds(
+        stepTargetSeconds: Int?,
+        inRoutine: Boolean,
+        freeLiftTimedSeconds: Int?
+    ): Int? = if (inRoutine) {
+        stepTargetSeconds?.takeIf { it > 0 }
+    } else {
+        freeLiftTimedSeconds?.takeIf { it > 0 }
+    }
+
     /** Cycles Free Lift timed duration: `null -> 30 -> 45 -> 60 -> 90 -> null`. */
     fun nextFreeLiftDuration(current: Int?): Int? {
         if (current == null) return FREE_LIFT_PRESETS_SECONDS[0]
@@ -97,6 +112,7 @@ class TimedSetController(
     private var lastCuedPhase: TimedSetPhase? = null
     private var lastCuedSecond: Int? = null
     private var manualStartedOnTonal: Boolean = false
+    private var manualPaused: Boolean = false
 
     fun currentPhase(): TimedSetPhase = phase
     fun completedTimestampMs(): Long? = completedAtMs
@@ -110,6 +126,7 @@ class TimedSetController(
         lastCuedPhase = null
         lastCuedSecond = null
         manualStartedOnTonal = false
+        manualPaused = false
     }
 
     fun syncContext(ownerKey: Any?, targetSeconds: Int?, isOffTonal: Boolean, blocked: Boolean) {
@@ -134,20 +151,17 @@ class TimedSetController(
                     phase = TimedSetPhase.COUNT_IN
                     countInDeadlineMs = nowMs + defaultCountInSeconds * 1000L
                     manualStartedOnTonal = false
+                    manualPaused = false
                 } else {
                     phase = TimedSetPhase.WORK
                     workDeadlineMs = nowMs + duration * 1000L
                     manualStartedOnTonal = !isOffTonal
+                    manualPaused = false
                 }
             }
             TimedSetPhase.COUNT_IN -> {
-                // Tapping primary action during count-in skips straight into work countdown.
-                phase = TimedSetPhase.WORK
-                workDeadlineMs = nowMs + duration * 1000L
-                countInDeadlineMs = 0L
-                lastCuedPhase = null
-                lastCuedSecond = null
-                manualStartedOnTonal = false
+                // Tapping primary action during count-in skips straight into work countdown with start cue.
+                return skipCountIn(nowMs)
             }
             TimedSetPhase.WORK -> {
                 val remMs = (workDeadlineMs - nowMs).coerceAtLeast(1L)
@@ -155,6 +169,7 @@ class TimedSetController(
                 workDeadlineMs = 0L
                 phase = TimedSetPhase.PAUSED
                 manualStartedOnTonal = false
+                manualPaused = true
             }
             TimedSetPhase.PAUSED -> {
                 val remMs = if (pausedRemainingMs > 0L) pausedRemainingMs else duration * 1000L
@@ -162,6 +177,7 @@ class TimedSetController(
                 pausedRemainingMs = 0L
                 phase = TimedSetPhase.WORK
                 manualStartedOnTonal = !isOffTonal
+                manualPaused = false
             }
         }
         return TimedSetTickResult(snapshot(nowMs))
@@ -175,6 +191,8 @@ class TimedSetController(
         countInDeadlineMs = 0L
         lastCuedPhase = null
         lastCuedSecond = null
+        manualStartedOnTonal = false
+        manualPaused = false
         return TimedSetTickResult(snapshot(nowMs), cue = TimedSetCue.FINAL)
     }
 
@@ -201,11 +219,15 @@ class TimedSetController(
                     lastCuedPhase = null
                     lastCuedSecond = null
                     manualStartedOnTonal = false
-                } else if (phase == TimedSetPhase.PAUSED && pausedRemainingMs > 0L) {
+                    manualPaused = false
+                } else if (phase == TimedSetPhase.WORK) {
+                    manualStartedOnTonal = false
+                } else if (phase == TimedSetPhase.PAUSED && pausedRemainingMs > 0L && !manualPaused) {
                     phase = TimedSetPhase.WORK
                     workDeadlineMs = nowMs + pausedRemainingMs
                     pausedRemainingMs = 0L
                     manualStartedOnTonal = false
+                    manualPaused = false
                 }
             } else if (!weightEnabled && phase == TimedSetPhase.WORK && !manualStartedOnTonal) {
                 // Safe pause on early disengage: never auto-re-engage weight.
@@ -214,6 +236,7 @@ class TimedSetController(
                     pausedRemainingMs = remMs
                     workDeadlineMs = 0L
                     phase = TimedSetPhase.PAUSED
+                    manualPaused = false
                 }
             }
         }
@@ -236,10 +259,13 @@ class TimedSetController(
         } else if (phase == TimedSetPhase.WORK) {
             val remSec = ceil((workDeadlineMs - nowMs) / 1000.0).toInt().coerceAtLeast(0)
             if (remSec <= 0) {
+                val finishedAtMs = workDeadlineMs
                 phase = TimedSetPhase.COMPLETED
                 workDeadlineMs = 0L
                 pausedRemainingMs = 0L
-                completedAtMs = nowMs
+                completedAtMs = finishedAtMs
+                manualStartedOnTonal = false
+                manualPaused = false
                 lastCuedPhase = TimedSetPhase.WORK
                 lastCuedSecond = 0
                 cue = TimedSetCue.FINAL

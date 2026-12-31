@@ -2189,7 +2189,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       </div>
                     ) : null}
                   </div>
-                  {!swonal.interval.isActiveTimedSet && (!cameraEnabled || !cameraUsesTonalReps) && (
+                  {(!swonal.interval.isActiveTimedSet || (currentStep != null && !isTimedOnly(currentStep))) && (!cameraEnabled || !cameraUsesTonalReps) && (
                     <div className="text-right font-mono tabular-nums shrink-0">
                       <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                       <p className="text-4xl font-black leading-none mt-0.5">

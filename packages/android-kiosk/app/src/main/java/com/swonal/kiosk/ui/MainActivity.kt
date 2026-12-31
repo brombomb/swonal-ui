@@ -2815,11 +2815,24 @@ class MainActivity : AppCompatActivity() {
 
         // 12. Set Control Deck
         val timed = ui.timedSetState
-        if (timed.isActiveTimedSet) {
+        val hideRepsForTimed = timed.isActiveTimedSet && (step == null || step.targetReps <= 1)
+        if (hideRepsForTimed) {
             binding.btnRepMinus.visibility = View.GONE
             binding.tvCompletedReps.visibility = View.GONE
             binding.btnRepPlus.visibility = View.GONE
             binding.tvTargetReps.visibility = View.GONE
+        } else {
+            binding.btnRepMinus.visibility = View.VISIBLE
+            binding.tvCompletedReps.visibility = View.VISIBLE
+            binding.btnRepPlus.visibility = View.VISIBLE
+            if (step != null) {
+                binding.tvTargetReps.visibility = View.VISIBLE
+                binding.tvTargetReps.text = "/ ${step.targetReps}"
+            } else {
+                binding.tvTargetReps.visibility = View.GONE
+            }
+        }
+        if (timed.isActiveTimedSet) {
             binding.tvTimedCountdownCircle.visibility = View.VISIBLE
             binding.tvTimedCountdownCircle.text = timed.formattedSeconds() ?: "0s"
             val circleActive = timed.phase == TimedSetPhase.COUNT_IN || timed.phase == TimedSetPhase.WORK
@@ -2828,8 +2841,12 @@ class MainActivity : AppCompatActivity() {
                 binding.tvTimedCountdownCircle.background = if (circleActive) timedCircleActiveBg else timedCircleIdleBg
                 binding.tvTimedCountdownCircle.setTextColor(if (circleActive) p.accentInk else p.textPrimary)
             }
-            binding.tvRepsLabel.text = timed.phaseLabel(telemetry.weightEnabled)
-            binding.tvRepsLabel.setTextColor(if (circleActive) p.accentInk else p.textMuted)
+            binding.tvRepsLabel.text = if (hideRepsForTimed) {
+                timed.phaseLabel(telemetry.weightEnabled)
+            } else {
+                RepAdjustPolicy.label(app.repository.setRepAdjustmentFlow.value)
+            }
+            binding.tvRepsLabel.setTextColor(if (hideRepsForTimed && circleActive) p.accentInk else p.textMuted)
             binding.btnTimedPrimary.visibility = View.VISIBLE
             binding.btnTimedPrimary.isEnabled = ui.restSecondsRemaining == 0
             binding.btnTimedPrimary.text = when (timed.phase) {
@@ -2846,20 +2863,11 @@ class MainActivity : AppCompatActivity() {
                 binding.btnFreeLiftTimer.text = "${timed.targetSeconds}s ↻"
             }
         } else {
-            binding.btnRepMinus.visibility = View.VISIBLE
-            binding.tvCompletedReps.visibility = View.VISIBLE
-            binding.btnRepPlus.visibility = View.VISIBLE
             binding.tvTimedCountdownCircle.visibility = View.GONE
             binding.btnTimedPrimary.visibility = View.GONE
             binding.btnTimedSkip.visibility = View.GONE
             binding.tvRepsLabel.text = RepAdjustPolicy.label(app.repository.setRepAdjustmentFlow.value)
             binding.tvRepsLabel.setTextColor(p.textMuted)
-            if (step != null) {
-                binding.tvTargetReps.visibility = View.VISIBLE
-                binding.tvTargetReps.text = "/ ${step.targetReps}"
-            } else {
-                binding.tvTargetReps.visibility = View.GONE
-            }
             binding.btnFreeLiftTimer.visibility = if (step == null) View.VISIBLE else View.GONE
             if (step == null) {
                 binding.btnFreeLiftTimer.text = "Timed"

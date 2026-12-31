@@ -1438,6 +1438,7 @@ class SwonalRepository(
     private val telemetryLock = Any()
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
+    @Volatile private var currentSetGeneration: Long = 0L
     private val assistedRepTracker = AssistedRepTracker()
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
@@ -4414,6 +4415,7 @@ class SwonalRepository(
 
     /** Show the held count ([setRepCountFlow]), the lifter's correction in it, and its lighter reps ([lighterRepsFlow]). Under [telemetryLock]. */
     private fun publishSetRepsLocked() {
+        currentSetGeneration = setRepTracker.generation
         _setRepCountFlow.value = setRepTracker.setReps
         _setRepAdjustmentFlow.value = setRepTracker.adjustment
         _setRepHeldFlow.value = setRepTracker.isHeld
@@ -4501,18 +4503,24 @@ class SwonalRepository(
         activeUser?.id == other.activeUser?.id &&
         sessionState.activeSessionId == other.sessionState.activeSessionId &&
         activeExerciseId == other.activeExerciseId &&
-        (currentStep?.targetSeconds ?: freeLiftTimedSeconds) == (other.currentStep?.targetSeconds ?: other.freeLiftTimedSeconds)
+        effectiveTimedSeconds() == other.effectiveTimedSeconds()
 
     private fun KioskUiState.sameRest(other: KioskUiState?) = other != null &&
         (isSameRoutineStepAs(other) || (currentStep == null && other.currentStep == null)) &&
         activeUser?.id == other.activeUser?.id && sessionState.activeSessionId == other.sessionState.activeSessionId &&
         activeExerciseId == other.activeExerciseId
 
-    private fun timedOwnerKey(ui: KioskUiState, duration: Int): String =
-        "${ui.activeUser?.id}|${ui.sessionState.activeSessionId}|${ui.routineSteps.size}|${ui.currentStepIdx}|${ui.activeExerciseId}|$duration"
+    private fun timedOwnerKey(ui: KioskUiState, duration: Int): String {
+        val freeLiftGen = if (ui.currentStep == null) currentSetGeneration else 0L
+        return "${ui.activeUser?.id}|${ui.sessionState.activeSessionId}|${ui.routineSteps.size}|${ui.currentStepIdx}|${ui.activeExerciseId}|$duration|$freeLiftGen"
+    }
 
     private fun KioskUiState.effectiveTimedSeconds(): Int? =
-        currentStep?.targetSeconds ?: freeLiftTimedSeconds
+        TimedSetFormat.resolveEffectiveTimedSeconds(
+            stepTargetSeconds = currentStep?.targetSeconds,
+            inRoutine = currentStep != null,
+            freeLiftTimedSeconds = freeLiftTimedSeconds
+        )
 
     /** Legacy direct work toggle (skips count-in) preserved for backward compatibility. */
     @Synchronized
@@ -4564,14 +4572,15 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         if (ui.authRequired || ui.authChecking) return
         if (isWeightCurrentlyEngaged()) return
+        if (ui.currentStep != null && ui.currentStepIdx < ui.routineSteps.lastIndex) {
+            stepRoutine(+1)
+            return
+        }
         synchronized(this) {
             timedSetController.reset()
             timedCompletionConsumed = false
             timedCompletionOwner = null
             publishTimedState(_uiStateFlow.value, timedSetController.snapshot(monotonicNowMs()), TimedSetCue.NONE)
-        }
-        if (ui.currentStep != null && ui.currentStepIdx < ui.routineSteps.lastIndex) {
-            stepRoutine(+1)
         }
     }
 

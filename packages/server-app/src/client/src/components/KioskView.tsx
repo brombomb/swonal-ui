@@ -1998,16 +1998,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         {/* 3. Set: completed reps (or circular timed countdown) and logging */}
         <section className="surface-card rounded-3xl px-6 h-[104px] shrink-0 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6">
-            {swonal.interval.isActiveTimedSet ? (
-              <ProgramInterval
-                interval={swonal.interval}
-                resting={restSecondsRemaining > 0}
-                weightEngaged={telemetry.weight_enabled}
-                onSkip={swonal.skipTimedSet}
-                freeLiftDuration={currentStep ? undefined : swonal.freeLiftTimedSeconds}
-                onCycleFreeLiftDuration={currentStep ? undefined : swonal.cycleFreeLiftTimedSeconds}
-              />
-            ) : (
+            {(!swonal.interval.isActiveTimedSet || (currentStep != null && !isTimedOnly(currentStep))) && (
               <>
                 <p className="text-sm uppercase tracking-widest font-bold opacity-65">Completed Reps</p>
                 <p className="font-mono tabular-nums text-7xl leading-none font-black">
@@ -2016,7 +2007,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
                   ) : null}
                 </p>
-                {!currentStep && (
+                {!currentStep && !swonal.interval.isActiveTimedSet && (
                   <button
                     type="button"
                     onClick={swonal.cycleFreeLiftTimedSeconds}
@@ -2026,6 +2017,16 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   </button>
                 )}
               </>
+            )}
+            {swonal.interval.isActiveTimedSet && (
+              <ProgramInterval
+                interval={swonal.interval}
+                resting={restSecondsRemaining > 0}
+                weightEngaged={telemetry.weight_enabled}
+                onSkip={swonal.skipTimedSet}
+                freeLiftDuration={currentStep ? undefined : swonal.freeLiftTimedSeconds}
+                onCycleFreeLiftDuration={currentStep ? undefined : swonal.cycleFreeLiftTimedSeconds}
+              />
             )}
           </div>
           <div className="flex items-center gap-3 shrink-0">
@@ -2358,13 +2359,13 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       role="button"
                       tabIndex={0}
                       onClick={(e) => {
-                        if (telemetry.weight_enabled) return;
+                        if (libraryEngaged.current || telemetry.weight_enabled) return;
                         e.stopPropagation();
                         swonal.interval.toggle();
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
-                          if (telemetry.weight_enabled) return;
+                          if (libraryEngaged.current || telemetry.weight_enabled) return;
                           e.preventDefault();
                           e.stopPropagation();
                           swonal.interval.toggle();

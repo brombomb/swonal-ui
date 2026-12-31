@@ -1,4 +1,4 @@
-import type { Exercise } from '../types';
+import type { Exercise, RoutineStep } from '../types';
 import { isOffTonal } from './motorCommands';
 
 export const DEFAULT_COUNT_IN_SECONDS = 8;
@@ -46,6 +46,22 @@ export function isOffTonalTimedExercise(
   return isOffTonal(exercise) || exercise.accessory?.toUpperCase() === 'BODYWEIGHT';
 }
 
+/**
+ * Resolves the active timed duration in seconds.
+ * Inside a routine, only the current step's `targetSeconds` applies (rep-only steps never inherit
+ * Free Lift timing). Outside a routine, `freeLiftTimedSeconds` applies.
+ */
+export function resolveEffectiveTimedSeconds(
+  currentStep: Pick<RoutineStep, 'targetSeconds'> | null | undefined,
+  freeLiftTimedSeconds: number | null,
+): number {
+  if (currentStep != null) {
+    const stepSec = currentStep.targetSeconds;
+    return stepSec != null && stepSec > 0 ? Math.round(stepSec) : 0;
+  }
+  return freeLiftTimedSeconds != null && freeLiftTimedSeconds > 0 ? Math.round(freeLiftTimedSeconds) : 0;
+}
+
 export function timedPhaseLabel(
   phase: TimedSetPhase,
   offTonal: boolean,
@@ -85,6 +101,7 @@ export class TimedSetMachine {
   private lastCuedPhase: TimedSetPhase | null = null;
   private lastCuedSecond: number | null = null;
   private manualStartedOnTonal = false;
+  private manualPaused = false;
 
   constructor(defaultCountInSeconds = DEFAULT_COUNT_IN_SECONDS) {
     this.defaultCountInSeconds = defaultCountInSeconds;
@@ -98,6 +115,7 @@ export class TimedSetMachine {
     this.lastCuedPhase = null;
     this.lastCuedSecond = null;
     this.manualStartedOnTonal = false;
+    this.manualPaused = false;
   }
 
   syncContext(ownerKey: string | null, targetSeconds: number | null, offTonal: boolean, blocked = false): void {
@@ -128,31 +146,29 @@ export class TimedSetMachine {
         this.phase = 'count_in';
         this.countInDeadlineMs = nowMs + this.defaultCountInSeconds * 1000;
         this.manualStartedOnTonal = false;
+        this.manualPaused = false;
       } else {
         this.phase = 'work';
         this.workDeadlineMs = nowMs + duration * 1000;
         this.manualStartedOnTonal = !this.offTonal;
+        this.manualPaused = false;
       }
     } else if (this.phase === 'count_in') {
-      // Primary action during count-in skips straight to work countdown.
-      this.phase = 'work';
-      this.workDeadlineMs = nowMs + duration * 1000;
-      this.countInDeadlineMs = 0;
-      this.lastCuedPhase = null;
-      this.lastCuedSecond = null;
-      this.manualStartedOnTonal = false;
-      return { state: this.snapshot(nowMs), cue: 'final', workCompletedNow: false };
+      // Primary action during count-in skips straight to work countdown with start cue.
+      return this.skipCountIn(nowMs);
     } else if (this.phase === 'work') {
       this.pausedRemainingMs = Math.max(1, this.workDeadlineMs - nowMs);
       this.workDeadlineMs = 0;
       this.phase = 'paused';
       this.manualStartedOnTonal = false;
+      this.manualPaused = true;
     } else if (this.phase === 'paused') {
       const remMs = this.pausedRemainingMs > 0 ? this.pausedRemainingMs : duration * 1000;
       this.workDeadlineMs = nowMs + remMs;
       this.pausedRemainingMs = 0;
       this.phase = 'work';
       this.manualStartedOnTonal = !this.offTonal;
+      this.manualPaused = false;
     }
 
     return { state: this.snapshot(nowMs), cue: 'none', workCompletedNow: false };
@@ -168,6 +184,8 @@ export class TimedSetMachine {
     this.countInDeadlineMs = 0;
     this.lastCuedPhase = null;
     this.lastCuedSecond = null;
+    this.manualStartedOnTonal = false;
+    this.manualPaused = false;
     return { state: this.snapshot(nowMs), cue: 'final', workCompletedNow: false };
   }
 
@@ -194,11 +212,15 @@ export class TimedSetMachine {
           this.lastCuedPhase = null;
           this.lastCuedSecond = null;
           this.manualStartedOnTonal = false;
-        } else if (this.phase === 'paused' && this.pausedRemainingMs > 0) {
+          this.manualPaused = false;
+        } else if (this.phase === 'work') {
+          this.manualStartedOnTonal = false;
+        } else if (this.phase === 'paused' && this.pausedRemainingMs > 0 && !this.manualPaused) {
           this.phase = 'work';
           this.workDeadlineMs = nowMs + this.pausedRemainingMs;
           this.pausedRemainingMs = 0;
           this.manualStartedOnTonal = false;
+          this.manualPaused = false;
         }
       } else if (!options.weightEnabled && this.phase === 'work' && !this.manualStartedOnTonal) {
         const remMs = this.workDeadlineMs - nowMs;
@@ -206,6 +228,7 @@ export class TimedSetMachine {
           this.pausedRemainingMs = remMs;
           this.workDeadlineMs = 0;
           this.phase = 'paused';
+          this.manualPaused = false;
         }
       }
     }
@@ -233,6 +256,8 @@ export class TimedSetMachine {
         this.phase = 'completed';
         this.workDeadlineMs = 0;
         this.pausedRemainingMs = 0;
+        this.manualStartedOnTonal = false;
+        this.manualPaused = false;
         this.lastCuedPhase = 'work';
         this.lastCuedSecond = 0;
         cue = 'final';
