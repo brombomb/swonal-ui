@@ -192,6 +192,17 @@ class SummaryModelTest {
     }
 
     @Test
+    fun `a split by sets counts the two sides of a set once`() {
+        val split = muscleSplit(listOf(
+            set("pallof", "Pallof Press", "Core", 0.0, 0).copy(side = 1),
+            set("pallof", "Pallof Press", "Core", 0.0, 0).copy(side = 2),
+            set("bench", "Bench Press", "Chest", 0.0, 0)
+        ))!!
+        assertTrue(split.bySets)
+        assertEquals(listOf("Core" to 50, "Chest" to 50), split.shares.map { it.name to it.percent })
+    }
+
+    @Test
     fun `no sets, no split`() {
         assertNull(muscleSplit(emptyList()))
     }

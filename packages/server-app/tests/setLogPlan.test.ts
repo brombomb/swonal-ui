@@ -11,7 +11,7 @@ import { setPlanForStep } from '../src/client/src/utils/setPlan';
 import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
 import type { WorkoutBlock } from '../src/client/src/types';
 
-const PLAN_COLUMNS = ['targetReps', 'targetWeightLb', 'blockIndex', 'stepIndex'];
+const PLAN_COLUMNS = ['targetReps', 'targetWeightLb', 'blockIndex', 'stepIndex', 'side'];
 
 describe('SetLog plan columns on an existing database', () => {
   let tempDir: string;
@@ -283,12 +283,12 @@ describe('setPlanForStep (web kiosk)', () => {
   it('takes the target, block and flattened step position from the current step', () => {
     const steps = flattenTemplateBlocks(blocks);
     // a1 a2 | b1 c1 b2 c2: the 4th step (index 3) is the superset's first "c".
-    expect(setPlanForStep(steps[3], 'c')).toEqual({ targetReps: 12, targetWeightLb: 30, blockIndex: 1, stepIndex: 3 });
-    expect(setPlanForStep(steps[0], 'a')).toEqual({ targetReps: 10, targetWeightLb: 40, blockIndex: 0, stepIndex: 0 });
+    expect(setPlanForStep(steps[3], 'c')).toEqual({ targetReps: 12, targetWeightLb: 30, blockIndex: 1, stepIndex: 3, side: null });
+    expect(setPlanForStep(steps[0], 'a')).toEqual({ targetReps: 10, targetWeightLb: 40, blockIndex: 0, stepIndex: 0, side: null });
   });
 
   it('has no plan in a free lift or for another exercise than the step', () => {
-    const empty = { targetReps: null, targetWeightLb: null, blockIndex: null, stepIndex: null };
+    const empty = { targetReps: null, targetWeightLb: null, blockIndex: null, stepIndex: null, side: null };
     expect(setPlanForStep(null, 'a')).toEqual(empty);
     expect(setPlanForStep(flattenTemplateBlocks(blocks)[0], 'b')).toEqual(empty);
   });
@@ -304,7 +304,7 @@ describe('setPlanForStep (web kiosk)', () => {
         ],
       },
     ] as WorkoutBlock[]);
-    expect(setPlanForStep(steps[0], 'a')).toEqual({ targetReps: 10, targetWeightLb: null, blockIndex: 0, stepIndex: 0 });
-    expect(setPlanForStep(steps[1], 'b')).toEqual({ targetReps: 8, targetWeightLb: 50, blockIndex: 0, stepIndex: 1 });
+    expect(setPlanForStep(steps[0], 'a')).toEqual({ targetReps: 10, targetWeightLb: null, blockIndex: 0, stepIndex: 0, side: null });
+    expect(setPlanForStep(steps[1], 'b')).toEqual({ targetReps: 8, targetWeightLb: 50, blockIndex: 0, stepIndex: 1, side: null });
   });
 });

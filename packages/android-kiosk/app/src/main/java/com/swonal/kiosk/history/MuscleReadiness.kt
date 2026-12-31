@@ -25,7 +25,9 @@ object MuscleReadiness {
         val muscleGroups: List<String>,
         val inferredLifter: Boolean,
         val volumeLb: Double,
-        val primaryCount: Int = 1
+        val primaryCount: Int = 1,
+        /** Side 1 or Side 2 of a one-side move's set: half a set, so both sides count as the one set they are. */
+        val oneSide: Boolean = false
     )
 
     data class Muscle(
@@ -48,7 +50,7 @@ object MuscleReadiness {
             volumeLb += set.volumeLb
             val remaining = (1.0 - age.toDouble() / DECAY_MS).coerceAtLeast(0.0)
             ExerciseFields.cleanMuscleGroups(set.muscleGroups).forEachIndexed { index, group ->
-                val weight = if (index < set.primaryCount) 1.0 else 0.5
+                val weight = (if (index < set.primaryCount) 1.0 else 0.5) * (if (set.oneSide) 0.5 else 1.0)
                 val previous = muscles[group]
                 muscles[group] = Muscle(
                     group,

@@ -192,6 +192,36 @@ class KeepWeightChangesRepositoryTest {
     }
 
     @Test
+    fun `on a per-side step, a change on either side is kept for both sides of the later sets`() {
+        keepChanges(true)
+        start(bench(sets = 3).copy(perSide = true))
+        assertEquals(listOf(1, 2, 1, 2, 1, 2), repo.uiStateFlow.value.routineSteps.map { it.side })
+        repo.stepWeight(10.0)
+        // Side 2 keeps what the motor has: nothing is sent, so the dial still shows Side 1's weight.
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 1, markLb = 60.0)
+        assertEquals(60.0, telemetry().targetWeightLb)
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 2)
+        awaitTrue("Side 1's change kept for set 2") { telemetry().targetWeightLb == 60.0 }
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 3, markLb = 60.0)
+        repo.stepWeight(5.0)
+        liftAndLog(reps = 10, lb = 65.0, nextIdx = 4)
+        awaitTrue("Side 2's change kept for set 3") { telemetry().targetWeightLb == 65.0 }
+        // Back to the set before by hand: its Side 2 isn't a switch from Side 1 then, so it loads the kept weight.
+        move(-1)
+        awaitTrue("set 2, side 2 at 65") { telemetry().targetWeightLb == 65.0 }
+    }
+
+    @Test
+    fun `off, a per-side step's Side 2 keeps Side 1's weight and the next set loads the planned one`() {
+        start(bench(sets = 2).copy(perSide = true))
+        repo.stepWeight(10.0)
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 1, markLb = 60.0)
+        assertEquals(60.0, telemetry().targetWeightLb)
+        liftAndLog(reps = 10, lb = 60.0, nextIdx = 2)
+        awaitTrue("set 2, side 1 at the planned weight") { telemetry().targetWeightLb == 50.0 }
+    }
+
+    @Test
     fun `a weight lowered under load, and one typed on the keypad, are kept too`() {
         keepChanges(true)
         start(bench(sets = 3))

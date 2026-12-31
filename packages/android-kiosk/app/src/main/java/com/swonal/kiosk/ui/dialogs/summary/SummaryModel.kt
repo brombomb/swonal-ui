@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.dialogs.summary
 import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.Units
@@ -128,12 +129,14 @@ internal data class MuscleSplit(val shares: List<MuscleShare>, val bySets: Boole
 internal fun muscleSplit(sets: List<SetLog>): MuscleSplit? {
     if (sets.isEmpty()) return null
     val volume = LinkedHashMap<String, Double>()
-    val count = LinkedHashMap<String, Double>()
+    val rows = LinkedHashMap<String, MutableList<SetLog>>()
     sets.forEach { set ->
         val group = set.exercise?.muscleGroup?.trim()?.takeIf { it.isNotEmpty() } ?: OTHER_MUSCLE
         volume[group] = (volume[group] ?: 0.0) + setVolumeLb(set).coerceAtLeast(0.0)
-        count[group] = (count[group] ?: 0.0) + 1.0
+        rows.getOrPut(group) { mutableListOf() } += set
     }
+    // The two sides of a one-side set count once, as in the SETS total.
+    val count = rows.mapValues { PerSide.loggedSetCount(it.value).toDouble() }
     val bySets = volume.values.sum() <= 0.0
     // In a split by volume, a group with none (bodyweight or 0-rep sets only) has no share to show.
     val ranked = (if (bySets) count else volume).entries.map { it.key to it.value }
@@ -203,7 +206,7 @@ internal fun exerciseBreakdown(
         val bestText = best?.let { setText(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: NO_BEST_SET
         val bestSpoken = best?.let { setSpoken(BarWeight.shownLb(it.weightLb, bar), it.reps, bodyweight, unit, bar) } ?: "no counted set"
         val pr = name in prNames
-        val setCount = plural(group.size, "set", "sets")
+        val setCount = plural(PerSide.setCount(group.map { it.side }), "set", "sets")
         ExerciseLine(name, setCount, bestText, pr, "$name, $setCount, best $bestSpoken" + if (pr) ", personal record" else "")
     }
 }
