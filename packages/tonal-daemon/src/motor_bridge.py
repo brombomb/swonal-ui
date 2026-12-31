@@ -4599,7 +4599,8 @@ class MotorBridge:
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
-        if self._timed_off_pending and not self.mock_mode:
+        # Where nothing can be asked (_can_ask_timed_off()) there is nothing to hold an engage for.
+        if self._timed_off_pending and self._can_ask_timed_off(self._controller):
             # Never for a handle press: the board latches on by itself for it, which the telemetry
             # may not show yet.
             off = (
