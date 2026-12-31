@@ -8268,6 +8268,11 @@ class MotorBridge:
                 self._link_lost = False
                 self._link_io_errors = 0
                 self.state = "STOCK_MODE"
+                # Nothing to send a preset to until the next bring-up, which starts the resend again.
+                # It can't be writing now: a preset goes out under _cmd_lock, held here.
+                if self._rep_resend_task is not None:
+                    self._rep_resend_task.cancel()
+                    self._rep_resend_task = None
             finally:
                 self._retire_link_stops("motor released to Stock mode")
                 self._loop_stops_blocked = False

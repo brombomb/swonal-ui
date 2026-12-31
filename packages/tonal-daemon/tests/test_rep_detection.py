@@ -1134,3 +1134,25 @@ async def _make_event() -> asyncio.Event:
 
 async def _set_event(event: asyncio.Event) -> None:
     event.set()
+
+
+async def test_releasing_the_port_ends_the_resend(monkeypatch):
+    """Reviewed on #466: with no port there is nothing to try every half second. The next bring-up
+    starts it again."""
+    monkeypatch.delenv("REP_DETECTION_CONFIG", raising=False)
+    bridge = _bridge(RepFake(), enabled=True)
+    await bridge.set_exercise(catalog_key="cable-shrug")
+    bridge.weight_enabled = True  # so the preset has to wait
+    bridge._schedule_rep_detection_resend("retry")
+    task = bridge._rep_resend_task
+    await asyncio.sleep(0)
+    assert not task.done()
+    await bridge.release_port()
+    await asyncio.sleep(0)
+    assert bridge.state == "STOCK_MODE" and task.cancelled() and bridge._rep_resend_task is None
+
+
+@pytest.mark.parametrize("field", ["mov_eccentric_over_rep", "mov_max_time_bet_oppos_ext_ms", "location"])
+def test_a_bool_is_no_number_in_a_rep_config(field):
+    with pytest.raises(ValueError, match=field):
+        RepDetectionConfig(**{field: True}).encode()

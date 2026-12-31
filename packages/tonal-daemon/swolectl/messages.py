@@ -336,7 +336,7 @@ class RepDetectionConfig:
             raise ValueError("mov_is_single_or_dual must be 0, 1 or 2")
         for name in ("mov_eccentric_over_rep", "mov_max_time_bet_oppos_ext_ms", "location"):
             value = getattr(self, name)
-            if not isinstance(value, int) or not 0 <= value <= 0xFFFF:
+            if type(value) is not int or not 0 <= value <= 0xFFFF:
                 raise ValueError(f"{name} must fit uint16")
         h = {name: _hundredths(getattr(self, name), name) for name in self._FLOAT_FIELDS}
         return self._STRUCT.pack(
