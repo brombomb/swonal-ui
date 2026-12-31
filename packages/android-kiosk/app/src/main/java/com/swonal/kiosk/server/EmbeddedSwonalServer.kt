@@ -1027,13 +1027,11 @@ class EmbeddedSwonalServer(
                     val sec = (obj["seconds"]?.jsonPrimitive?.intOrNull ?: 60).coerceIn(1, 3600)
                     // A routine's first setup starts by itself, so it follows the lifter's rest timer setting
                     if ((obj["setup"] as? JsonPrimitive)?.booleanOrNull == true) repo.startCompanionSetup(sec)
-                    else {
-                        repo.addRestSeconds((sec - cur).let { if (cur == 0) sec else it })
-                        // A Companion's setup going on after its pause
-                        if ((obj["restIsSetup"] as? JsonPrimitive)?.booleanOrNull == true) {
-                            repo.noteCompanionSetup(repo.localEngine.getSessionState().activeSessionId)
-                        }
-                    }
+                    else repo.addRestSeconds(
+                        (sec - cur).let { if (cur == 0) sec else it },
+                        // Its setup going on after a pause
+                        companionSetup = (obj["restIsSetup"] as? JsonPrimitive)?.booleanOrNull == true
+                    )
                 }
                 "clear_queued_workout" -> repo.localEngine.clearQueuedWorkout()
                 "music_updated" -> broadcastRawWsFrame(rawText)

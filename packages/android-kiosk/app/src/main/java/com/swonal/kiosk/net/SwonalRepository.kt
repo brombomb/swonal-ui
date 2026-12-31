@@ -14544,7 +14544,7 @@ class SwonalRepository(
     internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
     @Synchronized
-    fun addRestSeconds(extraSec: Int) {
+    fun addRestSeconds(extraSec: Int, companionSetup: Boolean = false) {
         if (_uiStateFlow.value.authRequired) return
         if (frozenRest>0) {
             frozenRest=(frozenRest+extraSec).coerceIn(1,3600)
@@ -14554,7 +14554,7 @@ class SwonalRepository(
         // A phone's setup made longer or shorter is still setup
         startRest(
             (ui.restSecondsRemaining + extraSec).coerceAtLeast(1),
-            companionSetup = ui.companionSetupRunning
+            companionSetup = companionSetup || ui.companionSetupRunning
         )
     }
 
@@ -14592,8 +14592,8 @@ class SwonalRepository(
     }
 
     /**
-     * The countdown a phone just started in [sessionId] is a block's setup: like [startCompanionSetup], for the later
-     * blocks and one going on after a pause. Another workout's log started none here.
+     * The countdown a phone's logged set just started in [sessionId] is the next block's setup: like
+     * [startCompanionSetup], for the later blocks. Another workout's log started none here.
      */
     fun noteCompanionSetup(sessionId: String?) {
         val session = localEngine.getSessionState()
