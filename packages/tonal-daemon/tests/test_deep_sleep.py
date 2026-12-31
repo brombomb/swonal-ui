@@ -1316,6 +1316,84 @@ async def test_an_unconfirmed_disengage_leaves_the_auto_off_on(tablet):
     tablet.second.disable_takes_effect = True
 
 
+@pytest.mark.parametrize("why", ["firmware", "profile"])
+async def test_a_start_that_ends_in_a_fault_leaves_the_auto_off_alone(tablet, why):
+    """Reviewed on #475: the weight counts as possibly on there, and nothing raw goes to firmware
+    that isn't verified."""
+    tablet.setting["enabled"] = 1
+    if why == "firmware":
+        tablet.first.last_announcement = None  # already running, and no record of a cold start
+    else:
+        tablet.first.profile_error = RuntimeError("nope")
+    with pytest.raises(RuntimeError):
+        await tablet.bridge.initialize()
+    assert tablet.bridge.state == "FAULT" and tablet.bridge.weight_enabled
+    assert not {"timed_off", "timed_read"} & set(_writes(tablet.log, "first"))
+    assert tablet.setting["enabled"] == 1 and tablet.bridge._timed_off_pending
+
+
+async def test_a_weight_off_as_a_wake_ends_still_sends_one(tablet):
+    """Reviewed on #475: too late to go past the bring-up, so it joins the wake. The wake's own
+    disengage was before it, and a handle press may have latched the board on since, unread yet."""
+    await tablet.asleep()
+    await tablet.bridge.wake_from_sleep("test")
+    tablet.log.clear()
+    ended = asyncio.Event()
+    tablet.bridge._waking = True  # the bring-up is over, the wake is just about to be
+    tablet.bridge._wake_task = asyncio.ensure_future(ended.wait())
+    off = asyncio.ensure_future(tablet.bridge.disable_resistance())
+    await asyncio.sleep(0.05)
+    assert not off.done()
+    tablet.bridge._waking = False
+    ended.set()
+    await off
+    assert _writes(tablet.log, "second") == ["disable_resistance"]
+    assert _awake(tablet.bridge)
+
+
+async def test_a_press_that_finds_the_auto_off_on_is_refused_and_the_next_one_engages(tablet):
+    """Reviewed on #475: the board latches on by itself before the daemon hears of the press, and
+    the feature is never switched off on a loaded motor."""
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.log.clear()
+    tablet.first.press_handle()
+    with pytest.raises(RuntimeError, match="auto weight-off is still on"):
+        await tablet.bridge.toggle_resistance(from_button=True)
+    assert not {"timed_off", "enable_resistance"} & set(_writes(tablet.log, "first"))
+    assert await tablet.bridge.disengage_after_refused_press()  # as the button handler does
+    assert await _wait_for(lambda: not tablet.bridge._timed_off_pending)
+    writes = _writes(tablet.log, "first")
+    assert writes.index("disable_resistance") < writes.index("timed_off")
+    assert tablet.setting["enabled"] == 0 and _awake(tablet.bridge)
+
+    tablet.first.press_handle()
+    assert await tablet.bridge.toggle_resistance(from_button=True) is True
+    assert _writes(tablet.log, "first")[-1] == "enable_resistance"
+
+
+async def test_the_auto_off_stays_on_while_a_refused_presss_latch_does(tablet):
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    tablet.first.disable_takes_effect = False
+    tablet.log.clear()
+    tablet.first.press_handle()
+    with pytest.raises(RuntimeError, match="auto weight-off is still on"):
+        await tablet.bridge.enable_resistance()
+    await asyncio.sleep(0.3)
+    assert "timed_off" not in _writes(tablet.log, "first")
+    assert tablet.bridge._timed_off_pending
+    tablet.first.disable_takes_effect = True
+
+
+async def test_an_engage_right_after_a_weight_off_waits_for_the_boards_word(tablet):
+    await tablet.bridge.initialize()
+    tablet.setting["enabled"], tablet.bridge._timed_off_pending = 1, True
+    await tablet.bridge.disable_resistance()
+    await tablet.bridge.enable_resistance()
+    assert tablet.setting["enabled"] == 0 and tablet.bridge.weight_enabled
+
+
 @pytest.mark.parametrize("disengages", [True, False], ids=["guard_off", "stays_on"])
 async def test_a_press_during_the_read_back_leaves_the_auto_off_on(tablet, disengages):
     """Refused with the board latched on: the feature is what takes the weight off."""

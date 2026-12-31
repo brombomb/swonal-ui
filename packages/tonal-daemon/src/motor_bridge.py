@@ -152,6 +152,9 @@ TIMED_OFF_DELAY_MS = 1000  # the board raises anything under 350
 TIMED_OFF_REPLY_WAIT_SEC = 0.5
 TIMED_OFF_OWED_SEC = 1.0  # from a request: until then its answer may still be on the way
 TIMED_OFF_CLEAR_ATTEMPTS = 2  # for a board known to have the feature, else one
+# How long after an engage refused with the weight on to look for the weight off (see
+# _clear_timed_off_once_off()).
+TIMED_OFF_CLEAR_WAIT_SEC = 3.0
 TIMED_OFF_FIRMWARE = ("5.2.18.0",)  # has it (seen on a V1): silence from it is not "no feature"
 # After the reconnect disengage, how long to wait for the board's own enable latch to read off.
 # Without that the outage continues and the link is retried.
@@ -2075,6 +2078,7 @@ class MotorBridge:
         # as the setting outlives the daemon and Stock uses it too.
         self._timed_off_supported = False
         self._timed_off_pending = True
+        self._timed_off_clear_task: Optional[asyncio.Future] = None
         self._timed_off_replies: Optional[list] = None  # answers to the request now waiting
         self._timed_off_owed_until = 0.0  # an unanswered request's answer may arrive until then
         self._timed_off_write_failed = False
@@ -3445,13 +3449,15 @@ class MotorBridge:
             # announcement decides, not the earlier one or the record of an earlier cold start.
             self._refuse_announced_mismatch(late, expected_fw)
             firmware_problem = await self._verify_link_firmware(late, expected_fw)
-        if write_profile and redisengage_error is None:
-            # Only with the weight confirmed off: while it may be on, a feature left on is what
-            # takes it off. The setting outlives the daemon and the port, so every bring-up does it.
-            await self._switch_timed_off_off(self._controller, self._weight_off_waits)
         failed = (
             firmware_problem is not None or profile_error is not None or redisengage_error is not None
         )
+        if write_profile and not failed:
+            # Only with the weight confirmed off: while it may be on, a feature left on is what
+            # takes it off. So not in a bring-up that ends in FAULT either (possibly on), and never
+            # to firmware that isn't verified: swolectl doesn't check a raw message for that. The
+            # setting outlives the daemon and the port, so every bring-up that succeeds does it.
+            await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
         if publish_idle and not failed:
             self.state = "IDLE_WEIGHT_OFF"
         self._ensure_hardware_loop()
@@ -4594,9 +4600,21 @@ class MotorBridge:
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
         if self._timed_off_pending and not self.mock_mode:
-            off = await self._switch_timed_off_off(self._controller, self._weight_off_waits)
+            off = await self._weight_reads_off() and await self._switch_timed_off_off(
+                self._controller, self._timed_off_must_wait
+            )
             if self._weight_off_waits():
                 raise RuntimeError("Cannot enable resistance: WEIGHT OFF was asked for")
+            if not off and (self.weight_enabled or self._hardware_reports_engaged()):
+                # Most often the board's own latch for the handle press that asked for this. The
+                # press's answer turns that off (disengage_after_refused_press()), else the
+                # uncommanded-engage guard does; then the feature goes off, for the next press.
+                self._start_clearing_timed_off()
+                raise RuntimeError(
+                    "Cannot enable resistance: the motor board's Deep sleep auto weight-off is "
+                    "still on, and it is only switched off with the weight off. Try again in a "
+                    "moment"
+                )
             if not off:
                 raise RuntimeError(
                     "Cannot enable resistance: the motor board has not confirmed that its Deep "
@@ -4921,9 +4939,13 @@ class MotorBridge:
             # Waking, and the link already takes writes: at once, as during any bring-up.
             await self._disable_resistance_awake(report_off, hold_on, by_daemon)
             return
+        off_writes = self._off_write_gen
         await self.wake_from_sleep("WEIGHT OFF")
         if (
-            self.state != "IDLE_WEIGHT_OFF"
+            # No disengage has gone out since this was asked for: it joined a wake that had sent its
+            # own already, and a handle press may have latched the board on since, unread as yet.
+            self._off_write_gen == off_writes
+            or self.state != "IDLE_WEIGHT_OFF"
             or self.weight_enabled
             or (not self.mock_mode and self._hardware_reports_engaged())
         ):
@@ -6420,7 +6442,50 @@ class MotorBridge:
         it only takes weight off, and it stays pending."""
         if self._hardware_reports_engaged() or not self._latest_disengage_write_confirmed():
             return
-        await self._switch_timed_off_off(self._controller, self._weight_off_waits)
+        await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
+
+    def _timed_off_must_wait(self) -> bool:
+        """Ends switching Timed Weight Off off: a WEIGHT OFF or press goes first, and with the
+        board's latch on (a handle press meanwhile) the feature stays on."""
+        return self._weight_off_waits() or self._hardware_reports_engaged()
+
+    async def _weight_reads_off(self) -> bool:
+        """The weight is confirmed off. Waits a moment for the sample after a disengage that has
+        only just gone out, but not with the weight on or a WEIGHT OFF waiting."""
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while not self.weight_enabled and not self._timed_off_must_wait():
+            if self._latest_disengage_write_confirmed():
+                return True
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.01)
+        return False
+
+    def _start_clearing_timed_off(self) -> None:
+        task = self._timed_off_clear_task
+        if task is None or task.done():
+            self._timed_off_clear_task = asyncio.ensure_future(
+                self._clear_timed_off_once_off(self._controller)
+            )
+
+    async def _clear_timed_off_once_off(self, ctrl: Any) -> None:
+        """After an engage refused because the weight was on with Timed Weight Off still on: the
+        feature off as soon as the board reads off. The board latches on by itself for every handle
+        press, before the daemon hears of it, so without this every press would be refused."""
+        deadline = time.monotonic() + TIMED_OFF_CLEAR_WAIT_SEC
+        try:
+            while (
+                self._timed_off_pending
+                and ctrl is self._controller
+                and time.monotonic() < deadline
+            ):
+                if self.state == "IDLE_WEIGHT_OFF" and self._board_disengage_confirmed():
+                    async with self._cmd_lock:
+                        if ctrl is self._controller and self.state == "IDLE_WEIGHT_OFF":
+                            await self._undo_timed_off_unlocked()
+                await asyncio.sleep(0.05)
+        except Exception as exc:  # still pending: the next engage tries again
+            logger.warning("Could not switch the auto weight-off off after a press: %s", exc)
 
     def _weight_off_waits(self) -> bool:
         """A WEIGHT OFF or a press waits for _cmd_lock: no feature writes ahead of it, and no wait
