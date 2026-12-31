@@ -2,19 +2,23 @@
 # tonal-daemon supervisor: runs the daemon and starts it again if it exits.
 #
 # Why: when the daemon process dies (crash, OOM kill, `kill -9`), the motor board keeps the last
-# resistance it was given, and nothing on the Android side can turn it off. Every daemon start
-# turns resistance off first, so restarting the daemon bounds that to a few seconds (a daemon that
-# had come up is always restarted after RESTART_DELAY).
+# resistance it was given: it has no timeout of its own for a silent host. So the moment the daemon
+# has exited, the supervisor writes the board's "resistance off" message to the motor port itself
+# (the dead-man write, below), then starts the daemon again, whose startup turns resistance off too
+# (a daemon that had come up is always restarted after RESTART_DELAY).
 #
 # Started by start-daemon.sh (the Magisk boot script 98-swonal-daemon.sh). POSIX sh only: it must
 # run under Android's mksh, Magisk's BusyBox ash and Termux's dash.
 #
-# Usage: supervise-daemon.sh [run|stop|status]
-#   run     (default) run the daemon and restart it when it exits. Replaces a supervisor that is
-#           already running, so there is only ever one.
-#   stop    stop the supervisor and its daemon without a restart. The daemon gets SIGTERM, so it
-#           turns resistance off and closes the motor port; SIGKILL only if it is still up after 15 s.
-#   status  print the supervisor's pid; exit 1 if none is running.
+# Usage: supervise-daemon.sh [run|stop|status|disengage]
+#   run       (default) run the daemon and restart it when it exits. Replaces a supervisor that is
+#             already running, so there is only ever one.
+#   stop      stop the supervisor and its daemon without a restart. The daemon gets SIGTERM, so it
+#             turns resistance off and closes the motor port; SIGKILL only if it is still up after 15 s.
+#   status    print the supervisor's pid; exit 1 if none is running.
+#   disengage write the "resistance off" message to the motor port once, now, the same way the
+#             supervisor does after a daemon exit (skipped while another process has the port open).
+#             Exit 0 written, 1 failed, 2 no motor port, 3 port in use.
 #
 # To let the daemon exit without being restarted, create the stop file (default
 # /data/swonal/supervisor.stop): the loop then exits the next time the daemon exits, or at the end
@@ -40,7 +44,7 @@
 #
 # Out of the low-memory killer's reach: at start the supervisor sets its oom_score_adj to -1000
 # (never killed for memory), and each daemon it starts to -800. When the motor board is holding
-# resistance, a daemon killed for memory leaves it held until the restart. Android's low-memory
+# resistance, a daemon killed for memory leaves it held until the dead-man write. Android's low-memory
 # killer only takes processes at 0 or above, so it leaves both alone; the kernel's OOM killer, the
 # last resort when memory runs out, can still take a daemon once a leak has it holding most of the
 # memory, and the supervisor then restarts it. The daemon sets the librespot player it starts back
@@ -110,9 +114,32 @@ PM="${SWONAL_PM:-pm}"
 STOCK_SERVICE="com.riptlabs.mcb.service"
 # Logged by uvicorn once the daemon serves on its port; see came_up.
 STARTED_LINE="Uvicorn running on "
+DEADMAN_PORTS="${SWONAL_DEADMAN_PORTS:-/dev/ttyACM*}"
+DEADMAN_TIMEOUT="${SWONAL_DEADMAN_TIMEOUT:-2}"
+# Magisk's BusyBox: the Tonal's /system/bin (Android 6 toybox/toolbox) has no stty.
+BUSYBOX="${SWONAL_BUSYBOX:-/data/adb/magisk/busybox}"
+PROC_DIR="${SWONAL_PROC_DIR:-/proc}"
+
+# The motor board's "resistance off" message: RESISTANCE_TOGGLE (0x1028) with body 01 00 02 00
+# (state DISABLED = 1, mode 2), sequence 0, source 7, destination 1, timestamp 0. These are the bytes
+# swolectl's Frame(0x1028, encode_resistance_toggle(DISABLED, 2)).encode() gives, the same message
+# every new daemon sends first on a board that is still streaming (tests/test_supervisor.py checks
+# both strings against swolectl):
+#   aa 55 a0 1a | 28 10 | 04 00  | 00 17           | b9 8b | 00 00 00 00 | 01 00 02 00
+#   magic       | type  | length | seq 0, 7 -> 1   | CRC   | timestamp   | body
+# Nothing in it depends on time or on the session. CRC-16/BUYPASS over the frame: a mangled copy is
+# dropped by the board, never misread. Turning resistance off is "set off", not a toggle, so extra
+# copies, or one sent when it is already off, change nothing. Written as POSIX printf octal escapes,
+# which every printf reads the same way; run() checks the output against DEADMAN_FRAME_HEX before
+# relying on it.
+DEADMAN_FRAME='\252\125\240\032\050\020\004\000\000\027\271\213\000\000\000\000\001\000\002\000'
+DEADMAN_FRAME_HEX="aa55a01a281004000017b98b0000000001000200"
 
 log() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') [$1] tonal-daemon.supervisor: $2" >> "$LOG"
+    if [ -n "$LOG_TO_STDERR" ]; then
+        echo "[$1] $2" >&2
+    fi
 }
 
 # Whole seconds for measuring how long a run lasted: the time since boot when /proc/uptime is
@@ -227,10 +254,19 @@ stop_supervisor() {
 # `wait` when the child is only stopped (SIGSTOP, a debugger), with status 128 and the child still alive.
 # Treating that as an exit started a second daemon next to the paused one, and both opened the motor port
 # (seen on a Tonal V1). So while the pid is still alive, wait again.
+# A TERM or INT of our own also cuts `wait` short (status 128 + signal): wait again at once, for the real
+# status. If the first `wait` had already collected it, the second says 127 and the first one counts.
 wait_for_exit() {
+    before=""
     while :; do
+        seen=$signals
         wait "$1"
         st=$?
+        [ "$st" -ne 127 ] || st=${before:-127}
+        if [ "$signals" != "$seen" ]; then
+            before=$st
+            continue
+        fi
         if kill -0 "$1" 2>/dev/null; then
             sleep 1
             continue
@@ -239,24 +275,269 @@ wait_for_exit() {
     done
 }
 
+# ---- Dead-man write ---------------------------------------------------------------------------
+# When the daemon is gone, nothing else tells the board to let go: with `kill -9` and weight on, one
+# board (rev006) held the load until the next daemon started; another (rev004) let go after 15-25 s.
+# So, the moment `wait` says the daemon has exited (its files, the motor port included, are closed by
+# then), write the "resistance off" frame to the port, three times in one write: if the dying daemon
+# got half a frame out (its largest is 40 bytes), the board's parser may swallow the start of the
+# first copy. Nothing slow (package manager, restart delay, Python start-up) comes before it. It is
+# skipped while another process has the port open (in Stock Tonal mode the stock motor service
+# does), and it is bounded by DEADMAN_TIMEOUT s, so it can never hold up or stop a restart.
+
+DEADMAN_PRINTF=""
+DEADMAN_STTY=""
+DEADMAN_BB=""
+DEADMAN_RESULT=""
+
+# Pick the tools once, at start: a stty for raw mode, and a printf whose output is exactly the frame.
+deadman_init() {
+    DEADMAN_BB=""
+    if [ -x "$BUSYBOX" ]; then
+        DEADMAN_BB="$BUSYBOX"
+    fi
+    if [ -n "${SWONAL_DEADMAN_STTY+set}" ]; then
+        DEADMAN_STTY="$SWONAL_DEADMAN_STTY"
+    elif [ -n "$DEADMAN_BB" ]; then
+        DEADMAN_STTY="$DEADMAN_BB stty"
+    elif command -v stty > /dev/null 2>&1; then
+        DEADMAN_STTY="stty"
+    else
+        DEADMAN_STTY=""
+    fi
+    if command -v od > /dev/null 2>&1; then
+        od_cmd="od"
+    elif [ -n "$DEADMAN_BB" ]; then
+        od_cmd="$DEADMAN_BB od"
+    else
+        od_cmd=""
+    fi
+    DEADMAN_PRINTF=""
+    got=""
+    if [ -z "$od_cmd" ]; then
+        DEADMAN_PRINTF="printf"
+        log WARNING "dead-man: no od to check the frame bytes with; using printf unchecked (a wrong byte fails the board's CRC check)"
+    else
+        for p in "printf" "${DEADMAN_BB:+$DEADMAN_BB printf}"; do
+            [ -n "$p" ] || continue
+            # $p and $od_cmd are split into words on purpose ("<busybox> printf").
+            got=$($p "$DEADMAN_FRAME" 2> /dev/null | $od_cmd -An -v -tx1 2> /dev/null | tr -d ' \n')
+            if [ "$got" = "$DEADMAN_FRAME_HEX" ]; then
+                DEADMAN_PRINTF="$p"
+                break
+            fi
+        done
+    fi
+    if [ -z "$DEADMAN_PRINTF" ]; then
+        log ERROR "dead-man: DISABLED, printf gave '$got' instead of the resistance-off frame $DEADMAN_FRAME_HEX; after a daemon exit only the next daemon start turns resistance off"
+    elif [ -z "$DEADMAN_STTY" ]; then
+        log ERROR "dead-man: no stty (Magisk BusyBox not found at $BUSYBOX): the frame will be written without setting the port to raw mode"
+    else
+        log INFO "dead-man ready: frame checked ($DEADMAN_PRINTF), raw mode via $DEADMAN_STTY, ports $DEADMAN_PORTS"
+    fi
+}
+
+# Pids of the processes that have file $1 open, space-separated ("unknown" if one has it open but its
+# pid couldn't be found); empty if none or if it can't tell. Reads /proc (Android, Linux); lsof where
+# there is no /proc (macOS test hosts).
+port_holders() {
+    if [ -d "$PROC_DIR/self/fd" ]; then
+        # Whether any process has it open: one ls for all the fd links (a readlink per fd would be
+        # thousands of forks, seconds on the Tonal), lines ending "... -> /dev/ttyACM0". Only the
+        # link target is read from them: the name column differs between ls versions (Android 6's
+        # toolbox ls prints just the fd number, "6", where GNU, BusyBox and toybox print the path).
+        # Its status says nothing (a process that ends meanwhile makes it fail), but not one line
+        # does: this shell has files open itself.
+        # shellcheck disable=SC2010,SC2012
+        ls -l "$PROC_DIR"/[0-9]*/fd/* 2> /dev/null | (
+            IFS= read -r line || exit 2
+            case "$line" in
+                *" -> $1") exit 0 ;;
+            esac
+            grep -q -e " -> $1\$"
+        )
+        case $? in
+            0)
+                pids=$(port_holder_pids "$1")
+                echo "${pids:-unknown}"
+                ;;
+            1) ;;
+            *)
+                log WARNING "dead-man: ls could not list the open files; looking for $1 in $PROC_DIR one by one"
+                port_holder_pids "$1"
+                ;;
+        esac
+    elif command -v lsof > /dev/null 2>&1; then
+        lsof -t "$1" 2> /dev/null | tr '\n' ' ' | sed 's/ *$//'
+    fi
+}
+
+# Which pids have file $1 open, from the /proc fd link paths themselves (no ls output parsed): test's
+# -ef (same device and inode; stat follows the fd link to the file it has open) is a shell builtin in
+# mksh, BusyBox ash, dash and bash, so this forks nothing. Only run once the ls above found a holder,
+# or failed. Empty if it finds none.
+port_holder_pids() {
+    out=""
+    for link in "$PROC_DIR"/[0-9]*/fd/*; do
+        [ "$link" -ef "$1" ] || continue
+        pid=${link%/fd/*}
+        pid=${pid##*/}
+        case " $out " in
+            *" $pid "*) ;;
+            *) out="${out:+$out }$pid" ;;
+        esac
+    done
+    echo "$out"
+}
+
+# Runs in the background (deadman_disengage bounds it). Exit 0 written to a port, 1 failed, 2 no
+# motor port, 3 another process has the port open (not written).
+deadman_write() {
+    found=0
+    held=0
+    written=0
+    # Out of time (deadman_disengage sends TERM): take the write down too. Left alone it would keep the
+    # port open, so the next dead-man would skip it, or write into the next daemon's session.
+    writer=""
+    trap 'deadman_stop_writer; exit 143' TERM
+    for port in $DEADMAN_PORTS; do
+        [ -c "$port" ] || continue
+        found=1
+        holders=$(port_holders "$port")
+        if [ -n "$holders" ]; then
+            held=1
+            log WARNING "dead-man: not writing to $port: it is open in pid $holders (in Stock Tonal mode the stock motor service has it)"
+            continue
+        fi
+        # One open for both steps, so raw mode applies to this open: on a freshly re-plugged port the
+        # tty would otherwise echo the board's own messages back to it while the port is open.
+        # It, its stty and its printf run in the background, because a shell only acts on TERM while it waits.
+        (
+            tool=""
+            trap '[ -z "$tool" ] || { kill -KILL "$tool"; wait "$tool"; }; exit 143' TERM
+            exec 3<> "$port" || exit 1
+            # Opening creates a missing file: if the port went away since the check above, this is a
+            # new plain file in /dev, which would keep the real port from coming back.
+            if [ ! -c "$port" ]; then
+                [ ! -f "$port" ] || rm -f "$port"
+                exit 1
+            fi
+            raw=0
+            if [ -z "$DEADMAN_STTY" ]; then
+                raw=4
+            else
+                $DEADMAN_STTY raw -echo <&3 &
+                tool=$!
+                wait "$tool" || raw=5
+                tool=""
+            fi
+            $DEADMAN_PRINTF "$DEADMAN_FRAME$DEADMAN_FRAME$DEADMAN_FRAME" >&3 &
+            tool=$!
+            wait "$tool" || exit 1
+            exit "$raw"
+        ) 2> /dev/null &
+        writer=$!
+        wait "$writer"
+        st=$?
+        writer=""
+        at=""
+        if [ -n "$DEADMAN_BB" ]; then
+            at=" at $($DEADMAN_BB date +%s.%N 2> /dev/null)"
+        fi
+        case "$st" in
+            0) written=1; log WARNING "dead-man: resistance-off frame x3 written to $port$at" ;;
+            4) written=1; log ERROR "dead-man: resistance-off frame x3 written to $port$at without raw mode (no stty)" ;;
+            5) written=1; log ERROR "dead-man: resistance-off frame x3 written to $port$at, but stty could not set raw mode" ;;
+            *) log ERROR "dead-man: could not open or write $port ($(describe_status "$st"))" ;;
+        esac
+    done
+    if [ "$found" -eq 0 ]; then
+        log WARNING "dead-man: no motor port ($DEADMAN_PORTS); nothing written"
+        exit 2
+    fi
+    [ "$held" -eq 0 ] || exit 3
+    [ "$written" -eq 1 ] || exit 1
+    exit 0
+}
+
+# Stop the write under way and wait until it's gone: TERM, so that it stops its stty or printf as well,
+# then KILL after 1 s if it is stuck opening the port.
+deadman_stop_writer() {
+    [ -n "$writer" ] || return 0
+    kill -TERM "$writer" 2> /dev/null
+    (sleep 1; kill -KILL "$writer") > /dev/null 2>&1 < /dev/null &
+    writer_killer=$!
+    wait "$writer" 2> /dev/null
+    kill "$writer_killer" 2> /dev/null
+}
+
+# Bound the write $dm: TERM after DEADMAN_TIMEOUT s (it then ends within about 1 s), KILL 2 s later.
+deadman_limit() {
+    # The killer's own fds point nowhere, so its leftover `sleep` holds no pipe or log open.
+    (sleep "$DEADMAN_TIMEOUT"; kill -TERM "$dm"; sleep 2; kill -KILL "$dm") > /dev/null 2>&1 < /dev/null &
+    dm_killer=$!
+}
+
+# Write the frame (see above), never taking more than DEADMAN_TIMEOUT + 2 s. Sets DEADMAN_RESULT to
+# written, failed, no-port, held or timeout.
+deadman_disengage() {
+    if [ -z "$DEADMAN_PRINTF" ]; then
+        DEADMAN_RESULT="failed"
+        log ERROR "dead-man: disabled (frame check failed at start); not written"
+        return 0
+    fi
+    deadman_write &
+    dm=$!
+    deadman_limit
+    wait_for_exit "$dm" # a stop asked for meanwhile lets the write finish
+    dm_status=$?
+    kill "$dm_killer" 2> /dev/null
+    wait "$dm_killer" 2> /dev/null
+    case "$dm_status" in
+        0) DEADMAN_RESULT="written" ;;
+        2) DEADMAN_RESULT="no-port" ;;
+        3) DEADMAN_RESULT="held" ;;
+        1) DEADMAN_RESULT="failed" ;;
+        *)
+            DEADMAN_RESULT="timeout"
+            log ERROR "dead-man: stopped after ${DEADMAN_TIMEOUT} s ($(describe_status "$dm_status")); going on without it"
+            ;;
+    esac
+    return 0
+}
+
 child=""
 sleeper=""
+killer=""
+stopping=""
+stop_sent=""
+signals=0
 
-# SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
+# SIGTERM / SIGINT only ask for the stop; the script then goes on and does the work outside the trap.
+# Nothing is written from in here: the Tonal runs this in Termux's dash 0.5.10.2, where a builtin run in
+# the background inside a trap (the dead-man's printf) ends with the interrupted `wait`'s status, 143,
+# instead of its own. The frame went out, but every stop logged "could not open or write".
 on_signal() {
+    signals=$((signals + 1))
+    stopping=1
     if [ -n "$sleeper" ]; then
-        kill "$sleeper" 2>/dev/null
+        kill -KILL "$sleeper" 2>/dev/null # KILL: a child just forked can still swallow a TERM
     fi
-    if [ -n "$child" ]; then
-        log INFO "stop requested; sending SIGTERM to daemon pid $child"
-        kill -TERM "$child" 2>/dev/null
-        (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
-        killer=$!
-        wait_for_exit "$child"
-        status=$?
-        kill "$killer" 2>/dev/null
-        log INFO "daemon pid $child stopped ($(describe_status "$status"))"
-    fi
+    stop_daemon
+}
+
+# Stop the daemon, if one is running: SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s. Once only.
+stop_daemon() {
+    [ -n "$child" ] && [ -z "$stop_sent" ] || return 0
+    stop_sent=1 # before anything slow: a second signal can come in here
+    log INFO "stop requested; sending SIGTERM to daemon pid $child"
+    kill -TERM "$child" 2>/dev/null || return 0 # already gone: nothing to follow up on
+    (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
+    killer=$!
+}
+
+# The end of a requested stop.
+finish_stop() {
     clear_pidfile
     log INFO "supervisor pid $$ stopped; the daemon will not be restarted"
     exit 0
@@ -387,8 +668,11 @@ next_delay() {
 # Wait $1 s before the next start. The sleep runs in the background so a SIGTERM (stop) is handled
 # at once instead of after up to RESTART_DELAY_MAX s.
 backoff() {
+    [ -z "$stopping" ] || return 0
     sleep "$1" &
     sleeper=$!
+    # A stop that came before $sleeper was set has not ended this sleep.
+    [ -z "$stopping" ] || kill -KILL "$sleeper" 2>/dev/null
     wait_for_exit "$sleeper"
     sleeper=""
 }
@@ -414,19 +698,37 @@ run() {
     SWONAL_SUPERVISOR_PID=$$
     export SWONAL_SUPERVISED SWONAL_SUPERVISOR_PID
     protect_from_oom_killer
+    deadman_init
     restarts=0
     quick_exits=0
     while :; do
+        [ -z "$stopping" ] || finish_stop
         rotate_log
         lines_before=$(log_lines)
         inode_before=$(file_inode "$LOG")
         started=$(now)
+        [ -z "$stopping" ] || finish_stop # a stop during the steps above
         start_daemon
         run_pid=$child
         log INFO "daemon started (pid $child)"
+        # A stop that came before $child was set has not reached this daemon.
+        [ -z "$stopping" ] || stop_daemon
         wait_for_exit "$child"
         status=$?
         child=""
+        if [ -n "$killer" ]; then
+            kill -KILL "$killer" 2>/dev/null
+            killer=""
+        fi
+        if [ -n "$stopping" ]; then
+            log INFO "daemon pid $run_pid stopped ($(describe_status "$status"))"
+        fi
+        # First, before anything that takes time (the package manager, the restart delay): tell the
+        # board to let go. After a stop too: a daemon that handled SIGTERM has turned resistance off
+        # itself; one that needed SIGKILL, or got SIGTERM too early, has not. Its exit status doesn't
+        # tell which, and one more "off" is harmless.
+        deadman_disengage
+        [ -z "$stopping" ] || finish_stop
         ran=$(($(now) - started))
         if [ "$ran" -lt 0 ]; then
             ran=0
@@ -447,6 +749,7 @@ run() {
             log CRITICAL "daemon keeps exiting before it comes up ($quick_exits times in a row); restarting it every ${RESTART_DELAY_MAX} s until it stays up. Read this log for the cause; once it is fixed the next restart brings the daemon back."
         fi
         backoff "$delay"
+        [ -z "$stopping" ] || finish_stop
         # A grown delay can be a minute: look again, so a stop file or a switch to Stock Tonal made
         # meanwhile is honoured. The stock check runs pm, which is slow on the Tonal, so it is not
         # repeated after the first restart's delay: a single crash restarts as fast as before.
@@ -473,8 +776,22 @@ case "${1:-run}" in
             exit 1
         fi
         ;;
+    disengage)
+        LOG_TO_STDERR=1
+        deadman_init
+        # A TERM or INT lets the write finish, as in run(): ending here would leave it running, and it
+        # could reach a daemon started right after.
+        trap 'signals=$((signals + 1))' TERM INT
+        deadman_disengage
+        case "$DEADMAN_RESULT" in
+            written) exit 0 ;;
+            no-port) exit 2 ;;
+            held) exit 3 ;;
+            *) exit 1 ;;
+        esac
+        ;;
     *)
-        echo "usage: $0 [run|stop|status]" >&2
+        echo "usage: $0 [run|stop|status|disengage]" >&2
         exit 2
         ;;
 esac
