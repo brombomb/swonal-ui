@@ -45,6 +45,15 @@ class AutoAdjustFirstSetGate(private val capacity: Int = DEFAULT_CAPACITY) {
         if (firstLogged[key] == null) firstLogged[key] = NO_LIFT
     }
 
+    /**
+     * Lift [side2LiftId] finishes the set lift [side1LiftId] began (the two sides of a one-side move): if
+     * that one was the first logged set, this one is now, so the set is judged once both sides are done.
+     */
+    fun continueSet(sessionId: String, lifterId: String, exerciseId: String, side1LiftId: Long, side2LiftId: Long) {
+        val key = Key(sessionId, lifterId, exerciseId)
+        if (side1LiftId != NO_LIFT && firstLogged[key] == side1LiftId) firstLogged[key] = side2LiftId
+    }
+
     private companion object {
         const val DEFAULT_CAPACITY = 512
 

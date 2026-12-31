@@ -1396,6 +1396,7 @@ export async function buildPullPayload(
       targetWeightLb: l.targetWeightLb,
       blockIndex: l.blockIndex,
       stepIndex: l.stepIndex,
+      side: l.side,
       timestamp: l.timestamp.toISOString(),
       updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
       userId: l.userId,

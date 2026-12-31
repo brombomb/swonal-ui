@@ -79,6 +79,19 @@ Each entry has the same fields as an exercise row, plus `key` and `rev`:
 | `notes` | short description, in our own words |
 | `mediaUrl` | `/media/<file>.svg`, a file in both `server-app/data/media` and the kiosk's `assets/media` |
 
+### Sides in routines
+
+A routine runs each set of a `one-side` move as two steps, Side 1 then Side 2, with the same target
+reps (per side), weight and mode, and a short "Switch sides" pause between them instead of the block's
+rest. A routine item can opt out with `perSide: false` (one step per set) or opt any move in with
+`perSide: true`; without it the item follows the exercise's effective `sides`. The exception is an item a
+program prescribes (`sourceSet`, `programLoadPct`, `setTargets` or `targetSeconds` set): it splits only
+with `perSide: true`, as programs write left and right as their own sets. A note alone doesn't count as
+one. With per-set targets both sides get that set's reps, seconds, load and note. Each side is logged as
+its own row with `side` 1 or 2, and the two rows count as one set wherever sets are counted. An `alternating` move stays one step per set, and its target counts
+both sides. The kiosk, the web client and the server's workout history expand routines the same way;
+`fixtures/per-side-steps.json` holds the cases all three are tested against.
+
 ## Ids
 
 Built-in ids are deterministic UUIDv5 values:
