@@ -359,6 +359,10 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 }
                 take(binding.telemetryStrip)
             }
+            LayoutWidget.QUESTION -> {
+                binding.coachQuestion.placed = true
+                take(binding.coachQuestion)
+            }
             LayoutWidget.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
             LayoutWidget.COACH -> take(binding.inlineCoachRow) { marginStart = 0 }
             LayoutWidget.PROGRAM -> take(binding.programStrip, margins = noMargins())

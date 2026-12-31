@@ -235,6 +235,12 @@ enum class LayoutWidget(
         listOf("velocityColumn"),
         WorkoutCard.VELOCITY
     ),
+    QUESTION(
+        "question", "How you feel before a routine, and how hard an exercise was: one question at a time, for the coach",
+        LayoutLevel.Optional,
+        rows("card", 360, 100),
+        listOf("coachQuestion")
+    ),
     UP_NEXT(
         "up-next", "The next exercise",
         LayoutLevel.Optional,

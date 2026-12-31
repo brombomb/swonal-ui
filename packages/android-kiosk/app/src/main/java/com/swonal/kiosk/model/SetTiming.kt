@@ -1,6 +1,7 @@
 package com.swonal.kiosk.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
 
 /**
@@ -19,7 +20,11 @@ data class SetTiming(
     val breakSec: Double? = null,
     val plannedBreakSec: Int? = null,
     /** What the break was planned as: "setup" before a group's first set, else "rest". */
-    val breakKind: String? = null
+    val breakKind: String? = null,
+    /** Each counted rep as the cables moved. Saved apart (set_logs `reps_json`), so lists of sets stay small. */
+    @Transient val reps: List<RepRow>? = null,
+    /** Both cables through the whole set ([CableTrace]). Saved apart too, in a table of its own. */
+    @Transient val trace: String? = null
 ) {
     private fun isValid(): Boolean =
         listOf(workSec, pausedSec, repsSec, breakSec).all { it == null || it >= 0.0 } &&
@@ -67,8 +72,23 @@ class SetTimingTracker {
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
     private var endsAtRelease = false
 
-    /** [carriedReps]: reps the count held goes on from after a pause ([SetRepTracker.carriedReps]). */
-    fun onFrame(weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0) {
+    private class CountedPull(val rep: Int, val weightLb: Double, val pull: RepMotion.Pull)
+    private val motion = RepMotion()
+    private val pulls = ArrayList<CountedPull>()
+    private val trace = CableTrace()
+
+    /**
+     * [carriedReps]: reps the count held goes on from after a pause ([SetRepTracker.carriedReps]). [left], [right]: how far
+     * out each cable is, in the motor board's own unit (a tenth of an inch).
+     */
+    fun onFrame(
+        weightOn: Boolean, countedReps: Int, setGeneration: Long, setCountId: Long, nowMs: Long, carriedReps: Int = 0,
+        weightLb: Double = 0.0, left: Double = Double.NaN, right: Double = Double.NaN
+    ) {
+        if (weightOn) {
+            if (!weightWasOn) motion.restart()
+            motion.onFrame(left, right, nowMs)
+        }
         if (setGeneration != generation) {
             val lifted = firstOn != NONE
             generation = setGeneration
@@ -91,7 +111,7 @@ class SetTimingTracker {
                 resumedOn = if (weightOn && !weightWasOn) nowMs else engagedAt
                 resumedRep = nowMs
             } else {
-                clear(0)
+                clear(0, repCounted = true)
                 // Started over with the weight still on: the new count's work starts here
                 if (startedOver && weightOn && weightWasOn) engagedAt = nowMs
             }
@@ -99,7 +119,10 @@ class SetTimingTracker {
         if (weightOn && !weightWasOn) {
             engagedAt = nowMs
             repsThisEngagement = false
+            // Trying the weight before the set isn't part of it
+            if (firstOn == NONE) trace.clear()
         }
+        if (weightOn) trace.add(left, right, nowMs)
         if (countedReps > lastCounted && engagedAt != NONE) {
             endsAtRelease = false
             if (!repsThisEngagement) {
@@ -108,6 +131,8 @@ class SetTimingTracker {
             }
             if (firstRep == NONE) firstRep = nowMs
             lastRep = nowMs
+            val counted = motion.counted(countedReps - lastCounted)
+            counted.forEachIndexed { i, p -> if (pulls.size < RepRow.MAX_ROWS) pulls += CountedPull(countedReps - counted.size + 1 + i, weightLb, p) }
         }
         lastCounted = countedReps
         if (!weightOn && weightWasOn) {
@@ -189,11 +214,35 @@ class SetTimingTracker {
             workSec = seconds(end - firstOn - pausedMs),
             pausedSec = seconds(pausedMs).takeIf { it > 0.0 },
             repsSec = seconds(lastRep - firstRep),
-            breakSec = if (previousEnd == NONE) null else seconds(firstOn - previousEnd)
+            breakSec = if (previousEnd == NONE) null else seconds(firstOn - previousEnd),
+            reps = rows().takeIf { it.isNotEmpty() },
+            trace = trace.toJson(firstOn)
         )
     }
 
-    private fun clear(counted: Int) {
+    private fun rows(): List<RepRow> {
+        // A move that starts at the top comes down before its first lift: each way down belongs to the lift after it.
+        // One from before the set (its weight was on already) says nothing about it.
+        val first = pulls.firstOrNull()?.pull
+        val fromTop = first != null && first.dropBefore >= RepMotion.DOWN * first.rise && first.startMs - first.bottomMs - first.lowerBeforeMs >= firstOn
+        return pulls.map { c ->
+            val p = c.pull
+            RepRow(
+                rep = c.rep, at = seconds(p.startMs - firstOn), lift = fine(p.topMs - p.startMs) ?: 0.0,
+                lower = fine(if (fromTop) p.lowerBeforeMs else motion.lowerMs(p)),
+                top = if (motion.hasLeftTop(p)) fine(p.leaveTopMs - p.topMs) else null, bottom = if (p.bottomMs != NONE && p.startMs - p.bottomMs >= firstOn) fine(p.bottomMs) else null,
+                weightLb = c.weightLb,
+                leftRange = tenth(p.leftHigh - p.leftLow), rightRange = tenth(p.rightHigh - p.rightLow),
+                leftPeak = tenth(p.leftPeak), rightPeak = tenth(p.rightPeak)
+            )
+        }
+    }
+
+    private fun fine(ms: Long): Double? = if (ms == NONE) null else Math.round(ms.coerceAtLeast(0L) / 10.0) / 100.0
+    private fun tenth(v: Double) = Math.round(v * 10.0) / 10.0
+
+    /** [repCounted]: the new count starts with a rep, whose pull is over already. */
+    private fun clear(counted: Int, repCounted: Boolean = false) {
         firstOn = NONE
         lastOff = NONE
         firstRep = NONE
@@ -202,6 +251,10 @@ class SetTimingTracker {
         pausedMs = 0L
         repsThisEngagement = false
         lastCounted = counted
+        pulls.clear()
+        motion.startOver(keepLast = repCounted)
+        // A count that starts over before its first rep is timed from the weight coming on, so is the trace
+        if (weightWasOn && engagedAt != NONE) trace.dropBefore(engagedAt) else trace.clear()
     }
 
     private fun seconds(ms: Long) = Math.round(ms.coerceAtLeast(0L) / 100.0) / 10.0

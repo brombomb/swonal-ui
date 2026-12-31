@@ -145,6 +145,7 @@ model WorkoutSession {
   totalVolume          Float            @default(0.0)
   programClocks        String?         // Active run revisions at session start (JSON)
   heartRateSummaryJson String?          // Optional JSON HeartRateSummary (avg/peak BPM, monitoredMs, 5-zone breakdown)
+  checkInJson          String?          // Optional JSON: sleep, soreness, back before it (src/server/checkIn.ts)
   updatedAt            DateTime         @default(now()) @updatedAt
   // History edits (PR 14b): when the workout was deleted (null = live), and the pushing kiosk's
   // revision of that mark (its updated_at_ms), compared update-if-newer. Null on rows synced before.
@@ -184,6 +185,9 @@ model SetLog {
   // Which side of a one-side move's set this was: 1 = first side, 2 = second (a routine's per-side
   // steps, or the Free Lift side tag). Null = not a per-side set, or logged before this column existed.
   side           Int?
+  // Each counted rep as the cables moved: times, range and speed (src/server/setReps.ts). Null = not measured.
+  repsJson         String?
+  trace            SetTrace?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
   // The set's own lifter (partner mode logs several lifters into one session). Null = an older
@@ -258,6 +262,14 @@ model ProgramShelf {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   data       String
   receivedAt DateTime @default(now()) @updatedAt
+}
+
+// Both cables' positions through a set (src/server/setTrace.ts), a few KB each: apart from SetLog, so reading sets
+// stays quick. Sent up by the kiosk, never back.
+model SetTrace {
+  setLogId String @id
+  setLog   SetLog @relation(fields: [setLogId], references: [id], onDelete: Cascade)
+  json     String
 }
 
 // The household theme library: theme pack files (packages/theme-packs, the kiosk's ThemePackCodec)

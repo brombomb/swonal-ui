@@ -13,8 +13,11 @@ import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.Effort
+import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.ui.dialogs.summary.StatCell
@@ -29,6 +32,7 @@ import com.swonal.kiosk.ui.dialogs.summary.prCardText
 import com.swonal.kiosk.ui.dialogs.summary.setVolumeLb
 import com.swonal.kiosk.ui.dialogs.summary.spokenDuration
 import com.swonal.kiosk.ui.dialogs.summary.stripDuration
+import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.util.LocalBackupExporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +120,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         content.addView(hero)
         // The earlier workout's volume counts the owner's own live sets, so this one counts the same sets.
         VsLastTimeChip.attach(this, hero, session, ownSets.sumOf { setVolumeLb(it) }, repo, v)
+        ownSets.maxByOrNull { it.timestamp }?.takeIf { it.rpe == null && HistoryRules.totalReps(it.repsCompleted, it.assistedReps) > 0 }?.let { content.addView(effortRow(it, ui.exercises, v)) }
         content.addView(v.statStrip(listOf(
             StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
             StatCell("SETS", "$totalSets", "Sets"),
@@ -236,6 +241,31 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
 
         motion.enter(root)
         return root
+    }
+
+    /** The workout's last set, which no rest followed to ask about it in. Leaving it unanswered is fine. */
+    private fun effortRow(last: SetLog, exercises: List<Exercise>, v: SummaryViews): View {
+        val name = exercises.firstOrNull { it.id == last.exerciseId }?.name ?: last.exercise?.name
+        val row = v.horizontal().apply { layoutParams = v.matchWidth(8) }
+        val box = v.vertical().apply { layoutParams = v.matchWidth(SummaryViews.SECTION_GAP_DP) }
+        val title = v.text(if (name.isNullOrBlank()) "How hard was the last set?" else "$name, last set: how hard was it?", FOOTER_TEXT_SP, SwonalFonts.sansBold(requireContext()), v.p.textPrimary)
+        box.addView(title)
+        Effort.CHOICES.forEach { (rpe, word) ->
+            row.addView(makePillButton("$rpe\n$word") {
+                repo.rateSet(last.id, rpe)
+                // Stays where it is: a window that shrinks moves the other buttons under the finger
+                for (i in 0 until row.childCount) row.getChildAt(i).apply { isEnabled = false; alpha = if (Effort.CHOICES[i].first == rpe) 1f else 0.35f }
+                title.text = "Last set: ${word.lowercase(Locale.US)} ($rpe)"
+            }.apply {
+                textSize = 13f
+                maxLines = 2
+                contentDescription = "$rpe, $word"
+                setPadding(dp(2), 0, dp(2), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(FOOTER_HEIGHT_DP), 1f).apply { marginEnd = if (rpe < 10) dp(6) else 0 }
+            })
+        }
+        box.addView(row)
+        return box
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

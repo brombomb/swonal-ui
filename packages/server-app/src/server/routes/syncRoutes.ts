@@ -36,6 +36,9 @@ import {
   setRevisionMs,
 } from '../services/historyEdits';
 import { storedSetTiming } from '../setTiming';
+import { storedSetReps } from '../setReps';
+import { storedSetTrace } from '../setTrace';
+import { mergedCheckIn } from '../checkIn';
 import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armPositions';
 import {
   parseMuscleGroups,
@@ -234,7 +237,11 @@ const SyncSessionSchema = z.object({
   ...historyEditFields,
   programClocks: z.record(z.string().uuid(), z.number().int().positive().max(8640000000000000)).nullish(),
   heartRateSummaryJson: z.string().max(4096).nullable().optional(),
+  checkInJson: z.string().nullable().optional().catch(null),
 });
+
+/** A rating told after the set: only one the scale has. */
+const toldRpe = (rpe: number | null | undefined): number | null => (rpe != null && rpe >= 1 && rpe <= 10 ? rpe : null);
 
 const SyncSetLogSchema = z.object({
   id: z.string().min(1).max(120),
@@ -252,6 +259,8 @@ const SyncSetLogSchema = z.object({
   assistedReps: z.number().int().nullable().optional().catch(null),
   assistedVolumeLb: z.number().nullable().optional().catch(null),
   timingJson: z.string().nullable().optional().catch(null),
+  repsJson: z.string().nullable().optional().catch(null),
+  traceJson: z.string().nullable().optional().catch(null),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
@@ -866,6 +875,7 @@ export async function applySyncBundle(
               revisionMs: editAware ? s.revisionMs : null,
               programClocks: JSON.stringify(s.programClocks ?? null),
               heartRateSummaryJson: s.heartRateSummaryJson ?? null,
+              checkInJson: mergedCheckIn(null, s.checkInJson),
             },
           });
           acceptedCounts.sessions += 1;
@@ -892,6 +902,7 @@ export async function applySyncBundle(
                 ? { ...(s.deletedAtMs !== undefined ? { deletedAtMs: s.deletedAtMs } : {}), revisionMs: s.revisionMs }
                 : {}),
               heartRateSummaryJson: existing.heartRateSummaryJson ?? s.heartRateSummaryJson ?? null,
+              checkInJson: mergedCheckIn(existing.checkInJson, s.checkInJson),
             },
           });
           acceptedCounts.sessions += 1;
@@ -930,6 +941,9 @@ export async function applySyncBundle(
             assistedReps: true,
             assistedVolumeLb: true,
             timingJson: true,
+            repsJson: true,
+            rpe: true,
+            trace: { select: { setLogId: true } },
           },
         });
         if (exists) {
@@ -966,15 +980,22 @@ export async function applySyncBundle(
               data: { userId: lifter },
             });
           }
-          // Its timing too: a set that came through a server without the column has none
-          const timing = exists.timingJson == null && exists.sessionId === log.sessionId ? storedSetTiming(log.timingJson) : null;
-          if (timing) {
-            const filled = await tx.setLog.updateMany({
-              where: { id: log.id, timingJson: null, sessionId: log.sessionId },
-              data: { timingJson: timing },
-            });
-            // Counted once, so connected kiosks are told of it: not again with an edit taken above
-            if (filled.count > 0 && !edited) acceptedCounts.setLogs += 1;
+          // Its timing and reps too: a set that came through a server without the columns has none. And how hard
+          // it felt, which a lifter tells after the set was logged.
+          if (exists.sessionId === log.sessionId) {
+            const timingJson = exists.timingJson == null ? storedSetTiming(log.timingJson) : null;
+            const repsJson = exists.repsJson == null ? storedSetReps(log.repsJson) : null;
+            const rpe = exists.rpe == null ? toldRpe(log.rpe) : null;
+            if (timingJson || repsJson || rpe !== null) {
+              await tx.setLog.update({
+                where: { id: log.id },
+                data: { ...(timingJson ? { timingJson } : {}), ...(repsJson ? { repsJson } : {}), ...(rpe !== null ? { rpe } : {}) },
+              });
+              // Counted once, so connected kiosks are told of it: not again with an edit taken above
+              if (!edited) acceptedCounts.setLogs += 1;
+            }
+            const trace = exists.trace ? null : storedSetTrace(log.traceJson);
+            if (trace) await tx.setTrace.create({ data: { setLogId: log.id, json: trace } });
           }
           continue;
         }
@@ -1001,7 +1022,8 @@ export async function applySyncBundle(
             volumeLb: log.volumeLb,
             ...syncedAssistedColumns(log),
             timingJson: storedSetTiming(log.timingJson),
-            rpe: log.rpe ?? null,
+            repsJson: storedSetReps(log.repsJson),
+            rpe: toldRpe(log.rpe),
             ...setPlanColumns(log),
             timestamp: toSafeDate(null, log.timestamp),
             userId: await knownLifter(log.userId),
@@ -1009,6 +1031,8 @@ export async function applySyncBundle(
             revisionMs: editAware ? log.revisionMs : null,
           },
         });
+        const trace = storedSetTrace(log.traceJson);
+        if (trace) await tx.setTrace.create({ data: { setLogId: log.id, json: trace } });
         volumeSessions.add(log.sessionId);
         acceptedCounts.setLogs += 1;
       }
@@ -1390,6 +1414,7 @@ export async function buildPullPayload(
       revisionMs: wireMs(sessionRevisionMs(s)),
       programClocks: JSON.parse(s.programClocks ?? "null"),
       heartRateSummaryJson: s.heartRateSummaryJson ?? null,
+      checkInJson: s.checkInJson ?? null,
     })),
     setLogs: setLogs.map((l) => ({
       id: l.id,
@@ -1405,6 +1430,7 @@ export async function buildPullPayload(
       assistedReps: l.assistedReps,
       assistedVolumeLb: l.assistedVolumeLb,
       timingJson: l.timingJson,
+      repsJson: l.repsJson,
       targetReps: l.targetReps,
       targetWeightLb: l.targetWeightLb,
       blockIndex: l.blockIndex,

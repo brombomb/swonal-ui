@@ -7,6 +7,8 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.BuiltInExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.rateSet
+import com.swonal.kiosk.db.saveCheckIn
 import com.swonal.kiosk.db.DbThemeLibraryStore
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.themeLibrarySnapshot
@@ -3627,7 +3629,8 @@ class SwonalRepository(
             if (live) {
                 setTimingTracker.onFrame(
                     frame.weightEnabled, setRepTracker.countedReps, setRepTracker.generation, setRepTracker.countId,
-                    arrivedAtMs, setRepTracker.carriedReps
+                    arrivedAtMs, setRepTracker.carriedReps,
+                    frame.targetWeightLb, frame.leftCable.position, frame.rightCable.position
                 )
                 val clock = assistedRepClockForTest
                 assistedRepTracker.onFrame(
@@ -14052,6 +14055,29 @@ class SwonalRepository(
                 setOf(userId)
             }
             loggedAwaitingAdvance = LoggedStep(steps, idx, exerciseId, userIds, message)
+        }
+    }
+
+    /** How hard a logged set felt, 6 to 10. Told after the set: never holds up the rest or the next one. */
+    fun rateSet(setId: String, rpe: Int) = saveCoachAnswer {
+        if (localDb.rateSet(setId, rpe.toDouble())) _setsLoggedFlow.update { it + 1 }
+    }
+
+    /** What the lifter said so far of how they feel, for the workout [sessionId]. */
+    fun saveCheckIn(sessionId: String, checkIn: com.swonal.kiosk.model.CheckIn) = saveCoachAnswer { localDb.saveCheckIn(sessionId, checkIn) }
+
+    private fun saveCoachAnswer(save: suspend () -> Unit) {
+        if (_uiStateFlow.value.let { it.authRequired || it.authChecking }) return
+        scope.launch {
+            try {
+                save()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Couldn't save that answer"))
+                return@launch
+            }
+            notifyDirtySync()
         }
     }
 

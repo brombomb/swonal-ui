@@ -11,6 +11,8 @@ import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.db.history.derivedPrsUnlocked
 import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.CableTrace
+import com.swonal.kiosk.model.RepRow
 import com.swonal.kiosk.model.SetTiming
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
@@ -345,6 +347,8 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         ensureColumnUnlocked(c, "workout_sessions", "heart_rate_summary_json", "TEXT")
         ensureColumnUnlocked(c, "workout_sessions", "program_clocks", "TEXT")
+        // Existing installs: how the lifter felt before the workout (CheckIn); NULL = not asked or skipped.
+        ensureColumnUnlocked(c, "workout_sessions", "check_in_json", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -368,7 +372,8 @@ class SwonalDatabase(
                 side INTEGER,
                 assisted_reps INTEGER,
                 assisted_volume_lb REAL,
-                timing_json TEXT
+                timing_json TEXT,
+                reps_json TEXT
             );
             """.trimIndent()
         )
@@ -384,6 +389,10 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "set_logs", "assisted_volume_lb", "REAL")
         // Existing installs: how long a set and the break before it took (SetTiming); older rows stay NULL = not measured.
         ensureColumnUnlocked(c, "set_logs", "timing_json", "TEXT")
+        // Existing installs: each rep as the cables moved (RepRow); older rows stay NULL = not measured.
+        ensureColumnUnlocked(c, "set_logs", "reps_json", "TEXT")
+        // Both cables through a set (CableTrace), a few KB each: apart, so reading sets stays quick.
+        c.execSQL("CREATE TABLE IF NOT EXISTS set_traces (set_id TEXT PRIMARY KEY REFERENCES set_logs(id) ON DELETE CASCADE, trace_json TEXT NOT NULL)")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -2064,8 +2073,8 @@ class SwonalDatabase(
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id,
-                target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb, timing_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb, timing_json, reps_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -2085,7 +2094,15 @@ class SwonalDatabase(
             if (assistedReps != null) s.bindInt(19, assistedReps) else s.bindNull(19)
             if (assistedVolumeLb != null) s.bindDouble(20, assistedVolumeLb) else s.bindNull(20)
             bindNullableText(s, 21, timing?.toJson())
+            bindNullableText(s, 22, RepRow.toJson(timing?.reps))
             s.step()
+        }
+        timing?.trace?.takeIf { it.length <= CableTrace.MAX_JSON }?.let { trace ->
+            c.prepare("INSERT INTO set_traces(set_id, trace_json) VALUES (?, ?)").useStmt { s ->
+                s.bindText(1, setId)
+                s.bindText(2, trace)
+                s.step()
+            }
         }
 
         // Recompute authoritative session total_volume from the live sets to stay drift-free

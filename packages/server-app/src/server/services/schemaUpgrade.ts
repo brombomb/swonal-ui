@@ -92,6 +92,7 @@ const SET_LOG_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> =
   ['assistedReps', 'INTEGER'],
   ['assistedVolumeLb', 'REAL'],
   ['timingJson', 'TEXT'],
+  ['repsJson', 'TEXT'],
 ];
 
 /** Adds any missing SetLog column from [SET_LOG_COLUMNS]. Returns the columns added. */
@@ -102,10 +103,11 @@ export async function ensureSetLogColumns(
   return addMissingColumns(client, 'SetLog', SET_LOG_COLUMNS, log);
 }
 
-/** WorkoutSession columns added for history edits (PR 14b), nullable. */
+/** WorkoutSession columns added for history edits (PR 14b) and the check-in before a workout, nullable. */
 const WORKOUT_SESSION_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
   ['deletedAtMs', 'REAL'],
   ['revisionMs', 'REAL'],
+  ['checkInJson', 'TEXT'],
 ];
 
 /** Adds any missing WorkoutSession column from [WORKOUT_SESSION_COLUMNS]. Returns the columns added. */
@@ -176,6 +178,9 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+  await client.$executeRaw`CREATE TABLE IF NOT EXISTS "SetTrace" (
+    "setLogId" TEXT NOT NULL PRIMARY KEY, "json" TEXT NOT NULL,
+    FOREIGN KEY ("setLogId") REFERENCES "SetLog"("id") ON DELETE CASCADE ON UPDATE CASCADE)`;
   await client.$executeRaw`CREATE TABLE IF NOT EXISTS "ProgramDeletion" (
     "id" TEXT NOT NULL, "userId" TEXT NOT NULL, "deletedAtMs" REAL NOT NULL,
     "receivedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

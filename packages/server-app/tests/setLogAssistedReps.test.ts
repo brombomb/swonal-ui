@@ -207,6 +207,94 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     expect(JSON.stringify(history)).toContain('"timing":{"workSec":32,"breakSec":48.5,"plannedBreakSec":45,"breakKind":"rest"}');
   });
 
+  it('takes a set\'s reps, a rating told later and the check-in, and hands them to the coach', async () => {
+    const sid = await newSession();
+    const light = { weightLb: 5, repsCompleted: 3, volumeLb: 15 };
+    // Slower and shorter at the end, the right arm behind; then one with a bad second rep, on one cable
+    const tired = JSON.stringify([[1, 0, 1, 1.5, 0.2, null, 5, 60, 60, 95, 95], [2, 3, 1.2, 1.5, 0.2, 0.1, 5, 60, 57, 80, 78], [3, 6, 2, null, null, 0.1, 5, 50, 40, 45, 40]]);
+    const single = JSON.stringify([[1, 0, 1, 1, 0, null, 5, 60, 1, 90, 2], [2, 3, 2, 1, 0, 0, 5, 40, 1, 40, 2], [3, 6, 1, 1, 0, 0, 5, 60, 1, 90, 2]]);
+    const session = { id: sid, userId, startedAt: new Date().toISOString() };
+    const pushed = async (setLogs: unknown[], checkInJson: string | null) => {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'reps-test', pushedAtMs: Date.now(), sessions: [{ ...session, checkInJson }], setLogs }),
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { acceptedCounts: { setLogs: number } }).acceptedCounts.setLogs;
+    };
+    const a = syncSet(`${sid}-r1`, sid, { ...light, repsJson: tired });
+    const b = syncSet(`${sid}-r2`, sid, { ...light, setNumber: 2, repsJson: single });
+    const c = syncSet(`${sid}-r3`, sid, { ...light, setNumber: 3, repsJson: '[[1,2]]', rpe: 0 });
+    expect(await pushed([a, b, c], '{"sleep":"good","soreness":"huge"}')).toBe(3);
+    const revision = (await prisma.setLog.findUniqueOrThrow({ where: { id: `${sid}-r1` } })).revisionMs;
+    expect(await pushed([{ ...a, rpe: 8 }, { ...b, rpe: 99 }], '{"sleep":"bad","soreness":"some","back":"tight"}')).toBe(1);
+    expect(await pushed([{ ...a, rpe: 6 }], null)).toBe(0);
+    const stored = await prisma.setLog.findMany({ where: { sessionId: sid }, orderBy: { id: 'asc' } });
+    expect(stored.map((s) => [s.rpe, s.repsJson])).toEqual([[8, tired], [null, single], [null, null]]);
+    expect(stored[0].revisionMs).toBe(revision);
+
+    const history = await getWorkoutHistory({ userId, limit: 50, repData: 'all' });
+    const workout = history.sessions.find((s) => JSON.stringify(s).includes('repCsv'))!;
+    expect(workout.checkIn).toEqual({ sleep: 'good', soreness: 'some', back: 'tight' });
+    const [one, two, three] = workout.exercises[0].sets;
+    expect(one).toMatchObject({
+      rpe: 8,
+      lift: {
+        repsMeasured: 3, firstRepSpeed: 15, lastRepSpeed: 6, speedLossPct: 63, averageRange: 13.8, shortestRange: 11.4, shortestRangeRep: 3,
+        balance: { averageSplitPct: 8.3, worstSplitPct: 20, worstRep: 3, shorterSide: 'right' },
+      },
+    });
+    expect(two.lift).toMatchObject({ firstRepSpeed: 15, lastRepSpeed: 15, speedLossPct: 0, shortestRangeRep: 2 });
+    expect(two.lift).not.toHaveProperty('balance');
+    expect(three.lift).toBeUndefined();
+    const lines = workout.repCsv!.split('\n');
+    expect(lines).toHaveLength(7);
+    expect(lines[0].split(',').slice(1)).toHaveLength(19);
+    expect(lines[3]).toMatch(/,1,,3,6,2,,,0\.1,5,12\.7,10\.2,6,5,11,10,,,,$/);
+    expect(JSON.stringify(await getWorkoutHistory({ userId, limit: 50, repData: 'none' }))).not.toContain('repCsv"');
+    const pulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as { sessions: Array<{ id: string; checkInJson: string }>; setLogs: Array<{ id: string; repsJson: string }> };
+    expect(pulled.setLogs.find((l) => l.id === `${sid}-r1`)?.repsJson).toBe(tired);
+    expect(JSON.parse(pulled.sessions.find((s) => s.id === sid)!.checkInJson).back).toBe('tight');
+  });
+
+  it('keeps both cables through a set, and tells one arm behind the other though both go as far', async () => {
+    const sid = await newSession();
+    // Read every 0.12 s: up 245 in 1 s, down in 1.2 s. The right arm keeps up in rep 1 and is 0.4 s behind in rep 2.
+    const at = (t: number) => (t <= 0 ? 0 : t < 1 ? 245 * t : t < 1.3 ? 245 : t < 2.5 ? (245 * (2.5 - t)) / 1.2 : 0);
+    const trace = [1];
+    let last = [0, 0, 0];
+    for (let i = 0; i <= 60; i++) {
+      const t = i * 0.12;
+      const now = [i * 12, Math.round(10 * (at(t - 0.5) + at(t - 4))), Math.round(10 * (at(t - 0.5) + at(t - 4.4)))];
+      trace.push(...now.map((n, k) => n - last[k]));
+      last = now;
+    }
+    const repsJson = JSON.stringify([[1, 0.5, 1, 1.2, 0.3, null, 10, 245, 245, 260, 260], [2, 4, 1.4, 1.2, 0.1, 0.5, 10, 245, 245, 260, 260]]);
+    const set = { weightLb: 10, repsCompleted: 2, volumeLb: 40, repsJson };
+    const traceJson = JSON.stringify(trace);
+    // Sent first through a kiosk that has no trace, then with it, then with another one: filled in once
+    await push([syncSet(`${sid}-l1`, sid, set), syncSet(`${sid}-l2`, sid, { ...set, setNumber: 2, traceJson: '[1,2]' })], sid);
+    await push([syncSet(`${sid}-l1`, sid, { ...set, traceJson })], sid);
+    await push([syncSet(`${sid}-l1`, sid, { ...set, traceJson: '[1,0,0,0,1,9,9]' })], sid);
+    expect(await prisma.setTrace.findMany({ where: { setLog: { sessionId: sid } } })).toEqual([{ setLogId: `${sid}-l1`, json: traceJson }]);
+
+    const history = await getWorkoutHistory({ userId, limit: 50, repData: 'all' });
+    const workout = history.sessions.find((s) => s.id === sid)!;
+    const [one, two] = workout.exercises[0].sets as Array<{ lift: Record<string, any> }>;
+    expect(one.lift).toMatchObject({ averageRange: 62.2, balance: { averageSplitPct: 0 } });
+    expect(one.lift.lag).toMatchObject({ worstGapRep: 2, worstDelayRep: 2, laterSide: 'right' });
+    expect(one.lift.lag.worstGapCm).toBeGreaterThan(20);
+    expect(one.lift.lag.worstDelaySec).toBeCloseTo(0.4, 1);
+    expect(two.lift).not.toHaveProperty('lag');
+    const cells = workout.repCsv!.split('\n').slice(1, 3).map((l) => l.split(',').slice(-4).map(Number));
+    expect(cells[0].every((n) => Math.abs(n) < 0.05)).toBe(true);
+    cells[1].slice(1).forEach((d) => expect(Math.abs(d - 0.4)).toBeLessThan(0.1));
+    const pulled = await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).text();
+    expect(pulled).not.toContain(traceJson);
+    await prisma.setLog.delete({ where: { id: `${sid}-l1` } });
+    expect(await prisma.setTrace.count({ where: { setLogId: `${sid}-l1` } })).toBe(0);
+  });
+
   it('saves lighter reps apart, counts their volume, and keeps the record on full reps', async () => {
     const publish = vi.spyOn(homeAssistantBus, 'publishSessionEvent');
     try {
