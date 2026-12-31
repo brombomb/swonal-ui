@@ -249,6 +249,8 @@ export interface TelemetryFrame {
   };
   /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
   snapshot?: boolean;
+  /** True while the daemon is turning off a refused handle press latch (not a real engagement). */
+  held_press_confirming?: boolean;
   /**
    * Where server-app relayed it from: the daemon its commands go to (with that link's [daemonLinkId]) or a paired
    * kiosk (merged over the daemon's last frame). Missing from a kiosk's own server and from cached snapshots.

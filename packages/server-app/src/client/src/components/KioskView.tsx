@@ -2040,7 +2040,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </div>
         </section>
 
-        {/* 4. Live Symmetry & VBT while lifting, the rest timer between sets, until the weight is on again (it still counts). The
+        {/* 4. Live Symmetry & VBT while lifting, or the rest timer between sets (cancelled automatically when weight engages). The
             room is always kept. */}
         <div className="h-[104px] shrink-0">
           {restSecondsRemaining > 0 && !(telemetry.weight_enabled && telemetryDisplayMode !== 'off') ? (

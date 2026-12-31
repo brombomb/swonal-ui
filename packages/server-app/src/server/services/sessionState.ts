@@ -199,9 +199,13 @@ class SessionCoordinator extends EventEmitter {
   }
 
   setActiveSession(sessionId: string | null, exerciseId?: string | null): SharedSessionState {
+    const startingNew = sessionId !== null && sessionId !== this.state.activeSessionId;
     this.state.activeSessionId = sessionId;
     if (exerciseId !== undefined) {
       this.state.activeExerciseId = exerciseId;
+    }
+    if (startingNew) {
+      this.state.restTimerEndsAt = null;
     }
     this.emit('state_changed', this.getState());
     return this.getState();
@@ -238,6 +242,14 @@ class SessionCoordinator extends EventEmitter {
     this.state.restTimerEndsAt = endsAt;
     this.emit('state_changed', this.getState());
     return this.getState();
+  }
+
+  /** Clears the active rest timer when weight engages or a new set starts; no-op when already idle. */
+  clearRestTimerIfActive(): boolean {
+    if (this.state.restTimerEndsAt === null) return false;
+    this.state.restTimerEndsAt = null;
+    this.emit('state_changed', this.getState());
+    return true;
   }
 
   queueWorkout(payload: QueuedWorkoutPayload): SharedSessionState {

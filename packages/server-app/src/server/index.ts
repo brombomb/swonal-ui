@@ -341,6 +341,14 @@ export async function createSwonalServer(
     },
   };
 
+  const cancelRestIfWeightEngaged = (frame: Record<string, unknown>): void => {
+    const engaged =
+      typeof frame.weight_enabled === 'boolean' ? frame.weight_enabled : frame.device_enabled === true;
+    if (engaged && frame.held_press_confirming !== true) {
+      sessionCoordinator.clearRestTimerIfActive();
+    }
+  };
+
   const normalizeTelemetryFrame = (
     incoming: Record<string, unknown>,
     fallback: Record<string, unknown>
@@ -687,6 +695,7 @@ export async function createSwonalServer(
               return;
             }
             latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+            cancelRestIfWeightEngaged(msg);
             publishHaState();
           } else if (msg.type === 'error') {
             // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
@@ -1137,6 +1146,9 @@ export async function createSwonalServer(
               weight_enabled: nextEnabled,
               applied_resistance_lb: nextEnabled ? Number(latestTelemetry.target_weight_lb ?? 45) : 0,
             };
+            if (nextEnabled) {
+              sessionCoordinator.clearRestTimerIfActive();
+            }
             broadcastToClients({ ...latestTelemetry, snapshot: true });
           }
           return;
@@ -1216,6 +1228,7 @@ export async function createSwonalServer(
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
           latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+          cancelRestIfWeightEngaged(msg);
           // The kiosk's frame, not the daemon's, though merged over its last one (daemonDecision.ts).
           broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
