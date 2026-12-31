@@ -70,6 +70,7 @@ enum class WorkoutCard(
             "topStatusBar",
             "btnHardwareStatus",
             "queuedWorkoutBanner",
+            "pausedWorkoutBanner",
             "warningStack",
             "safetyCutoutBanner",
             "motorUnreachableBanner",

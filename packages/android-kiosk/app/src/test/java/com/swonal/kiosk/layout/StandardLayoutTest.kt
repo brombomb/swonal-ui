@@ -41,7 +41,7 @@ class StandardLayoutTest {
 
     /** What the app keeps for itself in every layout: the dial, the warnings, and the boxes around the widgets. */
     private val appViews = setOf(
-        "mainColumn", "topStatusBar", "queuedWorkoutBanner", "warningStack", "safetyCutoutBanner", "motorUnreachableBanner",
+        "mainColumn", "topStatusBar", "queuedWorkoutBanner", "pausedWorkoutBanner", "warningStack", "safetyCutoutBanner", "motorUnreachableBanner",
         "bootMotorNoticeBanner", "startPointBanner", "centerLoadStage", "loadDialView", "setControlDeck"
     )
 

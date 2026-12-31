@@ -366,6 +366,7 @@ class MainActivity : AppCompatActivity() {
                 panels = screen.panels,
                 keepClear = listOf(
                     binding.queuedWorkoutBanner,
+                    binding.pausedWorkoutBanner,
                     binding.safetyCutoutBanner,
                     binding.motorUnreachableBanner,
                     binding.bootMotorNoticeBanner,
