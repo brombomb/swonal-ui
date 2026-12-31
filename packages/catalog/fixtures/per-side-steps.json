@@ -1,0 +1,210 @@
+{
+  "description": "Routine step expansion shared by the three step flatteners (kiosk Units.flattenTemplateBlocks, web useSwonalState flattenTemplateBlocks, server workoutHistory flattenPlanSteps). Each must turn every case's blocks into exactly its expected steps. A one-side item (the item's perSide, else the exercise's effective sides == one-side) runs each set as two steps, side 1 then side 2, with the same target; side 1's rest is the switch (min(block rest, switchSidesRestSeconds)), side 2's the block's. side is null on any other step. A program's prescription (sourceSet, programLoadPct, setTargets or targetSeconds set) splits only with perSide: true, as programs write left and right as their own sets. trainerOnly cases hold a program's own fields, which the web starts only where they can be played; all three expand them alike. targetSeconds, programLoadPct and note, where a step gives them, are the kiosk's.",
+  "switchSidesRestSeconds": 10,
+  "exercises": [
+    { "id": "ex-row", "sides": "together", "unilateral": false },
+    { "id": "ex-pallof", "sides": "one-side", "unilateral": true },
+    { "id": "ex-rdl", "sides": null, "unilateral": true },
+    { "id": "ex-deadbug", "sides": "alternating", "unilateral": true },
+    { "id": "ex-curl", "sides": null, "unilateral": false }
+  ],
+  "cases": [
+    {
+      "name": "straight set of a one-side move: side 1 then side 2 for each set",
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 60, "items": [
+          { "exerciseId": "ex-pallof", "sets": 2, "targetReps": 10, "targetWeightLb": 20 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": 1, "targetReps": 10, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": 2, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": 1, "targetReps": 10, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": 2, "targetReps": 10, "restSeconds": 60 }
+      ]
+    },
+    {
+      "name": "superset: both sides of a round's set back to back",
+      "blocks": [
+        { "blockType": "SUPERSET", "restSeconds": 75, "items": [
+          { "exerciseId": "ex-row", "sets": 2, "targetReps": 12, "targetWeightLb": 40 },
+          { "exerciseId": "ex-pallof", "sets": 2, "targetReps": 10, "targetWeightLb": 20 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 2, "side": null, "targetReps": 12, "restSeconds": 75 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": 1, "targetReps": 10, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": 2, "targetReps": 10, "restSeconds": 75 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 2, "totalSetsInItem": 2, "side": null, "targetReps": 12, "restSeconds": 75 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": 1, "targetReps": 10, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": 2, "targetReps": 10, "restSeconds": 75 }
+      ]
+    },
+    {
+      "name": "alternating and together moves stay one step; unilateral with no stored sides is one-side",
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 45, "items": [
+          { "exerciseId": "ex-deadbug", "sets": 1, "targetReps": 12, "targetWeightLb": 10 },
+          { "exerciseId": "ex-curl", "sets": 1, "targetReps": 10, "targetWeightLb": 25 },
+          { "exerciseId": "ex-rdl", "sets": 1, "targetReps": 8, "targetWeightLb": 30 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-deadbug", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 12, "restSeconds": 45 },
+        { "blockIndex": 0, "exerciseId": "ex-curl", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 10, "restSeconds": 45 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 8, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 8, "restSeconds": 45 }
+      ]
+    },
+    {
+      "name": "the item's perSide wins over the exercise: false opts a one-side move out, true opts any move in",
+      "blocks": [
+        { "blockType": "CIRCUIT", "restSeconds": 30, "items": [
+          { "exerciseId": "ex-pallof", "sets": 2, "targetReps": 10, "targetWeightLb": 20, "perSide": false },
+          { "exerciseId": "ex-row", "sets": 1, "targetReps": 12, "targetWeightLb": 40, "perSide": true },
+          { "exerciseId": "ex-rdl", "sets": 1, "targetReps": 8, "targetWeightLb": 30, "perSide": null }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": null, "targetReps": 10, "restSeconds": 30 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 12, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 12, "restSeconds": 30 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 8, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 8, "restSeconds": 30 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": null, "targetReps": 10, "restSeconds": 30 }
+      ]
+    },
+    {
+      "name": "the switch is never longer than the block's rest (0 = no timer at all)",
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 0, "items": [
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 10, "targetWeightLb": 20 }
+        ] },
+        { "blockType": "STRAIGHT_SET", "restSeconds": 5, "items": [
+          { "exerciseId": "ex-rdl", "sets": 1, "targetReps": 8, "targetWeightLb": 30 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 10, "restSeconds": 0 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 10, "restSeconds": 0 },
+        { "blockIndex": 1, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 8, "restSeconds": 5 },
+        { "blockIndex": 1, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 8, "restSeconds": 5 }
+      ]
+    },
+    {
+      "name": "uneven superset; an exercise not in the library is not split",
+      "blocks": [
+        { "blockType": "SUPERSET", "restSeconds": 60, "items": [
+          { "exerciseId": "ex-row", "sets": 3, "targetReps": 12, "targetWeightLb": 40 },
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 10, "targetWeightLb": 20 },
+          { "exerciseId": "ex-unknown", "sets": 1, "targetReps": 10, "targetWeightLb": 20 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 3, "side": null, "targetReps": 12, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 10, "restSeconds": 10 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-unknown", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 2, "totalSetsInItem": 3, "side": null, "targetReps": 12, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 3, "totalSetsInItem": 3, "side": null, "targetReps": 12, "restSeconds": 60 }
+      ]
+    },
+    {
+      "name": "empty blocks and items with no sets add no steps but keep block numbering",
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 60, "items": [] },
+        { "blockType": "STRAIGHT_SET", "restSeconds": 60, "items": [
+          { "exerciseId": "ex-pallof", "sets": 0, "targetReps": 10, "targetWeightLb": 20 },
+          { "exerciseId": "ex-row", "sets": 1, "targetReps": 12, "targetWeightLb": 40 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 1, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 12, "restSeconds": 60 }
+      ]
+    },
+    {
+      "name": "a program's own target for each set: both sides get that set's reps, seconds, load and note; side 1 rests at most the switch, side 2 the set's rest",
+      "trainerOnly": true,
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 60, "items": [
+          { "exerciseId": "ex-pallof", "sets": 3, "targetReps": 10, "targetWeightLb": 5, "autoWeight": true, "programLoadPct": 70, "note": "Slow", "perSide": true, "setTargets": [{ "reps": 12, "restSeconds": 45 }, { "reps": 8, "restSeconds": 5, "programLoadPct": 80, "note": "Heavier" }, { "seconds": 30 }] }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 3, "side": 1, "targetReps": 12, "restSeconds": 10, "targetSeconds": null, "programLoadPct": 70, "note": "Slow" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 3, "side": 2, "targetReps": 12, "restSeconds": 45, "targetSeconds": null, "programLoadPct": 70, "note": "Slow" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 3, "side": 1, "targetReps": 8, "restSeconds": 5, "targetSeconds": null, "programLoadPct": 80, "note": "Heavier" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 3, "side": 2, "targetReps": 8, "restSeconds": 5, "targetSeconds": null, "programLoadPct": 80, "note": "Heavier" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 3, "totalSetsInItem": 3, "side": 1, "targetReps": 1, "restSeconds": 10, "targetSeconds": 30, "programLoadPct": 70, "note": "Slow" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 3, "totalSetsInItem": 3, "side": 2, "targetReps": 1, "restSeconds": 60, "targetSeconds": 30, "programLoadPct": 70, "note": "Slow" }
+      ]
+    },
+    {
+      "name": "a timed item set to both sides: each side gets the full time",
+      "trainerOnly": true,
+      "blocks": [
+        { "blockType": "CIRCUIT", "restSeconds": 20, "items": [
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 1, "targetWeightLb": 5, "targetSeconds": 40, "perSide": true },
+          { "exerciseId": "ex-row", "sets": 1, "targetReps": 12, "targetWeightLb": 40 }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 1, "restSeconds": 10, "targetSeconds": 40 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 1, "restSeconds": 20, "targetSeconds": 40 },
+        { "blockIndex": 0, "exerciseId": "ex-row", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 12, "restSeconds": 20, "targetSeconds": null }
+      ]
+    },
+    {
+      "name": "a library program writes left and right as their own sets: its one-side moves never split by themselves",
+      "trainerOnly": true,
+      "blocks": [
+        { "blockType": "STRAIGHT_SET", "restSeconds": 60, "items": [
+          { "exerciseId": "ex-pallof", "sets": 2, "targetReps": 10, "targetWeightLb": 5, "sourceSet": "Tonal" },
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 10, "targetWeightLb": 5, "autoWeight": true, "programLoadPct": 75 },
+          { "exerciseId": "ex-rdl", "sets": 1, "targetReps": 1, "targetWeightLb": 5, "targetSeconds": 30 },
+          { "exerciseId": "ex-rdl", "sets": 1, "targetReps": 10, "targetWeightLb": 5, "setTargets": [{ "reps": 6 }] },
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 10, "targetWeightLb": 5, "perSide": false }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 2, "side": null, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 2, "totalSetsInItem": 2, "side": null, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 10, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 1, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-rdl", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 6, "restSeconds": 60 },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": null, "targetReps": 10, "restSeconds": 60 }
+      ]
+    },
+    {
+      "name": "a note alone, and a warm-up block, split like any routine's sets",
+      "trainerOnly": true,
+      "blocks": [
+        { "blockType": "WARMUP", "restSeconds": 30, "items": [
+          { "exerciseId": "ex-pallof", "sets": 1, "targetReps": 10, "targetWeightLb": 5, "note": "Brace" }
+        ] }
+      ],
+      "steps": [
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 1, "targetReps": 10, "restSeconds": 10, "note": "Brace" },
+        { "blockIndex": 0, "exerciseId": "ex-pallof", "setNumber": 1, "totalSetsInItem": 1, "side": 2, "targetReps": 10, "restSeconds": 30, "note": "Brace" }
+      ]
+    }
+  ],
+  "builderPicks": [
+    {"name": "a one-side move follows the exercise", "oneSide": true, "item": {}, "offered": true, "bothSides": true, "afterTap": false},
+    {"name": "a one-side move set to one side", "oneSide": true, "item": {"perSide": false}, "offered": true, "bothSides": false, "afterTap": null},
+    {"name": "a timed one-side move runs one side until picked", "oneSide": true, "item": {"targetSeconds": 30}, "offered": true, "bothSides": false, "afterTap": true},
+    {"name": "a program one-side move picked for both sides", "oneSide": true, "item": {"programLoadPct": 70, "perSide": true}, "offered": true, "bothSides": true, "afterTap": null},
+    {"name": "a program one-side move stored as one side", "oneSide": true, "item": {"programLoadPct": 70, "perSide": false}, "offered": true, "bothSides": false, "afterTap": true},
+    {"name": "a together move offers no pick", "oneSide": false, "item": {}, "offered": false, "bothSides": false, "afterTap": true},
+    {"name": "a together move opted out offers no pick", "oneSide": false, "item": {"perSide": false}, "offered": false, "bothSides": false, "afterTap": true},
+    {"name": "a together move set to both sides", "oneSide": false, "item": {"perSide": true}, "offered": true, "bothSides": true, "afterTap": null}
+  ],
+  "overloadSets": [
+    {"name": "Side 2 first, two sets", "newestFirst": [{"side": 1, "reps": 12}, {"side": 2, "reps": 12}, {"side": 1, "reps": 12}, {"side": 2, "reps": 12}], "lastReps": 12, "ready": true},
+    {"name": "Side 2 first, second set half done", "newestFirst": [{"side": 2, "reps": 8}, {"side": 1, "reps": 8}, {"side": 2, "reps": 8}], "lastReps": 8, "ready": false},
+    {"name": "Side 2 first, the weaker side decides", "newestFirst": [{"side": 1, "reps": 6}, {"side": 2, "reps": 12}], "lastReps": 6, "ready": false},
+    {"name": "Side 1 alone", "newestFirst": [{"side": 1, "reps": 12}], "lastReps": 12, "ready": false},
+    {"name": "Side 2 alone", "newestFirst": [{"side": 2, "reps": 12}], "lastReps": 12, "ready": false},
+    {"name": "no sides", "newestFirst": [{"side": null, "reps": 8}, {"side": null, "reps": 8}], "lastReps": 8, "ready": true}
+  ]
+}

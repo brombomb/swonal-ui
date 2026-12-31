@@ -2,6 +2,8 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.CableData
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -85,7 +87,9 @@ class RepAdjustRepositoryTest {
             { "id": "u-sam", "name": "Sam", "avatarColor": "#10B981", "weightUnit": "LB" }
           ],
           "exercises": [
-            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pallof", "name": "Pallof Press", "muscleGroup": "Core", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": true, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -201,7 +205,7 @@ class RepAdjustRepositoryTest {
     }
 
     /** Starts a calf raise routine of two sets of [targetReps], weight off, and clears the start's motor commands. */
-    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null) {
+    private suspend fun Harness.startRoutine(targetReps: Int, duration: Int? = null, perSide: Boolean? = null) {
         val ui = repo.uiStateFlow.value
         repo.startWorkoutTemplate(
             WorkoutTemplate(
@@ -215,7 +219,8 @@ class RepAdjustRepositoryTest {
                         items = listOf(
                             WorkoutBlockItem(
                                 exerciseId = ui.exercises.first { it.name == "Resisted Calf Raise" }.id,
-                                sets = 2,
+                                // Per side, one set is the two steps the other routines' two sets are
+                                sets = if (perSide == true) 1 else 2, perSide = perSide,
                                 targetReps = targetReps, targetSeconds = duration,
                                 targetWeightLb = 20.0
                             )
@@ -570,6 +575,30 @@ class RepAdjustRepositoryTest {
     }
 
     @Test
+    fun `a set paused on Side 1 goes on as Side 1, and Side 2 starts at 0`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        assertEquals(listOf(1, 2), repo.uiStateFlow.value.routineSteps.map { it.side })
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(5, repo.setRepCountFlow.value)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "still Side 1")
+        weightOff()
+        // The switch to Side 2 waits for a fresh reading from the daemon that the weight is off
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value, "Side 1's reps are not added to Side 2's")
+        weightOff()
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().size < 2) delay(20) }
+        val sets = repo.localEngine.listSessions("u-alex").flatMap { it.setLogs }.sortedBy { it.stepIndex }
+        assertEquals(listOf(1 to 5, 2 to 2), sets.map { it.side to it.repsCompleted })
+    }
+
+    @Test
     fun `a paused set logged by hand with the weight on takes all its reps`() = withRepo {
         startRoutine(targetReps = 10)
         lift(listOf(1, 2, 3))
@@ -600,14 +629,174 @@ class RepAdjustRepositoryTest {
         assertEquals(1, repo.setRepCountFlow.value, "the 3 logged reps are not counted again")
     }
 
+    private suspend fun Harness.freeLift(id: String) {
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == id })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != id) delay(20) }
+    }
+
     @Test
-    fun `a Free Lift set is still replaced by the next engagement`() = withRepo {
-        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == calfId })
-        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != calfId) delay(20) }
+    fun `a Free Lift set goes on across pauses until it is logged`() = withRepo {
+        freeLift(calfId)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        lift(listOf(1, 2))
+        assertEquals(5, repo.setRepCountFlow.value)
+        weightOff()
+        repo.adjustSetReps(-1)
+        lift(listOf(1, 2, 3))
+        assertEquals(7, repo.setRepCountFlow.value)
+        weightOff()
+        delay(300)
+        assertEquals(emptyList<Int>(), loggedReps(), "Free Lift never logs itself at weight off")
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (loggedReps().isEmpty() || repo.setRepCountFlow.value != 0) delay(20) }
+        assertEquals(listOf(7), loggedReps())
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value, "logged: the next set is its own")
+    }
+
+    @Test
+    fun `a paused Free Lift set is replaced at another weight, mode or modifier`() = withRepo {
+        freeLift(calfId)
+        fun engage(lb: Double = 40.0, mode: String = "eccentric", pct: Int = 20) {
+            listOf(0, 1, 2).forEach {
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it, targetWeightLb = lb, profileMode = mode, modifierPct = pct))
+            }
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = lb, profileMode = mode, modifierPct = pct))
+        }
+        engage()
+        engage()
+        assertEquals(4, repo.setRepCountFlow.value)
+        engage(lb = 45.0)
+        assertEquals(2, repo.setRepCountFlow.value)
+        engage(lb = 45.0, mode = "chains")
+        assertEquals(2, repo.setRepCountFlow.value)
+        engage(lb = 45.0, mode = "chains", pct = 25)
+        assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a paused Free Lift count never goes on for another exercise or lifter`() = withRepo {
+        freeLift(calfId)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        freeLift("ex-row")
+        lift(listOf(1))
+        assertEquals(1, repo.setRepCountFlow.value)
+        weightOff()
+        freeLift(calfId)
+        lift(listOf(1, 2))
+        assertEquals(2, repo.setRepCountFlow.value)
+        weightOff()
+        repo.switchUser("u-sam")
+        awaitLifter("u-sam")
+        lift(listOf(1))
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `on a move done off the Tonal a later engagement still replaces the count`() = withRepo {
+        repo.localEngine.updateExercise("ex-row", place = "off-tonal")
+        repo.refreshAppState()
+        freeLift("ex-row")
+        assertEquals("off-tonal", repo.uiStateFlow.value.activeExercise?.place)
         lift(listOf(1, 2, 3))
         weightOff()
         lift(listOf(1, 2))
         assertEquals(2, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a phone log on the other side's tag still ends the Free Lift set shown`() = withRepo {
+        // The phone's own side tag doesn't follow the kiosk's: its log is of the set just lifted, whatever it is called.
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == "ex-pallof" })
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExerciseId != "ex-pallof") delay(20) }
+        repo.logCompletedSet(10) // Side 1, on the kiosk: the tag moves to Side 2
+        withTimeout(5_000) { while (repo.uiStateFlow.value.freeLiftSideShown != 2) delay(20) }
+        lift(listOf(1, 2, 3))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logRemoteSet(sessionId, "ex-pallof", "u-alex", setNumber = 1, side = 1) { lifterId ->
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = "ex-pallof", setNumber = 1,
+                weightLb = 20.0, repsCompleted = 3, remote = true, plan = SetPlan(side = 1)
+            )
+        }.getOrThrow()
+        assertEquals(0, repo.setRepCountFlow.value, "not left to be logged a second time")
+    }
+
+    @Test
+    fun `with the motor's link gone for good the switch to Side 2 waits until the weight reads off again`() = withRepo {
+        startRoutine(targetReps = 8, perSide = true)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.localDaemon.stop()
+        repo.motorLinkGraceMs = -1L // past the time a motor is still expected without a link
+        withTimeout(5_000) { while (repo.uiStateFlow.value.hardwareConnected || repo.localDaemon.connected.value) delay(20) }
+        // The row is stored before the log decides whether to advance: wait for the end of it.
+        val logDone = java.util.concurrent.atomic.AtomicBoolean(false)
+        repo.beforeLogSetFinishForTest = { logDone.set(true) }
+        repo.logCompletedSet()
+        withTimeout(5_000) { while (!logDone.get()) delay(20) }
+        repo.beforeLogSetFinishForTest = null
+        assertEquals(1, loggedReps().size)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "the last reading says nothing about the weight now")
+        repo.stepRoutine(1)
+        delay(300)
+        assertEquals(0, repo.uiStateFlow.value.currentStepIdx, "Next waits too")
+
+        repo.localDaemon.start()
+        withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+    }
+
+    @Test
+    fun `a one-side move in Free Lift starts over at the next engagement, an alternating one goes on`() = withRepo {
+        for ((sides, second) in listOf("one-side" to 2, "alternating" to 5)) {
+            repo.localEngine.updateExercise("ex-row", sides = sides)
+            repo.refreshAppState()
+            freeLift("ex-row")
+            assertEquals(sides, repo.uiStateFlow.value.activeExercise?.sides)
+            repo.resetReps()
+            lift(listOf(1, 2, 3))
+            weightOff()
+            lift(listOf(1, 2))
+            assertEquals(second, repo.setRepCountFlow.value, sides)
+            weightOff()
+        }
+    }
+
+    @Test
+    fun `a resumed Free Lift set learns its rest point again and its countdown logs every rep`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        freeLift(calfId)
+        fun at(reps: Int, pos: Double) = repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = true, repCount = reps, leftCable = CableData(position = pos), rightCable = CableData(position = pos))
+        )
+        at(0, 0.0)
+        repeat(3) { at(it, 50.0); at(it + 1, 0.0) }
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        // Back on, standing still where the bottom was before the pause: not known to be rest any more.
+        val until = System.currentTimeMillis() + 1_500
+        while (System.currentTimeMillis() < until) {
+            at(0, 0.0)
+            delay(50)
+        }
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        lift(listOf(1, 2))
+        weightOff()
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(5), loggedReps())
     }
 
     @Test

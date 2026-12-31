@@ -1,0 +1,39 @@
+{
+  "format": "swonal-layout",
+  "schemaVersion": 1,
+  "id": "standard",
+  "name": "Standard",
+  "author": "swonal",
+  "version": 1,
+  "screens": {
+    "workout": {
+      "weightControl": { "style": "classic", "place": "middle" },
+      "areas": {
+        "top": ["lifter", "menu", "status"],
+        "upper": [
+          "program",
+          [["exercise", "last-time", "up-next", "navigate"], "demo"],
+          [["arm-setup", "attachment"], "modes"],
+          "progress",
+          ["reps", "log-set", "finish"],
+          ["symmetry", "speed"]
+        ],
+        "edges": "cable-bars",
+        "lower": ["weight-steps", "records"],
+        "bottom": [["heart-rate", "coach"], "music", "audio"]
+      },
+      "moments": {
+        "rest": {
+          "upper": [
+            "program",
+            [["exercise", "last-time", "up-next", "navigate"], "demo"],
+            [["arm-setup", "attachment"], "modes"],
+            "progress",
+            ["reps", "log-set", "finish"],
+            "rest"
+          ]
+        }
+      }
+    }
+  }
+}

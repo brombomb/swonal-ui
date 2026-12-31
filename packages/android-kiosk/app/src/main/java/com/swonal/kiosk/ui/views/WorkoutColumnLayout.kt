@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.views
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
 import android.os.SystemClock
@@ -8,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
 import com.swonal.kiosk.R
+import com.swonal.kiosk.layout.LayoutBoxMath
 
 /**
  * The workout screen's main column. The load dial (WEIGHT ON/OFF) takes the height the other rows
@@ -22,6 +24,8 @@ import com.swonal.kiosk.R
  * drawn and has no area to tap, and a press already held on it is canceled. Rows not listed (setup,
  * reps, the load stage) never fold. Warnings take no height here: they float over the exercise and
  * setup cards.
+ *
+ * A screen a layout file built has [LayoutRowBox] rows instead ([setFoldingRows]), folded by the same rule.
  */
 class WorkoutColumnLayout @JvmOverloads constructor(
     context: Context,
@@ -53,7 +57,68 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Puts [rows] (children of this column) in this order, after the children not named. The views stay the same
+     * ones, with their listeners and state. Only for when nobody can be lifting: a row under a finger would move.
+     */
+    fun arrange(rows: List<View>) {
+        require(rows.toSet().size == rows.size && rows.all { it.parent === this }) { "not rows of this column" }
+        val first = childCount - rows.size
+        if (rows.indices.all { getChildAt(first + it) === rows[it] }) return
+        rows.forEach { removeView(it) }
+        rows.forEach { addView(it, it.layoutParams) }
+    }
+
+    /** A built screen's rows that may fold, first to fold first; null for today's screen. */
+    private var builtRows: List<LayoutRowBox>? = null
+    private var builtCollapsed = emptySet<LayoutRowBox>()
+    private var builtFolded = emptySet<LayoutRowBox>()
+
+    /**
+     * For a built screen: true while the weight is or may be on. Folded rows then stay folded; more fold only if the
+     * dial would get too small. Today's screen doesn't read this.
+     */
+    var holdFolds = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value && builtRows != null) requestLayout()
+        }
+
+    /** For a built screen: its own rows fold, in this order, in place of [YIELDING_ROWS]. */
+    fun setFoldingRows(rows: List<LayoutRowBox>) {
+        builtRows = rows
+        requestLayout()
+    }
+
+    /** [onMeasure] for a built screen. Lint goes by this function's name, but only [onMeasure] calls it. */
+    @SuppressLint("WrongCall")
+    private fun measureBuilt(rows: List<LayoutRowBox>, widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        builtFolded = LayoutBoxMath.fold(
+            rows,
+            keep = if (holdFolds) builtFolded else emptySet(),
+            fits = { folded ->
+                rows.forEach { setFolded(it, it in folded) }
+                forceDialMeasure()
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                dial.let { it == null || it.measuredHeight >= minDialPx }
+            },
+            takesRoom = { LayoutBoxMath.takesRoom(it.measuredHeight, it.foldedHeight) }
+        )
+    }
+
+    /** Every view from the row up to here has to be measured again, or Android answers from its cache. */
+    private fun setFolded(row: LayoutRowBox, folded: Boolean) {
+        row.folded = folded
+        var view: View? = row
+        while (view != null && view !== this) {
+            view.forceLayout()
+            view = view.parent as? View
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        builtRows?.let { return measureBuilt(it, widthMeasureSpec, heightMeasureSpec) }
         foldedCount = 0
         for (i in yieldingRows.indices) setTopMargin(i, rowTopMargins[i])
         forceDialMeasure()
@@ -83,6 +148,12 @@ class WorkoutColumnLayout @JvmOverloads constructor(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
+        builtRows?.let { rows ->
+            val collapsed = rows.filter { it.folded && !it.showsTimer }.toSet()
+            (collapsed - builtCollapsed).forEach { cancelPress(it) }
+            builtCollapsed = collapsed
+            return
+        }
         for (i in yieldingRows.indices) {
             val row = yieldingRows[i] ?: continue
             val collapsed = i < foldedCount && foldedHeight(row) == 0

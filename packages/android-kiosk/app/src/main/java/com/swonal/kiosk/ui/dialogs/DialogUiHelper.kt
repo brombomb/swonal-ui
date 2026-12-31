@@ -13,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -174,6 +175,9 @@ abstract class BaseSwonalDialog : DialogFragment() {
             }
         }
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        // MainActivity holds the display on, but Android ignores that while a full-screen page covers it. The
+        // display would then time out for real, which on a Tonal V1 also cuts the motor link.
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         dialog.setCanceledOnTouchOutside(if (isFullScreen) false else cancelableOnOutside)
         isCancelable = cancelableOnOutside
         return dialog

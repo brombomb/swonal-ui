@@ -1,4 +1,6 @@
-import type { SessionPrHit } from '../types';
+import type { Exercise, SessionPrHit } from '../types';
+import { isOffTonal } from './motorCommands';
+import { sidesOf } from './sidesLabel';
 
 /**
  * How many reps a "Complete & Log Set" stores (upstream issue #16).
@@ -253,6 +255,22 @@ function sameLoad(a: SetLoad, b: SetLoad): boolean {
 }
 
 /**
+ * Below how many held reps a set paused by turning the weight off goes on at the next engagement
+ * ({@link SetRepTracker.onFrame}'s `continueBelow`); null = the next engagement replaces it. A routine step: its
+ * target ([stepTarget], null once logged). Free Lift: until it is logged, but not on a one-side move, where the next
+ * engagement may be the other side: 10 + 10 is not a set of 20. Off the Tonal: never. Same rule as the kiosk.
+ */
+export function continueBelowOf(
+  exercise: Pick<Exercise, 'place' | 'sides' | 'unilateral'> | null | undefined,
+  inRoutine: boolean,
+  stepTarget: number | null
+): number | null {
+  if (isOffTonal(exercise)) return null;
+  if (inRoutine) return stepTarget;
+  return sidesOf(exercise) === 'one-side' ? null : Infinity;
+}
+
+/**
  * Holds the current set's rep count across the motor board's own counter resets.
  * Mirrors the kiosk's `SetRepTracker.kt`.
  *
@@ -263,11 +281,11 @@ function sameLoad(a: SetLoad, b: SetLoad): boolean {
  * - The set count follows the board while it is above zero and is kept after weight off, until
  *   the set is logged or a new set starts.
  * - A later engagement that counts reps replaces it (latest engagement wins): no adding up across
- *   a re-grip, no keeping the highest, so a second set done without logging is logged as itself.
- * - Except a set paused before its target: on a routine step with the held count below the step's
- *   target (`continueBelow`), an engagement at the load the set was released at (weight, mode,
- *   modifier) goes on counting from the held count. Not in Free Lift, not once the target is
- *   reached, not at another load, and not when the board restarted without the weight going off.
+ *   a re-grip, no keeping the highest.
+ * - Except a paused set: in Free Lift until it is logged, on a routine step while the held count is
+ *   below the step's target (`continueBelow`), an engagement at the load the set was released at
+ *   (weight, mode, modifier) goes on counting from the held count. Not at another load, and not when
+ *   the board restarted without the weight going off.
  * - `reset()` (set logged, reps reset, workout started or ended) and a change of `setKey` (user,
  *   routine step or exercise, see `setKeyOf`) start a new set at 0. What the board still shows at that moment belongs to the
  *   previous set and is subtracted until the board count drops again, so it is never counted twice.
@@ -306,7 +324,7 @@ export class SetRepTracker {
 
   /**
    * Feed one telemetry frame; returns the current set's reps after it. `continueBelow` is the routine
-   * step's target, null in Free Lift or once the step's set is logged.
+   * step's target, Infinity in Free Lift, null off the Tonal or once the step's set is logged.
    */
   onFrame(
     boardReps: number,
@@ -328,7 +346,7 @@ export class SetRepTracker {
     if (counted > 0) {
       // A board that keeps its count at weight off may start the next one without a 0 between them.
       if (this.lastCounted <= 0 || (this.released !== null && weightOn && counted < this.lastCounted)) {
-        // This engagement's first counted rep: it goes on from a set paused before its target, else replaces it.
+        // This engagement's first counted rep: it goes on from a paused set, else replaces it.
         const continues =
           this.released !== null &&
           continueBelow !== null &&

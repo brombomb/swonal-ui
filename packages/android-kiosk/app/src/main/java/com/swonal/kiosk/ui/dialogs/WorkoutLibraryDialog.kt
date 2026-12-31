@@ -676,9 +676,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             if (slot == date) {
                 val done = focus.history.getOrNull(index)
                 val template = templates[ids[index]]
-                val steps = done?.exercises ?: Units.flattenTemplateBlocks(template?.blocks.orEmpty()).map { item ->
+                val steps = done?.exercises ?: Units.flattenTemplateBlocks(template?.blocks.orEmpty(), Units.oneSideLookup(r.uiStateFlow.value.exercises)).map { item ->
                     val exercise = exercises[item.exerciseId]
-                    listOfNotNull(item.sourceSet, item.note, exercise?.name ?: "Unavailable", item.targetLabel(),
+                    listOfNotNull(item.sourceSet, item.note, exercise?.name ?: "Unavailable", item.side?.let { "Side $it" }, item.targetLabel(),
                         item.accessory ?: exercise?.accessory, item.mode).joinToString(" · ")
                 }
                 host.addView(makeCardHeading(if (done == null) "Workout ${index + 1}" else if(done.skipped) "Skipped" else "✓ Completed", template?.name))
