@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.63.0](https://github.com/brombomb/swonal-ui/compare/v2.62.0...v2.63.0) (2026-12-31)
+
+
+### New Features
+
+* **kiosk:** layouts 4/4: choose the workout screen layout (Standard or Flow) ([#483](https://github.com/brombomb/swonal-ui/issues/483)) ([f5e353b](https://github.com/brombomb/swonal-ui/commit/f5e353bd29b791561358bf4da46d6192aacf4e14))
+
 ## [2.62.0](https://github.com/brombomb/swonal-ui/compare/v2.61.0...v2.62.0) (2026-12-31)
 
 
