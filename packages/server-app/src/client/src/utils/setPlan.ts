@@ -11,6 +11,8 @@ export interface SetPlanFields {
   targetWeightLb: number | null;
   blockIndex: number | null;
   stepIndex: number | null;
+  /** Which side of a one-side move's set (1 or 2); null = not a per-side set. */
+  side: 1 | 2 | null;
 }
 
 export const NO_SET_PLAN: SetPlanFields = {
@@ -18,22 +20,31 @@ export const NO_SET_PLAN: SetPlanFields = {
   targetWeightLb: null,
   blockIndex: null,
   stepIndex: null,
+  side: null,
 };
 
 /**
- * What the routine planned for the set being logged: the current step's target reps and weight
- * and where it sits in the routine (0-based block and flattened step). A free lift, or a set of
- * another exercise than the step's, has no plan. An AUTO step (`autoWeight`) has no fixed planned
- * weight (null, as get_workout_history reports it): what it loads depends on the lifter, and the
- * set's own weightLb says what was lifted. Mirrors the kiosk's `SetPlan.forStep`.
+ * What the routine planned for the set being logged: the current step's target reps and weight,
+ * where it sits in the routine (0-based block and flattened step) and its side on a per-side step.
+ * A set of another exercise than the step's has no plan. A free lift (no step) has no plan either,
+ * except its side: [freeLiftSide] is the Free Lift side tag on a one-side move (null otherwise). An
+ * AUTO step (`autoWeight`) has no fixed planned weight (null, as get_workout_history reports it):
+ * what it loads depends on the lifter, and the set's own weightLb says what was lifted. Mirrors the
+ * kiosk's `SetPlan.forStep`.
  */
-export function setPlanForStep(step: RoutineStep | null | undefined, exerciseId: string): SetPlanFields {
-  if (!step || step.exerciseId !== exerciseId) return NO_SET_PLAN;
+export function setPlanForStep(
+  step: RoutineStep | null | undefined,
+  exerciseId: string,
+  freeLiftSide: 1 | 2 | null = null
+): SetPlanFields {
+  if (!step) return { ...NO_SET_PLAN, side: freeLiftSide };
+  if (step.exerciseId !== exerciseId) return NO_SET_PLAN;
   return {
     targetReps: step.targetReps,
     targetWeightLb: step.autoWeight ? null : step.targetWeightLb,
     blockIndex: step.blockIndex,
     stepIndex: step.stepIndex,
+    side: step.side ?? null,
   };
 }
 

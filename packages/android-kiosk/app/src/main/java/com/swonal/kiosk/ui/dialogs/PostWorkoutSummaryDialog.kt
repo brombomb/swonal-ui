@@ -13,6 +13,7 @@ import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.BarWeight
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
@@ -93,7 +94,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         // Compute KPIs (preferring server-computed volumeLb when present). Partner mode: only the
         // starter's own sets (a set with no lifter came from an older peer and counts as theirs).
         val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
-        val totalSets = ownSets.size
+        val totalSets = PerSide.loggedSetCount(ownSets)
         val totalReps = ownSets.sumOf { HistoryRules.totalReps(it.repsCompleted, it.assistedReps) }
         val totalVolLb = if (session.totalVolume > 0 && ownSets.size == session.setLogs.size) {
             session.totalVolume

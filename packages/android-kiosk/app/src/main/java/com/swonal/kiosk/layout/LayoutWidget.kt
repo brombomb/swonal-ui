@@ -160,7 +160,7 @@ enum class LayoutWidget(
         "navigate", "Previous, next, routines and exercises, and today's routine",
         LayoutLevel.Reachable(),
         rows("row", 320, 40),
-        listOf("btnWorkoutLibrary", "btnPrevExercise", "btnNextExercise", "btnTodayRoutine")
+        listOf("btnWorkoutLibrary", "btnPrevExercise", "btnNextExercise", "btnTodayRoutine", "btnFreeLiftSide")
     ),
     FINISH(
         "finish", "Finish the workout",
@@ -192,7 +192,7 @@ enum class LayoutWidget(
         "demo", "Exercise video or picture",
         LayoutLevel.Optional,
         rows("card", 330, 200),
-        listOf("formDemoCard", "btnCloseFormDemo", "stepperCenterFallback", "btnRestoreFormDemo")
+        listOf("formDemoCard", "btnCloseFormDemo", "tvCenteredStepStatus", "btnRestoreFormDemo")
     ),
     CABLE_BARS(
         "cable-bars", "How far each cable is pulled",

@@ -318,7 +318,13 @@ data class WorkoutBlockItem(
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
     val setTargets: List<SetTarget>? = null,
-    val note: String? = null
+    val note: String? = null,
+    /**
+     * Run each set as two steps, Side 1 then Side 2 (same target, weight and mode). null = follow the
+     * exercise: on for a "one-side" move ([ExerciseFields.SIDES_ONE_SIDE]), off otherwise. false opts a
+     * one-side move out (one step per set); true opts any move in. See [Units.flattenTemplateBlocks].
+     */
+    val perSide: Boolean? = null
 )
 
 @Serializable
@@ -368,7 +374,9 @@ data class RoutineStep(
     val programLoadPct: Double? = null,
     val note: String? = null,
     /** The block's setup time, on its first step only; 0 = none. */
-    val setupSeconds: Int = 0
+    val setupSeconds: Int = 0,
+    /** 1 or 2 on the two steps of a per-side set ([WorkoutBlockItem.perSide]); null on any other step. */
+    val side: Int? = null
 ) {
     // Reduced and timed steps still load personalized weights, but don't train the saved
     // rep-goal weight or use up this exercise's First Set Only allowance.
@@ -448,6 +456,8 @@ data class SetLog(
     val stepIndex: Int? = null,
     /** How long the set and the break before it took; null = not measured. */
     val timing: SetTiming? = null,
+    /** Which side of a one-side move's set (1 or 2, see [SetPlan.side]); null for any other set or an older one. */
+    val side: Int? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null
@@ -503,6 +513,8 @@ data class SetLogResponse(
      * Work-In is on but this set made no rotation (another client's log of the same set rotated
      * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
      * already be loaded, so the logging web client loads no next step. As `server-app` answers.
+     * Not for the active lifter's Side 1 set: that keeps their turn (Side 2 is theirs), see
+     * [com.swonal.kiosk.model.PerSide.keepsWorkInTurn].
      */
     val partnerTurnHeld: Boolean = false,
     /** The lifter's first counted set of this exercise (a "first", not a PR). Absent from older engines. */

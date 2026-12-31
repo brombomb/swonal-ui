@@ -1383,6 +1383,43 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a Work-In Side 1 set keeps the lifter's turn, local or remote, and Side 2 rotates`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        engine.setActiveUser(alex.id)
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        fun side(n: Int) = com.swonal.kiosk.model.SetPlan(side = n)
+
+        // A phone's Side 1 for Alex: no rotation due.
+        val remote1 = engine.logSet(session.id, alex.id, bench.id, 1, weightLb = 50.0, repsCompleted = 5, remote = true, plan = side(1))
+        assertNull(remote1.partnerRotation)
+        // The kiosk's own Side 1: Alex stays up, his set ends (reps reset), no partner weight.
+        val local1 = engine.logSet(session.id, alex.id, bench.id, 1, weightLb = 50.0, repsCompleted = 5, plan = side(1))
+        assertNull(local1.partnerRotation)
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+        assertEquals(0, engine.getSessionState().activePartnerIndex)
+        assertEquals(1, repsResetCount)
+        assertTrue(daemonWeights.isEmpty())
+
+        // Side 2 hands over, remote (due) and local (rotated).
+        val remote2 = engine.logSet(session.id, alex.id, bench.id, 1, weightLb = 50.0, repsCompleted = 5, remote = true, plan = side(2))
+        assertEquals(taylor.id, remote2.partnerRotation?.rotatedToUserId)
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+        val local2 = engine.logSet(session.id, alex.id, bench.id, 1, weightLb = 50.0, repsCompleted = 5, plan = side(2))
+        assertEquals(taylor.id, local2.partnerRotation?.rotatedToUserId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+
+        // A set with no side (a together move) rotates as before.
+        val plain = engine.logSet(session.id, taylor.id, bench.id, 2, weightLb = 50.0, repsCompleted = 5)
+        assertEquals(alex.id, plain.partnerRotation?.rotatedToUserId)
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+    }
+
+    @Test
     fun `a lifter picked while a Work-In set saves keeps their turn, with no weight or rep reset`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)

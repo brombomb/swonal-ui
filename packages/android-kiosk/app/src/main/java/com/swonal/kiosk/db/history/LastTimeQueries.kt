@@ -1,12 +1,18 @@
 package com.swonal.kiosk.db.history
 
+import com.swonal.kiosk.model.PerSide
 import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
 
 /** One set from the last workout, as logged: base weight (0 = bodyweight) and completed reps. */
-data class LastTimeSet(val weightLb: Double, val reps: Int)
+data class LastTimeSet(
+    val weightLb: Double,
+    val reps: Int,
+    /** Side 2's reps when the set was done as Side 1 ([reps]) and Side 2 at the same weight; else null. */
+    val side2Reps: Int? = null
+)
 
 /**
  * The "Last time" line's data (design §10): a lifter's sets of one exercise from the last workout
@@ -67,19 +73,30 @@ object LastTimeQueries {
 
         val sets = c.prepare(
             """
-            SELECT sl.weight_lb, sl.reps_completed
+            SELECT sl.weight_lb, sl.reps_completed, sl.side, sl.set_number, sl.block_index
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-            WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?
-              AND sl.reps_completed >= 1$live
+            WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?$live
             ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp), sl.set_number, sl.rowid
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, last.first)
             s.bindText(2, exerciseId)
             s.bindText(3, userId)
-            val out = mutableListOf<LastTimeSet>()
-            while (s.step()) out += LastTimeSet(s.getDouble(0), s.getInt(1))
-            out
+            val rows = mutableListOf<LastTimeSet>()
+            val sides = mutableListOf<PerSide.SideRow>()
+            while (s.step()) {
+                val set = LastTimeSet(s.getDouble(0), s.getInt(1))
+                val side = if (s.isNull(2)) null else s.getInt(2)
+                rows += set
+                sides += PerSide.SideRow(side, s.getInt(3), blockIndex = if (s.isNull(4)) null else s.getInt(4))
+            }
+            // Rows with no reps take part in the pairing, so no side pairs across sets, and then drop out
+            val setOf = PerSide.setOfRows(sides)
+            // Then by weight: two sides at different weights stay two entries, never re-paired with another set's
+            rows.indices.groupBy { setOf[it] to rows[it].weightLb }.values.mapNotNull { set ->
+                val lifted = set.sortedBy { sides[it].side }.map { rows[it] }.filter { it.reps >= 1 }
+                lifted.firstOrNull()?.copy(side2Reps = lifted.getOrNull(1)?.reps)
+            }
         }
         if (sets.isEmpty()) return null
 

@@ -181,6 +181,9 @@ model SetLog {
   assistedVolumeLb Float?
   // How long the set and the break before it took (src/server/setTiming.ts). Null = not measured.
   timingJson       String?
+  // Which side of a one-side move's set this was: 1 = first side, 2 = second (a routine's per-side
+  // steps, or the Free Lift side tag). Null = not a per-side set, or logged before this column existed.
+  side           Int?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
   // The set's own lifter (partner mode logs several lifters into one session). Null = an older

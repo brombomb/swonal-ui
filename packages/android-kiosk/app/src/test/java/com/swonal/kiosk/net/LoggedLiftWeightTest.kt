@@ -368,6 +368,16 @@ class LoggedLiftWeightTest {
     }
 
     @Test
+    fun `setup time replaces the rest after the last side of a one-side set, not the switch`() {
+        val item = WorkoutBlockItem(BENCH, sets = 1, targetReps = 4, targetWeightLb = 50.0, perSide = true)
+        val steps = Units.flattenTemplateBlocks(listOf(
+            WorkoutBlock(restSeconds = 45, items = listOf(item)), WorkoutBlock(restSeconds = 30, items = listOf(item), setupSeconds = 90)
+        ))
+        assertEquals(listOf(10, 90, 10, 30), steps.map { it.restSeconds })
+        assertEquals(listOf(0, 0, 90, 0), steps.map { it.setupSeconds })
+    }
+
+    @Test
     fun `a re-grip that counts nothing after the set leaves the set logged at the lift that counted`() {
         liftAndRelease(50.0, reps = 8)
         // Dialled up and the weight engaged to feel it, then let go with no rep: the held count is still the 8 at 50

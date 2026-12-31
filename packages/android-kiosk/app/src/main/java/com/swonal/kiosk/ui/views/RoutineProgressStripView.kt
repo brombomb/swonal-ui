@@ -11,7 +11,9 @@ import android.util.AttributeSet
 import android.view.View
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.MoveProgress
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.RoutineProgress
+import com.swonal.kiosk.model.SideStatus
 import com.swonal.kiosk.model.StepMark
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -24,8 +26,10 @@ import kotlin.math.min
  * whole-workout bar split by block with the step count, and the current block's moves as chips, each
  * with one marker per set (✔ logged, ● current, ○ left, – skipped, and a plain grey dot for a step passed while the set
  * logs aren't known yet). The current move's chip is highlighted. [compact] draws one line instead:
- * the whole-workout bar and a short text. Everything comes from [RoutineProgress]; this view only
- * draws it. Its height ([preferredHeightPx]) depends on [compact] alone, so the screen doesn't jump.
+ * the whole-workout bar and a short text. On a per-side step the current move's chip (and the compact
+ * line) names the side, "SIDE 1 OF 2", with a mark per side, ticked once logged; while a logged Side 1
+ * waits for the switch, an instruction banner takes the header and bar's place (compact: the line's).
+ * Everything comes from [RoutineProgress]; this view only draws it. Its height ([preferredHeightPx]) depends on [compact] alone, so the screen doesn't jump.
  */
 class RoutineProgressStripView @JvmOverloads constructor(
     context: Context,
@@ -65,6 +69,9 @@ class RoutineProgressStripView @JvmOverloads constructor(
         textSize = dp(META_TEXT)
         textAlign = Paint.Align.RIGHT
     }
+    private val sidePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = SwonalFonts.interExtraBold(context)
+    }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -88,6 +95,7 @@ class RoutineProgressStripView @JvmOverloads constructor(
         stepPaint.typeface = SwonalFonts.monoBold(context)
         namePaint.typeface = SwonalFonts.interBold(context)
         metaPaint.typeface = SwonalFonts.monoBold(context)
+        sidePaint.typeface = SwonalFonts.interExtraBold(context)
         background = newPalette.surfaceCardDrawable(density, 18f)
         invalidate()
     }
@@ -120,6 +128,15 @@ class RoutineProgressStripView @JvmOverloads constructor(
             return
         }
 
+        // The current block's moves, always in the same place.
+        val barTop = dp(PAD_V + HEADER_H + GAP)
+        val chipTop = barTop + dp(BAR_ROW_H + GAP)
+        drawChips(canvas, pr, left, right, chipTop, chipTop + dp(CHIP_H))
+        if (pr.side?.awaitingSwitch == true) {
+            drawBanner(canvas, left, right, dp(PAD_V), dp(PAD_V + HEADER_H + GAP + BAR_ROW_H))
+            return
+        }
+
         // 1. Header: block and type on the left, round (or set) on the right.
         val headerBase = dp(PAD_V) + dp(HEADER_H) * 0.5f - (headerPaint.descent() + headerPaint.ascent()) * 0.5f
         val roundText = pr.roundLabel
@@ -141,7 +158,6 @@ class RoutineProgressStripView @JvmOverloads constructor(
         }
 
         // 2. Whole-workout bar, one segment per block, then "STEP n / N".
-        val barTop = dp(PAD_V + HEADER_H + GAP)
         val barMid = barTop + dp(BAR_ROW_H) * 0.5f
         val stepText = "STEP ${pr.stepNumber} / ${pr.stepCount}" + if (pr.isLastStep) "  LAST" else ""
         stepPaint.color = if (pr.isLastStep) p.accentInk else p.textMuted
@@ -149,18 +165,64 @@ class RoutineProgressStripView @JvmOverloads constructor(
         canvas.drawText(stepText, right, stepBase, stepPaint)
         val barRight = right - stepPaint.measureText(stepText) - dp(14f)
         drawBlockBar(canvas, pr, left, barRight, barMid)
+    }
 
-        // 3. The current block's moves.
-        val chipTop = barTop + dp(BAR_ROW_H + GAP)
-        drawChips(canvas, pr, left, right, chipTop, chipTop + dp(CHIP_H))
+    /** The instruction to switch sides, on an accent box, the text as large as fits its width. */
+    private fun drawBanner(canvas: Canvas, left: Float, right: Float, top: Float, bottom: Float) {
+        val p = palette
+        rect.set(left, top, right, bottom)
+        fillPaint.color = p.accentPrimary
+        canvas.drawRoundRect(rect, dp(10f), dp(10f), fillPaint)
+        sidePaint.color = p.accentTextColor
+        sidePaint.textSize = dp(BANNER_TEXT)
+        val room = right - left - dp(16f)
+        val wanted = sidePaint.measureText(PerSide.SIDE_1_DONE)
+        if (wanted > room) sidePaint.textSize = dp(BANNER_TEXT) * max(0f, room) / wanted
+        sidePaint.textAlign = Paint.Align.CENTER
+        val base = (top + bottom) * 0.5f - (sidePaint.descent() + sidePaint.ascent()) * 0.5f
+        canvas.drawText(PerSide.SIDE_1_DONE, (left + right) * 0.5f, base, sidePaint)
+        sidePaint.textAlign = Paint.Align.LEFT
+    }
+
+    /** Two marks (side 1, side 2) then "SIDE n OF 2" from [left], centred on [midY]; returns the width used. */
+    private fun drawSide(canvas: Canvas, side: SideStatus, left: Float, midY: Float, r: Float, textSize: Float, room: Float): Float {
+        var x = left + r
+        listOf(side.side1Done, side.side2Done).forEachIndexed { i, done ->
+            val mark = when {
+                done -> StepMark.DONE
+                side.side == i + 1 -> StepMark.CURRENT
+                else -> StepMark.UPCOMING
+            }
+            drawMarker(canvas, mark, x, midY, r)
+            x += r * 2 + dp(5f)
+        }
+        val textLeft = x - r + dp(3f)
+        sidePaint.color = palette.accentInk
+        sidePaint.textSize = textSize
+        val textRoom = max(0f, left + room - textLeft)
+        val wanted = sidePaint.measureText(side.label)
+        if (wanted > textRoom) sidePaint.textSize = textSize * textRoom / wanted
+        canvas.drawText(side.label, textLeft, midY - (sidePaint.descent() + sidePaint.ascent()) * 0.5f, sidePaint)
+        return textLeft - left + sidePaint.measureText(side.label)
     }
 
     private fun drawCompact(canvas: Canvas, pr: RoutineProgress, left: Float, right: Float) {
         val midY = height * 0.5f
-        stepPaint.color = palette.textPrimary
+        val side = pr.side
+        if (side?.awaitingSwitch == true) {
+            drawBanner(canvas, left, right, dp(COMPACT_BANNER_INSET), height - dp(COMPACT_BANNER_INSET))
+            return
+        }
         val text = pr.compactLabel
+        val textLeft = right - stepPaint.measureText(text) - dp(14f)
+        var barLeft = left
+        if (side != null) {
+            val room = min((right - left) * 0.5f, max(0f, textLeft - left))
+            barLeft += drawSide(canvas, side, left, midY, dp(9f), dp(SIDE_TEXT), room) + dp(14f)
+        }
+        stepPaint.color = palette.textPrimary
         canvas.drawText(text, right, midY - (stepPaint.descent() + stepPaint.ascent()) * 0.5f, stepPaint)
-        drawBlockBar(canvas, pr, left, right - stepPaint.measureText(text) - dp(14f), midY)
+        drawBlockBar(canvas, pr, barLeft, textLeft, midY)
     }
 
     private fun drawBlockBar(canvas: Canvas, pr: RoutineProgress, left: Float, right: Float, midY: Float) {
@@ -224,11 +286,15 @@ class RoutineProgressStripView @JvmOverloads constructor(
             drawMore(canvas, "+$hiddenAfter", x1 - moreW, top, x1, bottom)
             x1 -= moreW + gap
         }
-        val chipW = (x1 - x0 - gap * (count - 1)) / count
+        // A per-side step's chip is wider when it has to be, so the side label stays large.
+        val wide = if (pr.side != null) (first until first + count).indexOfFirst { moves[it].isCurrent } else -1
+        val widths = RoutineProgress.chipWidths(x1 - x0, gap, count, wide, dp(SIDE_CHIP_W))
+        var cx = x0
         for (k in 0 until count) {
             val i = first + k
-            val cx = x0 + k * (chipW + gap)
-            drawChip(canvas, moves[i], names.getOrNull(i) ?: "", cx, top, cx + chipW, bottom)
+            val side = pr.side?.takeIf { moves[i].isCurrent }
+            drawChip(canvas, moves[i], names.getOrNull(i) ?: "", cx, top, cx + widths[k], bottom, side)
+            cx += widths[k] + gap
         }
     }
 
@@ -244,7 +310,9 @@ class RoutineProgressStripView @JvmOverloads constructor(
         metaPaint.textAlign = Paint.Align.RIGHT
     }
 
-    private fun drawChip(canvas: Canvas, move: MoveProgress, name: String, l: Float, t: Float, r: Float, b: Float) {
+    private fun drawChip(
+        canvas: Canvas, move: MoveProgress, name: String, l: Float, t: Float, r: Float, b: Float, side: SideStatus?
+    ) {
         val p = palette
         val radius = dp(12f)
         rect.set(l, t, r, b)
@@ -275,6 +343,11 @@ class RoutineProgressStripView @JvmOverloads constructor(
 
         // Markers, one per set, then "3×10" on the right if it fits.
         val rowMid = b - dp(CHIP_PAD_BOTTOM) - dp(MARKER_D) * 0.5f
+        // On a per-side step the row names the side instead: the set is the card's header's.
+        if (side != null) {
+            drawSide(canvas, side, innerL, rowMid, dp(MARKER_D) * 0.5f, dp(SIDE_TEXT), innerW)
+            return
+        }
         val meta = "${move.sets}×${move.targetReps}"
         metaPaint.color = p.textMuted
         val metaW = metaPaint.measureText(meta)
@@ -365,6 +438,8 @@ class RoutineProgressStripView @JvmOverloads constructor(
         const val MORE_W = 46f
         const val MARKER_D = 20f
         const val MIN_MARKER_D = 9f
+        const val SIDE_CHIP_W = 210f
+        const val COMPACT_BANNER_INSET = 4f
 
         // Text, in dp: the card's height is fixed, so the system font size must not grow it out of its rows
         const val HEADER_TEXT = 17f
@@ -372,5 +447,7 @@ class RoutineProgressStripView @JvmOverloads constructor(
         const val STEP_TEXT = 14f
         const val NAME_TEXT = 17f
         const val META_TEXT = 14f
+        const val SIDE_TEXT = 18f
+        const val BANNER_TEXT = 20f
     }
 }

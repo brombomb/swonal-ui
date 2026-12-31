@@ -174,7 +174,8 @@ class OffTonalStepTest {
             targetReps: Int = 10,
             mode: String = "standard",
             modifierPct: Int = 0,
-            autoWeight: Boolean = false
+            autoWeight: Boolean = false,
+            perSide: Boolean? = null
         ) {
             awaitTrue("the kiosk confirms the weight off") { repo.weightOffConfirmedForTest() }
             // An off-Tonal move shown before the start has its own load (the lowest weight put back over the motor's
@@ -193,7 +194,8 @@ class OffTonalStepTest {
                             items = listOf(
                                 WorkoutBlockItem(
                                     exerciseId = exerciseId(name), sets = 1, targetReps = targetReps,
-                                    mode = mode, modifierPct = modifierPct, targetWeightLb = lb, autoWeight = autoWeight
+                                    mode = mode, modifierPct = modifierPct, targetWeightLb = lb, autoWeight = autoWeight,
+                                    perSide = perSide
                                 )
                             )
                         )
@@ -201,7 +203,7 @@ class OffTonalStepTest {
                 )
             )
             awaitTrue("the routine started and its first step loaded") {
-                repo.uiStateFlow.value.routineSteps.size == items.size &&
+                repo.uiStateFlow.value.routineSteps.size == items.size * (if (perSide == true) 2 else 1) &&
                     repo.uiStateFlow.value.sessionState.activeSessionId != null
             }
             awaitLoadLanded(sentBefore)
@@ -342,13 +344,14 @@ class OffTonalStepTest {
                     repo.localEngine.updateExercise(stored.id, place = "off-tonal")
                 }
                 repo.refreshAppState()
-                // Rep taps are refused until the startup lock check is over
+                // start() checks the passcode lock in the background, and the rep buttons refuse taps while it does.
+                // With no daemon there is no connection to wait for below, so wait for the check itself.
                 val lockCheck = CompletableDeferred<Unit>()
                 repo.beforeLockCheckDoneForTest = { lockCheck.complete(Unit) }
                 repo.start()
                 withTimeout(15_000) {
                     lockCheck.await()
-                    while (repo.uiStateFlow.value.authChecking) delay(10)
+                    while (repo.uiStateFlow.value.authChecking) delay(20)
                 }
                 // Weight On needs a recent one, and the wait can outlast the first
                 repo.markUiHeartbeat(true)
@@ -658,6 +661,24 @@ class OffTonalStepTest {
         repo.logCompletedSet()
         awaitTrue("second prompt") { effects.any { it is KioskEffect.ConfirmReps } }
         assertEquals(30.0, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal?.suggestedWeightLb)
+    }
+
+    @Test
+    fun `a one-side off-Tonal set asks for Side 1 then Side 2, prefilled with Side 1's weight and nothing sent`() = withRepo {
+        startRoutine("Dumbbell Curl" to 40.0, perSide = true)
+        clearCommands()
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(10, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().promptId, weightLb = 30.0)
+        awaitTrue("Side 2 is shown") { repo.uiStateFlow.value.currentStep?.side == 2 }
+        effects.clear()
+        repo.logCompletedSet()
+        awaitTrue("second prompt") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(30.0, effects.filterIsInstance<KioskEffect.ConfirmReps>().single().offTonal?.suggestedWeightLb)
+        assertEquals(emptyList<Double>(), weightsSent())
+        assertTrue(commands("enable_weight").isEmpty())
+        assertEquals(listOf<Int?>(1), setsLogged().map { it.side })
     }
 
     @Test

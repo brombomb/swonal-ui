@@ -230,6 +230,30 @@ describe('Routine archive: REST, sync and MCP', () => {
     }
   });
 
+  it('refuses a companion edit that changes whether a program workout runs per side', async () => {
+    const item = {
+      ...block(exerciseId).items[0], sets: 2, autoWeight: true, targetWeightLb: 5,
+      setTargets: [{ reps: 10 }, { reps: 8 }],
+    };
+    const blocks = (perSide?: boolean) =>
+      [{ blockType: 'STRAIGHT_SET', restSeconds: 60, items: [perSide === undefined ? item : { ...item, perSide }] }];
+    const tpl = await prisma.workoutTemplate.create({
+      data: { userId: USER_ID, name: 'Program day', archivedAt: new Date(), blocksJson: JSON.stringify(blocks()) },
+    });
+    const put = (body: unknown) => fetch(`${baseUrl}/api/templates/${tpl.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Renamed', unit: 'LB', blocks: body }),
+    });
+    try {
+      expect((await put(blocks(true))).status).toBe(409);
+      expect((await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: tpl.id } })).name).toBe('Program day');
+      expect((await put(blocks())).ok).toBe(true);
+    } finally {
+      await prisma.workoutTemplate.delete({ where: { id: tpl.id } });
+    }
+  });
+
   it('lists every live routine by default with archivedAt and lastCompletedAt, newest first', async () => {
     const all = await list();
     expect(all.map((t) => t.id)).toEqual([ids.newer, ids.zulu, ids.older]);

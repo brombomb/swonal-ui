@@ -188,6 +188,13 @@ class RoutineStepDraftTest {
     }
 
     @Test
+    fun `a step keeps its Both sides or One side pick when opened and saved`() {
+        for (pick in listOf(null, true, false)) {
+            assertEquals(pick, RoutineStepDraft.fromSaved(saved(40.0).copy(perSide = pick)).toBlockItem().perSide)
+        }
+    }
+
+    @Test
     fun `a program step keeps its set prescription, note, timing and percent load when opened and saved`() {
         val targets = listOf(
             com.swonal.kiosk.model.SetTarget(reps = 8, programLoadPct = 70.0),

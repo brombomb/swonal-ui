@@ -4,6 +4,7 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.ModeCombos
+import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 
@@ -252,7 +253,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val rows = ArrayList<Row>()
     c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM($TOTAL_REPS_SQL), 0),
+        SELECT ws.id, wt.name, $STARTED_AT, ${PerSide.SET_COUNT_SQL}, COALESCE(SUM($TOTAL_REPS_SQL), 0),
                COALESCE(SUM(sl.volume_lb), 0.0),
                EXISTS(SELECT 1 FROM pr_events pe JOIN set_logs ps ON ps.id = pe.set_log_id
                       WHERE pe.session_id = ws.id AND pe.user_id = ? AND pe.exercise_id = sl.exercise_id
