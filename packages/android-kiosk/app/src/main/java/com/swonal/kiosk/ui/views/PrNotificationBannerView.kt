@@ -247,8 +247,12 @@ class PrNotificationBannerView @JvmOverloads constructor(
         if (suppressed == shouldSuppress) return
         suppressed = shouldSuppress
         if (shouldSuppress) {
-            cancelTimersAndAnimations()
+            val wasDismissing = dismissing
             dismissing = false
+            cancelTimersAndAnimations()
+            if (wasDismissing) {
+                queue.dismissCurrent()
+            }
             visibility = View.GONE
         } else {
             val active = queue.active
@@ -356,6 +360,7 @@ class PrNotificationBannerView @JvmOverloads constructor(
             .scaleY(0.97f)
             .setDuration(180L)
             .withEndAction {
+                if (!dismissing) return@withEndAction
                 dismissing = false
                 val next = queue.dismissCurrent()
                 if (next != null && !suppressed) {
@@ -430,7 +435,12 @@ class PrNotificationBannerView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        val wasDismissing = dismissing
+        dismissing = false
         cancelTimersAndAnimations()
+        if (wasDismissing) {
+            queue.dismissCurrent()
+        }
         super.onDetachedFromWindow()
     }
 }

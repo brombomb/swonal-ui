@@ -2119,7 +2119,9 @@ export function useSwonalState() {
                 typeof rawSet?.userId === 'string' && rawSet.userId === activeUserIdRef.current;
               const priorRecord =
                 isActiveUserSet && rawSet?.exerciseId
-                  ? recordsRef.current.find((p) => p.exerciseId === rawSet.exerciseId)
+                  ? recordsRef.current.find(
+                      (p) => p.exerciseId === rawSet.exerciseId && (!p.userId || p.userId === rawSet.userId)
+                    )
                   : undefined;
               const effectiveAchievements = hasExplicitAchievements
                 ? achievements
@@ -2972,14 +2974,22 @@ export function useSwonalState() {
         playEndOfSetCue(() => soundEngine.playSetComplete(activeProviderId, activeUser.id));
       }
 
+      const recordsBelongToOtherUser = recordsRef.current.some(
+        (p) => Boolean(p.userId) && p.userId !== activeUser.id
+      );
+      const priorRecordForBanner = recordsBelongToOtherUser
+        ? undefined
+        : recordsRef.current.find(
+            (p) => p.exerciseId === activeExercise.id && (!p.userId || p.userId === activeUser.id)
+          );
       const prForBanner = hasExplicitAchievements
         ? parsedPrAchievements
         : result.newPr
           ? buildFallbackPrAchievement(
               loggedWeight,
               repsCompleted,
-              recordsRef.current.find((p) => p.exerciseId === activeExercise.id)?.maxWeightLb ?? null,
-              recordsRef.current.find((p) => p.exerciseId === activeExercise.id)?.oneRepMaxEst ?? null
+              recordsBelongToOtherUser ? undefined : (priorRecordForBanner?.maxWeightLb ?? null),
+              recordsBelongToOtherUser ? undefined : (priorRecordForBanner?.oneRepMaxEst ?? null)
             )
           : [];
       if (prForBanner.length > 0) {

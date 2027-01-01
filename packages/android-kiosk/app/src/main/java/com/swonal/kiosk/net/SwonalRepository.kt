@@ -12998,13 +12998,15 @@ class SwonalRepository(
                 setLog: SetLog,
                 newPr: Boolean,
                 totalVolume: Double,
-                prAchievements: List<PrAchievementDto> = emptyList()
+                prAchievements: List<PrAchievementDto>? = null
             ) {
                 noteSessionSet(setLog)
                 emitLocalBroadcast("set_logged") {
                     put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), setLog.copy(userId = user.id)))
                     put("newPr", newPr)
-                    put("prAchievements", SwonalJson.encodeToJsonElement(ListSerializer(PrAchievementDto.serializer()), prAchievements))
+                    if (prAchievements != null) {
+                        put("prAchievements", SwonalJson.encodeToJsonElement(ListSerializer(PrAchievementDto.serializer()), prAchievements))
+                    }
                     put("exerciseName", exercise.name)
                     put("totalVolume", totalVolume)
                 }
@@ -14837,19 +14839,17 @@ class SwonalRepository(
         firstTime: Boolean,
         previousBestWeightLb: Double?,
         previousBestReps: Int?,
-        prAchievements: List<PrAchievementDto>
+        prAchievements: List<PrAchievementDto>?
     ) {
-        val achievements = when {
-            prAchievements.isNotEmpty() -> prAchievements
-            newPr || firstTime -> PrNotificationFormatter.buildFallbackAchievements(
-                weightLb = setLog.weightLb,
-                repsCompleted = setLog.repsCompleted,
-                previousBestWeightLb = previousBestWeightLb,
-                previousBestReps = previousBestReps,
-                firstTime = firstTime
-            )
-            else -> emptyList()
-        }
+        val achievements = PrNotificationFormatter.resolveAchievements(
+            prAchievements = prAchievements,
+            newPr = newPr,
+            firstTime = firstTime,
+            weightLb = setLog.weightLb,
+            repsCompleted = setLog.repsCompleted,
+            previousBestWeightLb = previousBestWeightLb,
+            previousBestReps = previousBestReps
+        )
         if (achievements.isEmpty()) return
         PrNotificationFormatter.format(
             id = setLog.id,

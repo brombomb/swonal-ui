@@ -356,6 +356,34 @@ object PrNotificationFormatter {
         )
     }
 
+    /**
+     * Resolves PR achievements for a logged set.
+     *
+     * When [prAchievements] is non-null (including an explicit empty list), it came from a
+     * structured-PR-aware engine and is authoritative — never synthesize a fallback PR from
+     * [newPr] / [firstTime] / [previousBestWeightLb]. Only when [prAchievements] is null
+     * (omitted by an older backend) do we fall back to [buildFallbackAchievements].
+     */
+    fun resolveAchievements(
+        prAchievements: List<PrAchievementDto>?,
+        newPr: Boolean,
+        firstTime: Boolean,
+        weightLb: Double,
+        repsCompleted: Int,
+        previousBestWeightLb: Double? = null,
+        previousBestReps: Int? = null
+    ): List<PrAchievementDto> {
+        if (prAchievements != null) return prAchievements
+        if (!newPr && !firstTime) return emptyList()
+        return buildFallbackAchievements(
+            weightLb = weightLb,
+            repsCompleted = repsCompleted,
+            previousBestWeightLb = previousBestWeightLb,
+            previousBestReps = previousBestReps,
+            firstTime = firstTime
+        )
+    }
+
     /** Fallback when connected to an older backend that only returns `newPr = true`. */
     fun buildFallbackAchievements(
         weightLb: Double,
@@ -375,7 +403,7 @@ object PrNotificationFormatter {
                         (repsCompleted - previousBestReps).toDouble()
                     } else null,
                     unit = "reps",
-                    firstTime = firstTime || previousBestReps == null
+                    firstTime = firstTime
                 )
             )
         }
@@ -383,18 +411,54 @@ object PrNotificationFormatter {
         val prev1Rm = if (previousBestWeightLb != null && previousBestReps != null && previousBestWeightLb > 0.0 && previousBestReps > 0) {
             round(Units.estimateEpley1Rm(previousBestWeightLb, previousBestReps) * 10.0) / 10.0
         } else null
+        if (firstTime) {
+            return listOf(
+                PrAchievementDto(
+                    type = if (repsCompleted > 1) PrNotificationType.ONE_REP_MAX.wireType else PrNotificationType.MAX_WEIGHT.wireType,
+                    value = if (repsCompleted > 1) est1Rm else weightLb,
+                    previousBest = null,
+                    delta = null,
+                    unit = "lb",
+                    firstTime = true
+                )
+            )
+        }
+        if (previousBestWeightLb != null && previousBestWeightLb > 0.0) {
+            val out = ArrayList<PrAchievementDto>(2)
+            if (prev1Rm != null && est1Rm > prev1Rm + 0.05) {
+                out.add(
+                    PrAchievementDto(
+                        type = PrNotificationType.ONE_REP_MAX.wireType,
+                        value = est1Rm,
+                        previousBest = prev1Rm,
+                        delta = round((est1Rm - prev1Rm) * 10.0) / 10.0,
+                        unit = "lb",
+                        firstTime = false
+                    )
+                )
+            }
+            if (weightLb > previousBestWeightLb + 0.05) {
+                out.add(
+                    PrAchievementDto(
+                        type = PrNotificationType.MAX_WEIGHT.wireType,
+                        value = weightLb,
+                        previousBest = previousBestWeightLb,
+                        delta = round((weightLb - previousBestWeightLb) * 10.0) / 10.0,
+                        unit = "lb",
+                        firstTime = false
+                    )
+                )
+            }
+            if (out.isNotEmpty()) return out
+        }
         return listOf(
             PrAchievementDto(
                 type = if (repsCompleted > 1) PrNotificationType.ONE_REP_MAX.wireType else PrNotificationType.MAX_WEIGHT.wireType,
                 value = if (repsCompleted > 1) est1Rm else weightLb,
-                previousBest = if (firstTime) null else (if (repsCompleted > 1) prev1Rm else previousBestWeightLb),
-                delta = if (!firstTime) {
-                    val prev = if (repsCompleted > 1) prev1Rm else previousBestWeightLb
-                    val cur = if (repsCompleted > 1) est1Rm else weightLb
-                    if (prev != null && cur > prev) round((cur - prev) * 10.0) / 10.0 else null
-                } else null,
+                previousBest = null,
+                delta = null,
                 unit = "lb",
-                firstTime = firstTime || previousBestWeightLb == null
+                firstTime = false
             )
         )
     }

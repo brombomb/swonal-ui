@@ -1,6 +1,8 @@
 package com.swonal.kiosk.ui.views
 
 import com.swonal.kiosk.model.PrAchievementDto
+import com.swonal.kiosk.model.SetLogResponse
+import com.swonal.kiosk.model.SwonalJson
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -295,5 +297,80 @@ class PrNotificationModelTest {
         assertEquals(0, queue.queuedCount)
         assertFalse(queue.enqueue(third))
         assertNull(queue.active)
+    }
+
+    @Test
+    fun `resolveAchievements treats explicit empty prAchievements as authoritative and only falls back when null`() {
+        val explicitEmpty = PrNotificationFormatter.resolveAchievements(
+            prAchievements = emptyList(),
+            newPr = true,
+            firstTime = true,
+            weightLb = 100.0,
+            repsCompleted = 8,
+            previousBestWeightLb = 90.0,
+            previousBestReps = 8
+        )
+        assertTrue(explicitEmpty.isEmpty())
+
+        val legacyOmitted = PrNotificationFormatter.resolveAchievements(
+            prAchievements = null,
+            newPr = true,
+            firstTime = false,
+            weightLb = 80.0,
+            repsCompleted = 2,
+            previousBestWeightLb = 75.0,
+            previousBestReps = 20
+        )
+        assertEquals(listOf("max_weight"), legacyOmitted.map { it.type })
+        assertEquals(80.0, legacyOmitted[0].value)
+        assertEquals(75.0, legacyOmitted[0].previousBest)
+        assertEquals(5.0, legacyOmitted[0].delta)
+        assertFalse(legacyOmitted[0].firstTime)
+
+        val unknownHistory = PrNotificationFormatter.resolveAchievements(
+            prAchievements = null,
+            newPr = true,
+            firstTime = false,
+            weightLb = 80.0,
+            repsCompleted = 2,
+            previousBestWeightLb = null,
+            previousBestReps = null
+        )
+        assertEquals(1, unknownHistory.size)
+        assertFalse(unknownHistory[0].firstTime)
+        assertNull(unknownHistory[0].previousBest)
+
+        val baseSetJson = """"setLog":{"id":"s1","sessionId":"sess1","exerciseId":"ex1","setNumber":1,"weightLb":100.0,"repsCompleted":8,"volumeLb":800.0,"timestamp":"2026-01-01T00:00:00Z"}"""
+        val decodedExplicitEmpty = SwonalJson.decodeFromString(
+            SetLogResponse.serializer(),
+            """{$baseSetJson,"newPr":true,"prAchievements":[]}"""
+        )
+        assertNotNull(decodedExplicitEmpty.prAchievements)
+        assertTrue(decodedExplicitEmpty.prAchievements!!.isEmpty())
+        assertTrue(
+            PrNotificationFormatter.resolveAchievements(
+                prAchievements = decodedExplicitEmpty.prAchievements,
+                newPr = decodedExplicitEmpty.newPr,
+                firstTime = decodedExplicitEmpty.firstTime,
+                weightLb = decodedExplicitEmpty.setLog.weightLb,
+                repsCompleted = decodedExplicitEmpty.setLog.repsCompleted
+            ).isEmpty()
+        )
+
+        val decodedLegacyOmitted = SwonalJson.decodeFromString(
+            SetLogResponse.serializer(),
+            """{$baseSetJson,"newPr":true}"""
+        )
+        assertNull(decodedLegacyOmitted.prAchievements)
+        assertEquals(
+            1,
+            PrNotificationFormatter.resolveAchievements(
+                prAchievements = decodedLegacyOmitted.prAchievements,
+                newPr = decodedLegacyOmitted.newPr,
+                firstTime = decodedLegacyOmitted.firstTime,
+                weightLb = decodedLegacyOmitted.setLog.weightLb,
+                repsCompleted = decodedLegacyOmitted.setLog.repsCompleted
+            ).size
+        )
     }
 }
