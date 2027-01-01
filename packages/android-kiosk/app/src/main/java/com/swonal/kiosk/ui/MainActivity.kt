@@ -392,7 +392,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.label = "LEFT"
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
-        if (screen.hiddenCards.isNotEmpty()) applyWorkoutLayout(layoutGate.applied)
+        applyWorkoutLayout(layoutGate.applied)
         wireClickListeners()
         installDeviceMuteTouchTarget()
 

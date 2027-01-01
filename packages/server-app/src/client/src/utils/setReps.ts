@@ -294,6 +294,8 @@ export class SetRepTracker {
   private held = 0;
   /** The held reps from before the weight was last turned back on, when the set counts on from them. */
   private carried = 0;
+  /** Corrected pre-pause rep count (`setReps` at resume), kept separate from raw `carried` board accounting. */
+  private carriedPausedReps = 0;
   /** What this engagement counted on the previous frame: 0 between engagements. */
   private lastCounted = 0;
   private lastWeightOn = false;
@@ -325,7 +327,7 @@ export class SetRepTracker {
 
   /** The reps of `setReps` from before a pause; 0 for a set counted in one go. */
   get pausedReps(): number {
-    return this.carried;
+    return this.carriedPausedReps;
   }
 
   /**
@@ -358,10 +360,12 @@ export class SetRepTracker {
           continueBelow !== null &&
           this.setReps < continueBelow &&
           sameLoad(this.released, load);
+        const prePauseReps = continues ? this.setReps : 0;
         if (!continues && (this.held > 0 || this.released !== null)) {
           this.adj = 0;
         }
         this.carried = continues ? this.held : 0;
+        this.carriedPausedReps = prePauseReps;
         this.released = null;
       }
       this.held = this.carried + counted;
@@ -396,6 +400,7 @@ export class SetRepTracker {
     this.held = 0;
     this.adj = 0;
     this.carried = 0;
+    this.carriedPausedReps = 0;
     this.lastCounted = 0;
     this.released = null;
     this.gen += 1;

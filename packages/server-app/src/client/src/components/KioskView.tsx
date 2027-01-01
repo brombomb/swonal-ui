@@ -233,6 +233,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     confirmRepCount,
     cancelRepConfirm,
     setRepCount,
+    setLogPending,
     adjustSetReps,
     resetReps,
     finishActiveWorkout,
@@ -3579,6 +3580,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         repCount={setRepCount}
         targetReps={currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null}
         weightEnabled={telemetry.weight_enabled}
+        logPending={setLogPending}
         accentTextColor={accentTextColor}
         onAdjust={adjustSetReps}
         onClose={() => setRepAdjustOpen(false)}

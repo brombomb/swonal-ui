@@ -7,6 +7,7 @@ interface RepAdjustDialogProps {
   repCount: number;
   targetReps?: number | null;
   weightEnabled: boolean;
+  logPending?: boolean;
   accentTextColor: string;
   onAdjust: (delta: number) => void;
   onClose: () => void;
@@ -21,6 +22,7 @@ export const RepAdjustDialog: React.FC<RepAdjustDialogProps> = ({
   repCount,
   targetReps,
   weightEnabled,
+  logPending = false,
   accentTextColor,
   onAdjust,
   onClose,
@@ -39,6 +41,7 @@ export const RepAdjustDialog: React.FC<RepAdjustDialogProps> = ({
   }, [open, weightEnabled, onClose]);
 
   const presets = repAdjustPresets(targetReps);
+  const controlsDisabled = weightEnabled || logPending;
 
   return (
     <dialog
@@ -69,7 +72,7 @@ export const RepAdjustDialog: React.FC<RepAdjustDialogProps> = ({
       <div className="flex items-center justify-between gap-4 mb-4">
         <button
           type="button"
-          disabled={weightEnabled || repCount <= 0}
+          disabled={controlsDisabled || repCount <= 0}
           onClick={() => onAdjust(-1)}
           aria-label="Remove a rep from this set"
           className="elevated-pill min-w-[72px] min-h-[56px] rounded-2xl font-mono font-black text-2xl disabled:opacity-35"
@@ -84,7 +87,7 @@ export const RepAdjustDialog: React.FC<RepAdjustDialogProps> = ({
         </div>
         <button
           type="button"
-          disabled={weightEnabled || repCount >= MAX_LOGGED_REPS}
+          disabled={controlsDisabled || repCount >= MAX_LOGGED_REPS}
           onClick={() => onAdjust(1)}
           aria-label="Add a rep to this set"
           className="elevated-pill min-w-[72px] min-h-[56px] rounded-2xl font-mono font-black text-2xl disabled:opacity-35"
@@ -100,7 +103,7 @@ export const RepAdjustDialog: React.FC<RepAdjustDialogProps> = ({
             <button
               key={val}
               type="button"
-              disabled={weightEnabled}
+              disabled={controlsDisabled}
               onClick={() => {
                 const delta = val - repCount;
                 if (delta !== 0) onAdjust(delta);

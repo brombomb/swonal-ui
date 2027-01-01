@@ -573,6 +573,32 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       feed(frame(0, true, 45));
       expect(feed(frame(1, true, 45))).toBe(1);
     });
+
+    it('preserves the corrected pre-pause count in pausedReps separately from raw carried reps', () => {
+      // Positive correction before resume: 5 raw + 2 adj = 7 pre-pause, +1 resumed = 8 total, 7 paused.
+      const tPlus = new SetRepTracker();
+      engagement(tPlus, 5, 10);
+      expect(tPlus.adjust(2)).toBe(true);
+      expect(tPlus.setReps).toBe(7);
+      expect(engagement(tPlus, 1, 10)).toBe(8);
+      expect(tPlus.pausedReps).toBe(7);
+
+      // Negative correction before resume: 5 raw - 2 adj = 3 pre-pause, +1 resumed = 4 total, 3 paused.
+      const tMinus = new SetRepTracker();
+      engagement(tMinus, 5, 10);
+      expect(tMinus.adjust(-2)).toBe(true);
+      expect(tMinus.setReps).toBe(3);
+      expect(engagement(tMinus, 1, 10)).toBe(4);
+      expect(tMinus.pausedReps).toBe(3);
+
+      // Replacement at a different load clears pausedReps.
+      expect(engagement(tMinus, 2, 10, { ...LOAD, target_weight_lb: 45 })).toBe(2);
+      expect(tMinus.pausedReps).toBe(0);
+
+      // Reset also clears pausedReps.
+      tPlus.reset();
+      expect(tPlus.pausedReps).toBe(0);
+    });
   });
 
   it('works the same with a board that keeps the count at weight off', () => {

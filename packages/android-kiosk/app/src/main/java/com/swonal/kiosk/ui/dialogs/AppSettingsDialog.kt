@@ -893,7 +893,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val screenCard = createSurfaceCard()
         screenCard.addView(makeCardHeading(
             "Workout Screen — ${activeUser?.name ?: "Active Lifter"}",
-            "Show, shrink or hide the optional cards. WEIGHT OFF, the cable bars, ±weight, rest timer, safety banners, Complete & Log Set and the modes always stay. Changes show once the weight is off."
+            "Show, shrink or hide the optional cards. WEIGHT OFF, ±weight, rest timer, safety banners, Complete & Log Set and the modes always stay. Changes show once the weight is off."
         ))
         // For the whole kiosk (WorkoutScreenStyle); MainActivity rebuilds the screen once it can.
         val layoutNames = com.swonal.kiosk.model.WorkoutScreenStyle.ALL.associate { style ->
