@@ -1900,10 +1900,13 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val live = frame.weightEnabled && !frame.snapshot && !frame.linkLost
-                        val moved = armTrace.onFrame(
-                            frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime()
-                        )
-                        if (moved) binding.armGraphs.show(armTrace)
+                        // Shown only in a layout that has them; any other screen does no work for them
+                        if (binding.armGraphs.visibility == View.VISIBLE) {
+                            val moved = armTrace.onFrame(
+                                frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime()
+                            )
+                            if (moved) binding.armGraphs.show(armTrace)
+                        }
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
