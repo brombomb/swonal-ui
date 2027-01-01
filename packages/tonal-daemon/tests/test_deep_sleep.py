@@ -152,6 +152,7 @@ class Tablet:
         monkeypatch.setattr(mb, "SLEEP_WAKE_PORT_WAIT_SEC", 0.3)
         monkeypatch.setattr(mb, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
         monkeypatch.setattr(mb, "TIMED_OFF_REPLY_WAIT_SEC", 0.1, raising=False)
+        monkeypatch.setattr(mb, "SLEEP_PROFILE_QUIET_SEC", 0.05, raising=False)
         monkeypatch.setattr(mb, "TIMED_OFF_OWED_SEC", 0.2, raising=False)
         # raising=False: the race tests must also run against a daemon without the grace.
         monkeypatch.setattr(mb, "SLEEP_SCREEN_OFF_GRACE_SEC", 0.3, raising=False)
@@ -328,7 +329,30 @@ async def test_a_lost_minimum_profile_is_written_once_more(tablet, monkeypatch):
     assert tablet.first.held.base_tenths_lb == MIN_LB * 10
 
 
-@pytest.mark.parametrize("wait", ["echo", "sample"])
+async def test_a_late_echo_does_not_confirm_a_lost_minimum_profile(tablet, monkeypatch):
+    """Nor if the heavier load after it was never echoed: the sleep's own write waits it out."""
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_QUIET_SEC", 0.4)
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 0.2)
+    await tablet.bridge.initialize()
+    original = tablet.bridge.disengage_and_confirm
+
+    async def then_a_load_gets_in(**kwargs):
+        tablet.first.echo = lambda profile: None
+        confirmed = await original(**kwargs)
+        await tablet.bridge.set_target_weight(60.0)
+        tablet.first.takes_profile = lambda profile: False
+        late = (mb_profile(MIN_LB), mb.MSG_PROFILE_ECHO)  # of the disengage's own write
+        threading.Timer(0.15, tablet.first.deliver, late).start()
+        return confirmed
+
+    monkeypatch.setattr(tablet.bridge, "disengage_and_confirm", then_a_load_gets_in)
+    with pytest.raises(SleepRefused, match="minimum-weight profile .unknown"):
+        await tablet.switcher.sleep_motor()
+    assert tablet.first.held.base_tenths_lb == 600
+    assert not tablet.first.closed
+
+
+@pytest.mark.parametrize("wait", ["quiet", "echo", "sample"])
 @pytest.mark.parametrize("what", ["wake", "weight off"])
 async def test_a_wake_or_weight_off_ends_the_waits_after_the_profile_write(
     tablet, monkeypatch, wait, what
@@ -336,6 +360,10 @@ async def test_a_wake_or_weight_off_ends_the_waits_after_the_profile_write(
     monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 5.0)
     monkeypatch.setattr(mb, "SLEEP_FRESH_SAMPLE_WAIT_SEC", 5.0)
     await tablet.bridge.initialize()
+    written = 2
+    if wait == "quiet":
+        monkeypatch.setattr(mb, "SLEEP_PROFILE_QUIET_SEC", 5.0)
+        written = 1  # the opening disengage's own alone
     tablet.log.clear()
     minimum = ("configure_resistance", MIN_LB)
 
@@ -349,8 +377,8 @@ async def test_a_wake_or_weight_off_ends_the_waits_after_the_profile_write(
 
     tablet.first.echo = echo
     sleep = asyncio.ensure_future(tablet.switcher.sleep_motor())
-    assert await _wait_for(lambda: _writes(tablet.log, "first").count(minimum) == 2)
-    await asyncio.sleep(0.05)
+    assert await _wait_for(lambda: _writes(tablet.log, "first").count(minimum) == written)
+    await asyncio.sleep(0.3 if wait == "quiet" else 0.05)
     assert not sleep.done()
     tablet.log.clear()
     started = time.monotonic()

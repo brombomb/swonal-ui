@@ -139,6 +139,9 @@ SLEEP_FRESH_SAMPLE_WAIT_SEC = 0.5
 # writes it. A Tonal V1 echoed all 54 profile writes in one day's log, after 146 ms at the latest.
 SLEEP_PROFILE_ECHO_WAIT_SEC = 0.5
 SLEEP_PROFILE_WRITES = 2
+# Before that, how long after any earlier profile write: its echo has come by then, or never will,
+# so it can't pass for the echo of the sleep's own write.
+SLEEP_PROFILE_QUIET_SEC = PROFILE_ECHO_LATE_SEC
 # Turns the tablet's screen on, and with it the motor board's USB power (KEYCODE_WAKEUP: does
 # nothing if it is on already).
 SCREEN_ON_COMMAND = ("su", "-c", "input keyevent 224")
@@ -1354,6 +1357,12 @@ class _ProfileEchoTracker:
         write of the same bytes, and the latest may be lost. For Deep sleep, which relies on it."""
         with self._lock:
             return self._state == PROFILE_ECHO_CONFIRMED and not self._other_since_confirmed
+
+    @property
+    def since_write(self) -> float:
+        """Seconds since the latest profile write on this link started; infinite before any."""
+        with self._lock:
+            return float("inf") if self._sent_ts is None else self._clock() - self._sent_ts
 
     def snapshot(self) -> dict:
         """The /health ``profile_echo`` object."""
@@ -6434,6 +6443,10 @@ class MotorBridge:
             getattr(ctrl, "set_profile", None)
         ):
             raise SleepRefused("Sleep refused: the motor takes no resistance profile")
+        while self._profile_echo.since_write < SLEEP_PROFILE_QUIET_SEC:
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            await asyncio.sleep(0.01)
         for _ in range(SLEEP_PROFILE_WRITES):
             try:
                 await self._send_minimum_profile_unlocked(ctrl)
