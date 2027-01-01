@@ -252,6 +252,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[], isOneSide: IsOneSi
           accessory: item.accessory ?? null,
           autoWeight: item.autoWeight === true,
           side,
+          programSide: item.programSide,
         });
       }
     };

@@ -77,6 +77,8 @@ type Block = {
     autoWeight: boolean;
     programLoadPct?: number;
     accessory: string | null;
+    /** 'left' or 'right' from the library row; display only. */
+    programSide?: 'left' | 'right';
   }>;
 };
 
@@ -91,6 +93,16 @@ function splitTrailingRests(blocks: Block[]) {
 
 export function libraryBlocks(input: unknown, accessories: Map<string, string>) {
   return splitTrailingRests(groupedLibraryBlocks(input, accessories));
+}
+
+function programSide(raw: string | null | undefined) {
+  const side = raw?.trim().toLowerCase();
+  return side === 'left' || side === 'right' ? side : undefined;
+}
+
+// Blocks as generated before items kept their row's side, serialized as a slot stores them.
+function withoutRowSides(blocks: Block[]): Block[] {
+  return JSON.parse(JSON.stringify(blocks, (key, value) => (key === 'programSide' ? undefined : value)));
 }
 
 function target(item: Block['items'][number]): SetTarget {
@@ -139,6 +151,7 @@ function groupedLibraryBlocks(input: unknown, accessories: Map<string, string>, 
       autoWeight: cable,
       programLoadPct: cable ? (row.weightPercentage ?? (row.warmUp === 1 ? 60 : 100)) : undefined,
       accessory: ['HANDLES', 'BAR', 'ROPE'].includes(accessory) ? accessory : null,
+      programSide: programSide(row.side),
     };
     const blockType = row.warmUp === 1 ? 'WARMUP' : 'STRAIGHT_SET';
     const prior = last?.items[last.items.length - 1];
@@ -286,13 +299,15 @@ export async function upgradeLibrarySlots() {
       // Android serializes absent optional fields as null. Compare equivalent
       // prescriptions without changing the stored value used by the write guard.
       const saved: Block[] = JSON.parse(old.blocksJson, (key, value) =>
-        value === null && (['sourceSet','programLoadPct','setTargets','note'].includes(key)) ? undefined : value,
+        value === null && (['sourceSet','programLoadPct','setTargets','note','programSide'].includes(key)) ? undefined : value,
       );
-      if (saved.some((b) => b.items.some((item) => item.setTargets))) continue;
       const rows = await readProgramLibrary(undefined, day.workoutId);
-      const grouped = groupedLibraryBlocks(rows, gear, false);
       const blocks = libraryBlocks(rows, gear);
       if (isDeepStrictEqual(saved, JSON.parse(JSON.stringify(blocks)))) continue;
+      // Only the rows' sides are missing (set targets included): fill them in.
+      const unsided = isDeepStrictEqual(saved, withoutRowSides(blocks));
+      if (!unsided && saved.some((b) => b.items.some((item) => item.setTargets))) continue;
+      const grouped = withoutRowSides(groupedLibraryBlocks(rows, gear, false));
       const legacy = grouped.map((b) => ({
         ...b,
         items: b.items.map(({ sourceSet, autoWeight, programLoadPct, ...i }) => ({
@@ -309,6 +324,7 @@ export async function upgradeLibrarySlots() {
         JSON.stringify(grouped, (key, value) => (key === 'sourceSet' ? undefined : value)),
       );
       if (
+        !unsided &&
         !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(splitTrailingRests(grouped)))) &&
         !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(grouped))) &&
         !isDeepStrictEqual(saved, prior) &&

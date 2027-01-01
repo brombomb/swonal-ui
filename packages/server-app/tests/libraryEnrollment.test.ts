@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { programMode } from '../src/programModes';
 import { libraryBlocks } from '../src/server/services/libraryEnrollment';
+import { WorkoutItemSchema } from '../src/server/mcp/mcpServer';
 
 it('keeps source order, time and rest, refuses missing exercises and preserves program modes', () => {
   const lift = {
@@ -104,4 +105,22 @@ it('keeps circuit position and drop-set provenance without expanding rounds twic
   );
   expect(steps[0].items).toHaveLength(1);
   expect(steps[0].items[0].sourceSet).toBe('Block 2 · Round 3 · Set 2/2 · Drop Set (V1 Burnout)');
+});
+
+it('keeps the side of a left or right row on its item without adding steps', () => {
+  const row = {
+    position: 1, block: 1, movement: 'Row', exerciseId: 'x', matchMethod: 'name',
+    reps: 10, seconds: null, warmUp: 0,
+  };
+  const rows = [
+    { ...row, side: 'Left' },
+    { ...row, position: 2, side: 'right' },
+    { ...row, position: 3, side: 'Both' },
+    { ...row, position: 4 },
+  ];
+  const items = libraryBlocks(rows, new Map([['x', 'HANDLES']])).flatMap((b) => b.items);
+  expect(items.map((i) => [i.sets, i.programSide])).toEqual([
+    [1, 'left'], [1, 'right'], [1, undefined], [1, undefined],
+  ]);
+  expect(WorkoutItemSchema.parse({ ...items[0], exerciseId: '00000000-0000-4000-8000-000000000001', targetSeconds: undefined }).programSide).toBe('left');
 });

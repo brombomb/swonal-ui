@@ -103,6 +103,8 @@ export const WorkoutItemSchema = z.object({
   autoWeight: z.boolean().optional().catch(undefined),
   // Per-side steps: null/absent = follow the exercise's sides (one-side moves run both sides).
   perSide: z.boolean().nullish().catch(undefined).describe(PER_SIDE_DESCRIPTION),
+  // A library program row's side, shown while lifting; kept so web edits don't drop it. Never splits sets.
+  programSide: z.enum(['left', 'right']).nullish().catch(undefined),
 }).refine(item => !item.setTargets || item.setTargets.length === item.sets, 'Provide exactly one target per set.')
   .refine(item => item.autoWeight || (item.programLoadPct == null && !item.setTargets?.some(t => t.programLoadPct != null)),
     'Program load percentages require AUTO weight.');

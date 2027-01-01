@@ -89,7 +89,7 @@ import {
   switchSidesHint,
 } from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesTag } from '../utils/sidesLabel';
+import { programSideTag, sidesOf, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
@@ -2858,7 +2858,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             <summary className="cursor-pointer font-bold">View set targets</summary>
                             {targetsComplete ? flattenTemplateBlocks(tpl.blocks, oneSideLookup(exercises)).map(step => (
                               <p key={step.stepIndex} className="mt-1">
-                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber}{step.side ? ` · Side ${step.side}` : ''} · {[
+                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber}{step.side ? ` · Side ${step.side}` : programSideTag(step) ? ` · ${programSideTag(step)}` : ''} · {[
                                   step.targetSeconds && `${step.targetSeconds} sec`,
                                   (!step.targetSeconds || step.targetReps > 1) && `${step.targetReps} reps`,
                                   step.programLoadPct != null && `${step.programLoadPct}%`,

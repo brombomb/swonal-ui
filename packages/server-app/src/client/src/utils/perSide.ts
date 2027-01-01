@@ -1,6 +1,6 @@
 import type { Exercise, RoutineStep } from '../types';
 import { isTimedOnly } from './setPlan';
-import { sidesRepsSuffix, type Sides } from './sidesLabel';
+import { programSideTag, sidesRepsSuffix, type Sides } from './sidesLabel';
 
 /**
  * Per-side steps: each set of a one-side move runs as two steps, Side 1 then Side 2, with the same
@@ -89,20 +89,22 @@ export function perSideToStore(
  * step per set (`perSide: false`). Same as the kiosk's SidesLabel.setLine.
  */
 export function routineSetLine(
-  step: Pick<RoutineStep, 'setNumber' | 'totalSetsInItem' | 'targetReps' | 'side' | 'targetSeconds'>,
+  step: Pick<RoutineStep, 'setNumber' | 'totalSetsInItem' | 'targetReps' | 'side' | 'targetSeconds' | 'programSide'>,
   sides: Sides | null = null,
 ): string {
+  const rowSide = programSideTag(step);
   // A side's target is per side already, so it gets no sides wording. A set by time alone shows no reps.
   const reps = isTimedOnly(step)
     ? null
-    : `${step.targetReps} reps${step.side ? '' : sidesRepsSuffix(step.targetReps, sides)}`;
+    : `${step.targetReps} reps${step.side || rowSide ? '' : sidesRepsSuffix(step.targetReps, sides)}`;
   const target = [reps, step.targetSeconds ? `${step.targetSeconds} sec` : null].filter(Boolean).join(' ');
-  return `Set ${step.setNumber} of ${step.totalSetsInItem}${step.side ? ` • Side ${step.side} of 2` : ''} • Target ${target}`;
+  return `Set ${step.setNumber} of ${step.totalSetsInItem}${step.side ? ` • Side ${step.side} of 2` : ''}${rowSide ? ` • ${rowSide}` : ''} • Target ${target}`;
 }
 
-/** " • Side 2" for an Up next line, '' for a step without a side. */
-export function upNextSideSuffix(step: Pick<RoutineStep, 'side'> | null | undefined): string {
-  return step?.side ? ` • Side ${step.side}` : '';
+/** " • Side 2" (or a program row's " • Left side") for an Up next line, '' for a step without a side. */
+export function upNextSideSuffix(step: Pick<RoutineStep, 'side' | 'programSide'> | null | undefined): string {
+  const rowSide = programSideTag(step);
+  return step?.side ? ` • Side ${step.side}` : rowSide ? ` • ${rowSide}` : '';
 }
 
 /**
