@@ -1899,15 +1899,7 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
-                        val live = frame.weightEnabled && !frame.snapshot && !frame.linkLost
-                        // Shown only in a layout that has them; any other screen does no work for them
-                        if (binding.armGraphs.visibility == View.VISIBLE) {
-                            val moved = armTrace.onFrame(
-                                frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime(),
-                                corrected = repo.setRepAdjustmentFlow.value != 0
-                            )
-                            if (moved) binding.armGraphs.show(armTrace)
-                        }
+                        updateArmGraphs(frame)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
@@ -2901,6 +2893,17 @@ class MainActivity : AppCompatActivity() {
         if (!layoutGate.offer(screen.over(ui.workoutLayout), weightEngaged = !mayChange)) return coachChanged
         applyWorkoutLayout(layoutGate.applied)
         return true
+    }
+
+    /** The arm graphs' next frame. Only in a layout that has them: any other screen does no work for them. */
+    private fun updateArmGraphs(frame: TelemetryFrame) {
+        if (binding.armGraphs.visibility != View.VISIBLE) return
+        val repo = app.repository
+        val moved = armTrace.onFrame(
+            frame, frame.weightEnabled && !frame.snapshot && !frame.linkLost, repo.setRepCountFlow.value,
+            repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime(), corrected = repo.setRepAdjustmentFlow.value != 0
+        )
+        if (moved) binding.armGraphs.show(armTrace)
     }
 
     /**
