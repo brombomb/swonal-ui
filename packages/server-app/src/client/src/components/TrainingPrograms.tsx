@@ -434,7 +434,10 @@ function WeeklyCalendar({
           const slots = dates.flatMap((d, index) => (d === date ? [index] : []));
           const extras = Object.entries(plan.run?.extras ?? {}).filter(([, day]) => date === day);
           const hasWorkout = slots.length > 0 || extras.length > 0;
-          const allDone = slots.length > 0 && slots.every((idx) => plan.history?.[idx] && !plan.history[idx].skipped);
+          const allDone =
+            slots.length > 0 &&
+            extras.length === 0 &&
+            slots.every((idx) => plan.history?.[idx] && !plan.history[idx].skipped);
           const isToday = date === today;
           const isSelected = date === activeDay;
           return (
