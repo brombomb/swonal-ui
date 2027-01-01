@@ -102,6 +102,9 @@ export function useProgramInterval(
     if (res.cue === 'tick') soundEngine.playCountdownTick(false);
     else if (res.cue === 'final') soundEngine.playCountdownTick(true);
     applySnapshot(res.state);
+    if (res.workCompletedNow) {
+      onWorkCompleteRef.current?.();
+    }
   }, [applySnapshot]);
 
   const skipCountIn = useCallback(() => {

@@ -197,4 +197,24 @@ describe('TimedSetMachine', () => {
     expect(disengaged.state.phase).toBe('paused');
     expect(disengaged.state.displaySeconds).toBe(25);
   });
+
+  it('completes expired work when Pause arrives after workDeadlineMs before next tick', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('expired-pause', 30, false, false);
+
+    // Start 30s on-Tonal timer at 1000ms (deadline 31000ms)
+    m.tick(1000, { weightEnabled: true, hardwareConnected: true, resting: false });
+
+    // Pause arrives at 31001ms before next tick -> should complete, not stick at 1s paused
+    const paused = m.startOrToggle(31001);
+    expect(paused.state.phase).toBe('completed');
+    expect(paused.state.displaySeconds).toBe(0);
+    expect(paused.cue).toBe('final');
+    expect(paused.workCompletedNow).toBe(true);
+
+    // Subsequent engaged ticks stay completed
+    const nextTick = m.tick(32000, { weightEnabled: true, hardwareConnected: true, resting: false });
+    expect(nextTick.state.phase).toBe('completed');
+    expect(nextTick.state.displaySeconds).toBe(0);
+  });
 });

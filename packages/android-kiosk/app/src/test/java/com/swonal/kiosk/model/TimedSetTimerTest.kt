@@ -219,4 +219,23 @@ class TimedSetTimerTest {
         assertEquals(31_000L, done.workCompletedAtMs)
         assertEquals(31_000L, controller.completedTimestampMs())
     }
+
+    @Test
+    fun `pause arriving after workDeadlineMs completes expired work instead of sticking at 1s`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("expired-pause", targetSeconds = 30, isOffTonal = false, blocked = false)
+
+        controller.tick(nowMs = 1_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        // Deadline is 31_000L; Pause arrives at 31_001L before the next tick
+        val result = controller.startOrToggle(nowMs = 31_001L)
+        assertEquals(TimedSetPhase.COMPLETED, result.state.phase)
+        assertEquals("0s", result.state.formattedSeconds())
+        assertEquals(TimedSetCue.FINAL, result.cue)
+        assertEquals(31_000L, result.workCompletedAtMs)
+
+        // Subsequent engaged ticks stay COMPLETED (never stuck in PAUSED at 1s)
+        val afterTick = controller.tick(nowMs = 32_000L, weightEnabled = true, hardwareConnected = true, resting = false, blocked = false)
+        assertEquals(TimedSetPhase.COMPLETED, afterTick.state.phase)
+        assertEquals("0s", afterTick.state.formattedSeconds())
+    }
 }

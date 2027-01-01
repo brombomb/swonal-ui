@@ -157,7 +157,18 @@ export class TimedSetMachine {
       // Primary action during count-in skips straight to work countdown with start cue.
       return this.skipCountIn(nowMs);
     } else if (this.phase === 'work') {
-      this.pausedRemainingMs = Math.max(1, this.workDeadlineMs - nowMs);
+      const remMs = this.workDeadlineMs - nowMs;
+      if (remMs <= 0) {
+        this.phase = 'completed';
+        this.workDeadlineMs = 0;
+        this.pausedRemainingMs = 0;
+        this.manualStartedOnTonal = false;
+        this.manualPaused = false;
+        this.lastCuedPhase = 'work';
+        this.lastCuedSecond = 0;
+        return { state: this.snapshot(nowMs), cue: 'final', workCompletedNow: true };
+      }
+      this.pausedRemainingMs = remMs;
       this.workDeadlineMs = 0;
       this.phase = 'paused';
       this.manualStartedOnTonal = false;

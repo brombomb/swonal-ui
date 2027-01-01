@@ -42,7 +42,7 @@ export function ProgramInterval({
   const dashOffset = circumference * (1 - Math.max(0, Math.min(1, progress)));
 
   return (
-    <div className={`flex items-center ${compact ? 'gap-2.5' : 'gap-4'}`}>
+    <div className={`flex flex-wrap items-center ${compact ? 'gap-2.5' : 'gap-4'}`}>
       <div className="flex flex-col items-start">
         <p
           className={`uppercase tracking-widest font-bold ${compact ? 'text-[10px]' : 'text-xs'}`}

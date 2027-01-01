@@ -164,7 +164,23 @@ class TimedSetController(
                 return skipCountIn(nowMs)
             }
             TimedSetPhase.WORK -> {
-                val remMs = (workDeadlineMs - nowMs).coerceAtLeast(1L)
+                val remMs = workDeadlineMs - nowMs
+                if (remMs <= 0L) {
+                    val finishedAtMs = workDeadlineMs
+                    phase = TimedSetPhase.COMPLETED
+                    workDeadlineMs = 0L
+                    pausedRemainingMs = 0L
+                    completedAtMs = finishedAtMs
+                    manualStartedOnTonal = false
+                    manualPaused = false
+                    lastCuedPhase = TimedSetPhase.WORK
+                    lastCuedSecond = 0
+                    return TimedSetTickResult(
+                        state = snapshot(nowMs),
+                        cue = TimedSetCue.FINAL,
+                        workCompletedAtMs = finishedAtMs
+                    )
+                }
                 pausedRemainingMs = remMs
                 workDeadlineMs = 0L
                 phase = TimedSetPhase.PAUSED
