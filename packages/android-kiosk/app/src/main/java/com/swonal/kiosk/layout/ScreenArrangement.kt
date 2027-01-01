@@ -33,9 +33,9 @@ enum class ScreenPart(val viewId: String) {
  */
 object ScreenArrangement {
     sealed class Result {
-        /** All of [ScreenPart], top to bottom. */
-        data class Parts(val order: List<ScreenPart>) : Result()
-        data class Built(val plan: ScreenPlan) : Result()
+        /** All of [ScreenPart], top to bottom. [rules]: the widgets with a `when` ([ScreenLayout.rules]). */
+        data class Parts(val order: List<ScreenPart>, val rules: Map<LayoutWidget, Set<WhenCondition>> = emptyMap()) : Result()
+        data class Built(val plan: ScreenPlan, val rules: Map<LayoutWidget, Set<WhenCondition>> = emptyMap()) : Result()
         data class NotYet(val reason: String) : Result()
     }
 
@@ -65,7 +65,14 @@ object ScreenArrangement {
         ScreenPart.DOCK to listOf(row(LayoutWidget.MUSIC), row(LayoutWidget.AUDIO))
     )
 
-    fun of(layout: ScreenLayout): Result {
+    /** A `when` takes no part in what is drawn where: the screen is the one without it, and the rules come along. */
+    fun of(layout: ScreenLayout): Result = when (val drawn = place(layout.withoutRules())) {
+        is Result.Parts -> drawn.copy(rules = layout.rules)
+        is Result.Built -> drawn.copy(rules = layout.rules)
+        is Result.NotYet -> drawn
+    }
+
+    private fun place(layout: ScreenLayout): Result {
         if (layout.freeLift != layout.guided) return Result.NotYet("it is different in Free Lift")
         notDrawn(layout.weightControl)?.let { return Result.NotYet(it) }
         val screens = layout.guided

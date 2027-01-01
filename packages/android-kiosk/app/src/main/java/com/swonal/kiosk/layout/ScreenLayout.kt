@@ -7,7 +7,12 @@ sealed class LayoutItem {
     abstract val minWidthDp: Int
     abstract val minHeightDp: Int
 
-    data class Widget(val widget: LayoutWidget, val version: WidgetVersion = widget.defaultVersion) : LayoutItem() {
+    /** [whenAll]: the file's `when`, the conditions that must all hold for the widget to be seen; empty: always. */
+    data class Widget(
+        val widget: LayoutWidget,
+        val version: WidgetVersion = widget.defaultVersion,
+        val whenAll: Set<WhenCondition> = emptySet()
+    ) : LayoutItem() {
         override val minWidthDp: Int get() = version.minWidthDp
         override val minHeightDp: Int get() = version.minHeightDp
     }
@@ -121,4 +126,34 @@ data class ScreenLayout(
     val freeLiftChanges: LayoutScreens? = null
 ) {
     val freeLift: LayoutScreens = guided.with(freeLiftChanges)
+
+    /** The different `when`s each widget has across all places and moments; none counts as an empty one. */
+    private fun ruleSets(): Map<LayoutWidget, List<Set<WhenCondition>>> =
+        listOf(guided, freeLift)
+            .flatMap { screens -> LayoutMoment.values().flatMap { screens.at(it).items } }
+            .filterIsInstance<LayoutItem.Widget>()
+            .groupBy({ it.widget }, { it.whenAll })
+            .mapValues { it.value.distinct() }
+
+    /** The `when` to draw for each widget that has one. A widget has one view, so only one that is the same everywhere. */
+    val rules: Map<LayoutWidget, Set<WhenCondition>>
+        get() = ruleSets().mapNotNull { (widget, sets) -> sets.singleOrNull()?.takeIf { it.isNotEmpty() }?.let { widget to it } }.toMap()
+
+    /** Widgets whose `when` differs between places or moments: not drawn, so they are always shown. */
+    val mixedRules: List<LayoutWidget> get() = ruleSets().filterValues { it.size > 1 }.keys.toList()
+
+    /** This layout with no `when` anywhere: what is checked and placed, so a rule can't move or resize anything. */
+    fun withoutRules(): ScreenLayout =
+        copy(guided = guided.withoutRules(), freeLiftChanges = freeLiftChanges?.withoutRules())
+
+    private fun LayoutScreens.withoutRules(): LayoutScreens =
+        LayoutScreens(areas.withoutRules(), moments.mapValues { it.value.withoutRules() })
+
+    private fun AreaSet.withoutRules(): AreaSet = copy(rows = rows.mapValues { (_, list) ->
+        list.map { row ->
+            LayoutRow(row.columns.map { column ->
+                column.map { if (it is LayoutItem.Widget) it.copy(whenAll = emptySet()) else it }
+            })
+        }
+    })
 }
