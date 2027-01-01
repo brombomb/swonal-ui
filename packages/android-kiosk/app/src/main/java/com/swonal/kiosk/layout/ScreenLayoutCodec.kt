@@ -27,7 +27,8 @@ sealed class LayoutParseResult {
  * load, four things are passed over with a warning: an unknown key at the top of the file, an unknown key on a widget
  * or panel (it is shown without what the key asks), a widget this app doesn't have (a required one is then caught as
  * missing) and a version it doesn't have (the usual one is drawn). Everything else unknown refuses the file, so that
- * typing mistakes are found. Of `screens`, only `workout` is read.
+ * typing mistakes are found. Of `screens`, only `workout` is read. A `when` with a condition this app doesn't know,
+ * or in a place that has no rules, is passed over with a warning too: the widget is shown.
  *
  * The file is read in two steps. First its shape and names, here; only when those are right, the rules
  * ([ScreenLayoutChecker]): what has to be on the screen, and whether it fits.
@@ -56,6 +57,9 @@ object ScreenLayoutCodec {
     )
 
     private const val WORKOUT = "workout"
+
+    /** Where a widget can have a `when`. */
+    private val RULE_AREAS = listOf(LayoutArea.UPPER, LayoutArea.LOWER, LayoutArea.BOTTOM)
 
     /** Screens the format has a name for, that this app doesn't draw from a file. */
     private val OTHER_SCREENS = listOf("profile", "home", "summary")
@@ -130,9 +134,14 @@ object ScreenLayoutCodec {
             if (problems.isNotEmpty()) return rejected()
 
             val layout = ScreenLayout(id, name, version, author, control, guided, freeLift)
-            val broken = ScreenLayoutChecker.problems(layout)
+            // Without the rules: a `when` changes nothing about what is where or how much room it takes.
+            val placed = layout.withoutRules()
+            val broken = ScreenLayoutChecker.problems(placed)
             return if (broken.isEmpty()) {
-                LayoutParseResult.Ok(layout, warnings.toList() + ScreenLayoutChecker.warnings(layout))
+                layout.mixedRules.forEach {
+                    warnings += "`${it.id}` has a different `when` in different places or moments, which isn't drawn yet, so it is always shown."
+                }
+                LayoutParseResult.Ok(layout, warnings.toList() + ScreenLayoutChecker.warnings(placed))
             } else {
                 problems += broken
                 rejected()
@@ -349,7 +358,7 @@ object ScreenLayoutCodec {
          */
         private fun widget(element: JsonElement, where: String, area: LayoutArea?): LayoutItem.Widget? {
             val obj = element as? JsonObject
-            if (obj != null) ignoredKeys(obj, setOf("widget", "version"), where, obj["widget"].text())
+            if (obj != null) ignoredKeys(obj, setOf("widget", "version", "when"), where, obj["widget"].text())
             val id = (if (obj != null) obj["widget"] else element).text()
                 ?: return problem("$where: each entry is a widget's name, `{ \"widget\": …, \"version\": … }` or `{ \"panel\": …, \"opens\": [ … ] }`.", null)
             if (id in WEIGHT_NAMES) {
@@ -361,7 +370,8 @@ object ScreenLayoutCodec {
                     closest(id, LayoutWidget.values().map { it.id })
                 return null
             }
-            if (obj == null || isAbsent(obj["version"])) return LayoutItem.Widget(widget)
+            val rule = if (obj == null || isAbsent(obj["when"])) emptySet() else rule(obj.getValue("when"), widget, area, where)
+            if (obj == null || isAbsent(obj["version"])) return LayoutItem.Widget(widget, whenAll = rule)
             val asked = obj["version"].text() ?: return problem("$where: the version of `$id` must be its name, in quotes.", null)
             val version = widget.version(asked) ?: run {
                 // A version that fits where this one was asked for. With none, the problem that follows says where it fits.
@@ -369,11 +379,50 @@ object ScreenLayoutCodec {
                 if (fits != null) warnings += "$where: `$id` has no version `${shown(asked)}` in this swonal, so it's drawn as `${fits.id}`."
                 fits ?: widget.defaultVersion
             }
-            return LayoutItem.Widget(widget, version)
+            return LayoutItem.Widget(widget, version, rule)
+        }
+
+        /** The conditions of a widget's `when`, or none where the widget is to be shown all the same. */
+        private fun rule(element: JsonElement, widget: LayoutWidget, area: LayoutArea?, where: String): Set<WhenCondition> {
+            val ignored = when {
+                widget.level != LayoutLevel.Optional -> "a widget a layout has to have is always shown."
+                area == null -> "a widget in a panel is always shown."
+                area !in RULE_AREAS -> "it only works in ${oneOf(RULE_AREAS.map { it.id }, "and", "`")}."
+                else -> null
+            }
+            if (ignored != null) {
+                warnings += "$where: `when` on `${widget.id}` was ignored: $ignored"
+                return emptySet()
+            }
+            val parts = (element as? JsonArray) ?: listOf(element)
+            // A later swonal may write more than names here, such as `{ "not": "arms-off" }`: shown, like an unknown name.
+            val (newer, plain) = parts.partition { it is JsonObject || it is JsonArray }
+            val names = plain.map { it.text() }
+            if (parts.isEmpty() || names.any { it == null }) {
+                return problem(
+                    "$where: `when` on `${widget.id}` must be a condition's name, such as \"even-lift\", or a list of names. " +
+                        "Fix it, or remove `when`.", emptySet()
+                )
+            }
+            if (newer.isNotEmpty()) {
+                warnings += "$where: `when` on `${widget.id}` has a condition in a form this swonal doesn't know, so the widget is always shown."
+                return emptySet()
+            }
+            val known = WhenCondition.values().map { it.id }
+            val unknown = names.filterNotNull().filter { WhenCondition.fromId(it) == null }
+            unknown.forEach {
+                warnings += "$where: this swonal doesn't know the condition `${shown(it)}` in `when` on `${widget.id}`, " +
+                    "so the widget is always shown." + closest(it, known)
+            }
+            // Any of a list is enough, and one that can't be told may hold: showing is safer than hiding.
+            return if (unknown.isEmpty()) names.mapNotNull { WhenCondition.fromId(it!!) }.toSet() else emptySet()
         }
 
         private fun panel(area: LayoutArea, obj: JsonObject, where: String): LayoutItem? {
-            ignoredKeys(obj, setOf("panel", "opens"), where, obj["panel"].text())
+            if (!isAbsent(obj["when"])) {
+                warnings += "$where: `when` on a panel was ignored: its button is always shown."
+            }
+            ignoredKeys(obj, setOf("panel", "opens", "when"), where, obj["panel"].text())
             if (area == LayoutArea.EDGES) return problem("$where: a panel's button can't go there.", null)
             val label = label(obj["panel"], "$where: a panel's name", MAX_LABEL_LENGTH)
             val list = obj["opens"] as? JsonArray

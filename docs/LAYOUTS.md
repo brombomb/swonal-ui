@@ -20,6 +20,7 @@ Unknown code has no place on a machine whose motors pull 200 lb. So add-ons come
 
 - [The idea in one minute](#the-idea-in-one-minute)
 - [Screens and moments](#screens-and-moments)
+- [When a widget is seen](#when-a-widget-is-seen)
 - [Areas](#areas)
 - [The weight control](#the-weight-control)
 - [Widgets](#widgets): what you can put on the screen, and what's required
@@ -35,7 +36,7 @@ Unknown code has no place on a machine whose motors pull 200 lb. So add-ons come
 1. A layout describes one or more **screens**. Only `workout` is used so far.
 2. A screen has named **areas**, and on `workout` the **weight control**.
 3. You put **widgets** (rep count, demo, rest timer...) into areas, or one tap away in a **panel**.
-4. You can change what an area shows at each **moment**: setting up, ready, lifting, logging, resting.
+4. You can change what an area shows at each **moment**: setting up, ready, lifting, logging, resting. A widget can also have a rule for [when it is seen](#when-a-widget-is-seen).
 5. The app checks the file before using it, and says in plain words what's wrong.
 
 Weight, rep counting, saving and safety stay in one shared place in the app. A layout never talks to the motor. Each lifter's own show and hide settings stay, on top of the layout they pick.
@@ -96,6 +97,34 @@ The two share one space of the arm setup's size, so nothing else on the screen m
 Free Lift can have its own differences too, for example session history where a routine shows what's next.
 
 **Planned:** when a layout has more screens than `workout`, the weight coming on (or an unknown state) on any of them will bring up WEIGHT OFF at once.
+
+## When a widget is seen
+
+**Today.** A moment says which part of the set you're in. `when` is one more yes or no on top, for one widget.
+
+```text
+"lower": [[{ "widget": "symmetry", "when": "even-lift" }, "speed"]]
+{ "widget": "up-next", "when": ["arms-off", "arms-moving"] }
+```
+
+With a list, **any** of them is enough.
+
+<!-- GENERATED:conditions -->
+| Condition | Holds when |
+| --- | --- |
+| `arms-off` | The arms aren't known to be in place for this move, as in the `setup` moment. Also with no live reading. Not on a move done off the Tonal |
+| `arms-moving` | An arm reads unlocked. Not without a live reading |
+| `even-lift` | The move works both arms together: not alternating, not one side at a time, not off the Tonal. Also when no exercise is picked |
+<!-- /GENERATED:conditions -->
+
+- A widget that isn't seen can't be tapped or read out. **Its room stays**, so nothing moves or changes size. A row with a card keeps its card.
+- `when` only works on optional widgets that sit in `upper`, `lower` or `bottom`. Anywhere else it is ignored, and the widget is shown. It can't hide the weight control or a warning.
+- A lifter's own setting to hide a card still wins.
+- `arms-off` waits as the `setup` moment does: the arms have to read right for a second before the widget goes. It comes back at once.
+- A widget has one rule. If a file gives it different ones in different places or moments, that isn't drawn yet, and it is always shown.
+- An older swonal that passes over unknown keys on a widget opens such a file, and shows the widget all the time.
+
+**Planned:** more conditions, such as a rest that has run out or a button that shows and hides a group, "not" and "all of".
 
 ## Areas
 
@@ -332,6 +361,15 @@ It lists every mistake it finds: first those in the names and the shape of the f
 - a version this swonal doesn't have is drawn as one that fits the area. If the widget has none that does, the file is refused.
 
 Any other unknown name or key refuses the file, so typing mistakes are found.
+
+**About `when`**, these also only warn, and the widget is shown:
+
+- a condition this swonal doesn't have. The warning names it, and what you may have meant.
+- a condition that is more than a name, for example `{ "not": "arms-off" }` from a later swonal
+- `when` on a widget you must have, on a panel or a widget in one, or in `top`, `left`, `right` or `edges`
+- a widget with different rules in different places or moments
+
+A `when` that is an empty list, a number, or true or false refuses the file.
 
 **Planned:** when a later swonal adds a required widget, older layouts won't be refused. The app will put it in its usual place until the layout is updated.
 

@@ -292,11 +292,11 @@ class ScreenLayoutCodecTest {
         fun read(text: String) = (ScreenLayoutCodec.parse(text) as LayoutParseResult.Ok).layout.guided
         fun bottom(entry: String) = file(areaChanges = mapOf("bottom" to "[$entry]"))
         val plain = bottom("\"up-next\"")
-        val newer = bottom("""{ "widget": "up-next", "when": ["rest-over", { "not": "data-on" }], "verson": "row" }""")
+        val newer = bottom("""{ "widget": "up-next", "style": ["rest-over", { "not": "data-on" }], "verson": "row" }""")
         assertEquals(read(plain), read(newer))
         assertEquals(
             listOf(
-                "`areas`, `bottom`: `when` on `up-next` isn't something this swonal reads, so it was ignored.",
+                "`areas`, `bottom`: `style` on `up-next` isn't something this swonal reads, so it was ignored.",
                 "`areas`, `bottom`: `verson` on `up-next` isn't something this swonal reads, so it was ignored. Did you mean `version`?"
             ),
             warnings(newer) - warnings(plain)
@@ -304,13 +304,13 @@ class ScreenLayoutCodecTest {
 
         fun left(extra: String, inside: String = "\"records\"") =
             file(areaChanges = mapOf("left" to """[{ "panel": "More", "opens": [$inside]$extra }]"""))
-        val panel = left(""", "icon": "x", "widget": "summary" """, """{ "widget": "records", "when": "data-on" }""")
+        val panel = left(""", "icon": "x", "widget": "summary" """, """{ "widget": "records", "dim": "data-on" }""")
         assertEquals(read(left("")), read(panel))
         assertEquals(
             listOf(
                 "`areas`, `left`: `icon` on `More` isn't something this swonal reads, so it was ignored.",
                 "`areas`, `left`: `widget` on `More` isn't something this swonal reads, so it was ignored.",
-                "`areas`, `left`, panel \"More\": `when` on `records` isn't something this swonal reads, so it was ignored."
+                "`areas`, `left`, panel \"More\": `dim` on `records` isn't something this swonal reads, so it was ignored."
             ),
             warnings(panel) - warnings(left(""))
         )

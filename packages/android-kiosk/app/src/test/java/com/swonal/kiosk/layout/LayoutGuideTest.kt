@@ -47,6 +47,7 @@ class LayoutGuideTest {
                 listOf("Widget", "Shows", "Versions", "Areas", "Smallest size (dp)"),
                 optional.map { listOf("`${it.id}`", it.shows, code(it.versions.map { v -> v.id }), areas(it), size(it)) }
             ),
+            "conditions" to table(listOf("Condition", "Holds when"), WhenCondition.values().map { listOf("`${it.id}`", it.shows) }),
             "styles" to table(listOf("Style", "What it's like", "Status"), WeightStyle.values().map { listOf("`${it.id}`", it.shows, it.status) })
         )
     }

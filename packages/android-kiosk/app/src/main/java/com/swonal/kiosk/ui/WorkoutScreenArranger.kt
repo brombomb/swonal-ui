@@ -28,6 +28,9 @@ class BuiltScreen(
     /** Building it failed part way, so the views may be half moved: inflate the screen again. */
     val broken: Boolean = false
 ) {
+    /** The widgets with a `when`; null for a layout without one. */
+    var gates: WhenGates? = null
+
     val restRule: RestRule get() = plan?.restRule ?: RestRule.AS_TODAY
     /** Whether the demo card shows, as on today's screen; not when the demo only takes over [armDemo]. */
     val showsDemo: Boolean get() = armDemo == null && (plan == null || LayoutWidget.DEMO !in plan.omitted)
@@ -56,10 +59,12 @@ object WorkoutScreenArranger {
                     is ScreenArrangement.Result.NotYet -> drawn.reason
                     is ScreenArrangement.Result.Parts -> {
                         binding.mainColumn.arrange(drawn.order.map { binding.view(it) })
+                        if (drawn.rules.isNotEmpty()) screen.gates = WhenGates(binding, drawn.rules, null)
                         null
                     }
                     is ScreenArrangement.Result.Built -> {
                         screen = WorkoutScreenBuilder(binding, drawn.plan).build()
+                        if (drawn.rules.isNotEmpty()) screen.gates = WhenGates(binding, drawn.rules, screen.armDemo)
                         null
                     }
                 }

@@ -9,7 +9,7 @@ import android.view.View
 class ArmDemoCell(
     private val space: View,
     private val diagram: View,
-    private val demo: View,
+    val demo: View,
     private val tap: View
 ) {
     val onScreen: Boolean get() = space.isShown
