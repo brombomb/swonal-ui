@@ -2114,7 +2114,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return false
         synchronized(telemetryLock) {
             prefs.startsLow = enabled
-            turnWeights.clear()
+            clearTurnWeightsLocked()
             updateButtonEngageHoldLocked()
         }
         return true
@@ -9643,7 +9643,7 @@ class SwonalRepository(
         // A cutout already reported for this lift: remembered, never adjusted
         val noted = if (lift.autoStep && !lift.safetyCutout && cutouts.isCutout(lift.liftId)) lift.copy(safetyCutout = true) else lift
         val gated = firstSetGatedLocked(noted)
-        if (gated.routineTargetReps == null) turnWeights[gated.lifterId to gated.exerciseId] = gated.weightLb
+        if (gated.routineTargetReps == null) noteTurnWeightLocked(gated)
         if (gated.autoStep) lastAutoLift = gated
         if (rememberedCache.note(gated)) publishRememberedAccessoriesLocked()
         rememberSaves.enqueue(gated)
@@ -10459,11 +10459,29 @@ class SwonalRepository(
      * [SwonalPreferences.startsLow] lifters taking turns go on at that, not at a remembered weight. Guarded by
      * [telemetryLock].
      */
-    private val turnWeights = HashMap<Pair<String, String>, Double>()
+    private val turnWeights = HashMap<Pair<String, String>, TurnWeight>()
+
+    /** [liftId]: the lift ([liftSeq]) it was lifted in. */
+    private class TurnWeight(val weightLb: Double, val liftId: Long)
+
+    /** The last lift before the exercise shown was picked: one saved late is none of its turns. Guarded by [telemetryLock]. */
+    private var turnsAfterLift = 0L
+
+    private fun clearTurnWeightsLocked() {
+        turnWeights.clear()
+        turnsAfterLift = liftSeq.get()
+    }
+
+    /** Under [telemetryLock]: never over a newer lift's, which one saved late can follow. */
+    private fun noteTurnWeightLocked(lift: RememberedLift) {
+        if (lift.liftId <= turnsAfterLift) return
+        val key = lift.lifterId to lift.exerciseId
+        if ((turnWeights[key]?.liftId ?: 0L) <= lift.liftId) turnWeights[key] = TurnWeight(lift.weightLb, lift.liftId)
+    }
 
     /** Under [telemetryLock]: the Free Lift weight for a lifter whose turn it is; null leaves it to the caller's own rule. */
     private fun turnWeightLocked(userId: String, exerciseId: String): Double? =
-        if (prefs.startsLow) turnWeights[userId to exerciseId] ?: _uiStateFlow.value.weightLimits.minLb
+        if (prefs.startsLow) turnWeights[userId to exerciseId]?.weightLb ?: _uiStateFlow.value.weightLimits.minLb
         else rememberedCache.freeLift(userId, exerciseId)?.weightLb
 
     /** The motor's lowest weight in standard, asked for by nobody: only with the weight off, owed while the link is down. */
@@ -12209,7 +12227,7 @@ class SwonalRepository(
             // Only a committed native selection supersedes the pending Companion classification.
             onApplied = {
                 reducedProgramSet = null
-                turnWeights.clear()
+                clearTurnWeightsLocked()
             },
             afterChange = {
                 resetReps()

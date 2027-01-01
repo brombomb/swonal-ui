@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -191,6 +192,32 @@ class StartsLowTest {
         until("alex's turn") { repo.localEngine.getSessionState().activeUserId == "u-alex" && weights().isNotEmpty() }
         settle()
         assertEquals(setOf(50.0), weights().toSet())
+    }
+
+    @Test
+    fun `a set saved after the exercise was picked again is none of its turns`() = low {
+        pick("ex-row")
+        repo.setPartnerMode(true)
+        until("turns on") { repo.uiStateFlow.value.sessionState.partnerModeEnabled }
+        lift(50.0, 5)
+        val saving = CompletableDeferred<Unit>()
+        val picked = CompletableDeferred<Unit>()
+        repo.beforeSetSaveForTest = { saving.complete(Unit); picked.await() }
+        repo.logCompletedSet()
+        saving.await()
+        repo.beforeSetSaveForTest = null
+        pick("ex-bench")
+        pick("ex-row")
+        picked.complete(Unit)
+        until("blake's turn") { repo.localEngine.getSessionState().activeUserId == "u-blake" }
+        settle()
+        repo.refreshAppState()
+        lift(30.0, 5)
+        clear()
+        repo.logCompletedSet()
+        until("alex's turn") { repo.localEngine.getSessionState().activeUserId == "u-alex" && weights().isNotEmpty() }
+        settle()
+        assertEquals(setOf(5.0), weights().toSet())
     }
 
     @Test

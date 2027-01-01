@@ -604,7 +604,9 @@ class MainActivity : AppCompatActivity() {
     private var onScreen = false
 
     /** Where the weight may come on ([com.swonal.kiosk.net.SwonalRepository.setDialOnScreen]). */
-    private fun syncDialOnScreen() = app.repository.setDialOnScreen(onScreen && overDial.isEmpty())
+    private fun syncDialOnScreen() = app.repository.setDialOnScreen(
+        onScreen && overDial.isEmpty() && binding.mediaStageOverlay.visibility != View.VISIBLE
+    )
 
     override fun onStart() {
         super.onStart()
@@ -695,6 +697,7 @@ class MainActivity : AppCompatActivity() {
         if (canExpand) {
             if (overlay.visibility != View.VISIBLE) {
                 overlay.visibility = View.VISIBLE
+                syncDialOnScreen()
             }
             val item = snap.currentItem
             binding.tvMediaStageSource.text = snap.sourceName.uppercase().ifBlank { "MEDIA STAGE" }
@@ -727,6 +730,7 @@ class MainActivity : AppCompatActivity() {
             app.mediaStageController.detachPlayerView(binding.mediaStagePlayerView)
             if (overlay.visibility != View.GONE) {
                 overlay.visibility = View.GONE
+                syncDialOnScreen()
             }
         }
         renderMusicDock(app.repository.uiStateFlow.value)
