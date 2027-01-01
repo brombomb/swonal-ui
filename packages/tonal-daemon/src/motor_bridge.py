@@ -1264,6 +1264,8 @@ class _ProfileEchoTracker:
         self._echo: Optional[bytes] = None
         self._echo_ts: Optional[float] = None
         self._mismatch_warned = False  # a mismatch was reported for the latest write
+        # An earlier write's echo came after the one that confirmed the latest: see held_confirmed.
+        self._other_since_confirmed = False
 
     def reset(self, owner: Any = None) -> None:
         with self._lock:
@@ -1287,6 +1289,7 @@ class _ProfileEchoTracker:
         self._sent = payload
         self._sent_ts = self._clock()
         self._state = PROFILE_ECHO_UNKNOWN
+        self._other_since_confirmed = False
         self._echo = None  # the echo shown is always one since the latest write
         self._echo_ts = None
         self._mismatch_warned = False
@@ -1323,7 +1326,9 @@ class _ProfileEchoTracker:
                 and self._sent_ts is not None
                 and now - self._sent_ts < PROFILE_ECHO_LATE_SEC
             ):
+                self._other_since_confirmed = True
                 return False, None  # a late echo of an earlier write: says nothing of the latest
+            self._other_since_confirmed = False
             self._echo = echo
             self._echo_ts = now
             if len(echo) != PROFILE_ECHO_LEN:
@@ -1341,6 +1346,14 @@ class _ProfileEchoTracker:
     def state(self) -> str:
         with self._lock:
             return self._state
+
+    @property
+    def held_confirmed(self) -> bool:
+        """``confirmed``, and no other profile's echo has come since the one that said so. Echoes
+        come in the order of the writes, so another one after it means that it answered an earlier
+        write of the same bytes, and the latest may be lost. For Deep sleep, which relies on it."""
+        with self._lock:
+            return self._state == PROFILE_ECHO_CONFIRMED and not self._other_since_confirmed
 
     def snapshot(self) -> dict:
         """The /health ``profile_echo`` object."""
@@ -6435,6 +6448,8 @@ class MotorBridge:
         rx = _rx_order_of(ctrl)
         deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
         while rx is None or not rx.after(getattr(ctrl, "telemetry", None), after_write):
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
             if rx is None or time.monotonic() >= deadline:
                 raise SleepRefused("Sleep refused: no motor telemetry after the profile write")
             await asyncio.sleep(0.01)
@@ -6447,7 +6462,7 @@ class MotorBridge:
         """Waits a moment for the board to echo the profile just written. Raises SleepRefused as
         soon as something else stops the sleep."""
         deadline = time.monotonic() + SLEEP_PROFILE_ECHO_WAIT_SEC
-        while self._profile_echo.state != PROFILE_ECHO_CONFIRMED:
+        while not self._profile_echo.held_confirmed:
             if self._sleep_entry_must_stop():
                 self._check_ready_to_sleep()
             if time.monotonic() >= deadline:
@@ -6457,11 +6472,12 @@ class MotorBridge:
 
     def _check_sleep_profile(self) -> None:
         """Raise SleepRefused unless the board's newest echo is the profile written last. Without
-        one the board may still hold the lifter's last weight, for a press nobody watches."""
-        state = self._profile_echo.state
-        if state != PROFILE_ECHO_CONFIRMED:
+        one the board may still hold the lifter's last weight, for a press nobody watches. Asked
+        again after the Timed Weight Off answers: every echo of an earlier write is in by then."""
+        if not self._profile_echo.held_confirmed:
             raise SleepRefused(
-                "Sleep refused: the board did not confirm the minimum-weight profile (%s)" % state
+                "Sleep refused: the board did not confirm the minimum-weight profile (%s)"
+                % self._profile_echo.state
             )
 
     def _sleep_entry_must_stop(self) -> bool:

@@ -328,18 +328,70 @@ async def test_a_lost_minimum_profile_is_written_once_more(tablet, monkeypatch):
     assert tablet.first.held.base_tenths_lb == MIN_LB * 10
 
 
-async def test_a_wake_ends_the_wait_for_the_profiles_echo(tablet, monkeypatch):
+@pytest.mark.parametrize("wait", ["echo", "sample"])
+@pytest.mark.parametrize("what", ["wake", "weight off"])
+async def test_a_wake_or_weight_off_ends_the_waits_after_the_profile_write(
+    tablet, monkeypatch, wait, what
+):
     monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 5.0)
+    monkeypatch.setattr(mb, "SLEEP_FRESH_SAMPLE_WAIT_SEC", 5.0)
     await tablet.bridge.initialize()
-    tablet.first.echo = lambda profile: None
+    tablet.log.clear()
+    minimum = ("configure_resistance", MIN_LB)
+
+    def echo(profile):
+        if _writes(tablet.log, "first").count(minimum) < 2:
+            return profile.encode()  # the opening disengage's own write
+        if wait == "sample":
+            tablet.first.streaming = False
+            return profile.encode()
+        return None
+
+    tablet.first.echo = echo
     sleep = asyncio.ensure_future(tablet.switcher.sleep_motor())
-    assert await _wait_for(lambda: len(_writes(tablet.log, "first")) >= 2)
-    await asyncio.sleep(0.1)
+    assert await _wait_for(lambda: _writes(tablet.log, "first").count(minimum) == 2)
+    await asyncio.sleep(0.05)
+    assert not sleep.done()
+    tablet.log.clear()
     started = time.monotonic()
-    await tablet.bridge.wake_from_sleep("test")
-    with pytest.raises(SleepRefused, match="wake was asked for"):
+    if what == "wake":
+        await tablet.bridge.wake_from_sleep("test")
+    else:
+        await tablet.bridge.disable_resistance()
+        assert "disable_resistance" in _writes(tablet.log, "first")
+    with pytest.raises(SleepRefused):
         await sleep
     assert time.monotonic() - started < 1.0
+    assert minimum not in _writes(tablet.log, "first")
+    assert not tablet.first.closed
+
+
+async def test_an_earlier_writes_echo_does_not_confirm_a_lost_minimum_profile(tablet):
+    """The 5 lb echo on its way is from before the lifter's 60 lb, whose echo comes right after."""
+    await tablet.bridge.initialize()
+    await tablet.bridge.set_target_weight(60.0)
+    sixty = mb_profile(60.0)
+    tablet.first.takes_profile = lambda profile: False
+    answers = tablet.first.answers
+
+    def timed_off_answers(kind, reply):
+        if kind == "timed_on":
+            tablet.first.deliver(sixty, mb.MSG_PROFILE_ECHO)
+        return [reply]
+
+    tablet.first.answers = timed_off_answers
+    original = tablet.bridge._send_minimum_profile_unlocked
+
+    async def lost_but_an_old_echo_comes(ctrl):
+        written = await original(ctrl)
+        tablet.first.deliver(mb_profile(MIN_LB), mb.MSG_PROFILE_ECHO)
+        return written
+
+    tablet.bridge._send_minimum_profile_unlocked = lost_but_an_old_echo_comes
+    with pytest.raises(SleepRefused, match="minimum-weight profile"):
+        await tablet.switcher.sleep_motor()
+    tablet.first.answers = answers
+    assert tablet.first.held.base_tenths_lb == 600
     assert not tablet.first.closed
 
 

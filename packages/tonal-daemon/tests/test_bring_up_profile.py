@@ -2809,6 +2809,23 @@ def test_profile_echo_tracker_compares_the_echo_with_the_latest_write():
     assert snapshot["echo_age_s"] is None
 
 
+def test_an_earlier_echo_after_the_confirming_one_takes_deep_sleeps_word_back():
+    """5, 60, then 5 lb written, the last one lost: the two echoes still on their way end with 60."""
+    now = [100.0]
+    tracker = motor_bridge_mod._ProfileEchoTracker(clock=lambda: now[0])
+    for weight in (5.0, 60.0, 5.0):
+        tracker.note_sent(_basic(weight))
+    tracker.note_echo(_basic(5.0))
+    assert tracker.held_confirmed
+    tracker.note_echo(_basic(60.0))
+    assert not tracker.held_confirmed
+    assert tracker.state == "confirmed"  # what /health says is as before, no false warning
+    tracker.note_echo(_basic(5.0))  # the last one had arrived after all
+    assert tracker.held_confirmed
+    tracker.note_sent(_basic(60.0))
+    assert not tracker.held_confirmed
+
+
 def test_profile_echo_history_keeps_each_earlier_profile_once():
     """A lifter going back and forth between two weights doesn't push an earlier profile out
     of the history: each profile is kept once, most recent last."""
