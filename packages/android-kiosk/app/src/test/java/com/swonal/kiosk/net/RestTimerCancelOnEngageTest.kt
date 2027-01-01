@@ -222,8 +222,9 @@ class RestTimerCancelOnEngageTest {
 
     @Test
     fun `held press confirming latch does not cancel active rest timer`() = withRepo {
-        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
-        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = false, repCount = 0, heldPressConfirming = false)
+        )
 
         repo.addRestSeconds(60)
         withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
@@ -238,8 +239,9 @@ class RestTimerCancelOnEngageTest {
 
     @Test
     fun `held press confirming transitioning into confirmed engagement cancels active rest timer`() = withRepo {
-        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
-        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = false, repCount = 0, heldPressConfirming = false)
+        )
 
         repo.addRestSeconds(60)
         withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
@@ -262,8 +264,11 @@ class RestTimerCancelOnEngageTest {
 
     @Test
     fun `rest timer started while weight is already engaged survives subsequent engaged frames`() = withRepo {
-        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
-        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        // Drive all frames synchronously via handleLocalTelemetryFrame so no async daemon
+        // weight_enabled=false frame can interleave and reset prevConfirmedWeightEnabled.
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = false, repCount = 0, heldPressConfirming = false)
+        )
 
         // Engage weight first (confirmed).
         repo.handleLocalTelemetryFrame(
@@ -288,10 +293,15 @@ class RestTimerCancelOnEngageTest {
 
     @Test
     fun `dial tap engage cancels active rest timer once confirmed by telemetry`() = withRepo {
-        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
         withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
-        delay(50)
-        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        // Wait until a live disengaged frame has actually been processed by SwonalRepository
+        // (target_weight_lb differs from the 25.0 default) so weightOffConfirmed() is true.
+        withTimeout(5_000) {
+            while (repo.telemetryFlow.value.targetWeightLb != 20.0) {
+                daemonSends("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":20.0,"rep_count":0,"accessory":"HANDLES"}""")
+                delay(20)
+            }
+        }
 
         repo.addRestSeconds(60)
         withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
