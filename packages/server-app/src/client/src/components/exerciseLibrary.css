@@ -1,0 +1,53 @@
+.exercise-browser {
+  --line:1.5px solid #8192ab66; --tile:linear-gradient(115deg,#8196c014,transparent),var(--bg-elevated,var(--bg-surface-solid));
+  font-size:2.963vw;line-height:1.15;font-weight:650;
+}
+.exercise-browser h1 {font-size:6.111vw;font-weight:850;letter-spacing:-1.6px;margin:0 0 2.963vw}
+.exercise-browser h2 {font-size:4.722vw;font-weight:800;letter-spacing:-1px}
+.exercise-browser button,
+.exercise-browser label,
+.exercise-browser .movement-name,
+.exercise-browser .movement-heading,
+.exercise-browser .movement-search {display:flex;align-items:center;gap:1.852vw}
+.exercise-browser strong,
+.exercise-browser input,
+.exercise-browser h2 {flex:1;min-width:0;text-align:left}
+.exercise-browser svg:not([width="0"]) {width:4.444vw;height:4.444vw;flex:none}
+.exercise-browser .movement-search input,
+.exercise-browser .movement-search button,
+.exercise-browser select,
+.exercise-browser .muscle-grid button {
+  background:var(--tile);border:var(--line);border-radius:1.667vw;color:var(--text-primary);padding:0 2.407vw;
+}
+.movement-search {position:relative;margin-bottom:1.667vw}
+.movement-search > svg {position:absolute;left:1.852vw;color:var(--text-muted)}
+.exercise-browser .movement-search input {padding-left:8.704vw;font-weight:450}
+.exercise-browser .movement-search input,
+.exercise-browser .movement-search button {height:7.407vw;font-size:2.963vw}
+.exercise-browser label {color:var(--text-muted);justify-content:space-between;margin:2.778vw 0 3.704vw;border-bottom:var(--line);padding-bottom:3.333vw}
+.exercise-browser select {height:6.481vw;min-width:33.333vw;font-size:2.778vw;color:var(--text-primary)}
+.exercise-browser .muscle-grid {display:grid;grid-template-columns:repeat(2,1fr);gap:2.037vw;padding:3.148vw 0 3.889vw;border-bottom:var(--line);margin-bottom:3.333vw}
+.exercise-browser .muscle-grid button {height:19.074vw;gap:0.926vw;font-size:3.519vw;overflow:hidden}
+.exercise-browser .muscle-grid button svg:first-child {width:34%;height:96%;color:var(--text-muted)}
+.exercise-browser .muscle-grid strong {overflow-wrap:anywhere;letter-spacing:-0.02em}
+.exercise-browser .muscle-grid svg:last-child {width:3.333vw}
+.exercise-browser .console-back {font-size:2.593vw;color:var(--text-muted);gap:6px}
+.exercise-browser .movement-heading {padding-bottom:1.481vw;margin:0 0 2.037vw;border-bottom:var(--line)}
+.exercise-browser .movement-heading label {padding:0;border:0;margin:0;font-size:2.315vw}
+.exercise-browser .movement-heading select {font-size:2.407vw;min-width:26.852vw}
+.exercise-browser video,
+.exercise-browser img {width:100%;height:39.352vw;object-fit:contain;background:var(--bg-surface-solid);border-radius:1.852vw}
+.movement-name {font-size:2.593vw;color:var(--text-muted);margin:1.667vw 0 0.741vw}
+.movement-name h2 {font-size:4.074vw;color:var(--text-primary)}
+.exercise-browser.exercise-browser p {font-size:2.778vw;font-weight:450;color:var(--text-muted)}
+.exercise-browser .use-movement {position:relative;width:100%;height:7.593vw;justify-content:center;border-radius:1.667vw;background:var(--accent-primary);color:var(--accent-ink-contrast,white);font-size:3.333vw;font-weight:800;margin:1.852vw 0 2.963vw}
+.use-movement svg {position:absolute;right:2.037vw}
+.movement-list {border:var(--line);border-radius:1.667vw;overflow:auto;max-height:53.519vw;margin-top:2.222vw}
+.exercise-browser .movement-list button {width:100%;padding:0 2.222vw;min-height:8.333vw;font-size:3.333vw}
+.exercise-browser .use-movement + .movement-list button {min-height:6.667vw;font-size:3.056vw}
+.movement-list button + button {border-top:var(--line)}
+.movement-list button[aria-pressed=true] {background:#98aacc29;box-shadow:inset 0.833vw 0 var(--accent-primary)}
+.movement-list span,
+.movement-list svg:first-of-type {color:var(--text-muted)}
+.movement-list span {width:17.13vw;font-size:2.315vw}
+.exercise-browser .more-movements {min-height:6.481vw;margin:auto;font-weight:450;color:var(--text-muted);font-size:2.407vw}

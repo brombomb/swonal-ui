@@ -110,6 +110,26 @@ class ProgramImportTest {
     }
 
     @Test
+    fun sharedWorkoutPreservesCommasInProgramNames() = runBlocking {
+        val root = Files.createTempDirectory("program-memberships").toFile()
+        val db = SwonalDatabase(File(root, "personal.db").path)
+        try {
+            BundledSQLiteDriver().open(requireNotNull(db.programLibrary.file).path).use { c ->
+                ProgramImport.rules.schema.forEach { c.execSQL(it) }
+                c.execSQL("PRAGMA user_version=3")
+                File("../../catalog/program-import-test.sql").readLines().forEach { c.execSQL(it) }
+                c.execSQL("INSERT INTO programs VALUES ('q','Power, Plus','','Beginner',1,1,'test',NULL)")
+                c.execSQL("INSERT INTO program_workouts VALUES ('q',1,1,1,'other','w','Press day',120)")
+            }
+            val workout = db.programLibrary.workouts().single()
+            assertEquals(setOf("Test plan", "Power, Plus"), workout.programNames.toSet())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun onlyReferencedMovementsAndWorkoutsAreAddedOnce() = runBlocking {
         val root = Files.createTempDirectory("program-import").toFile()
         val db = SwonalDatabase(File(root, "personal.db").path)

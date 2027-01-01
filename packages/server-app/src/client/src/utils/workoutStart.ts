@@ -27,14 +27,22 @@ export async function readCurrentTemplate(userId: string, id: string, signal: Ab
   const templates: WorkoutTemplate[] = await response.json();
   const latest = templates.find(t => t.id === id && t.userId === userId);
   if (before !== revision || signal.aborted || !latest || (displayed && (displayed.userId !== userId ||
-      displayed.id !== id || JSON.stringify(latest.blocks) !== JSON.stringify(displayed.blocks)))) {
+      displayed.id !== id ||
+      // Standalone catalog templates are already archived to keep them out of Saved routines.
+      (latest.archivedAt ?? null) !== (displayed.archivedAt ?? null) ||
+      JSON.stringify(latest.blocks) !== JSON.stringify(displayed.blocks)))) {
     throw new Error('Workout changed. Refresh before starting.');
   }
   return latest;
 }
 
-export function closeLoadedLibrary(dialog: Pick<HTMLDialogElement, 'open' | 'close'> | null, engaged: boolean) {
-  if (engaged && dialog?.open) dialog.close();
+// Older kiosks only reflect visibility in the open attribute. Close children
+// before the library so the fallback can remove its shared backdrop.
+export function closeTrainingDialogs(engaged: boolean, ...dialogs: (Pick<HTMLDialogElement, 'hasAttribute' | 'close'> | null)[]) {
+  if (!engaged) return;
+  for (const dialog of dialogs) {
+    if (dialog?.hasAttribute('open')) dialog.close();
+  }
 }
 
 export async function unchangedWorkout(owner: string, template: Pick<WorkoutTemplate, 'id' | 'blocks'>,

@@ -35,6 +35,7 @@
 
 :root {
   --accent-primary: #00f0ff;
+  --accent-ink-contrast: #07090e;
   --accent-glow: rgba(0, 240, 255, 0.35);
   --accent-muted: rgba(0, 240, 255, 0.15);
 }

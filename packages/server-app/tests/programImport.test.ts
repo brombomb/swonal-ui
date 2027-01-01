@@ -17,6 +17,31 @@ import { snapshotProgramLibrary } from '../src/server/services/backupService';
 import { stableId } from '../src/server/services/programIds';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
 
+it('returns separate memberships for a shared workout with commas in a program name', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'program-memberships-'));
+  const path = join(dir, 'catalog.db');
+  vi.stubEnv('SWONAL_PROGRAM_LIBRARY_DB', path);
+  try {
+    const db = new DatabaseSync(path);
+    try {
+      db.exec('PRAGMA user_version=3');
+      for (const sql of rules.schema) db.exec(sql);
+      db.exec(readFileSync('../catalog/program-import-test.sql', 'utf8'));
+      db.exec("INSERT INTO programs VALUES ('q','Power, Plus','','Beginner',1,1,'test',NULL)");
+      db.exec("INSERT INTO program_workouts VALUES ('q',1,1,1,'other','w','Press day',120)");
+    } finally { db.close(); }
+    const server = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    try {
+      const response = await fetch('http://127.0.0.1:' + server.port + '/api/program-library/workouts');
+      expect(await response.json()).toMatchObject([{title:'Press day', programs:expect.any(String),
+        programNames:expect.arrayContaining(['Test plan', 'Power, Plus'])}]);
+    } finally { await server.close(); }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(dir, {recursive:true, force:true});
+  }
+});
+
 it('imports only program workouts and their missing movements, without overwriting or enrolling', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'program-test-'));
   const target = join(dir, 'catalog.db');

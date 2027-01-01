@@ -1,3 +1,4 @@
+import { createLifterHistory, emptyHistory, readRows } from '../utils/lifterHistory';
 import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
 import { useProgramInterval } from './useProgramInterval';
 import { requiresProgramTargets } from '../../../routineCompatibility';
@@ -50,6 +51,7 @@ import {
 import { soundEngine } from '../utils/soundEngine';
 import {
   askedPctForShown,
+  getContrastTextColor,
   hexToRgba,
   machineMaxLb as currentMachineMaxLb,
   machineModelFromHealth,
@@ -378,10 +380,10 @@ export function useSwonalState() {
   const bootstrapSlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bootstrapTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
-  const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
-  const recordsRef = useRef(personalRecords);
-  recordsRef.current = personalRecords;
-  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
+  const [history, setHistory] = useState(emptyHistory);
+  const historyReader = useRef<ReturnType<typeof createLifterHistory> | null>(null);
+  if (!historyReader.current) historyReader.current = createLifterHistory(setHistory);
+  const refreshUserHistory = historyReader.current.refresh;
 
   const [sessionState, setSessionState] = useState<SharedSessionState>({
     activeUserId: '',
@@ -748,6 +750,10 @@ export function useSwonalState() {
     [users, sessionState.activeUserId]
   );
 
+  const { records: personalRecords, sessions } = history.userId === activeUser?.id ? history : emptyHistory;
+  const recordsRef = useRef(personalRecords);
+  recordsRef.current = personalRecords;
+
   const activeUnit: WeightUnit = activeUser?.weightUnit === 'KG' ? 'KG' : 'LB';
   const activeUnitRef = useRef<WeightUnit>(activeUnit);
   activeUnitRef.current = activeUnit;
@@ -970,6 +976,7 @@ export function useSwonalState() {
       // that the weight is off, not whose load it is). The owed attachment stays; a switch's own suggested weight
       // for this lifter goes out after this.
       owedLoadEmptied(owedStepLoad.lifterChanged());
+      historyReader.current?.choose(next);
     },
     [owedStepLoad, owedLoadEmptied]
   );
@@ -990,12 +997,15 @@ export function useSwonalState() {
       if (typeof next !== 'string') return;
       // Chosen again even when the server names the lifter it last named: a switch made here that never reached it
       // (the socket dropped, say) leaves this lifter the chosen one, so their own set logs' weights still load.
+      const changed = next !== chosenLifterRef.current;
       lifterChosen(next);
+      // React can batch A → B → A, so the active profile effect may never see a change.
+      if (changed && next) void refreshUserHistory(next);
       if (next === sessionLifterRef.current) return;
       sessionLifterRef.current = next;
       owedLoadEmptied(owedStepLoad.lifterChanged());
     },
-    [owedStepLoad, owedLoadEmptied, lifterChosen]
+    [owedStepLoad, owedLoadEmptied, lifterChosen, refreshUserHistory]
   );
   // The shared session as last reported by the server (bootstrap or `session_state`).
   const unverifiedSession = useRef<string | null>(null);
@@ -1133,6 +1143,7 @@ export function useSwonalState() {
 
     root.setAttribute('data-theme', resolvedTheme);
     root.style.setProperty('--accent-primary', activeUser.accentColor);
+    root.style.setProperty('--accent-ink-contrast', getContrastTextColor(activeUser.accentColor));
     root.style.setProperty('--accent-glow', hexToRgba(activeUser.accentColor, 0.35));
     root.style.setProperty('--accent-muted', hexToRgba(activeUser.accentColor, 0.15));
   }, [activeUser]);
@@ -1462,18 +1473,6 @@ export function useSwonalState() {
       }
     }
   }, [applySharedSessionId, applyHeartRate, sessionSeenForOwedLoad, sessionLifterSeen]);
-
-  const refreshUserHistory = useCallback(async (userId: string) => {
-    if (!userId) return;
-    const [prsResp, sessResp] = await Promise.all([
-      fetch(`/api/prs/${encodeURIComponent(userId)}`),
-      fetch(`/api/sessions?userId=${encodeURIComponent(userId)}`),
-    ]);
-    const records = prsResp.ok ? (await prsResp.json()) as PersonalRecord[] : undefined;
-    if (records) setPersonalRecords(records);
-    if (sessResp.ok) setSessions(await sessResp.json());
-    return records;
-  }, []);
 
   const refreshMusic = useCallback(async (userId: string, providerId: string) => {
     if (!userId) return;
@@ -2303,9 +2302,8 @@ export function useSwonalState() {
         if (currentStep) {
           load = routineStepLoad(currentStep);
         } else {
-          const prsResp = await fetch(`/api/prs/${encodeURIComponent(userId)}`);
-          const prs = prsResp.ok ? ((await prsResp.json()) as PersonalRecord[]) : [];
-          const matchedPr = prs.find((p) => p.exerciseId === activeExercise.id);
+          const prs = await readRows<PersonalRecord>(`/api/prs/${encodeURIComponent(userId)}`, userId);
+          const matchedPr = prs?.find((p) => p.exerciseId === activeExercise.id);
           if (matchedPr) {
             const suggested = Math.max(
               MIN_WEIGHT_LB,
@@ -2430,7 +2428,7 @@ export function useSwonalState() {
       setRoutineSteps([]);
       setCurrentStepIdx(0);
       setSelectedExerciseId(exercise.id);
-      const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
+      const pr = personalRecords.find((p) => p.userId === activeUser?.id && p.exerciseId === exercise.id);
       const suggested = pr
         ? Math.max(MIN_WEIGHT_LB, Math.min(currentMachineMaxLb(), Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
         : null;

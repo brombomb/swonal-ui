@@ -3,6 +3,7 @@ package com.swonal.kiosk.db
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.SwonalJson
 import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +42,8 @@ class ProgramLibrary(internal val file: File?) {
 
     suspend fun workouts() = read(ProgramImport.rules.workouts, null) { s ->
         LibraryWorkout(s.getText(0), s.getText(1), if (s.isNull(2)) null else s.getInt(2),
-            if (s.isNull(3)) null else s.getText(3), if (s.isNull(4)) null else s.getText(4), s.getText(5))
+            if (s.isNull(3)) null else s.getText(3), if (s.isNull(4)) null else s.getText(4), s.getText(5),
+            SwonalJson.decodeFromString<List<String>>(s.getText(6)))
     }
 
     // A setup supplies trusted V1 positions only. A variant keeps independent weight history.
@@ -142,4 +144,4 @@ class ProgramLibrary(internal val file: File?) {
 
 @Serializable
 data class LibraryWorkout(val id: String, val title: String, val seconds: Int?, val level: String?,
-                          val area: String?, val programs: String)
+                          val area: String?, val programs: String, val programNames: List<String>)

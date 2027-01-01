@@ -57,7 +57,9 @@ export function programWorkouts() {
   const check = guardCatalogRead(path);
   const rows = existsSync(path) ? query(path, rules.workouts) : [];
   check();
-  return rows;
+  return rows.map(({ id, title, seconds, level, area, programs, programNames }) => ({
+    id, title, seconds, level, area, programs, programNames: JSON.parse(String(programNames)) as string[],
+  }));
 }
 
 async function addMovements(path: string, beforeCommit?: () => void, animation?: (key: string, protectedUrl?: string) => string | undefined,

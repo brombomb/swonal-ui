@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { stepLoadMessage } from '../src/client/src/utils/motorCommands';
-import { canLogRoutineSet, canLoadExercise, sessionMatchesStart, verifyWorkoutRevision, workoutRevision, invalidateWorkoutData, unchangedWorkout, closeLoadedLibrary, readCurrentTemplate, shouldQueueAfterStart, startOwnerMatches } from '../src/client/src/utils/workoutStart';
+import { canLogRoutineSet, canLoadExercise, sessionMatchesStart, verifyWorkoutRevision, workoutRevision, invalidateWorkoutData, unchangedWorkout, closeTrainingDialogs, readCurrentTemplate, shouldQueueAfterStart, startOwnerMatches } from '../src/client/src/utils/workoutStart';
 import type { Exercise, WorkoutTemplate } from '../src/client/src/types';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -21,12 +21,20 @@ it('queues refused ordinary workouts, never refused native or superseded choices
   }
 });
 
-it('closes the modal on engagement even if it was opened while disengaged', () => {
-  const dialog = { open: true, close: vi.fn() };
-  closeLoadedLibrary(dialog, false);
-  expect(dialog.close).not.toHaveBeenCalled();
-  closeLoadedLibrary(dialog, true);
-  expect(dialog.close).toHaveBeenCalledOnce();
+it('dismisses stacked attribute-only dialogs on engagement and ignores closed dialogs', () => {
+  const open = new Set(['phone', 'library']);
+  const closed: string[] = [];
+  const dialog = (id: string) => ({
+    hasAttribute: (key: string) => key === 'open' && open.has(id),
+    close: () => { open.delete(id); closed.push(id); },
+  });
+  const stack = [dialog('phone'), null, dialog('music'), dialog('library')];
+  closeTrainingDialogs(false, ...stack);
+  expect(closed).toEqual([]);
+  closeTrainingDialogs(true, ...stack);
+  closeTrainingDialogs(true, ...stack);
+  expect(closed).toEqual(['phone', 'library']);
+  expect(open.size).toBe(0);
 });
 
 it('refuses same-ID load edits and returns only the current prescription on retry', async () => {
@@ -38,6 +46,15 @@ it('refuses same-ID load edits and returns only the current prescription on retr
   await expect(readCurrentTemplate('owner', 'routine', signal, template(60))).rejects.toThrow('changed');
   await expect(readCurrentTemplate('owner', 'routine', signal, template(10))).resolves.toEqual(template(10));
   await expect(readCurrentTemplate('other', 'routine', signal)).rejects.toThrow('changed');
+});
+
+it('accepts an archived catalog preview but rejects a routine archived after preview', async () => {
+  const template = { id: 'catalog', userId: 'owner', blocks: [] } as unknown as WorkoutTemplate;
+  const catalog = { ...template, archivedAt: '2026-12-28T01:00:00Z' };
+  const signal = new AbortController().signal;
+  vi.stubGlobal('fetch', async () => Response.json([catalog]));
+  await expect(readCurrentTemplate('owner', 'catalog', signal, catalog)).resolves.toEqual(catalog);
+  await expect(readCurrentTemplate('owner', 'catalog', signal, template)).rejects.toThrow('changed');
 });
 
 it('rejects a delayed calendar read invalidated before its response', async () => {

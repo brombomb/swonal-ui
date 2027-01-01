@@ -1,5 +1,11 @@
+import { TrainingHome } from './TrainingHome';
+import { TrainingProfiles } from './TrainingProfiles';
+import { ProfilePill } from './ProfilePill';
+import { ExerciseLibrary } from './ExerciseLibrary';
+import { Home as House } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { isTimedOnly } from '../utils/setPlan';
-import { closeLoadedLibrary } from '../utils/workoutStart';
+import { closeTrainingDialogs } from '../utils/workoutStart';
 import { ProgramInterval } from './ProgramInterval';
 import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
@@ -98,7 +104,6 @@ import { nextKeypadDraft } from '../utils/keypadDraft';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
-  Exercise,
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
   modeSupportsModifier,
@@ -286,25 +291,25 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [kioskAddFriendMsg, setKioskAddFriendMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises' | 'programs'>('routines');
+  const [libraryTab, setLibraryTab] = useState<'wake' | 'profiles' | 'calendar' | 'home' | 'routines' | 'exercises' | 'programs' | 'workouts'>('home');
+  const fromHome = useRef(false);
+  const firstVisit = useRef(true);
   const beginSelection = useWorkoutSelection(activeUser?.id, libraryTab);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const libraryEngaged = useRef(telemetry.weight_enabled);
   const closeNonEmergencyModals = (engaged: boolean) => {
-    closeLoadedLibrary(libraryDialogRef.current, engaged);
     if (!engaged) return;
-    for (const ref of [
-      qrDialogRef,
-      friendsDialogRef,
-      profileDialogRef,
-      mockDialogRef,
-      musicDialogRef,
-      aiDialogRef,
-      diagnosticsDialogRef,
-      weightDialogRef,
-    ]) {
-      if (ref.current?.open) ref.current.close();
-    }
+    closeTrainingDialogs(engaged,
+      qrDialogRef.current,
+      friendsDialogRef.current,
+      profileDialogRef.current,
+      mockDialogRef.current,
+      musicDialogRef.current,
+      aiDialogRef.current,
+      diagnosticsDialogRef.current,
+      weightDialogRef.current,
+      libraryDialogRef.current,
+    );
   };
   useLayoutEffect(() => {
     libraryEngaged.current = telemetry.weight_enabled;
@@ -314,20 +319,41 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     libraryEngaged.current = frame.weight_enabled;
     closeNonEmergencyModals(frame.weight_enabled);
   }), [subscribeLiveTelemetry]);
-  const openLibrary = (tab: typeof libraryTab) => {
+  const openLibrary = useCallback((tab: typeof libraryTab) => {
+    if (safetyEvent || sessionState.queuedWorkout) return;
     if (libraryEngaged.current || telemetry.weight_enabled) return;
+    const dialog = libraryDialogRef.current;
+    if (!dialog) return;
+    if (!dialog.hasAttribute('open')) {
+      fromHome.current = tab === 'home';
+      dialog.showModal();
+    }
+    if (tab === 'home') fromHome.current = true;
     setLibraryTab(tab);
     setLibraryOpen(true);
-    libraryDialogRef.current?.showModal();
-  };
+    dialog.scrollTop = 0;
+    dialog.querySelector('.library-content')?.scrollTo(0,0);
+  }, [safetyEvent, sessionState.queuedWorkout, telemetry.weight_enabled]);
+
+  const ongoing = !!sessionState.activeSessionId || !!routineSteps.length || sessionState.partnerModeEnabled;
+  useLayoutEffect(() => {
+    if (safetyEvent || sessionState.queuedWorkout || lastCompletedWorkoutSummary) {
+      libraryDialogRef.current?.close();
+    }
+    if (!activeUser || !firstVisit.current) return;
+    firstVisit.current = false;
+    if (!ongoing && !lastCompletedWorkoutSummary && !document.querySelector('dialog[open]')) {
+      openLibrary(users.length ? 'wake' : 'home');
+    }
+  }, [users.length, activeUser, ongoing, safetyEvent, sessionState.queuedWorkout, lastCompletedWorkoutSummary, openLibrary]);
+  const choosingProfile = libraryTab === 'wake' || libraryTab === 'profiles';
+  useLayoutEffect(() => {
+    if (choosingProfile && (ongoing || !activeUser || !users.length)) libraryDialogRef.current?.close();
+  }, [choosingProfile, ongoing, activeUser, users.length]);
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
   const [routineSort, setRoutineSort] = useRoutineSort();
   const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
   const [routineArchiveError, setRoutineArchiveError] = useState<string | null>(null);
-  const [exerciseSearch, setExerciseSearch] = useState('');
-  const [muscleFilter, setMuscleFilter] = useState<string>('ALL');
-  const [accessoryFilter, setAccessoryFilter] = useState<string>('ALL');
-
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfileAccent, setNewProfileAccent] = useState('#CCFF00');
   const [mockStatusMsg, setMockStatusMsg] = useState<string | null>(null);
@@ -1087,25 +1113,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     );
   }, [activeExercise, activeAccessory, telemetry.arm_positions, telemetry.accessory]);
 
-  const muscleGroups = useMemo(
-    () => ['ALL', ...Array.from(new Set(exercises.map((e) => e.muscleGroup)))],
-    [exercises]
-  );
-
-  const filteredExercises = useMemo(() => {
-    return exercises.filter((e) => {
-      if (muscleFilter !== 'ALL' && e.muscleGroup !== muscleFilter) return false;
-      if (accessoryFilter !== 'ALL' && e.accessory !== accessoryFilter) return false;
-      if (
-        exerciseSearch.trim() &&
-        !e.name.toLowerCase().includes(exerciseSearch.trim().toLowerCase())
-      ) {
-        return false;
-      }
-      return true;
-    });
-  }, [exercises, muscleFilter, accessoryFilter, exerciseSearch]);
-
   // Library routines: the lifter filter, then the main list or the Archived view, sorted.
   const lifterTemplates = useMemo(() => {
     if (routineUserFilter === 'ALL') return templates;
@@ -1116,17 +1123,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     () => visibleRoutines(lifterTemplates, { archivedView: showArchivedRoutines, sort: routineSort }),
     [lifterTemplates, showArchivedRoutines, routineSort]
   );
-
-  const groupedCatalogExercises = useMemo(() => {
-    const groups = new Map<string, Exercise[]>();
-    for (const ex of filteredExercises) {
-      const group = ex.muscleGroup || 'Other';
-      const list = groups.get(group) ?? [];
-      list.push(ex);
-      groups.set(group, list);
-    }
-    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [filteredExercises]);
 
   const prByExerciseId = useMemo(() => {
     const map = new Map<string, (typeof personalRecords)[number]>();
@@ -1214,13 +1210,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       ? Math.min(100, (musicState.progressMs / musicState.durationMs) * 100)
       : 0;
 
-  return (
-    <div
-      className={`relative swonal-canvas w-[1080px] h-[1920px] flex flex-col justify-between p-7 select-none overflow-hidden transition-colors duration-300 ${
-        restSecondsRemaining > 0 ? 'rest-edge-glow' : ''
-      }`}
-      style={{ color: 'var(--text-primary)' }}
-    >
+  function changePartner(enabled: boolean, ids?: string[]) {
+    libraryDialogRef.current?.close();
+    togglePartnerMode(enabled, ids);
+  }
+  const backdrop = <>
       {/* Subtle Architectural Crosshair / Blueprint Grid & Anodized Grain */}
       <div
         aria-hidden="true"
@@ -1242,29 +1236,37 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         style={{ background: 'radial-gradient(circle, var(--accent-muted) 0%, transparent 70%)' }}
       />
 
-      {/* TOP STATUS BAR */}
+  </>;
+  const toolbar = (
       <header className="relative surface-card rounded-3xl px-6 py-4 flex items-center justify-between gap-4 z-30">
         {/* Household Profile Quick Switcher */}
         <div className="flex items-center gap-3">
-          <ProfileSwitcher
+          {libraryOpen && activeUser ? <ProfilePill user={activeUser} active disabled={ongoing} expanded={false}
+            onClick={() => openLibrary('profiles')}/> : <ProfileSwitcher
             users={users}
             activeUserId={activeUser?.id}
             onSelect={switchUser}
             weightEnabled={telemetry.weight_enabled}
-          />
+          />}
 
+          {activeUser && !libraryOpen && <button type="button" className="elevated-pill rounded-full px-3 min-h-12 font-bold text-sm"
+            disabled={telemetry.weight_enabled || !!safetyEvent || !!sessionState.queuedWorkout}
+            onClick={() => openLibrary('home')}>Home</button>}
           {activeUser && swonal.programsAvailable && <button type="button" className="elevated-pill rounded-full px-3 min-h-12 font-bold text-sm"
-            disabled={telemetry.weight_enabled} onClick={() => openLibrary('programs')}>Calendar</button>}
+            disabled={telemetry.weight_enabled} onClick={() => openLibrary(libraryOpen ? 'calendar' : 'programs')}>Calendar</button>}
           <WorkInControl
             users={users}
             activeUser={activeUser}
             sessionState={sessionState}
             weightEnabled={telemetry.weight_enabled}
             accentTextColor={accentTextColor}
-            onChange={togglePartnerMode}
+            onChange={changePartner}
           />
         </div>
 
+        {libraryOpen && (libraryTab === 'home' ? <strong className="text-2xl">Home</strong> :
+          <button type="button" aria-label="Home" className="elevated-pill rounded-xl p-3 text-[var(--accent-ink)]"
+            onClick={()=>openLibrary('home')}><House size={20}/></button>)}
         {/* Right Utility Controls (Consolidated Quick-Settings Popover + AirPods Voice + Phone + Hardware + Original Tonal) */}
         <div className="flex items-center gap-2.5">
           {/* Prominent Hands-Free AirPods / Voice Control Toggle Button */}
@@ -1284,7 +1286,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             ) : (
               <Mic size={18} style={{ color: 'var(--accent-ink)' }} />
             )}
-            <span>{isListening ? 'Voice Active' : 'AirPods Voice'}</span>
+            <span className={libraryOpen ? "sr-only" : undefined}>{isListening ? 'Voice Active' : 'AirPods Voice'}</span>
             {isListening && (
               <span className="w-2 h-2 rounded-full bg-white animate-ping" />
             )}
@@ -1302,7 +1304,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             className="elevated-pill px-4 py-3 rounded-2xl flex items-center gap-2 text-sm font-bold hover:opacity-90 transition"
           >
             <Music size={18} style={{ color: 'var(--accent-ink)' }} />
-            <span className="max-w-[120px] truncate">
+            <span className={libraryOpen ? "sr-only" : "max-w-[120px] truncate"}>
               {musicState.isPlaying && musicState.trackName
                 ? musicState.trackName
                 : 'Music'}
@@ -1536,6 +1538,18 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           </button>
         </div>
       </header>
+  );
+
+  return (
+    <div
+      className={`relative swonal-canvas w-[1080px] h-[1920px] flex flex-col justify-between p-7 select-none overflow-hidden transition-colors duration-300 ${
+        restSecondsRemaining > 0 ? 'rest-edge-glow' : ''
+      }`}
+      style={{ color: 'var(--text-primary)' }}
+    >
+      {backdrop}
+      {/* TOP STATUS BAR */}
+      {libraryOpen ? <div aria-hidden="true" className="h-20"/> : toolbar}
 
       {/* NOTIFICATION BANNERS (QUEUED WORKOUT / SAFETY CUTOUT): over the exercise card, so they never move or cover
           the load dial and its WEIGHT OFF */}
@@ -2683,151 +2697,51 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
 
 
-      {/* DIALOG 1: COMPANION QR CODE */}
-      <dialog
-        ref={qrDialogRef}
-        closedby="any"
-        aria-labelledby="qr-dialog-title"
-        className="rounded-3xl p-8 max-w-md w-full"
-      >
-        <div className="flex items-center justify-between mb-4">
-          <h2 id="qr-dialog-title" className="text-2xl font-black">
-            Companion Remote
-          </h2>
-          <button
-            type="button"
-            onClick={() => qrDialogRef.current?.close()}
-            className="elevated-pill p-2 rounded-xl"
-          >
-            <X size={20} />
-          </button>
-        </div>
-        <p className="text-sm opacity-75 mb-5">
-          Scan with your phone camera to build multi-block workouts from the couch, send routines
-          straight to this screen, and adjust weight or music between sets.
-        </p>
-        <div className="bg-white p-5 rounded-2xl flex items-center justify-center mb-5">
-          {qrDataUrl && <img src={qrDataUrl} alt="Companion Remote QR Code" className="w-64 h-64" />}
-        </div>
-        <div className="flex flex-col gap-3">
-          {(externalBaseUrl || (networkInfo && networkInfo.ips.length > 0)) && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {externalBaseUrl && (
-                <button
-                  type="button"
-                  onClick={() => setQrUseExternal(true)}
-                  className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold ${
-                    qrUseExternal ? 'text-slate-950' : 'elevated-pill opacity-75'
-                  }`}
-                  style={qrUseExternal ? { backgroundColor: 'var(--accent-primary)' } : undefined}
-                >
-                  {externalBaseUrl.replace(/^https?:\/\//i, '')}
-                </button>
-              )}
-              {(networkInfo?.ips ?? []).map((ip) => {
-                const isSelected = (!externalBaseUrl || !qrUseExternal) && selectedLanIp === ip;
-                return (
-                  <button
-                    key={ip}
-                    type="button"
-                    onClick={() => {
-                      setQrUseExternal(false);
-                      setSelectedLanIp(ip);
-                    }}
-                    className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold ${
-                      isSelected ? 'text-slate-950' : 'elevated-pill opacity-75'
-                    }`}
-                    style={isSelected ? { backgroundColor: 'var(--accent-primary)' } : undefined}
-                  >
-                    {ip}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <a
-            href={companionUrl}
-            className="w-full py-3 rounded-2xl font-extrabold text-center text-slate-950"
-            style={{ backgroundColor: 'var(--accent-primary)' }}
-          >
-            Open /companion Directly
-          </a>
-          <p className="text-xs font-mono opacity-60 text-center break-all">{companionUrl}</p>
-        </div>
-      </dialog>
-
       {/* DIALOG 3: WORKOUT ROUTINES & EXERCISE LIBRARY */}
-      <dialog
+      {/* Keep the full-screen library above the legacy body backdrop, outside the scaled kiosk. */}
+      {createPortal(<dialog
         ref={libraryDialogRef}
-        closedby="any"
-        onClose={() => setLibraryOpen(false)}
+        onClose={() => {
+          if (!libraryDialogRef.current?.hasAttribute('open')) setLibraryOpen(false);
+        }}
+        onCancel={event => {
+          const back = libraryDialogRef.current?.querySelector<HTMLButtonElement>('[data-group-back], [data-program-back]');
+          if (back) { event.preventDefault(); back.click(); return; }
+          if (fromHome.current && libraryTab !== 'home') {
+            event.preventDefault();
+            openLibrary('home');
+          }
+        }}
         aria-labelledby="library-dialog-title"
-        className="rounded-3xl p-8 max-w-4xl w-full max-h-[82vh] overflow-y-auto"
+        className="swonal-canvas w-full h-full max-w-full max-h-full overflow-hidden"
+        style={{backgroundColor:'var(--bg-canvas)',border:0,borderRadius:0}}
       >
-        <button type="button" className="sticky top-0 z-10 min-h-12 w-full rounded-xl bg-red-700 text-white font-bold mb-3"
-          onClick={() => setWeightEnabled(false)}>WEIGHT OFF</button>
+        {backdrop}
+        <div className="relative h-full flex flex-col px-7 pt-6">
+          {libraryOpen && !choosingProfile && toolbar}
+          <div className="library-content relative flex-1 min-h-0 overflow-y-auto py-5">
         {libraryOpen && (
           <>
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-4">
-            <h2 id="library-dialog-title" className="text-2xl font-black">
-              Workout Library
-            </h2>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setLibraryTab('routines')}
-                className={`px-4 py-2 rounded-xl text-sm font-bold ${
-                  libraryTab === 'routines' ? 'text-slate-950' : 'elevated-pill'
-                }`}
-                style={
-                  libraryTab === 'routines'
-                    ? { backgroundColor: 'var(--accent-primary)' }
-                    : undefined
-                }
-              >
-                Saved Routines ({templates.filter((t) => !isArchived(t)).length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setLibraryTab('exercises')}
-                className={`px-4 py-2 rounded-xl text-sm font-bold ${
-                  libraryTab === 'exercises' ? 'text-slate-950' : 'elevated-pill'
-                }`}
-                style={
-                  libraryTab === 'exercises'
-                    ? { backgroundColor: 'var(--accent-primary)' }
-                    : undefined
-                }
-              >
-                Free Lift Catalog ({exercises.length})
-              </button>
-              {swonal.programsAvailable && <button type="button" className="elevated-pill px-4 min-h-12 rounded-xl text-sm font-bold"
-                disabled={telemetry.weight_enabled}
-                aria-pressed={libraryTab === 'programs'} onClick={() => {
-                  if (!libraryEngaged.current && !telemetry.weight_enabled) setLibraryTab('programs');
-                }}>
-                Programs
-              </button>}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => libraryDialogRef.current?.close()}
-            className="elevated-pill p-2 rounded-xl"
-          >
-            <X size={20} />
-          </button>
-        </div>
-
-        {libraryTab === 'programs' && swonal.programsAvailable ? (
-          activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} server={swonal.isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+        {libraryTab === 'routines' && <div className="flex items-center justify-between mb-6">
+          <h2 id="library-dialog-title" className="text-3xl font-black">Saved Routines</h2>
+          <button type="button" aria-label="Return to training" onClick={() => libraryDialogRef.current?.close()}
+            className="elevated-pill p-3 rounded-xl"><X size={24} /></button>
+        </div>}
+        {choosingProfile ? activeUser && <TrainingProfiles wake={libraryTab === 'wake'} users={users} active={activeUser.id}
+          connected={wsConnected} home={()=>openLibrary('home')} choose={id => {
+            if (!libraryEngaged.current && !ongoing && !safetyEvent) void switchUser(id);
+          }}/> : libraryTab === 'home' ? (
+          <TrainingHome swonal={swonal} ongoing={ongoing} go={page=>page==='lift' ? libraryDialogRef.current?.close() : openLibrary(page)}
+            partner={<WorkInControl users={users} activeUser={activeUser} sessionState={sessionState}
+              weightEnabled={telemetry.weight_enabled} accentTextColor={accentTextColor} onChange={changePartner}/>}/>
+        ) : libraryTab === 'programs' || libraryTab === 'workouts' || libraryTab === 'calendar' ? (
+          activeUser && swonal.programsAvailable && <><span id="library-dialog-title" className="sr-only">{libraryTab}</span>
+          <TrainingPrograms calendar={libraryTab === 'calendar'} home={()=>openLibrary('home')} initialWorkouts={libraryTab === 'workouts'} beginSelection={beginSelection} sessions={swonal.sessions} server={swonal.isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id+libraryTab} userId={activeUser.id} templates={templates}
             busy={swonal.busy !== null} onStart={tpl => {
               void startWorkoutTemplate(tpl);
               libraryDialogRef.current?.close();
               setLibraryTab('routines');
-            }}/>
+            }}/></>
         ) : libraryTab !== 'exercises' ? (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -2939,113 +2853,104 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
-            <div className="flex flex-wrap gap-3">
-              <input
-                type="search"
-                value={exerciseSearch}
-                onChange={(e) => setExerciseSearch(e.target.value)}
-                placeholder="Search 50 movements..."
-                className="flex-1 min-w-[220px] elevated-pill px-4 py-2.5 rounded-xl text-sm outline-none"
-              />
-              <select
-                value={muscleFilter}
-                onChange={(e) => setMuscleFilter(e.target.value)}
-                className="elevated-pill px-3 py-2.5 rounded-xl text-sm font-semibold"
-              >
-                {muscleGroups.map((mg) => (
-                  <option key={mg} value={mg}>
-                    {mg === 'ALL' ? 'All Muscle Groups' : mg}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={accessoryFilter}
-                onChange={(e) => setAccessoryFilter(e.target.value)}
-                className="elevated-pill px-3 py-2.5 rounded-xl text-sm font-semibold"
-              >
-                {['ALL', 'HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'BODYWEIGHT'].map((acc) => (
-                  <option key={acc} value={acc}>
-                    {acc === 'ALL' ? 'All Accessories' : accessoryLabel(acc)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-2.5 max-h-[50vh] overflow-y-auto pr-1">
-              {groupedCatalogExercises.length === 0 ? (
-                <p className="text-sm opacity-70 elevated-pill rounded-2xl p-4">
-                  No matching exercises found.
-                </p>
-              ) : (
-                groupedCatalogExercises.map(([groupName, groupList]) => {
-                  const forceOpen =
-                    Boolean(exerciseSearch.trim()) ||
-                    muscleFilter !== 'ALL' ||
-                    accessoryFilter !== 'ALL';
-                  return (
-                    <details
-                      key={groupName}
-                      open={forceOpen}
-                      className="surface-card rounded-2xl overflow-hidden border"
-                      style={{ borderColor: 'var(--border-subtle)' }}
-                    >
-                      <summary className="px-4 py-3 cursor-pointer select-none flex items-center justify-between font-black text-sm uppercase tracking-wider">
-                        <span>{groupName}</span>
-                        <span className="elevated-pill px-2.5 py-0.5 rounded-lg text-xs font-mono">
-                          {groupList.length}
-                        </span>
-                      </summary>
-                      <div
-                        className="border-t px-3 py-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5"
-                        style={{ borderColor: 'var(--border-subtle)' }}
-                      >
-                        {groupList.map((ex: Exercise) => {
-                          const pr = prByExerciseId.get(ex.id);
-                          return (
-                            <button
-                              key={ex.id}
-                              type="button"
-                              onClick={() => {
-                                selectFreeExercise(ex);
-                                libraryDialogRef.current?.close();
-                              }}
-                              className="elevated-pill rounded-2xl p-3.5 text-left hover:opacity-90"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-extrabold text-sm truncate">{ex.name}</span>
-                                <span className="surface-card px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold shrink-0">
-                                  {ex.accessory}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[11px] opacity-75 mt-1">
-                                <span>
-                                  {formatArmTarget(ex)}
-                                </span>
-                                {pr && (
-                                  <span
-                                    className="font-mono font-bold"
-                                    style={{ color: 'var(--accent-ink)' }}
-                                  >
-                                    1RM {shownWeight(pr.oneRepMaxEst, activeUnit, isBarMove(ex))}{' '}
-                                    {activeUnit}
-                                    {totalSuffix(isBarMove(ex))}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </details>
-                  );
-                })
-              )}
-            </div>
-          </div>
+          <ExerciseLibrary key={activeUser?.id} titleId="library-dialog-title" exercises={exercises} sessions={sessions}
+            activeId={activeExercise?.id} owner={activeUser?.id} hidden={!libraryOpen} setup={ex => {
+              const pr = prByExerciseId.get(ex.id);
+              const bar = isBarMove(ex);
+              return formatArmTarget(ex) + (pr ? ` · 1RM ${shownWeight(pr.oneRepMaxEst,activeUnit,bar)} ${activeUnit}${totalSuffix(bar)}` : '');
+            }} onUseExercise={id => {
+              if (libraryEngaged.current || safetyEvent || !libraryDialogRef.current?.hasAttribute('open')) return;
+              const exercise = exercises.find(ex => ex.id === id);
+              if (exercise) selectFreeExercise(exercise);
+              libraryDialogRef.current?.close();
+            }}/>
         )}
           </>
         )}
+          </div>
+          <footer className="flex items-center justify-between py-4 text-xl font-bold">
+            <span className="text-[var(--text-muted)]">{wsConnected && daemonConnected ? 'Trainer connected' : 'Trainer disconnected'}</span>
+            <button type="button" className="min-h-16 rounded-xl border border-rose-500 bg-rose-600/15 px-10"
+              onClick={() => setWeightEnabled(false)}>WEIGHT OFF</button>
+          </footer>
+        </div>
+      </dialog>, document.body)}
+
+      {/* Legacy Escape and backdrop clicks dismiss the last open dialog in DOM order.
+          Keep library tools after the library and outside the scaled kiosk. */}
+      {createPortal(<>
+      {/* DIALOG 1: COMPANION QR CODE */}
+      <dialog
+        ref={qrDialogRef}
+        closedby="any"
+        aria-labelledby="qr-dialog-title"
+        className="rounded-3xl p-8 max-w-md w-full"
+      >
+        <div className="flex items-center justify-between mb-4">
+          <h2 id="qr-dialog-title" className="text-2xl font-black">
+            Companion Remote
+          </h2>
+          <button
+            type="button"
+            onClick={() => qrDialogRef.current?.close()}
+            className="elevated-pill p-2 rounded-xl"
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <p className="text-sm opacity-75 mb-5">
+          Scan with your phone camera to build multi-block workouts from the couch, send routines
+          straight to this screen, and adjust weight or music between sets.
+        </p>
+        <div className="bg-white p-5 rounded-2xl flex items-center justify-center mb-5">
+          {qrDataUrl && <img src={qrDataUrl} alt="Companion Remote QR Code" className="w-64 h-64" />}
+        </div>
+        <div className="flex flex-col gap-3">
+          {(externalBaseUrl || (networkInfo && networkInfo.ips.length > 0)) && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {externalBaseUrl && (
+                <button
+                  type="button"
+                  onClick={() => setQrUseExternal(true)}
+                  className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold ${
+                    qrUseExternal ? 'text-slate-950' : 'elevated-pill opacity-75'
+                  }`}
+                  style={qrUseExternal ? { backgroundColor: 'var(--accent-primary)' } : undefined}
+                >
+                  {externalBaseUrl.replace(/^https?:\/\//i, '')}
+                </button>
+              )}
+              {(networkInfo?.ips ?? []).map((ip) => {
+                const isSelected = (!externalBaseUrl || !qrUseExternal) && selectedLanIp === ip;
+                return (
+                  <button
+                    key={ip}
+                    type="button"
+                    onClick={() => {
+                      setQrUseExternal(false);
+                      setSelectedLanIp(ip);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold ${
+                      isSelected ? 'text-slate-950' : 'elevated-pill opacity-75'
+                    }`}
+                    style={isSelected ? { backgroundColor: 'var(--accent-primary)' } : undefined}
+                  >
+                    {ip}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <a
+            href={companionUrl}
+            className="w-full py-3 rounded-2xl font-extrabold text-center text-slate-950"
+            style={{ backgroundColor: 'var(--accent-primary)' }}
+          >
+            Open /companion Directly
+          </a>
+          <p className="text-xs font-mono opacity-60 text-center break-all">{companionUrl}</p>
+        </div>
       </dialog>
 
       {/* DIALOG 4: PROFILE & ACCENT CUSTOMIZER */}
@@ -3280,6 +3185,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           )}
         </div>
       </dialog>
+
+      </>, document.body)}
 
       {/* DIALOG 7: BYOK AI VOICE COACH SETTINGS */}
       <dialog
@@ -3577,6 +3484,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         isBarExercise={(exerciseId) => isBarExerciseId(exercises, exerciseId)}
       />
 
+      {createPortal(<>
       {/* DIALOG: FRIENDS & P2P COMMUNITY */}
       <dialog
         ref={friendsDialogRef}
@@ -3982,6 +3890,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         onPrevTrack={previousTrack}
         onSetVolume={setMusicVolume}
       />
+      </>, document.body)}
     </div>
   );
 };

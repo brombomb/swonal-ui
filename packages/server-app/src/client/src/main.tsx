@@ -9,7 +9,7 @@ if (
   (typeof window.HTMLDialogElement === 'undefined' ||
     typeof window.HTMLDialogElement.prototype.showModal !== 'function')
 ) {
-  const getOrCreateBackdrop = () => {
+  const placeBackdrop = (dialog: HTMLElement) => {
     let backdrop = document.getElementById('swonal-dialog-backdrop');
     if (!backdrop) {
       backdrop = document.createElement('div');
@@ -23,9 +23,10 @@ if (
           top.close();
         }
       });
-      document.body.appendChild(backdrop);
     }
-    return backdrop;
+    // A body-level backdrop can cover the emergency button inside the scaled kiosk.
+    dialog.before(backdrop);
+    backdrop.style.display = 'block';
   };
 
   const proto = (window.HTMLDialogElement?.prototype ?? window.HTMLElement.prototype) as {
@@ -34,8 +35,15 @@ if (
   };
 
   proto.showModal = function (this: HTMLElement & { open?: boolean }) {
-    const backdrop = getOrCreateBackdrop();
-    backdrop.style.display = 'block';
+    // React's cancel handlers close via effects that check dialog.open.
+    if (!('open' in this)) {
+      Object.defineProperty(this, 'open', {
+        configurable: true,
+        get: () => this.hasAttribute('open'),
+        set: (value: boolean) => this.toggleAttribute('open', value),
+      });
+    }
+    placeBackdrop(this);
     this.setAttribute('open', '');
     this.style.display = 'block';
     this.style.position = 'fixed';
@@ -50,19 +58,22 @@ if (
     }
     this.removeAttribute('open');
     this.style.display = 'none';
-    const remaining = document.querySelectorAll('dialog[open]');
-    if (remaining.length === 0) {
+    const remaining = document.querySelectorAll<HTMLElement>('dialog[open]');
+    if (remaining.length) {
+      placeBackdrop(remaining[remaining.length - 1]);
+    } else {
       const backdrop = document.getElementById('swonal-dialog-backdrop');
-      if (backdrop) backdrop.style.display = 'none';
+      backdrop?.remove();
     }
     this.dispatchEvent(new Event('close'));
   };
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       const openDialogs = document.querySelectorAll('dialog[open]');
       const top = openDialogs[openDialogs.length - 1] as HTMLDialogElement | undefined;
-      if (top && typeof top.close === 'function') {
+      if (top && typeof top.close === 'function' &&
+          top.dispatchEvent(new Event('cancel', { cancelable: true })) && top.hasAttribute('open')) {
         top.close();
       }
     }
