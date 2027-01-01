@@ -16,6 +16,11 @@ describe('cable speed', () => {
     expect(cableSpeedInS({})).toBe(0);
   });
 
+  it('estimates it too when the reported speed is no usable number', () => {
+    for (const bad of ['30', NaN, Infinity, -5, {}]) expect(cableSpeedInS(cable(bad as number, 150))).toBe(30);
+    expect(cableSpeedInS({ velocity: 'fast' as unknown as number })).toBe(0);
+  });
+
   it('is the average of two moving cables, and the one that moves with one arm', () => {
     expect(lift(30, 20)).toBe(25);
     expect(lift(30, 0)).toBe(30);

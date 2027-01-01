@@ -13,7 +13,11 @@ const MOVING_IN_S = 0.5;
 
 /** How fast one cable moves, out or in, in inches per second. */
 export function cableSpeedInS(cable: Partial<Pick<CableTelemetry, 'velocity' | 'speed_in_s'>>): number {
-  return cable.speed_in_s ?? Math.abs(cable.velocity ?? 0) * IN_S_PER_OLD_VELOCITY;
+  const speed = cable.speed_in_s;
+  // Relayed from another device unchecked, so not surely a number
+  if (typeof speed === 'number' && Number.isFinite(speed) && speed >= 0) return speed;
+  const velocity = Number(cable.velocity ?? 0);
+  return Number.isFinite(velocity) ? Math.abs(velocity) * IN_S_PER_OLD_VELOCITY : 0;
 }
 
 /** The lift's speed: both cables' average while both move, else that of the one that does. */
