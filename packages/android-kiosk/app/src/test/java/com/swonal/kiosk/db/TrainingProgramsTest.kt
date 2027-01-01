@@ -709,6 +709,25 @@ class TrainingProgramsTest {
         assertEquals(0, steps[1].restSeconds)
     }
 
+    /** A library row's side stays on its step, whatever its case; it never adds, splits or pairs steps. */
+    @Test
+    fun rowSidesStayOnTheirSteps() {
+        val ex = Exercise("x", "Row", "Back", accessory = "HANDLES", sides = "one-side")
+        val row = LibrarySet(1,1,"Row",10,null,"Left",null,70.0,0,"row","name",ex.id,ex.name)
+        val rows = listOf(row, row.copy(position=2), row.copy(position=3, side="RIGHT"),
+            row.copy(position=4, side="Both"), row.copy(position=5, side=null))
+        val blocks = libraryBlocks(rows, mapOf("x" to ex))
+        val steps = Units.flattenTemplateBlocks(blocks, { true })
+        assertEquals(listOf("left", "left", "right", null, null), steps.map { it.programSide })
+        assertTrue(steps.all { it.side == null })
+        val unsided = libraryBlocks(rows.map { it.copy(side = null) }, mapOf("x" to ex))
+        assertTrue(Units.flattenTemplateBlocks(unsided, { true }).all { it.programSide == null })
+        // A program stored before the field existed still loads.
+        val old = com.swonal.kiosk.model.SwonalJson.decodeFromString<com.swonal.kiosk.model.WorkoutBlock>(
+            """{"blockType":"STRAIGHT_SET","restSeconds":0,"items":[{"exerciseId":"x","sets":1,"perSide":false}]}""")
+        assertEquals(null, Units.flattenTemplateBlocks(listOf(old)).single().programSide)
+    }
+
     @Test
     fun timedIntervalsAndRestStayInOrder() {
         val ex = Exercise("x", "Press", "Chest", accessory = "BAR")
@@ -889,6 +908,8 @@ class TrainingProgramsTest {
             assertTrue(blocks.flatMap { it.items }.all { it.perSide == false }, "$blocks")
             val oneSide = { _: String -> true }
             assertEquals(listOf(null, null), Units.flattenTemplateBlocks(blocks, oneSide).map { it.side })
+            // Each step says which side its row was for (display only: still one step per row).
+            assertEquals(listOf("left", "right"), Units.flattenTemplateBlocks(blocks, oneSide).map { it.programSide })
 
             // As enrolled before per-side existed: the same slots without the field, still not doubled, then upgraded.
             val before = blocks.map { b -> b.copy(items = b.items.map { it.copy(perSide = null) }) }
@@ -903,7 +924,13 @@ class TrainingProgramsTest {
             store(before)
             db.upgradeLibrarySlots(db.listTemplates())
             assertEquals(blocks, db.getTemplateById(id)!!.blocks)
-            val edited = before.map { b -> b.copy(items = b.items.map { it.copy(targetReps = 15) }) }
+            // Enrolled before the row's side was kept (with perSide, and from before it): it is filled in.
+            for (old in listOf(blocks, before)) {
+                store(old.map { b -> b.copy(items = b.items.map { it.copy(programSide = null) }) })
+                db.upgradeLibrarySlots(db.listTemplates())
+                assertEquals(blocks, db.getTemplateById(id)!!.blocks)
+            }
+            val edited = before.map { b -> b.copy(items = b.items.map { it.copy(targetReps = 15, programSide = null) }) }
             store(edited)
             db.upgradeLibrarySlots(db.listTemplates())
             assertEquals(edited, db.getTemplateById(id)!!.blocks)

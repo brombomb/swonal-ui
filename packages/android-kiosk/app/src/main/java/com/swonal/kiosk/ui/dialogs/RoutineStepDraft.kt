@@ -37,7 +37,9 @@ internal data class RoutineStepDraft(
     val programLoadPct: Double? = null,
     val targetSeconds: Int? = null,
     /** Each set as Side 1 + Side 2; null = follow the exercise (one-side moves: yes). See [WorkoutBlockItem.perSide]. */
-    var perSide: Boolean? = null
+    var perSide: Boolean? = null,
+    /** A library program row's side, kept as saved. See [WorkoutBlockItem.programSide]. */
+    var programSide: String? = null
 ) {
     /** What of a program's prescription this step has, for [Units.perSideByDefault]. */
     fun prescription(): WorkoutBlockItem = WorkoutBlockItem(
@@ -104,7 +106,8 @@ internal data class RoutineStepDraft(
         sourceSet = sourceSet,
         programLoadPct = programLoadPct.takeIf { autoWeight },
         targetSeconds = targetSeconds,
-        perSide = perSide
+        perSide = perSide,
+        programSide = programSide
     )
 
     companion object {
@@ -124,7 +127,8 @@ internal data class RoutineStepDraft(
             sourceSet = item.sourceSet,
             programLoadPct = item.programLoadPct,
             targetSeconds = item.targetSeconds,
-            perSide = item.perSide
+            perSide = item.perSide,
+            programSide = item.programSide
         )
     }
 }
