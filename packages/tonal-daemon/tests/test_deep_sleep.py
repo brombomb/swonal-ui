@@ -352,6 +352,35 @@ async def test_a_late_echo_does_not_confirm_a_lost_minimum_profile(tablet, monke
     assert not tablet.first.closed
 
 
+async def test_an_echo_stuck_in_the_receive_path_does_not_confirm_either(tablet, monkeypatch):
+    """However long it takes: what the board sent before is read before the sleep writes."""
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 0.2)
+    await tablet.bridge.initialize()
+    original = tablet.bridge.disengage_and_confirm
+
+    async def then_a_load_gets_in_and_reading_stalls(**kwargs):
+        tablet.first.echo = lambda profile: None
+        confirmed = await original(**kwargs)
+        await tablet.bridge.set_target_weight(60.0)
+        tablet.first.takes_profile = lambda profile: False
+        tablet.first.streaming = False
+
+        def read_again():  # in the order the board sent it
+            tablet.first.deliver(mb_profile(MIN_LB), mb.MSG_PROFILE_ECHO)
+            tablet.first.streaming = True
+
+        threading.Timer(0.3, read_again).start()  # well after the quiet time
+        return confirmed
+
+    monkeypatch.setattr(
+        tablet.bridge, "disengage_and_confirm", then_a_load_gets_in_and_reading_stalls
+    )
+    with pytest.raises(SleepRefused, match="minimum-weight profile .unknown"):
+        await tablet.switcher.sleep_motor()
+    assert tablet.first.held.base_tenths_lb == 600
+    assert not tablet.first.closed
+
+
 @pytest.mark.parametrize("wait", ["quiet", "echo", "sample"])
 @pytest.mark.parametrize("what", ["wake", "weight off"])
 async def test_a_wake_or_weight_off_ends_the_waits_after_the_profile_write(

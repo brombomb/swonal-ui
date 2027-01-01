@@ -139,8 +139,9 @@ SLEEP_FRESH_SAMPLE_WAIT_SEC = 0.5
 # writes it. A Tonal V1 echoed all 54 profile writes in one day's log, after 146 ms at the latest.
 SLEEP_PROFILE_ECHO_WAIT_SEC = 0.5
 SLEEP_PROFILE_WRITES = 2
-# Before that, how long after any earlier profile write: its echo has come by then, or never will,
-# so it can't pass for the echo of the sleep's own write.
+# Before that, how long after any earlier profile write: the board has echoed that one by then, or
+# never will. Then a sample sent later still, so what waited in the receive path has been read too:
+# no earlier echo can pass for the one of the sleep's own write.
 SLEEP_PROFILE_QUIET_SEC = PROFILE_ECHO_LATE_SEC
 # Turns the tablet's screen on, and with it the motor board's USB power (KEYCODE_WAKEUP: does
 # nothing if it is on already).
@@ -6447,6 +6448,7 @@ class MotorBridge:
             if self._sleep_entry_must_stop():
                 self._check_ready_to_sleep()
             await asyncio.sleep(0.01)
+        await self._sample_sent_after(ctrl, _rx_mark(ctrl), "before")
         for _ in range(SLEEP_PROFILE_WRITES):
             try:
                 await self._send_minimum_profile_unlocked(ctrl)
@@ -6458,18 +6460,25 @@ class MotorBridge:
             if await self._sleep_profile_echoed():
                 break
         self._check_sleep_profile()
-        rx = _rx_order_of(ctrl)
-        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
-        while rx is None or not rx.after(getattr(ctrl, "telemetry", None), after_write):
-            if self._sleep_entry_must_stop():
-                self._check_ready_to_sleep()
-            if rx is None or time.monotonic() >= deadline:
-                raise SleepRefused("Sleep refused: no motor telemetry after the profile write")
-            await asyncio.sleep(0.01)
+        await self._sample_sent_after(ctrl, after_write, "after")
         self._check_ready_to_sleep()
         await self._switch_timed_off_on(ctrl)
         self._check_ready_to_sleep()
         self._check_sleep_profile()
+
+    async def _sample_sent_after(self, ctrl: Any, mark: Any, when: str) -> None:
+        """Waits for a motor sample the board sent after ``mark``. Raises SleepRefused without one,
+        or as soon as something else stops the sleep."""
+        rx = _rx_order_of(ctrl)
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while rx is None or not rx.after(getattr(ctrl, "telemetry", None), mark):
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            if rx is None or time.monotonic() >= deadline:
+                raise SleepRefused(
+                    "Sleep refused: no motor telemetry %s the profile write" % when
+                )
+            await asyncio.sleep(0.01)
 
     async def _sleep_profile_echoed(self) -> bool:
         """Waits a moment for the board to echo the profile just written. Raises SleepRefused as
