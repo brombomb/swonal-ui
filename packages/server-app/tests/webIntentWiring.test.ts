@@ -78,7 +78,15 @@ describe('the web client asks for step loads and never turns the weight off to m
     expect(callback('setWeight')).not.toContain('set_accessory = false');
     expect(callback('setAccessory')).toContain('lastLoadWasAppRef.current.set_accessory = false;');
     expect(callback('setAccessory')).not.toContain('set_weight = false');
-    expect(hook).toContain('refusalNotice(msg, lastLoadWasAppRef.current)');
+    expect(hook).toContain('refusalNotice(msg, lastLoadWasAppRef.current, askedForWeightOn)');
+  });
+
+  it('takes the relayed refusal of a Weight On for its own only shortly after it sent one', () => {
+    expect(hook).toContain(
+      'const askedForWeightOn = performance.now() - weightOnAskedAtRef.current < WEIGHT_ON_REFUSAL_MATCH_MS;'
+    );
+    expect(callback('toggleWeight')).toContain('if (sent) weightOnAskedAtRef.current = performance.now();');
+    expect(callback('setWeightEnabled')).toContain('if (sent && enabled) weightOnAskedAtRef.current = performance.now();');
   });
 
   it('names the lifter of every step load made for a lifter, so the kiosk drops it after a switch', () => {
