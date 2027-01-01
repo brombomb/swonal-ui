@@ -1,3 +1,5 @@
+import express from 'express';
+import http from 'http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/server/services/nostrFriendsService', async (importOriginal) => {
@@ -6,9 +8,12 @@ vi.mock('../src/server/services/nostrFriendsService', async (importOriginal) => 
 });
 
 import { DEFAULT_USERS } from '../prisma/seed';
+import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
+import { oneSideLookup } from '../src/client/src/utils/perSide';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
+import { createApiRouter } from '../src/server/routes/apiRoutes';
 import { publishWorkout } from '../src/server/services/nostrFriendsService';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
@@ -198,5 +203,105 @@ describe('Finish workout interstitial (Save / Resume Later / Discard)', () => {
     expect(listRes.status).toBe(200);
     const list = (await listRes.json()) as Array<{ id: string }>;
     expect(list.some((s) => s.id === id)).toBe(false);
+  });
+
+  it('refuses pause, resume, and discard with 409 for an already-completed workout without mutating state', async () => {
+    const id = await startSession(templateId);
+    await logSet(id, 80, 10);
+    const completeRes = await fetch(`${baseUrl}/api/sessions/${id}/complete`, { method: 'POST' });
+    expect(completeRes.status).toBe(200);
+
+    const pauseRes = await fetch(`${baseUrl}/api/sessions/${id}/pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stepIndex: 1, exerciseId }),
+    });
+    expect(pauseRes.status).toBe(409);
+
+    const resumeRes = await fetch(`${baseUrl}/api/sessions/${id}/resume`, { method: 'POST' });
+    expect(resumeRes.status).toBe(409);
+    expect(sessionCoordinator.getState().activeSessionId).toBeNull();
+
+    const discardRes = await fetch(`${baseUrl}/api/sessions/${id}/discard`, { method: 'POST' });
+    expect(discardRes.status).toBe(409);
+
+    const dbSession = await prisma.workoutSession.findUnique({
+      where: { id },
+      include: { setLogs: true },
+    });
+    expect(dbSession?.completedAt).not.toBeNull();
+    expect(dbSession?.deletedAtMs).toBeNull();
+    expect(dbSession?.setLogs.every((l) => l.deletedAtMs === null)).toBe(true);
+  });
+
+  it('discard disengages resistance when discarding the active session', async () => {
+    const disableResistance = vi.fn(async () => true);
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api',
+      createApiRouter({
+        getTelemetry: () => ({
+          weight_enabled: false,
+          target_weight_lb: 0,
+          actual_weight_lb: 0,
+          mode: 'standard',
+          modifier_pct: 0,
+          reps: 0,
+          left_cable_pos: 0,
+          right_cable_pos: 0,
+          left_cable_vel: 0,
+          right_cable_vel: 0,
+          connected: true,
+          hardware_ready: true,
+          state: 'IDLE_WEIGHT_OFF',
+          fault_reason: null,
+          bar_tilt_deg: 0,
+          accessory: 'HANDLES',
+        }),
+        getDaemonStatus: () => ({ connected: true, lastFrameAgeMs: 10 }),
+        broadcastToClients: vi.fn(),
+        disableResistance,
+      })
+    );
+    const localServer = http.createServer(app);
+    await new Promise<void>((resolve) => localServer.listen(0, '127.0.0.1', resolve));
+    const addr = localServer.address() as { port: number };
+    const localBase = `http://127.0.0.1:${addr.port}`;
+    try {
+      const id = await startSession(templateId);
+      sessionCoordinator.setActiveSession(id, exerciseId);
+      sessionCoordinator.setRestTimer(Date.now() + 60_000);
+
+      const discardRes = await fetch(`${localBase}/api/sessions/${id}/discard`, { method: 'POST' });
+      expect(discardRes.status).toBe(200);
+      expect(disableResistance).toHaveBeenCalledTimes(1);
+      expect(sessionCoordinator.getState().activeSessionId).toBeNull();
+      expect(sessionCoordinator.getState().restTimerEndsAt).toBeNull();
+    } finally {
+      await new Promise<void>((resolve) => localServer.close(() => resolve()));
+    }
+  });
+
+  it('one-side lookup preserves Side 1 and Side 2 step index on resume', () => {
+    const exercises = [
+      { id: 'ex-uni', unilateral: true, sides: 'ONE_SIDE' as const },
+      { id: 'ex-bi', unilateral: false, sides: 'BOTH_SIDES' as const },
+    ];
+    const blocks = [
+      {
+        blockType: 'STRAIGHT_SET' as const,
+        restSeconds: 60,
+        items: [{ exerciseId: 'ex-uni', sets: 2, targetReps: 10, mode: 'standard' as const, modifierPct: 0, targetWeightLb: 25 }],
+      },
+    ];
+    const steps = flattenTemplateBlocks(blocks, oneSideLookup(exercises));
+    expect(steps).toHaveLength(4);
+    expect(steps.map((s) => s.side)).toEqual([1, 2, 1, 2]);
+    // Resuming at stepIndex 3 (Set 2, Side 2) stays on step 3 instead of clamping to 1
+    const clampedIdx = Math.max(0, Math.min(3, steps.length - 1));
+    expect(clampedIdx).toBe(3);
+    expect(steps[clampedIdx].side).toBe(2);
+    expect(steps[clampedIdx].exerciseId).toBe('ex-uni');
   });
 });

@@ -3023,13 +3023,19 @@ export function useSwonalState() {
     let resp: Response | null = null;
     let body: PauseResponse | null = null;
     try {
+      const pausePayload: { stepIndex?: number; exerciseId?: string | null } =
+        routineSteps.length > 0
+          ? {
+              stepIndex: currentStepIdx,
+              exerciseId: activeExercise?.id ?? null,
+            }
+          : activeExercise?.id && !sessionState.activeExerciseId
+            ? { exerciseId: activeExercise.id }
+            : {};
       resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/pause`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          stepIndex: routineSteps.length > 0 ? currentStepIdx : null,
-          exerciseId: activeExercise?.id ?? null,
-        }),
+        body: JSON.stringify(pausePayload),
       });
       body = (await resp.json().catch(() => null)) as PauseResponse | null;
     } catch {
@@ -3061,6 +3067,7 @@ export function useSwonalState() {
     return true;
   }, [
     sessionState.activeSessionId,
+    sessionState.activeExerciseId,
     telemetry.weight_enabled,
     routineSteps.length,
     currentStepIdx,
@@ -3109,7 +3116,7 @@ export function useSwonalState() {
       const tpl =
         resumeData.template ??
         (resumed.templateId ? templates.find((t) => t.id === resumed.templateId) ?? null : null);
-      const steps = tpl ? flattenTemplateBlocks(tpl.blocks ?? []) : [];
+      const steps = tpl ? flattenTemplateBlocks(tpl.blocks ?? [], oneSideLookup(exercises)) : [];
       const clampedIdx =
         steps.length > 0
           ? Math.max(0, Math.min(resumeData.stepIndex ?? 0, steps.length - 1))
@@ -3119,7 +3126,7 @@ export function useSwonalState() {
 
       workoutStartSeqRef.current += 1;
       unverifiedSession.current = null;
-      installedSession.current = resumed.id;
+      installedSession.current = steps.length > 0 ? resumed.id : null;
       setRoutineSessionId(steps.length > 0 ? resumed.id : null);
       setActiveTemplateName(steps.length > 0 ? tpl?.name ?? null : null);
       setRoutineSteps(steps);

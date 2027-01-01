@@ -4,10 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
-import com.swonal.kiosk.db.history.HistoryEditStatus
 import com.swonal.kiosk.db.history.HistoryEditSync
-import com.swonal.kiosk.db.history.InProgressWorkouts
-import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.db.history.discardUnfinishedWorkout
 import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
 import com.swonal.kiosk.db.history.PrLog
@@ -2345,7 +2343,7 @@ class SwonalDatabase(
     private fun latestPausedWorkoutUnlocked(c: SQLiteConnection, userId: String): PausedWorkoutSummary? {
         return c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, wt.name, wt.blocks_json,
+            SELECT ws.id, ws.user_id, ws.template_id, wt.name, COALESCE(wt.native_blocks_json, wt.blocks_json),
                    ws.paused_at, ws.paused_step_index, ws.paused_exercise_id,
                    (SELECT COUNT(*) FROM set_logs sl WHERE sl.session_id = ws.id AND sl.deleted_at_ms IS NULL),
                    (SELECT sl.exercise_id FROM set_logs sl WHERE sl.session_id = ws.id AND sl.deleted_at_ms IS NULL ORDER BY sl.timestamp DESC LIMIT 1)
@@ -2467,31 +2465,10 @@ class SwonalDatabase(
     }
 
     /**
-     * Discards an uncompleted live workout (and its live sets) via soft-delete so it never pollutes
-     * workout history, streaks, volume, or personal records.
+     * Discards an uncompleted live workout (and its live sets) via soft-delete in a single atomic
+     * transaction so a concurrently completed workout cannot be deleted and PR records stay reconciled.
      */
-    suspend fun discardSession(sessionId: String): Boolean {
-        val open = withDb { c ->
-            c.prepare(
-                "SELECT 1 FROM workout_sessions WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
-            ).useStmt { s ->
-                s.bindText(1, sessionId)
-                s.step()
-            }
-        }
-        if (!open) return false
-        val res = deleteHistoryWorkout(sessionId, InProgressWorkouts.of())
-        if (res.status != HistoryEditStatus.DONE) return false
-        withTx { c ->
-            c.prepare(
-                "UPDATE workout_sessions SET paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL WHERE id = ?"
-            ).useStmt { s ->
-                s.bindText(1, sessionId)
-                s.step()
-            }
-        }
-        return true
-    }
+    suspend fun discardSession(sessionId: String): Boolean = discardUnfinishedWorkout(sessionId)
 
     private fun readSessionRowUnlocked(c: SQLiteConnection, sessionId: String): WorkoutSession? {
         val row = c.prepare(
@@ -2534,30 +2511,13 @@ class SwonalDatabase(
     private fun getTemplateByIdUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? {
         return c.prepare(
             """
-            SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, archived_at_ms
-            FROM workout_templates
-            WHERE id = ? AND deleted_at_ms IS NULL
+            SELECT $TEMPLATE_COLUMNS
+            FROM workout_templates wt
+            WHERE wt.id = ? AND wt.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, templateId)
-            if (!s.step()) return@useStmt null
-            val blocksJson = s.getText(4)
-            val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrDefault(emptyList())
-            val scheduleDays = getNullableText(s, 5)?.let {
-                runCatching { SwonalJson.decodeFromString<List<Int>>(it) }.getOrNull()
-            }
-            val archivedAt = if (s.isNull(7)) null else IsoTime.formatUtc(s.getLong(7))
-            WorkoutTemplate(
-                id = s.getText(0),
-                userId = s.getText(1),
-                name = s.getText(2),
-                description = getNullableText(s, 3),
-                blocksJson = blocksJson,
-                blocks = blocks,
-                scheduleDays = scheduleDays.orEmpty(),
-                createdAt = s.getText(6),
-                archivedAt = archivedAt
-            )
+            if (s.step()) readTemplateFromRow(s) else null
         }
     }
 

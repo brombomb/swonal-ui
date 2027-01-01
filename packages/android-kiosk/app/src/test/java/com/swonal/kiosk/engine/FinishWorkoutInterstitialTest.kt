@@ -1,6 +1,8 @@
 package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import kotlinx.coroutines.runBlocking
@@ -170,5 +172,114 @@ class FinishWorkoutInterstitialTest {
         assertFalse(engine.listSessions(userId).any { it.id == session.id })
         // PR derived from the discarded session's set is removed
         assertFalse(engine.getPrs(userId).any { it.exerciseId == exerciseId })
+    }
+
+    @Test
+    fun `native template blocks in native_blocks_json are preserved on pause summary and resume`() = runBlocking {
+        val (userId, exerciseId, _) = seedAndCreateRoutine()
+        val nativeTpl = engine.createTemplate(
+            userId = userId,
+            name = "Native Program Day",
+            description = null,
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(
+                        WorkoutBlockItem(
+                            exerciseId = exerciseId,
+                            sets = 3,
+                            targetReps = 8,
+                            mode = "standard",
+                            modifierPct = 0,
+                            targetWeightLb = 50.0,
+                            autoWeight = true,
+                            programLoadPct = 85.0
+                        )
+                    )
+                )
+            )
+        )
+        val session = engine.createSession(userId, nativeTpl.id)
+        val pausedPair = engine.pauseSession(session.id, stepIndex = 1, exerciseId = exerciseId)
+        assertNotNull(pausedPair)
+        val (_, summary) = pausedPair!!
+        assertNotNull(summary)
+        assertEquals(3, summary!!.totalSteps)
+
+        val resumed = engine.resumeSession(session.id)
+        assertNotNull(resumed)
+        val resumedTemplate = resumed!!.template
+        assertNotNull(resumedTemplate)
+        assertEquals(1, resumedTemplate!!.blocks.size)
+        assertEquals(85.0, resumedTemplate.blocks.first().items.first().programLoadPct)
+        assertEquals(1, resumed.stepIndex)
+    }
+
+    @Test
+    fun `discard refuses already-completed session without deleting history or PRs`() = runBlocking {
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        val session = engine.createSession(userId, templateId)
+        engine.logSet(
+            sessionId = session.id,
+            exerciseId = exerciseId,
+            setNumber = 1,
+            mode = "standard",
+            modifierPct = 0,
+            weightLb = 135.0,
+            repsCompleted = 8
+        )
+        val completed = engine.completeSession(session.id)
+        assertNotNull(completed)
+
+        val discarded = engine.discardSession(session.id)
+        assertFalse(discarded)
+        assertTrue(engine.listSessions(userId).any { it.id == session.id })
+        assertTrue(engine.getPrs(userId).any { it.exerciseId == exerciseId })
+    }
+
+    @Test
+    fun `one-side lookup preserves Side 1 and Side 2 step index on resume`() = runBlocking {
+        val (userId, _, _) = seedAndCreateRoutine()
+        val exercises = db.listExercises()
+        val oneSideExercise = exercises.first { it.sides == ExerciseFields.SIDES_ONE_SIDE }
+        val tpl = engine.createTemplate(
+            userId = userId,
+            name = "Unilateral Day",
+            description = null,
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(
+                        WorkoutBlockItem(
+                            exerciseId = oneSideExercise.id,
+                            sets = 2,
+                            targetReps = 10,
+                            mode = "standard",
+                            modifierPct = 0,
+                            targetWeightLb = 25.0
+                        )
+                    )
+                )
+            )
+        )
+        val expectedSteps = Units.flattenTemplateBlocks(tpl.blocks, Units.oneSideLookup(exercises))
+        assertEquals(4, expectedSteps.size)
+        assertEquals(1, expectedSteps[0].side)
+        assertEquals(2, expectedSteps[1].side)
+        assertEquals(1, expectedSteps[2].side)
+        assertEquals(2, expectedSteps[3].side)
+
+        val session = engine.createSession(userId, tpl.id)
+        // Pause on Set 2, Side 2 (index 3, which would be clamped to 1 without oneSideLookup)
+        engine.pauseSession(session.id, stepIndex = 3, exerciseId = oneSideExercise.id)
+        val resumed = engine.resumeSession(session.id)
+        assertNotNull(resumed)
+        val resumedSteps = Units.flattenTemplateBlocks(resumed!!.template!!.blocks, Units.oneSideLookup(exercises))
+        val clampedIdx = (resumed.stepIndex ?: 0).coerceIn(0, resumedSteps.lastIndex)
+        assertEquals(3, clampedIdx)
+        assertEquals(2, resumedSteps[clampedIdx].side)
+        assertEquals(oneSideExercise.id, resumedSteps[clampedIdx].exerciseId)
     }
 }

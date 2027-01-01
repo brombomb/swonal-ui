@@ -267,6 +267,46 @@ suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, inProgress: I
 }
 
 /**
+ * Atomically soft-deletes an uncompleted live workout (and its live sets), clears its paused
+ * metadata, and reconciles PR logs/stored records in a single transaction. Returns false if
+ * missing, already completed, or already deleted.
+ */
+internal suspend fun SwonalDatabase.discardUnfinishedWorkout(sessionId: String): Boolean = withTx { c ->
+    val open = c.prepare(
+        "SELECT 1 FROM workout_sessions WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+    ).useStmt { s ->
+        s.bindText(1, sessionId)
+        s.step()
+    }
+    if (!open) return@withTx false
+    var lastChangeMs = 0L
+    c.prepare(
+        "SELECT updated_at_ms FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL " +
+            "UNION ALL SELECT updated_at_ms FROM workout_sessions WHERE id = ?"
+    ).useStmt { s ->
+        s.bindText(1, sessionId)
+        s.bindText(2, sessionId)
+        while (s.step()) {
+            lastChangeMs = maxOf(lastChangeMs, s.getLong(0))
+        }
+    }
+    val nowMs = stampAfter(lastChangeMs)
+    val sessionChanges = c.update(
+        "UPDATE workout_sessions SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1, " +
+            "paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL " +
+            "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL",
+        nowMs, nowMs, sessionId
+    )
+    if (sessionChanges == 0) return@withTx false
+    c.update(
+        "UPDATE set_logs SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE session_id = ? AND deleted_at_ms IS NULL",
+        nowMs, nowMs, sessionId
+    )
+    rebuildPairsUnlocked(c, sessionPairsUnlocked(c, sessionId))
+    true
+}
+
+/**
  * Puts back what [undo] recorded. Refused for the workout in progress, and NOT_FOUND when the row
  * changed again since (any later change to an edited set, even back to the same values; or the
  * mark is no longer this change's).
