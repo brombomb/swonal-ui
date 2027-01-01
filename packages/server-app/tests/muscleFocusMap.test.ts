@@ -103,4 +103,22 @@ describe('muscleFocusMap', () => {
     expect(unknownStates.get('Glutes')).toBe('fatigue-mid');
     expect(unknownStates.get('Pecs')).toBe('neutral');
   });
+
+  it('ignores inherited Object.prototype property names like constructor and __proto__', () => {
+    expect(normalizeMuscleGroup('constructor')).toEqual([]);
+    expect(normalizeMuscleGroup('__proto__')).toEqual([]);
+    expect(normalizeMuscleGroup('toString')).toEqual([]);
+
+    const ctorStates = resolveMuscleRegionStates({ muscleGroup: 'constructor' }, null);
+    expect(ctorStates.size).toBe(CANONICAL_MUSCLES.length);
+    for (const state of ctorStates.values()) {
+      expect(state).toBe('neutral');
+    }
+
+    const protoStates = resolveMuscleRegionStates({ muscleGroup: '__proto__' }, null);
+    expect(protoStates.size).toBe(CANONICAL_MUSCLES.length);
+    for (const state of protoStates.values()) {
+      expect(state).toBe('neutral');
+    }
+  });
 });

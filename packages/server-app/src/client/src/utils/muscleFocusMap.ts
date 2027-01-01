@@ -48,29 +48,29 @@ const CANONICAL_BY_LOWER = new Map<string, string>(
   CANONICAL_MUSCLES.map((name) => [name.toLowerCase(), name])
 );
 
-const GROUP_ALIASES: Record<string, readonly string[]> = {
-  chest: ['Pecs'],
-  pectorals: ['Pecs'],
-  pecs: ['Pecs'],
-  back: ['Lats', 'Mid back', 'Upper traps'],
-  'upper back': ['Mid back', 'Upper traps'],
-  'lower back': ['Spinal erectors'],
-  shoulders: ['Front delts', 'Side delts', 'Rear delts'],
-  delts: ['Front delts', 'Side delts', 'Rear delts'],
-  deltoids: ['Front delts', 'Side delts', 'Rear delts'],
-  arms: ['Biceps', 'Triceps', 'Forearms'],
-  core: ['Abs', 'Obliques'],
-  abdominals: ['Abs', 'Obliques'],
-  legs: ['Quads', 'Glutes', 'Hamstrings', 'Calves'],
-  'lower body': ['Quads', 'Glutes', 'Hamstrings', 'Calves'],
-  'legs / posterior': ['Glutes', 'Hamstrings', 'Calves'],
-  'posterior chain': ['Glutes', 'Hamstrings', 'Calves'],
-  traps: ['Upper traps'],
-  trapezius: ['Upper traps'],
-  quadriceps: ['Quads'],
-  gluteals: ['Glutes'],
-  'full body': ['Pecs', 'Lats', 'Quads', 'Glutes', 'Abs', 'Front delts'],
-};
+const GROUP_ALIASES = new Map<string, readonly string[]>([
+  ['chest', ['Pecs']],
+  ['pectorals', ['Pecs']],
+  ['pecs', ['Pecs']],
+  ['back', ['Lats', 'Mid back', 'Upper traps']],
+  ['upper back', ['Mid back', 'Upper traps']],
+  ['lower back', ['Spinal erectors']],
+  ['shoulders', ['Front delts', 'Side delts', 'Rear delts']],
+  ['delts', ['Front delts', 'Side delts', 'Rear delts']],
+  ['deltoids', ['Front delts', 'Side delts', 'Rear delts']],
+  ['arms', ['Biceps', 'Triceps', 'Forearms']],
+  ['core', ['Abs', 'Obliques']],
+  ['abdominals', ['Abs', 'Obliques']],
+  ['legs', ['Quads', 'Glutes', 'Hamstrings', 'Calves']],
+  ['lower body', ['Quads', 'Glutes', 'Hamstrings', 'Calves']],
+  ['legs / posterior', ['Glutes', 'Hamstrings', 'Calves']],
+  ['posterior chain', ['Glutes', 'Hamstrings', 'Calves']],
+  ['traps', ['Upper traps']],
+  ['trapezius', ['Upper traps']],
+  ['quadriceps', ['Quads']],
+  ['gluteals', ['Glutes']],
+  ['full body', ['Pecs', 'Lats', 'Quads', 'Glutes', 'Abs', 'Front delts']],
+]);
 
 /**
  * Maps any canonical anatomical name or broad group label (case-insensitive) to one or more
@@ -81,7 +81,7 @@ export function normalizeMuscleGroup(raw: string | null | undefined): string[] {
   if (!cleaned) return [];
   const canonical = CANONICAL_BY_LOWER.get(cleaned);
   if (canonical) return [canonical];
-  const alias = GROUP_ALIASES[cleaned];
+  const alias = GROUP_ALIASES.get(cleaned);
   return alias ? [...alias] : [];
 }
 

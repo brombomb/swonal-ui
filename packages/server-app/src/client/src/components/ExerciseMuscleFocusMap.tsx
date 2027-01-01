@@ -147,13 +147,17 @@ export const ExerciseMuscleFocusMap: React.FC<ExerciseMuscleFocusMapProps> = ({
   variant,
 }) => {
   const idPrefix = useId();
-  const [readiness, setReadiness] = useState<MuscleReadinessResult | null>(null);
+  const [readinessEntry, setReadinessEntry] = useState<{
+    userId: string;
+    data: MuscleReadinessResult;
+  } | null>(null);
 
   useEffect(() => {
     if (!userId) {
-      setReadiness(null);
+      setReadinessEntry(null);
       return;
     }
+    setReadinessEntry((prev) => (prev?.userId === userId ? prev : null));
     const controller = new AbortController();
     let active = true;
     (async () => {
@@ -161,13 +165,21 @@ export const ExerciseMuscleFocusMap: React.FC<ExerciseMuscleFocusMapProps> = ({
         const res = await fetch(`/api/readiness/${encodeURIComponent(userId)}`, {
           signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          if (active && !controller.signal.aborted) {
+            setReadinessEntry(null);
+          }
+          return;
+        }
         const data = (await res.json()) as MuscleReadinessResult;
         if (active && !controller.signal.aborted) {
-          setReadiness(data);
+          setReadinessEntry({ userId, data });
         }
       } catch {
         // Non-blocking: muscle focus still renders without fatigue if readiness fails or aborts.
+        if (active && !controller.signal.aborted) {
+          setReadinessEntry(null);
+        }
       }
     })();
     return () => {
@@ -175,6 +187,8 @@ export const ExerciseMuscleFocusMap: React.FC<ExerciseMuscleFocusMapProps> = ({
       controller.abort();
     };
   }, [userId, refreshKey]);
+
+  const readiness = readinessEntry && readinessEntry.userId === userId ? readinessEntry.data : null;
 
   const states = useMemo(
     () => resolveMuscleRegionStates(exercise, readiness?.muscles),

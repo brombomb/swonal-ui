@@ -216,6 +216,7 @@ class MainActivity : AppCompatActivity() {
     private var offlineVoiceRecognizer: com.swonal.kiosk.audio.OfflineVoiceRecognizer? = null
     private var inlineVoiceJob: kotlinx.coroutines.Job? = null
     private var muscleReadinessEstimate: com.swonal.kiosk.history.MuscleReadiness.Estimate? = null
+    private var muscleReadinessUserId: String? = null
     private var lastReadinessKey: String? = null
     private var muscleReadinessJob: kotlinx.coroutines.Job? = null
     private val inlineMicPermissionLauncher = registerForActivityResult(
@@ -2177,6 +2178,13 @@ class MainActivity : AppCompatActivity() {
                         .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
                 }
 
+                // 6b. Muscle focus map readiness: refresh when a set is logged even if activeSessionId/step/PRs are unchanged.
+                launch {
+                    repo.setsLoggedFlow.collect {
+                        maybeRefreshMuscleReadiness(repo.uiStateFlow.value)
+                    }
+                }
+
                 // 7. Motor software not answering (no live telemetry): the banner pointing at the
                 // power switch, and the dial's no-status look. Changes only (a StateFlow).
                 launch {
@@ -2589,15 +2597,21 @@ class MainActivity : AppCompatActivity() {
     private fun maybeRefreshMuscleReadiness(ui: KioskUiState) {
         val userId = ui.activeUser?.id
         if (ui.authRequired || userId.isNullOrBlank()) {
-            if (muscleReadinessEstimate != null || lastReadinessKey != null) {
+            if (muscleReadinessEstimate != null || muscleReadinessUserId != null || lastReadinessKey != null) {
                 muscleReadinessJob?.cancel()
                 muscleReadinessJob = null
                 muscleReadinessEstimate = null
+                muscleReadinessUserId = null
                 lastReadinessKey = null
             }
             return
         }
-        val key = "$userId|${ui.sessionState.activeSessionId}|${ui.currentStepIdx}|${ui.prs.size}|${ui.syncEpoch}"
+        if (muscleReadinessUserId != userId) {
+            muscleReadinessEstimate = null
+            muscleReadinessUserId = null
+        }
+        val setsLogged = app.repository.setsLoggedFlow.value
+        val key = "$userId|${ui.sessionState.activeSessionId}|${ui.currentStepIdx}|${ui.prs.size}|${ui.syncEpoch}|$setsLogged"
         if (key == lastReadinessKey) return
         lastReadinessKey = key
         muscleReadinessJob?.cancel()
@@ -2622,6 +2636,7 @@ class MainActivity : AppCompatActivity() {
             val currentUi = app.repository.uiStateFlow.value
             if (currentUi.authRequired || currentUi.activeUser?.id != userId) return@launch
             muscleReadinessEstimate = estimate
+            muscleReadinessUserId = userId
             binding.muscleFocusMap.setFocusAndFatigue(currentUi.activeExercise, estimate)
         }
     }

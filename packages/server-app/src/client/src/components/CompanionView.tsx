@@ -2187,7 +2187,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <ExerciseMuscleFocusMap
                       exercise={activeExercise}
                       userId={activeUser?.id}
-                      refreshKey={`${sessions.length}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
+                      refreshKey={`${sessions.length}|${sessions.reduce((sum, s) => sum + (s.setLogs?.length ?? 0), 0)}|${sessions[0]?.totalVolume ?? 0}|${sessions[0]?.setLogs?.[sessions[0].setLogs.length - 1]?.id ?? ''}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
                       variant="companion"
                     />
                   </div>
