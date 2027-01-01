@@ -6450,6 +6450,9 @@ class MotorBridge:
             await asyncio.sleep(0.01)
         await self._sample_sent_after(ctrl, _rx_mark(ctrl), "before")
         for _ in range(SLEEP_PROFILE_WRITES):
+            # Right before each write, with no wait between: never to a board that reads on (a press
+            # the waits above ended with), nor once something else stopped the sleep.
+            self._check_ready_to_sleep()
             try:
                 await self._send_minimum_profile_unlocked(ctrl)
             except Exception as exc:

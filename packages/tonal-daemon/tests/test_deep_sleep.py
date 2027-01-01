@@ -352,6 +352,30 @@ async def test_a_late_echo_does_not_confirm_a_lost_minimum_profile(tablet, monke
     assert not tablet.first.closed
 
 
+@pytest.mark.parametrize("what", ["press", "wake"])
+async def test_nothing_is_written_if_the_wait_before_it_ends_with_a_press_or_wake(
+    tablet, monkeypatch, what
+):
+    """The sample that ends the wait may read the latch on: never a weight to an engaged board."""
+    await tablet.bridge.initialize()
+    original = tablet.bridge._sample_sent_after
+
+    async def and_then(ctrl, mark, when):
+        await original(ctrl, mark, when)
+        if when == "before":
+            tablet.log.clear()
+            if what == "press":
+                tablet.first.press_handle()
+            else:
+                tablet.bridge.cancel_sleep_entry()
+
+    monkeypatch.setattr(tablet.bridge, "_sample_sent_after", and_then)
+    with pytest.raises(SleepRefused):
+        await tablet.switcher.sleep_motor()
+    assert ("configure_resistance", MIN_LB) not in _writes(tablet.log, "first")
+    assert not tablet.first.closed
+
+
 async def test_an_echo_stuck_in_the_receive_path_does_not_confirm_either(tablet, monkeypatch):
     """However long it takes: what the board sent before is read before the sleep writes."""
     monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 0.2)

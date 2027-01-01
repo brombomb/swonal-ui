@@ -2284,6 +2284,7 @@ class SwonalRepository(
             }
 
             localDaemon.onMotorSupervised = ::motorSupervisedAgain
+            localDaemon.motorPutToSleep = { motorAsleep }
             managedJobs += scope.launch {
                 localDaemon.localSafety.collect { event ->
                     // Asleep, the motor's power is off because this kiosk turned the screen off: no cutout. A daemon that

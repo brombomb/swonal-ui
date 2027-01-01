@@ -136,6 +136,10 @@ class LocalDaemonFailSafeClient(
      */
     @Volatile
     var onMotorSupervised: ((waking: Boolean) -> Unit)? = null
+
+    /** Whether this kiosk put the motor to sleep and hasn't woken it yet, whatever the socket does. */
+    @Volatile
+    var motorPutToSleep: (() -> Boolean)? = null
     private val frameCounter = TelemetryFrameCounter()
 
     /**
@@ -696,9 +700,10 @@ class LocalDaemonFailSafeClient(
         repeat(3) { attempt ->
             sendIfOpen(buildJsonObject { put("type", "disable_weight") })
             // A sleeping motor is woken first, and the answer comes only then: the first attempt waits for it.
-            // Only while its socket is up: a last frame from a daemon since gone says nothing about this one.
-            val asleep = attempt == 0 && _connected.value &&
-                _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING
+            // By its last frame only while its socket is up: one from a daemon since gone says nothing about this
+            // one. Without a socket, by this kiosk's own sleep ([motorPutToSleep]).
+            val asleep = attempt == 0 && (motorPutToSleep?.invoke() == true || (_connected.value &&
+                _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING))
             if (postEmergencyDisableHttp(if (asleep) wakeHttpClient else emergencyHttpClient)) return true
             if (attempt < 2) delay(80L)
         }

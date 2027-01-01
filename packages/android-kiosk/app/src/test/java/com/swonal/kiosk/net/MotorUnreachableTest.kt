@@ -575,12 +575,12 @@ class MotorUnreachableTest {
         delay(200)
         val off = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":5.0,"applied_resistance_lb":0.0}"""
         val lost = off.dropLast(1) + ""","link_lost":true}"""
-        val confirmed = CoroutineScope(Dispatchers.Default).async { repo.awaitFreshWeightOff(timeoutMs = 1_000L) }
-        delay(100)
+        // Undispatched: it has counted the frames so far before any of these is sent.
+        val scope = CoroutineScope(Dispatchers.Default)
+        val confirmed = scope.async(start = CoroutineStart.UNDISPATCHED) { repo.awaitFreshWeightOff(timeoutMs = 1_000L) }
         listOf(off, off, lost, off).forEach { sendFromDaemon(it) }
         assertFalse(confirmed.await())
-        val again = CoroutineScope(Dispatchers.Default).async { repo.awaitFreshWeightOff(timeoutMs = 2_000L) }
-        delay(100)
+        val again = scope.async(start = CoroutineStart.UNDISPATCHED) { repo.awaitFreshWeightOff(timeoutMs = 2_000L) }
         repeat(3) { sendFromDaemon(off) }
         assertTrue(again.await())
     }
