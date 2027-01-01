@@ -189,6 +189,25 @@ class ArmTraceTest {
     }
 
     @Test
+    fun `a count corrected to zero keeps the lift, and its log still starts over`() {
+        val t = ArmTrace()
+        repeat(30) { t.onFrame(frame(it.toDouble()), weightOn = true, setReps = it / 20, exercise = null, nowMs = it * 33L) }
+        t.onFrame(frame(1.0), weightOn = true, setReps = 0, exercise = null, nowMs = 990, corrected = true)
+        assertEquals(31, t.size)
+        t.onFrame(frame(1.0), weightOn = true, setReps = 0, exercise = null, nowMs = 1_023)
+        assertEquals(1, t.size)
+    }
+
+    @Test
+    fun `a hold of a minute is a minute long`() {
+        val t = ArmTrace()
+        t.onFrame(frame(0.0), weightOn = true, setReps = 0, exercise = null, nowMs = 0)
+        t.onFrame(frame(50.0), weightOn = true, setReps = 0, exercise = null, nowMs = 60_000)
+        val frames = t.size * t.perPoint
+        assertTrue(frames in 1_780..1_840, "$frames")
+    }
+
+    @Test
     fun `a hold keeps its length though still frames never arrive, a pause with the weight off doesn't count`() {
         val t = ArmTrace()
         t.onFrame(frame(0.0), weightOn = true, setReps = 0, exercise = null, nowMs = 0)

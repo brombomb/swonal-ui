@@ -1903,7 +1903,8 @@ class MainActivity : AppCompatActivity() {
                         // Shown only in a layout that has them; any other screen does no work for them
                         if (binding.armGraphs.visibility == View.VISIBLE) {
                             val moved = armTrace.onFrame(
-                                frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime()
+                                frame, live, repo.setRepCountFlow.value, repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime(),
+                                corrected = repo.setRepAdjustmentFlow.value != 0
                             )
                             if (moved) binding.armGraphs.show(armTrace)
                         }

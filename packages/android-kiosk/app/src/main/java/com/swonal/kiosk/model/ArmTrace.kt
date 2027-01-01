@@ -67,9 +67,10 @@ class ArmTrace {
     /**
      * One telemetry frame. Records while the weight is on; a new lift starts over unless [setReps] says the set goes on.
      * With the cables still, frames repeat and never arrive here: [nowMs] tells how long that took, so a hold keeps its
-     * length. Returns whether there is something new to draw.
+     * length. [corrected]: the lifter changed the count by hand, so a 0 is not a set just logged. Returns whether there is
+     * something new to draw.
      */
-    fun onFrame(frame: TelemetryFrame, weightOn: Boolean, setReps: Int, exercise: Exercise?, nowMs: Long): Boolean {
+    fun onFrame(frame: TelemetryFrame, weightOn: Boolean, setReps: Int, exercise: Exercise?, nowMs: Long, corrected: Boolean = false): Boolean {
         if (!weightOn) {
             recording = false
             return false
@@ -77,15 +78,15 @@ class ArmTrace {
         if (!recording) {
             recording = true
             if (setReps == 0) reset()
-        } else if (setReps == 0 && seenReps > 0) {
+        } else if (setReps == 0 && seenReps > 0 && !corrected) {
             // Logged with the weight still on: this is the next set
             reset()
         } else {
-            val missed = ((nowMs - lastMs) / FRAME_MS - 1).coerceIn(0L, FRAMES_MIN.toLong()).toInt()
+            val missed = ((nowMs - lastMs) / FRAME_MS - 1).coerceIn(0L, HOLD_MAX).toInt()
             repeat(missed) { add(heldLeft, heldRight, heldLeftVel, heldRightVel, reps) }
         }
         lastMs = nowMs
-        seenReps = setReps
+        if (setReps > 0 || !corrected) seenReps = setReps
         heldLeft = frame.leftCable.position
         heldRight = frame.rightCable.position
         heldLeftVel = frame.leftCable.velocity
@@ -217,6 +218,9 @@ class ArmTrace {
         const val CAP = 600
         private const val FRAMES_MIN = 300
         private const val FRAME_MS = 33L
+
+        /** Five minutes of frames: the longest hold made up for in one go. */
+        private const val HOLD_MAX = 9_000L
         private const val STILL = 0.15f
         private const val ONE_CABLE_CM = 12f
     }
