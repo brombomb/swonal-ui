@@ -394,7 +394,13 @@ object ScreenLayoutCodec {
                 warnings += "$where: `when` on `${widget.id}` was ignored: $ignored"
                 return emptySet()
             }
-            val names = if (element is JsonArray) element.map { it.text() } else listOf(element.text())
+            val parts = (element as? JsonArray) ?: listOf(element)
+            // A later swonal may write more than names here, such as `{ "not": "arms-off" }`: shown, like an unknown name.
+            if (parts.any { it is JsonObject || it is JsonArray }) {
+                warnings += "$where: `when` on `${widget.id}` has a condition in a form this swonal doesn't know, so the widget is always shown."
+                return emptySet()
+            }
+            val names = parts.map { it.text() }
             if (names.isEmpty() || names.any { it == null }) {
                 return problem(
                     "$where: `when` on `${widget.id}` must be a condition's name, such as \"even-lift\", or a list of names. " +

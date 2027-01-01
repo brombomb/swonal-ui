@@ -59,9 +59,23 @@ class WhenLayoutTest {
         assertTrue(list.warnings.any { "`rest-over`" in it && "Did you mean" !in it })
     }
 
+    /** So that a later swonal can add "not" or "one of these" without its layouts being refused here. */
+    @Test
+    fun `a condition written in a newer form shows the widget`() {
+        val plain = ok(file(lower = """[$rows, "heart-rate"]"""))
+        listOf("""{ "not": "arms-off" }""", """["even-lift", { "not": "arms-off" }]""", """["even-lift", ["arms-off", "arms-moving"]]""").forEach {
+            val r = ok(file(lower = """[$rows, { "widget": "heart-rate", "when": $it }]"""))
+            assertEquals(emptyMap<Any, Any>(), r.layout.rules, it)
+            assertEquals(
+                listOf("`areas`, `lower`: `when` on `heart-rate` has a condition in a form this swonal doesn't know, so the widget is always shown."),
+                r.warnings - plain.warnings.toSet(), it
+            )
+        }
+    }
+
     @Test
     fun `an empty list or anything but names is a problem`() {
-        listOf("[]", "7", "true", "{}", """[1]""", """["even-lift", { "not": "arms-off" }]""", """[["even-lift"]]""").forEach {
+        listOf("[]", "7", "true", "[1]", """["even-lift", 2]""").forEach {
             val r = ScreenLayoutCodec.parse(file(lower = """[$rows, { "widget": "heart-rate", "when": $it }]"""))
             assertEquals(
                 listOf(

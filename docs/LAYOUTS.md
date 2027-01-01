@@ -365,10 +365,11 @@ Any other unknown name or key refuses the file, so typing mistakes are found.
 **About `when`**, these also only warn, and the widget is shown:
 
 - a condition this swonal doesn't have. The warning names it, and what you may have meant.
+- a condition that is more than a name, for example `{ "not": "arms-off" }` from a later swonal
 - `when` on a widget you must have, on a panel or a widget in one, or in `top`, `left`, `right` or `edges`
 - a widget with different rules in different places or moments
 
-A `when` that is an empty list, or isn't a name or a list of names, refuses the file.
+A `when` that is an empty list, a number, or true or false refuses the file.
 
 **Planned:** when a later swonal adds a required widget, older layouts won't be refused. The app will put it in its usual place until the layout is updated.
 
