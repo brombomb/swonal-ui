@@ -17,6 +17,10 @@ import com.swonal.kiosk.model.ExerciseName
 import com.swonal.kiosk.model.MissingExercise
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.model.PrAchievementDto
+import com.swonal.kiosk.ui.views.PrAchievementEvaluator
+import com.swonal.kiosk.ui.views.PriorSetSample
+import com.swonal.kiosk.ui.views.StoredPrFallback
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.ArchivedFilter
 import com.swonal.kiosk.model.RoutineCopy
@@ -2016,7 +2020,8 @@ class SwonalDatabase(
         val newPr: Boolean,
         val totalVolume: Double,
         val firstTime: Boolean = false,
-        val previousBest: PrRule.Best? = null
+        val previousBest: PrRule.Best? = null,
+        val prAchievements: List<PrAchievementDto> = emptyList()
     )
 
     /** The clock that stamps a logged set; tests set it so sets log in a known order. */
@@ -2103,6 +2108,39 @@ class SwonalDatabase(
         // The synced single-best record (overload hint, partner start weight, server) keeps its own
         // rule. A set with no completed reps or zero resistance can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
+        val priorSetsForPr = ArrayList<PriorSetSample>()
+        c.prepare(
+            """
+            SELECT sl.weight_lb, sl.reps_completed, sl.volume_lb
+            FROM set_logs sl
+            LEFT JOIN workout_sessions ws ON ws.id = sl.session_id
+            WHERE sl.exercise_id = ? AND sl.id != ? AND sl.reps_completed >= 1
+              AND sl.deleted_at_ms IS NULL
+              AND (ws.deleted_at_ms IS NULL OR ws.id IS NULL)
+              AND COALESCE(sl.user_id, ws.user_id) = ?
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, exerciseId)
+            s.bindText(2, setId)
+            s.bindText(3, effectiveUserId)
+            while (s.step()) {
+                priorSetsForPr.add(
+                    PriorSetSample(
+                        weightLb = s.getDouble(0),
+                        repsCompleted = s.getInt(1),
+                        volumeLb = s.getDouble(2)
+                    )
+                )
+            }
+        }
+        val prAchievements = PrAchievementEvaluator.evaluate(
+            weightLb = weightLb,
+            repsCompleted = repsCompleted,
+            volumeLb = volumeLb,
+            bodyweight = PrLog.isBodyweightUnlocked(c, exerciseId),
+            priorSets = priorSetsForPr,
+            storedFallback = existingPr?.let { StoredPrFallback(it.maxWeightLb, it.oneRepMaxEst) }
+        )
         val raisesRecord = repsCompleted >= 1 && weightLb > 0.0 && oneRepMaxEst > 0.0 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
@@ -2163,7 +2201,8 @@ class SwonalDatabase(
             newPr = prOutcome.kind == PrLog.KIND_PR,
             totalVolume = newTotalVolume,
             firstTime = prOutcome.kind == PrLog.KIND_FIRST,
-            previousBest = prOutcome.previous?.takeIf { prOutcome.kind == PrLog.KIND_PR }
+            previousBest = prOutcome.previous?.takeIf { prOutcome.kind == PrLog.KIND_PR },
+            prAchievements = prAchievements
         )
     }
 

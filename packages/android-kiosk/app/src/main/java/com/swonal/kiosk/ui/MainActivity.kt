@@ -356,6 +356,7 @@ class MainActivity : AppCompatActivity() {
                 binding.motorUnreachableBanner,
                 binding.bootMotorNoticeBanner,
                 binding.startPointBanner,
+                binding.prNotificationBanner,
                 binding.centerLoadStage
             )
         )
@@ -385,6 +386,7 @@ class MainActivity : AppCompatActivity() {
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
             .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
+        binding.prNotificationBanner.onUserInteraction = { com.swonal.kiosk.util.IdleActivityTracker.noteActivity() }
 
         handleLaunchIntent(intent)
 
@@ -726,11 +728,13 @@ class MainActivity : AppCompatActivity() {
         }
         if (notice == null || prefs.bootMotorNoticeDismissed) {
             binding.bootMotorNoticeBanner.visibility = View.GONE
+            syncPrBannerWarningSuppression()
             return
         }
         binding.tvBootMotorNoticeTitle.text = notice.title
         binding.tvBootMotorNoticeBody.text = notice.body
         binding.bootMotorNoticeBanner.visibility = View.VISIBLE
+        syncPrBannerWarningSuppression()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1022,6 +1026,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyTypographyAndClipping() {
         applyUiFonts(ThemeStyleGate.shown.fontFamily)
+        binding.prNotificationBanner.applyTypography()
         val monoBold = SwonalFonts.monoBold(this)
         val monoExtraBold = SwonalFonts.monoExtraBold(this)
 
@@ -2124,6 +2129,10 @@ class MainActivity : AppCompatActivity() {
                                     if (!visible) celebrationGuard.onShown(weightOn, l.position, r.position, replayed)
                                 }
                             }
+                            is KioskEffect.ShowPrNotification -> if (!repo.uiStateFlow.value.authRequired) {
+                                syncPrBannerWarningSuppression()
+                                binding.prNotificationBanner.enqueue(effect.notification)
+                            }
                             is KioskEffect.DismissRepPrompt -> {
                                 // Its set ended elsewhere (a phone's log, the workout's end), or the
                                 // weight may be coming on: it is modal and must not cover WEIGHT OFF.
@@ -2182,6 +2191,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasVisibleMotorWarning(): Boolean =
+        binding.safetyCutoutBanner.visibility == View.VISIBLE ||
+            binding.motorUnreachableBanner.visibility == View.VISIBLE ||
+            binding.bootMotorNoticeBanner.visibility == View.VISIBLE ||
+            binding.startPointBanner.visibility == View.VISIBLE
+
+    /** Keeps `prNotificationBanner` hidden/deferred whenever any motor warning in `warningStack` is visible. */
+    private fun syncPrBannerWarningSuppression() {
+        binding.prNotificationBanner.setSuppressed(hasVisibleMotorWarning())
+    }
+
     /**
      * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
      * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
@@ -2190,6 +2210,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
+        syncPrBannerWarningSuppression()
         binding.loadDialView.setMotorStatusUnknown(unreachable)
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
@@ -2204,7 +2225,10 @@ class MainActivity : AppCompatActivity() {
     private fun renderStartPointNotice(frame: TelemetryFrame) {
         val shown = StartPointNotice.isShown(frame, app.repository.motorUnreachableFlow.value)
         val visibility = if (shown) View.VISIBLE else View.GONE
-        if (binding.startPointBanner.visibility != visibility) binding.startPointBanner.visibility = visibility
+        if (binding.startPointBanner.visibility != visibility) {
+            binding.startPointBanner.visibility = visibility
+            syncPrBannerWarningSuppression()
+        }
     }
 
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
@@ -2241,6 +2265,7 @@ class MainActivity : AppCompatActivity() {
                 binding.safetyCutoutBanner.visibility = View.GONE
             }
         }
+        syncPrBannerWarningSuppression()
     }
 
     private fun renderHardwareStatusPill(ui: KioskUiState) {
@@ -2601,6 +2626,7 @@ class MainActivity : AppCompatActivity() {
             app.mediaStageController.minimize()
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
+            binding.prNotificationBanner.clearAll()
             audioPopup?.dismiss()
             panelHost?.close()
             hideWorkoutSummaryForLock()
@@ -3679,6 +3705,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvWeightCenterInfo.setTextColor(p.textMuted)
 
         // PR & Overload Pills
+        binding.prNotificationBanner.applyTheme(p)
         binding.prBadgePill.background = p.elevatedPillDrawable(d, 10f)
         binding.prCelebrationPill.background = p.accentPillDrawable(d, 10f, interactive = false)
         binding.ivPrSparkle.setColorFilter(p.accentTextColor)

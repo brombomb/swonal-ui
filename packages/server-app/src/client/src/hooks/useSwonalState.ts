@@ -76,6 +76,18 @@ import {
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
+import { isBarExerciseId } from '../utils/barWeight';
+import {
+  buildFallbackPrAchievement,
+  clearPrNotifications,
+  createPrNotificationQueue,
+  dismissCurrentPrNotification,
+  enqueuePrNotification,
+  formatPrNotification,
+  hasExplicitPrAchievements,
+  parsePrAchievements,
+  type PrNotificationQueueState,
+} from '../utils/prNotifications';
 import { applyCompletedSession } from '../utils/routineList';
 import { assistAddsToMode, canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
@@ -472,6 +484,24 @@ export function useSwonalState() {
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
+  const [prNotificationQueue, setPrNotificationQueue] = useState<PrNotificationQueueState>(
+    createPrNotificationQueue
+  );
+  const dismissPrNotification = useCallback(() => {
+    setPrNotificationQueue((prev) => dismissCurrentPrNotification(prev));
+  }, []);
+  const activePrNotificationId = prNotificationQueue.active?.id ?? null;
+  const activePrNotificationDurationMs = prNotificationQueue.active?.durationMs ?? 0;
+  const prBannerDeferredByWeight = telemetry.weight_enabled;
+  useEffect(() => {
+    if (!activePrNotificationId || prBannerDeferredByWeight) return;
+    const timer = window.setTimeout(() => {
+      setPrNotificationQueue((prev) =>
+        prev.active?.id === activePrNotificationId ? dismissCurrentPrNotification(prev) : prev
+      );
+    }, activePrNotificationDurationMs);
+    return () => window.clearTimeout(timer);
+  }, [activePrNotificationId, activePrNotificationDurationMs, prBannerDeferredByWeight]);
   const [soundMuted, setSoundMuted] = useState(false);
   const [demoPipMap, setDemoPipMap] = useState<Record<string, boolean>>({});
   // Bumped on every `themes_updated` broadcast, so the Themes page refetches the household theme library.
@@ -1631,6 +1661,12 @@ export function useSwonalState() {
 
   // Keep latest callbacks/IDs in refs so WebSocket stays connected without tearing down on user switch
   const activeUserIdRef = useRef<string | undefined>(activeUser?.id);
+  const exercisesForPrRef = useRef(exercises);
+  exercisesForPrRef.current = exercises;
+  const usersForPrRef = useRef(users);
+  usersForPrRef.current = users;
+  const partnerModeForPrRef = useRef(sessionState.partnerModeEnabled);
+  partnerModeForPrRef.current = sessionState.partnerModeEnabled;
   // The active lifter the server last reported, noted as each report comes in (before it renders), and how many
   // times it changed, so switchWeightStillDue can tell another client's pick, even one changed back.
   const reportedLifterRef = useRef<ActiveLifterReport>({ userId: null, changes: 0 });
@@ -2071,6 +2107,57 @@ export function useSwonalState() {
                 generation: setRepTrackerRef.current.generation,
               };
               setRepConfirm(null);
+            }
+            if (msg.type === 'set_logged') {
+              const rawSet = msg.setLog as
+                | { id?: string; exerciseId?: string; userId?: string; weightLb?: number; repsCompleted?: number }
+                | undefined;
+              const setId = typeof rawSet?.id === 'string' ? rawSet.id : `ws-${Date.now()}`;
+              const hasExplicitAchievements = hasExplicitPrAchievements(msg);
+              const achievements = parsePrAchievements(msg);
+              const isActiveUserSet =
+                typeof rawSet?.userId === 'string' && rawSet.userId === activeUserIdRef.current;
+              const priorRecord =
+                isActiveUserSet && rawSet?.exerciseId
+                  ? recordsRef.current.find(
+                      (p) => p.exerciseId === rawSet.exerciseId && (!p.userId || p.userId === rawSet.userId)
+                    )
+                  : undefined;
+              const effectiveAchievements = hasExplicitAchievements
+                ? achievements
+                : msg.newPr === true &&
+                    typeof rawSet?.weightLb === 'number' &&
+                    typeof rawSet?.repsCompleted === 'number'
+                  ? buildFallbackPrAchievement(
+                      rawSet.weightLb,
+                      rawSet.repsCompleted,
+                      priorRecord?.maxWeightLb,
+                      priorRecord?.oneRepMaxEst
+                    )
+                  : [];
+              if (effectiveAchievements.length > 0) {
+                const exId = rawSet?.exerciseId;
+                const ex = exId ? exercisesForPrRef.current.find((e) => e.id === exId) : undefined;
+                const exName =
+                  (typeof msg.exerciseName === 'string' && msg.exerciseName.trim()) ||
+                  ex?.name ||
+                  'Exercise';
+                const lifter = rawSet?.userId
+                  ? usersForPrRef.current.find((u) => u.id === rawSet.userId)
+                  : undefined;
+                const notification = formatPrNotification({
+                  id: setId,
+                  exerciseName: exName,
+                  achievements: effectiveAchievements,
+                  unit: activeUnitRef.current,
+                  barMove: isBarExerciseId(exercisesForPrRef.current, exId, ex),
+                  lifterName: partnerModeForPrRef.current ? lifter?.name ?? null : null,
+                  accentHex: lifter?.accentColor ?? null,
+                });
+                if (notification) {
+                  setPrNotificationQueue((prev) => enqueuePrNotification(prev, notification));
+                }
+              }
             }
             if (activeUserIdRef.current) {
               void refreshUserHistoryRef.current(activeUserIdRef.current);
@@ -2851,7 +2938,14 @@ export function useSwonalState() {
 
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
-      const result = loggedSetOutcome(await resp.json().catch(() => null));
+      const rawBody = await resp.json().catch(() => null);
+      const result = loggedSetOutcome(rawBody);
+      const hasExplicitAchievements = hasExplicitPrAchievements(rawBody);
+      const parsedPrAchievements = parsePrAchievements(rawBody);
+      const loggedSetId =
+        rawBody && typeof rawBody === 'object' && typeof (rawBody as { setLog?: { id?: unknown } }).setLog?.id === 'string'
+          ? ((rawBody as { setLog: { id: string } }).setLog.id)
+          : `local-${Date.now()}`;
 
       // The end-of-set sound. A log right after the weight turned off (the release auto-log, mostly)
       // would otherwise play it on top of the weight-off cue, where the two blur into one.
@@ -2878,6 +2972,39 @@ export function useSwonalState() {
         sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
       } else {
         playEndOfSetCue(() => soundEngine.playSetComplete(activeProviderId, activeUser.id));
+      }
+
+      const recordsBelongToOtherUser = recordsRef.current.some(
+        (p) => Boolean(p.userId) && p.userId !== activeUser.id
+      );
+      const priorRecordForBanner = recordsBelongToOtherUser
+        ? undefined
+        : recordsRef.current.find(
+            (p) => p.exerciseId === activeExercise.id && (!p.userId || p.userId === activeUser.id)
+          );
+      const prForBanner = hasExplicitAchievements
+        ? parsedPrAchievements
+        : result.newPr
+          ? buildFallbackPrAchievement(
+              loggedWeight,
+              repsCompleted,
+              recordsBelongToOtherUser ? undefined : (priorRecordForBanner?.maxWeightLb ?? null),
+              recordsBelongToOtherUser ? undefined : (priorRecordForBanner?.oneRepMaxEst ?? null)
+            )
+          : [];
+      if (prForBanner.length > 0) {
+        const notification = formatPrNotification({
+          id: loggedSetId,
+          exerciseName: activeExercise.name,
+          achievements: prForBanner,
+          unit: activeUnit,
+          barMove: isBarExerciseId(exercises, activeExercise.id, activeExercise),
+          lifterName: sessionState.partnerModeEnabled ? activeUser.name : null,
+          accentHex: activeUser.accentColor,
+        });
+        if (notification) {
+          setPrNotificationQueue((prev) => enqueuePrNotification(prev, notification));
+        }
       }
 
       // Advance routine step if running a structured workout, unless another workout took over
@@ -3545,6 +3672,9 @@ export function useSwonalState() {
     dismissUnconfirmedLoad,
     busy,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),
+    activePrNotification: prBannerDeferredByWeight ? null : prNotificationQueue.active,
+    dismissPrNotification,
+    clearPrNotifications: () => setPrNotificationQueue((prev) => clearPrNotifications(prev)),
     skipRestTimer: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },
     skipRest: () => { rememberRest(0); return sendWs({ type: 'skip_rest_timer' }); },
     extendRestTimer: (sec = 15) =>

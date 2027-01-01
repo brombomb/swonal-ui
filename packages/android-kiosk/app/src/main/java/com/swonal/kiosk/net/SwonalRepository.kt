@@ -26,6 +26,9 @@ import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.CelebrationGuard
 import com.swonal.kiosk.ui.history.PrCelebration
+import com.swonal.kiosk.ui.views.PrNotificationFormatter
+import com.swonal.kiosk.ui.views.PrNotificationItem
+import kotlinx.serialization.builtins.ListSerializer
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.receiver.MotorBootOutcome
@@ -674,6 +677,8 @@ sealed interface KioskEffect {
     data class DismissRepPrompt(val promptId: String) : KioskEffect
     /** A set was logged as a PR or a "first", or earned awards: play the celebration / note (never modal). */
     data class CelebratePr(val event: PrCelebration.Event) : KioskEffect
+    /** A set earned one or more PR achievements: show the non-blocking top Pelotonal-style PR banner. */
+    data class ShowPrNotification(val notification: PrNotificationItem) : KioskEffect
 }
 
 class SwonalRepository(
@@ -12989,11 +12994,20 @@ class SwonalRepository(
             beforeSetSaveForTest?.invoke()
             loggedSetKey = setKeyOf(ui)
             var savedOutcome: SwonalDatabase.DbLoggedSetOutcome? = null
-            fun publishSavedSet(setLog: SetLog, newPr: Boolean, totalVolume: Double) {
+            fun publishSavedSet(
+                setLog: SetLog,
+                newPr: Boolean,
+                totalVolume: Double,
+                prAchievements: List<PrAchievementDto>? = null
+            ) {
                 noteSessionSet(setLog)
                 emitLocalBroadcast("set_logged") {
                     put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), setLog.copy(userId = user.id)))
                     put("newPr", newPr)
+                    if (prAchievements != null) {
+                        put("prAchievements", SwonalJson.encodeToJsonElement(ListSerializer(PrAchievementDto.serializer()), prAchievements))
+                    }
+                    put("exerciseName", exercise.name)
                     put("totalVolume", totalVolume)
                 }
             }
@@ -13039,7 +13053,21 @@ class SwonalRepository(
                         }
                         countCommitted()
                     }
-                    savedOutcome?.let { publishSavedSet(it.setLog, it.newPr, it.totalVolume) }
+                    savedOutcome?.let { outcome ->
+                        publishSavedSet(outcome.setLog, outcome.newPr, outcome.totalVolume, outcome.prAchievements)
+                        emitPrNotification(
+                            ui = ui,
+                            lifter = user,
+                            exerciseId = exercise.id,
+                            exerciseName = exercise.name,
+                            setLog = outcome.setLog,
+                            newPr = outcome.newPr,
+                            firstTime = outcome.firstTime,
+                            previousBestWeightLb = outcome.previousBest?.weightLb,
+                            previousBestReps = outcome.previousBest?.reps,
+                            prAchievements = outcome.prAchievements
+                        )
+                    }
                     notifyDirtySync()
                 }
                 _setsLoggedFlow.update { it + 1 }
@@ -13096,7 +13124,7 @@ class SwonalRepository(
             synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked() }
 
             // Publish the lifter of the set (rather than the session owner) in both paths.
-            publishSavedSet(resp.setLog, resp.newPr, resp.totalVolume)
+            publishSavedSet(resp.setLog, resp.newPr, resp.totalVolume, resp.prAchievements)
             resp.partnerRotation?.takeIf { localEngine.workInRevision() == pairAtLog }?.let { prRot ->
                 emitLocalBroadcast("partner_rotated") {
                     put("userId", prRot.rotatedToUserId)
@@ -13124,6 +13152,7 @@ class SwonalRepository(
                 celebrationFor(ui, user, exercise.id, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp),
                 resp.setLog.id
             )
+            emitPrNotification(ui, user, exercise.id, exercise.name, resp)
             awardSet = AwardCelebrations.SetToCheck.of(ui, user, resp.setLog.sessionId, resp.setLog.id, prEvent)
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
@@ -14769,8 +14798,70 @@ class SwonalRepository(
             celebrationFor(ui, lifter, set.exerciseId, exerciseName, accessory, set.weightLb, set.repsCompleted, resp),
             set.id
         )
+        emitPrNotification(ui, lifter, set.exerciseId, exerciseName, resp)
         // After the PR's emit, so an award line can only ever follow it.
         awardCelebrations.afterSetLogged(AwardCelebrations.SetToCheck.of(ui, lifter, set.sessionId, set.id, prEvent))
+    }
+
+    /** Formats and dispatches a Pelotonal-style PR banner notification for a [SetLogResponse]. */
+    private fun emitPrNotification(
+        ui: KioskUiState,
+        lifter: User,
+        exerciseId: String,
+        exerciseName: String,
+        resp: SetLogResponse
+    ) {
+        emitPrNotification(
+            ui = ui,
+            lifter = lifter,
+            exerciseId = exerciseId,
+            exerciseName = exerciseName,
+            setLog = resp.setLog,
+            newPr = resp.newPr,
+            firstTime = resp.firstTime,
+            previousBestWeightLb = resp.previousBestWeightLb,
+            previousBestReps = resp.previousBestReps,
+            prAchievements = resp.prAchievements
+        )
+    }
+
+    /**
+     * Shared PR banner dispatcher used by the normal save path, committed-recovery path (when a
+     * post-commit partner lookup throws), and remote/external set-log path.
+     */
+    private fun emitPrNotification(
+        ui: KioskUiState,
+        lifter: User,
+        exerciseId: String,
+        exerciseName: String,
+        setLog: SetLog,
+        newPr: Boolean,
+        firstTime: Boolean,
+        previousBestWeightLb: Double?,
+        previousBestReps: Int?,
+        prAchievements: List<PrAchievementDto>?
+    ) {
+        val achievements = PrNotificationFormatter.resolveAchievements(
+            prAchievements = prAchievements,
+            newPr = newPr,
+            firstTime = firstTime,
+            weightLb = setLog.weightLb,
+            repsCompleted = setLog.repsCompleted,
+            previousBestWeightLb = previousBestWeightLb,
+            previousBestReps = previousBestReps
+        )
+        if (achievements.isEmpty()) return
+        PrNotificationFormatter.format(
+            id = setLog.id,
+            exerciseName = exerciseName,
+            achievements = achievements,
+            unit = lifter.weightUnit,
+            barMove = BarWeight.isBarMove(exerciseId, ui.exercises),
+            lifterName = celebratedLifterName(ui, lifter),
+            accentHex = lifter.accentColor
+        )?.let { notif ->
+            _effectsFlow.tryEmit(KioskEffect.ShowPrNotification(notif))
+        }
     }
 
     /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */

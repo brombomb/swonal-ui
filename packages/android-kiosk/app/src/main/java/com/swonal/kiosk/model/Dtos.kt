@@ -498,9 +498,24 @@ data class PartnerRotation(
 )
 
 @Serializable
+data class PrAchievementDto(
+    val type: String,
+    val value: Double,
+    val previousBest: Double? = null,
+    val delta: Double? = null,
+    val unit: String = "lb",
+    val firstTime: Boolean = false
+)
+
+@Serializable
 data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
+    /**
+     * Structured PR achievements from a PR-aware engine. `null` when omitted by an older backend;
+     * an explicit empty list is authoritative (no fallback PR should be synthesized).
+     */
+    val prAchievements: List<PrAchievementDto>? = null,
     val totalVolume: Double = 0.0,
     val partnerRotation: PartnerRotation? = null,
     /**

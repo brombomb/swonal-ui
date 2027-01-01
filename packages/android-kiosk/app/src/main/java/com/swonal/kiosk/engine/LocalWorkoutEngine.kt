@@ -1054,6 +1054,7 @@ class LocalWorkoutEngine(
         return SetLogResponse(
             setLog = outcome.setLog,
             newPr = outcome.newPr,
+            prAchievements = outcome.prAchievements,
             totalVolume = outcome.totalVolume,
             partnerRotation = rotation,
             firstTime = outcome.firstTime,
