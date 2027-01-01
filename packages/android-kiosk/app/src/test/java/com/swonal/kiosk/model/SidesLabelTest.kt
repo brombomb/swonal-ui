@@ -118,4 +118,20 @@ class SidesLabelTest {
         assertEquals(ExerciseFields.SIDES_ONE_SIDE, SidesLabel.sidesOf(exercise("sideways", true)))
         assertNull(SidesLabel.sidesOf(null))
     }
+
+    @Test
+    fun aProgramStepNamesItsRowSide() {
+        val step = RoutineStep(
+            blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = "x", setNumber = 1,
+            totalSetsInItem = 2, targetReps = 10, targetWeightLb = 20.0, mode = "standard", modifierPct = 0,
+            restSeconds = 60, programSide = "left"
+        )
+        assertEquals("LEFT SIDE", SidesLabel.programTag(step.programSide))
+        assertEquals(null, SidesLabel.programTag(null))
+        assertEquals("Set 1 of 2 • Left side • Target 10 reps", SidesLabel.setLine(step, ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals("UP NEXT · RIGHT SIDE", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE, null, "right"))
+        assertEquals("Next · right side: Row", SidesLabel.compactUpNextTitle("Row", ExerciseFields.SIDES_ONE_SIDE, null, "right"))
+        // A step split into sides says which of the two it is.
+        assertEquals("UP NEXT · SIDE 2", SidesLabel.upNextLabel(null, 2, "left"))
+    }
 }

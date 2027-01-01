@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../src/client/src/utils/sidesLabel';
+import { programSideTag, sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../src/client/src/utils/sidesLabel';
+import { routineSetLine, upNextSideSuffix } from '../src/client/src/utils/perSide';
+import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
 
 describe('sides label (web views)', () => {
   it('tags alternating and one-side moves, not together moves', () => {
@@ -41,5 +43,24 @@ describe('sides label (web views)', () => {
     expect(sidesOf({ unilateral: true, sides: 'sideways' as never })).toBe('one-side');
     expect(sidesOf(null)).toBeNull();
     expect(sidesOf(undefined)).toBeNull();
+  });
+});
+
+describe('a program step from a left or right row (web views)', () => {
+  const step = { setNumber: 1, totalSetsInItem: 2, targetReps: 10, side: null, programSide: 'left' as const };
+
+  it('names the side in the tag, set line and Up Next', () => {
+    expect(programSideTag(step)).toBe('Left side');
+    expect(programSideTag({ side: null })).toBeNull();
+    expect(routineSetLine(step, 'one-side')).toBe('Set 1 of 2 • Left side • Target 10 reps');
+    expect(upNextSideSuffix({ side: null, programSide: 'right' })).toBe(' • Right side');
+  });
+
+  it('keeps one step per row', () => {
+    const item = { exerciseId: 'x', sets: 1, targetReps: 10, mode: 'standard' as const, modifierPct: 0,
+      targetWeightLb: 5, perSide: false, sourceSet: 'Block 1' };
+    const steps = flattenTemplateBlocks([{ blockType: 'STRAIGHT_SET', restSeconds: 0,
+      items: [{ ...item, programSide: 'left' }, { ...item, programSide: 'right' }] }], () => true);
+    expect(steps.map((s) => [s.side, s.programSide])).toEqual([[null, 'left'], [null, 'right']]);
   });
 });

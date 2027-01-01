@@ -11,6 +11,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.util.IsoTime
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -91,7 +92,8 @@ private fun groupedLibraryBlocks(rows: List<LibrarySet>, exercises: Map<String, 
             note = row.note, autoWeight = cable, programLoadPct = percent.takeIf { cable },
             targetWeightLb = Units.MIN_WEIGHT_LB, accessory = Accessories.normalize(ex.accessory),
             // The library writes each side as its own row, so a one-side move's row is never split again.
-            perSide = false.takeIf { ex.sides == ExerciseFields.SIDES_ONE_SIDE }
+            perSide = false.takeIf { ex.sides == ExerciseFields.SIDES_ONE_SIDE },
+            programSide = row.side?.trim()?.lowercase(Locale.US)?.takeIf { it == "left" || it == "right" }
         )
         val type = if (row.warmUp == 1) "WARMUP" else "STRAIGHT_SET"
         val last = blocks.lastOrNull()
@@ -119,6 +121,9 @@ private fun groupedLibraryBlocks(rows: List<LibrarySet>, exercises: Map<String, 
 
 // Blocks as generated before items said how their sides run (WorkoutBlockItem.perSide).
 private fun List<WorkoutBlock>.withoutSides() = map { b -> b.copy(items = b.items.map { it.copy(perSide = null) }) }
+
+// Blocks as generated before items kept their row's side (WorkoutBlockItem.programSide).
+private fun List<WorkoutBlock>.withoutRowSides() = map { b -> b.copy(items = b.items.map { it.copy(programSide = null) }) }
 
 internal suspend fun SwonalDatabase.enrollLibraryProgram(userId: String, sourceId: String, preferred: List<Int> = emptyList(), authorized: () -> Boolean = { true }): TrainingProgram =
     withContext(Dispatchers.IO) {
@@ -180,53 +185,112 @@ private fun templateExistsUnlocked(c: SQLiteConnection, id: String): Boolean =
         s.step()
     }
 
+// Plans whose slots were compared with the library for missing row sides, so a start doesn't read them again.
+// This kiosk's own note: settings are neither synced nor restored.
+internal const val SETTING_ROW_SIDES_CHECKED = "program_row_sides_checked"
+
+/**
+ * [stored] with the row sides of [generated] added, or null when the two differ by more than that (edited).
+ * Nothing else changes, except the perSide = false a one-side move's non-prescription item needs to not split.
+ */
+private fun withRowSides(stored: List<WorkoutBlock>, generated: List<WorkoutBlock>): List<WorkoutBlock>? {
+    if (stored.withoutSides().withoutRowSides() != generated.withoutSides().withoutRowSides()) return null
+    return stored.zip(generated) { old, new ->
+        old.copy(items = old.items.zip(new.items) { item, next ->
+            // A perSide the generator wouldn't write is the lifter's own pick
+            if (item.perSide != null && item.perSide != next.perSide) return null
+            item.copy(programSide = item.programSide ?: next.programSide,
+                perSide = item.perSide ?: next.perSide.takeIf { !Units.isProgramPrescription(item) })
+        })
+    }
+}
+
 // Upgrade only archived, deterministic library slots whose entire prescription still matches
 // the old generator. Never overwrite an edit, a copied routine, or a slot replaced during I/O.
 internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swonal.kiosk.model.WorkoutTemplate>) {
+    // Written by an older generator, so the whole prescription may be replaced
+    fun outdated(t: com.swonal.kiosk.model.WorkoutTemplate) =
+        t.blocks.any { it.restSeconds > 0 && it.items.size > 1 } ||
+            t.blocks.all { b -> b.items.all { it.setTargets == null && it.targetWeightLb == 5.0 } } ||
+            // Written before items said how their sides run, with nothing else to show it is the library's
+            t.blocks.any { b -> b.items.any { it.perSide == null && !Units.isProgramPrescription(it) } }
+    // Any item without a side may be missing its row's: only the library can tell, once per plan
+    // ([SETTING_ROW_SIDES_CHECKED]). A slot whose rows have none is left alone, never written.
     val candidates = templates.filter { t ->
         t.archivedAt != null && t.name.startsWith("W") && t.blocks.isNotEmpty() &&
-            (t.blocks.any { it.restSeconds > 0 && it.items.size > 1 } ||
-                t.blocks.all { b -> b.items.all { it.setTargets == null && it.targetWeightLb == 5.0 } } ||
-                // Written before items said how their sides run, with nothing else to show it is the library's
-                t.blocks.any { b -> b.items.any { it.perSide == null && !Units.isProgramPrescription(it) } })
+            (outdated(t) || t.blocks.any { b -> b.items.any { it.programSide == null } })
     }.associateBy { it.id }
     if (candidates.isEmpty()) return
     try {
-        val plans = withDb { readPrograms(it) }.filter { p -> p.weeks.flatten().any { it in candidates } }
+        val programs = withDb { readPrograms(it) }
+        val note = getSetting(SETTING_ROW_SIDES_CHECKED)
+        val checked = note?.let { runCatching { SwonalJson.decodeFromString<Set<String>>(it) }.getOrNull() }.orEmpty()
+        // A checked plan is read only for its outdated slots, as before row sides.
+        val plans = programs.mapNotNull { p ->
+            val due = p.weeks.flatten().filter { id -> candidates[id]?.let { p.id !in checked || outdated(it) } == true }
+            if (due.isEmpty()) null else p to due.toSet()
+        }
         if (plans.isEmpty()) return
+        val done = checked.filterTo(mutableSetOf()) { id -> programs.any { it.id == id } }
         val catalog = programLibrary.list()
         val exercises = listExercises()
         val byId = exercises.associateBy { it.id }
-        for (plan in plans) {
+        for ((plan, slots) in plans) {
             val source = catalog.find { libraryPlanId(plan.userId, it.id) == plan.state.root } ?: continue
-            val slots = plan.weeks.flatten().toSet()
-            for (day in programLibrary.days(source.id)) {
-                val id = UUID.nameUUIDFromBytes("${plan.state.root}:${day.number}".toByteArray()).toString()
-                val old = candidates[id] ?: continue
-                if (id !in slots || old.userId != plan.userId) continue
-                val rows = programLibrary.sets(day.workoutId, exercises)
-                val blocks = libraryBlocks(rows, byId)
-                if (old.blocks == blocks) continue
-                val grouped = groupedLibraryBlocks(rows, byId, compact = false).withoutSides()
-                val legacy = grouped.map { b -> b.copy(items = b.items.map {
-                    it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
-                }) }
-                if (old.blocks != blocks.withoutSides() && old.blocks != grouped.splitTrailingRests() && old.blocks != grouped && old.blocks != legacy && old.blocks != grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) }) continue
-                withTx { c ->
-                    c.prepare("""
-                        UPDATE workout_templates SET blocks_json=?, native_blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1
-                        WHERE id=? AND user_id=? AND COALESCE(native_blocks_json, blocks_json)=? AND archived_at_ms IS NOT NULL AND deleted_at_ms IS NULL
-                    """.trimIndent()).useStmt { s ->
-                        val now = System.currentTimeMillis()
-                        bindTemplateBlocks(s, 1, 2, SwonalJson.encodeToString(blocks))
-                        s.bindText(3, IsoTime.formatUtc(now))
-                        s.bindLong(4, now)
-                        s.bindText(5, id)
-                        s.bindText(6, plan.userId)
-                        s.bindText(7, old.blocksJson)
-                        s.step()
+            val workouts = mutableMapOf<String, List<LibrarySet>>() // weeks repeat workouts
+            try {
+                val days = programLibrary.days(source.id)
+                require(days.isNotEmpty()) // an unreadable library reads as empty
+                var complete = true
+                for (day in days) {
+                    val id = UUID.nameUUIDFromBytes("${plan.state.root}:${day.number}".toByteArray()).toString()
+                    val old = candidates[id] ?: continue
+                    if (id !in slots || old.userId != plan.userId) continue
+                    try {
+                        val rows = workouts.getOrPut(day.workoutId) { programLibrary.sets(day.workoutId, exercises) }
+                        // A workout that can't be converted (a deleted exercise, say) stays that way: it is skipped
+                        // and the plan still counts as checked, so it isn't read at every start for good.
+                        val (blocks, plain) = try {
+                            libraryBlocks(rows, byId) to groupedLibraryBlocks(rows, byId, compact = false)
+                        } catch (_: IllegalArgumentException) {
+                            continue
+                        }
+                        if (old.blocks == blocks) continue
+                        val grouped = plain.withoutSides().withoutRowSides()
+                        val legacy = grouped.map { b -> b.copy(items = b.items.map {
+                            it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
+                        }) }
+                        val replace = outdated(old) && (old.blocks == blocks.withoutSides() || old.blocks == grouped.splitTrailingRests() || old.blocks == grouped || old.blocks == legacy || old.blocks == grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) })
+                        // Row sides to add come first; an older generator's slot without any is replaced as before
+                        val next = withRowSides(old.blocks, blocks)?.takeIf { it != old.blocks } ?: if (replace) blocks else continue
+                        withTx { c ->
+                            c.prepare("""
+                                UPDATE workout_templates SET blocks_json=?, native_blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1
+                                WHERE id=? AND user_id=? AND COALESCE(native_blocks_json, blocks_json)=? AND archived_at_ms IS NOT NULL AND deleted_at_ms IS NULL
+                            """.trimIndent()).useStmt { s ->
+                                val now = System.currentTimeMillis()
+                                bindTemplateBlocks(s, 1, 2, SwonalJson.encodeToString(next))
+                                s.bindText(3, IsoTime.formatUtc(now))
+                                s.bindLong(4, now)
+                                s.bindText(5, id)
+                                s.bindText(6, plan.userId)
+                                s.bindText(7, old.blocksJson)
+                                s.step()
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        complete = false // couldn't be read or saved: try this plan again next start
                     }
                 }
+                if (complete && (done.add(plan.id) || done.size != checked.size)) {
+                    setSetting(SETTING_ROW_SIDES_CHECKED, SwonalJson.encodeToString<Set<String>>(done))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Left unchecked for the next start; the other programs still go ahead
             }
         }
     } catch (e: kotlinx.coroutines.CancellationException) {

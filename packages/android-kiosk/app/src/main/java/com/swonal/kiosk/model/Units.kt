@@ -387,7 +387,7 @@ object Units {
                     accessory = item.accessory, autoWeight = item.autoWeight,
                     sourceSet = target?.sourceSet ?: item.sourceSet,
                     programLoadPct = target?.programLoadPct ?: item.programLoadPct,
-                    note = target?.note ?: item.note
+                    note = target?.note ?: item.note, programSide = item.programSide
                 )
                 if (runsPerSide(item, isOneSide)) {
                     result += step.copy(side = 1, restSeconds = minOf(step.restSeconds, SWITCH_SIDES_REST_SECONDS))

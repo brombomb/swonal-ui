@@ -89,7 +89,7 @@ import {
   switchSidesHint,
 } from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesTag } from '../utils/sidesLabel';
+import { programSideTag, sidesOf, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import {
   formatDisplayWeight,
@@ -2100,12 +2100,12 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] uppercase tracking-widest font-bold flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
                       <span className="opacity-65">Active Movement</span>
-                      {sidesTag(sidesOf(activeExercise)) && (
+                      {(programSideTag(currentStep) ?? sidesTag(sidesOf(activeExercise))) && (
                         <span
                           className="px-2 py-px rounded-full border text-[10px] font-extrabold tracking-wider truncate min-w-0 max-w-full"
                           style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
                         >
-                          {sidesTag(sidesOf(activeExercise))}
+                          {programSideTag(currentStep) ?? sidesTag(sidesOf(activeExercise))}
                         </span>
                       )}
                     </p>
@@ -2858,7 +2858,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                             <summary className="cursor-pointer font-bold">View set targets</summary>
                             {targetsComplete ? flattenTemplateBlocks(tpl.blocks, oneSideLookup(exercises)).map(step => (
                               <p key={step.stepIndex} className="mt-1">
-                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber}{step.side ? ` · Side ${step.side}` : ''} · {[
+                                {exercises.find(ex => ex.id === step.exerciseId)?.name ?? 'Exercise'} · Set {step.setNumber}{step.side ? ` · Side ${step.side}` : programSideTag(step) ? ` · ${programSideTag(step)}` : ''} · {[
                                   step.targetSeconds && `${step.targetSeconds} sec`,
                                   (!step.targetSeconds || step.targetReps > 1) && `${step.targetReps} reps`,
                                   step.programLoadPct != null && `${step.programLoadPct}%`,

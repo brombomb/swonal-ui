@@ -77,6 +77,8 @@ type Block = {
     autoWeight: boolean;
     programLoadPct?: number;
     accessory: string | null;
+    /** 'left' or 'right' from the library row; display only. */
+    programSide?: 'left' | 'right';
   }>;
 };
 
@@ -91,6 +93,37 @@ function splitTrailingRests(blocks: Block[]) {
 
 export function libraryBlocks(input: unknown, accessories: Map<string, string>) {
   return splitTrailingRests(groupedLibraryBlocks(input, accessories));
+}
+
+function programSide(raw: string | null | undefined) {
+  const side = raw?.trim().toLowerCase();
+  return side === 'left' || side === 'right' ? side : undefined;
+}
+
+// Blocks as generated before items kept their row's side, serialized as a slot stores them.
+function withoutRowSides(blocks: Block[]): Block[] {
+  return JSON.parse(JSON.stringify(blocks, (key, value) => (key === 'programSide' ? undefined : value)));
+}
+
+// [json] with the row sides of [blocks] added, and everything else as stored (the kiosk's nulls and perSide
+// included). Null when there is none to add, or the two differ by more than that (edited).
+function withRowSides(json: string, blocks: Block[]): string | null {
+  // Absent, null and the kiosk's perSide false all mean what the generator writes by leaving it out.
+  const plain = (value: unknown) =>
+    JSON.parse(JSON.stringify(value, (key, v) =>
+      v === null || key === 'programSide' || (key === 'perSide' && v === false) ? undefined : v));
+  const stored: Block[] = JSON.parse(json);
+  if (!isDeepStrictEqual(plain(stored), plain(blocks))) return null;
+  let added = false;
+  stored.forEach((block, b) =>
+    block.items.forEach((item, i) => {
+      const side = blocks[b].items[i].programSide;
+      if (!side || item.programSide) return;
+      item.programSide = side;
+      added = true;
+    }),
+  );
+  return added ? JSON.stringify(stored) : null;
 }
 
 function target(item: Block['items'][number]): SetTarget {
@@ -139,6 +172,7 @@ function groupedLibraryBlocks(input: unknown, accessories: Map<string, string>, 
       autoWeight: cable,
       programLoadPct: cable ? (row.weightPercentage ?? (row.warmUp === 1 ? 60 : 100)) : undefined,
       accessory: ['HANDLES', 'BAR', 'ROPE'].includes(accessory) ? accessory : null,
+      programSide: programSide(row.side),
     };
     const blockType = row.warmUp === 1 ? 'WARMUP' : 'STRAIGHT_SET';
     const prior = last?.items[last.items.length - 1];
@@ -266,6 +300,8 @@ export async function upgradeLibrarySlots() {
     select: { id: true, accessory: true },
   });
   const gear = new Map(exercises.map((e) => [e.id, e.accessory]));
+  // A workout that can't be read or converted (a deleted exercise, say) keeps its saved slots; the rest go on.
+  let skipped = 0;
   for (const plan of plans) {
     const source = catalog.find((s) => stableId('swonal:program:' + plan.userId + ':' + s.id) === plan.id);
     if (!source) continue;
@@ -278,56 +314,74 @@ export async function upgradeLibrarySlots() {
       },
       select: { id: true, blocksJson: true },
     });
-    const days = schedule.parse(await readProgramLibrary(source.id));
+    let days: z.infer<typeof schedule>;
+    try {
+      days = schedule.parse(await readProgramLibrary(source.id));
+    } catch {
+      skipped += slots.length;
+      continue;
+    }
     for (const day of days) {
       const id = stableId(plan.id + ':' + day.number);
       const old = slots.find((t) => t.id === id);
       if (!old) continue;
-      // Android serializes absent optional fields as null. Compare equivalent
-      // prescriptions without changing the stored value used by the write guard.
-      const saved: Block[] = JSON.parse(old.blocksJson, (key, value) =>
-        value === null && (['sourceSet','programLoadPct','setTargets','note'].includes(key)) ? undefined : value,
-      );
-      if (saved.some((b) => b.items.some((item) => item.setTargets))) continue;
-      const rows = await readProgramLibrary(undefined, day.workoutId);
-      const grouped = groupedLibraryBlocks(rows, gear, false);
-      const blocks = libraryBlocks(rows, gear);
-      if (isDeepStrictEqual(saved, JSON.parse(JSON.stringify(blocks)))) continue;
-      const legacy = grouped.map((b) => ({
-        ...b,
-        items: b.items.map(({ sourceSet, autoWeight, programLoadPct, ...i }) => ({
-          ...i,
-          mode: 'standard',
-          modifierPct: 0,
-        })),
-      }));
-      const androidLegacy = legacy.map((b) => ({
-        ...b,
-        items: b.items.map((i) => ({ ...i, autoWeight: false })),
-      }));
-      const prior = JSON.parse(
-        JSON.stringify(grouped, (key, value) => (key === 'sourceSet' ? undefined : value)),
-      );
-      if (
-        !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(splitTrailingRests(grouped)))) &&
-        !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(grouped))) &&
-        !isDeepStrictEqual(saved, prior) &&
-        !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(legacy))) &&
-        !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(androidLegacy)))
-      )
-        continue;
-      await prisma.workoutTemplate.updateMany({
-        where: {
-          id,
-          userId: plan.userId,
-          blocksJson: old.blocksJson,
-          archivedAt: { not: null },
-          deletedAt: null,
-        },
-        data: { blocksJson: JSON.stringify(blocks) },
-      });
+      try {
+        // Android serializes absent optional fields as null. Compare equivalent
+        // prescriptions without changing the stored value used by the write guard.
+        const saved: Block[] = JSON.parse(old.blocksJson, (key, value) =>
+          value === null && (['sourceSet','programLoadPct','setTargets','note','programSide'].includes(key)) ? undefined : value,
+        );
+        const rows = await readProgramLibrary(undefined, day.workoutId);
+        const blocks = libraryBlocks(rows, gear);
+        if (isDeepStrictEqual(saved, JSON.parse(JSON.stringify(blocks)))) continue;
+        const write = (blocksJson: string) =>
+          prisma.workoutTemplate.updateMany({
+            where: {
+              id,
+              userId: plan.userId,
+              blocksJson: old.blocksJson,
+              archivedAt: { not: null },
+              deletedAt: null,
+            },
+            data: { blocksJson },
+          });
+        const sided = withRowSides(old.blocksJson, blocks);
+        if (sided) {
+          await write(sided);
+          continue;
+        }
+        if (saved.some((b) => b.items.some((item) => item.setTargets))) continue;
+        const grouped = withoutRowSides(groupedLibraryBlocks(rows, gear, false));
+        const legacy = grouped.map((b) => ({
+          ...b,
+          items: b.items.map(({ sourceSet, autoWeight, programLoadPct, ...i }) => ({
+            ...i,
+            mode: 'standard',
+            modifierPct: 0,
+          })),
+        }));
+        const androidLegacy = legacy.map((b) => ({
+          ...b,
+          items: b.items.map((i) => ({ ...i, autoWeight: false })),
+        }));
+        const prior = JSON.parse(
+          JSON.stringify(grouped, (key, value) => (key === 'sourceSet' ? undefined : value)),
+        );
+        if (
+          !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(splitTrailingRests(grouped)))) &&
+          !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(grouped))) &&
+          !isDeepStrictEqual(saved, prior) &&
+          !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(legacy))) &&
+          !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(androidLegacy)))
+        )
+          continue;
+        await write(JSON.stringify(blocks));
+      } catch {
+        skipped++;
+      }
     }
   }
+  if (skipped) console.warn(`[programs] Could not refresh ${skipped} library workout(s). Keeping saved templates.`);
 }
 
 export async function standaloneWorkout(input: unknown) {

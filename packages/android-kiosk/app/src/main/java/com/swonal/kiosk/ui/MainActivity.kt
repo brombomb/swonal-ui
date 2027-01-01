@@ -2687,9 +2687,12 @@ class MainActivity : AppCompatActivity() {
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
         val sides = SidesLabel.sidesOf(ex)
         val sidesTag = SidesLabel.tag(sides)
-        binding.tvSidesTag.text = sideStatus?.tag ?: sidesTag ?: ""
+        // A library program's left or right row names its side in the same tag.
+        val rowSideTag = SidesLabel.programTag(step?.programSide)
+        val headerTag = sideStatus?.tag ?: rowSideTag ?: sidesTag
+        binding.tvSidesTag.text = headerTag ?: ""
         binding.tvSidesTag.contentDescription = sideStatus?.description
-        binding.tvSidesTag.visibility = if (sideStatus != null || sidesTag != null) View.VISIBLE else View.GONE
+        binding.tvSidesTag.visibility = if (headerTag != null) View.VISIBLE else View.GONE
         binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
         val awaitingSwitch = !exerciseMissing && sideStatus?.awaitingSwitch == true
         // The instruction takes as many lines as the set line it replaces, so nothing below moves or resizes.
@@ -2698,7 +2701,7 @@ class MainActivity : AppCompatActivity() {
         } else if (!shownAwaitingSwitch) {
             binding.tvExerciseSubtitle.minLines = binding.tvExerciseSubtitle.lineCount.coerceIn(1, 2)
         }
-        val perSide = sideStatus != null
+        val perSide = sideStatus != null || rowSideTag != null
         if (perSide != shownPerSide || awaitingSwitch != shownAwaitingSwitch) {
             shownPerSide = perSide
             shownAwaitingSwitch = awaitingSwitch
@@ -2826,9 +2829,10 @@ class MainActivity : AppCompatActivity() {
             val nextSides = SidesLabel.sidesOf(nextEx)
             // The sides word, or a per-side step's side, goes in the heading: the one-line meta is cut off at the end. Compact shows
             // the title line only (no heading), so the word goes at the start of that line instead.
-            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides, nextStep.side)
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides, nextStep.side, nextStep.programSide)
             binding.tvUpNextTitle.text =
-                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides, nextStep.side) else nextEx.name
+                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides, nextStep.side, nextStep.programSide)
+                else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
                 "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetLabel()}"

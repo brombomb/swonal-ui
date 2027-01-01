@@ -1,5 +1,7 @@
 package com.swonal.kiosk.model
 
+import java.util.Locale
+
 /**
  * What the workout screen says about how a move's two sides are worked. Display only: nothing here
  * changes steps, weights or logging.
@@ -36,6 +38,16 @@ object SidesLabel {
         else -> null
     }
 
+    /** "Left side" / "Right side" for a library program row's side ([RoutineStep.programSide]); null = none. */
+    fun programName(programSide: String?): String? = when (programSide) {
+        "left" -> "Left side"
+        "right" -> "Right side"
+        else -> null
+    }
+
+    /** The header tag of a program step made from a left or right row. */
+    fun programTag(programSide: String?): String? = programName(programSide)?.uppercase(Locale.US)
+
     /**
      * Text added after "N reps": " (6 per side)" for an even alternating target, " total" for an odd one,
      * " · one side" for one-side.
@@ -53,9 +65,11 @@ object SidesLabel {
 
     /**
      * The Up next card's heading: "UP NEXT", plus the sides word for an alternating or one-side move. A
-     * per-side step names its [side] there ("UP NEXT · SIDE 2"), where nothing is cut off.
+     * per-side step names its [side] there ("UP NEXT · SIDE 2"), where nothing is cut off; so does a program
+     * step from a left or right row ("UP NEXT · LEFT SIDE").
      */
-    fun upNextLabel(sides: String?, side: Int? = null): String = if (side != null) "UP NEXT · SIDE $side" else when (sides) {
+    fun upNextLabel(sides: String?, side: Int? = null, programSide: String? = null): String = if (side != null) "UP NEXT · SIDE $side"
+    else programTag(programSide)?.let { "UP NEXT · $it" } ?: when (sides) {
         ExerciseFields.SIDES_ALTERNATING -> "UP NEXT · ALTERNATING"
         ExerciseFields.SIDES_ONE_SIDE -> "UP NEXT · ONE SIDE"
         else -> "UP NEXT"
@@ -65,7 +79,8 @@ object SidesLabel {
      * The Up next card's one line when the lifter set it to Compact (no heading, no meta): "Next: Bench Press",
      * with the sides word ahead of the name ("Next · one side: Pallof Press"), which is cut off first; a per-side step names its [side].
      */
-    fun compactUpNextTitle(name: String, sides: String?, side: Int? = null): String = if (side != null) "Next · side $side: $name" else when (sides) {
+    fun compactUpNextTitle(name: String, sides: String?, side: Int? = null, programSide: String? = null): String = if (side != null) "Next · side $side: $name"
+    else programName(programSide)?.let { "Next · ${it.lowercase(Locale.US)}: $name" } ?: when (sides) {
         ExerciseFields.SIDES_ALTERNATING -> "Next · alternating: $name"
         ExerciseFields.SIDES_ONE_SIDE -> "Next · one side: $name"
         else -> "Next: $name"
@@ -73,10 +88,18 @@ object SidesLabel {
 
     /**
      * The routine set line under the exercise name. A per-side step (its [RoutineStep.side] set) names
-     * its side instead ([PerSide.setLine]): its target is already per side.
+     * its side instead ([PerSide.setLine]): its target is already per side. So is a left or right program row's.
      */
-    fun setLine(step: RoutineStep, sides: String?): String =
-        (if (step.side != null) PerSide.setLine(step)
-        else "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${if (step.targetSeconds != null) step.targetLabel() else repsText(step.targetReps, sides)}") +
-            step.note?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+    fun setLine(step: RoutineStep, sides: String?): String {
+        val rowSide = programName(step.programSide)
+        val line = if (step.side != null) PerSide.setLine(step) else {
+            val target = when {
+                step.targetSeconds != null -> step.targetLabel()
+                rowSide != null -> "${step.targetReps} reps"
+                else -> repsText(step.targetReps, sides)
+            }
+            "Set ${step.setNumber} of ${step.totalSetsInItem}${rowSide?.let { " • $it" }.orEmpty()} • Target $target"
+        }
+        return line + step.note?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+    }
 }

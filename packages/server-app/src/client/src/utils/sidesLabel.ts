@@ -47,6 +47,15 @@ export function sidesRepsSuffix(targetReps: number, sides: Sides | null): string
   return '';
 }
 
+/** "Left side" / "Right side" for a step from a left or right library program row; else null. */
+export function programSideTag(
+  step: { side?: number | null; programSide?: string | null } | null | undefined
+): string | null {
+  // A step split into sides says which of the two it is instead.
+  if (!step || step.side) return null;
+  return step.programSide === 'left' ? 'Left side' : step.programSide === 'right' ? 'Right side' : null;
+}
+
 /** The Up Next card's heading: "Up Next", plus the sides word for an alternating or one-side move. */
 export function upNextLabel(sides: Sides | null): string {
   if (sides === 'alternating') return 'Up Next · Alternating';

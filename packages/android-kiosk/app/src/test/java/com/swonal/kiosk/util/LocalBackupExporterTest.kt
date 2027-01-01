@@ -227,6 +227,8 @@ class LocalBackupExporterTest {
                 stagingDir = stagingDir
             ).getOrThrow()
 
+            // A restore may bring older program slots back, so they are checked for row sides again
+            targetDb.setSetting(com.swonal.kiosk.db.SETTING_ROW_SIDES_CHECKED, "[\"plan\"]")
             val summary = LocalBackupExporter.restoreFromBackupFile(
                 cacheDir = stagingDir,
                 file = dbBackup,
@@ -234,6 +236,7 @@ class LocalBackupExporterTest {
                 engine = targetEngine
             ).getOrThrow()
             assertEquals(1, summary.users)
+            assertEquals(null, targetDb.getSetting(com.swonal.kiosk.db.SETTING_ROW_SIDES_CHECKED))
             assertEquals("Restored Lifter", targetDb.getUserById(lifter.id)?.name)
             assertEquals(paused.state, targetDb.listPrograms(lifter.id).single().state)
             assertEquals(shelf, targetDb.shelf(lifter.id))

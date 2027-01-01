@@ -396,7 +396,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         // The step keeps its per-arm weight; the new move shows it as a bar total or not.
                         // A pick made for the previous move doesn't carry over: the new one follows its own sides.
                         // The same move picked again keeps it.
-                        if (chosenId != item.exerciseId) item.perSide = null
+                        if (chosenId != item.exerciseId) {
+                            item.perSide = null
+                            item.programSide = null
+                        }
                         item.exerciseId = chosenId
                         renderBlocks()
                     }
