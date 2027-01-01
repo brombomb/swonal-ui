@@ -279,19 +279,26 @@ object Units {
         return pct
     }
 
-    fun convertVelocity(cmPerSec: Double, unit: String): Double {
-        return if (isKg(unit)) cmPerSec else cmPerSec / CM_PER_INCH
+    /**
+     * How fast a cable moves, in inches per second. An older daemon sends no speed: its `velocity` is a stand-in of
+     * about half of it, in tenths of an inch, so then this is an estimate (a little low at the peaks of recorded sets).
+     */
+    fun cableSpeedInS(cable: CableData, velocity: Double = cable.velocity): Double =
+        cable.speedInS ?: (abs(velocity) * 0.2)
+
+    fun convertVelocity(inPerSec: Double, unit: String): Double {
+        return if (isKg(unit)) inPerSec * CM_PER_INCH else inPerSec
     }
 
     fun velocityUnitLabel(unit: String): String = if (isKg(unit)) "cm/s" else "in/s"
 
-    fun formatVelocity(cmPerSec: Double, unit: String): String {
-        val converted = convertVelocity(cmPerSec, unit)
+    fun formatVelocity(inPerSec: Double, unit: String): String {
+        val converted = convertVelocity(inPerSec, unit)
         return String.format(Locale.US, "%.1f %s", converted, velocityUnitLabel(unit))
     }
 
-    fun formatVelocityValue(cmPerSec: Double, unit: String): String {
-        val converted = convertVelocity(cmPerSec, unit)
+    fun formatVelocityValue(inPerSec: Double, unit: String): String {
+        val converted = convertVelocity(inPerSec, unit)
         return String.format(Locale.US, "%.1f", converted)
     }
 
@@ -471,18 +478,24 @@ data class SymmetryMetrics(
     }
 }
 
+/**
+ * The velocities come from the cables' `velocity`, which is no real speed: they are for the drop, the fatigue alert and
+ * the gauge only. The speeds are the ones to show.
+ */
 data class VbtMetrics(
-    val currentVelocityCmSec: Double = 0.0,
-    val peakSetVelocityCmSec: Double = 0.0,
-    val firstRepPeakCmSec: Double = 0.0,
-    val lastRepPeakCmSec: Double = 0.0,
+    val currentVelocity: Double = 0.0,
+    val peakSetVelocity: Double = 0.0,
+    val firstRepPeak: Double = 0.0,
+    val lastRepPeak: Double = 0.0,
+    val currentSpeedInS: Double = 0.0,
+    val peakSetSpeedInS: Double = 0.0,
     val velocityDropPct: Double = 0.0,
     val fatigueAlert: Boolean = false,
     val symmetry: SymmetryMetrics = SymmetryMetrics()
 ) {
     val gaugeFillPercent: Float
-        get() = if (currentVelocityCmSec >= 0.5) {
-            min(100.0, (currentVelocityCmSec / max(peakSetVelocityCmSec, 60.0)) * 100.0).toFloat()
+        get() = if (currentVelocity >= 0.5) {
+            min(100.0, (currentVelocity / max(peakSetVelocity, 60.0)) * 100.0).toFloat()
         } else {
             min(100.0, velocityDropPct * 2.0).toFloat()
         }
@@ -502,6 +515,7 @@ class VbtTracker {
     private var prevSampleMs: Long = 0L
     private var smoothedVelocity = 0.0
     private var smoothedSignedBalance = 0.0
+    private var peakSetSpeed = 0.0
 
     fun update(frame: TelemetryFrame): VbtMetrics {
         val nowMs = System.currentTimeMillis()
@@ -539,6 +553,14 @@ class VbtTracker {
         }
         val avgVel = if (smoothedVelocity < 1.5) 0.0 else smoothedVelocity
 
+        val leftSpeed = Units.cableSpeedInS(frame.leftCable, leftVel)
+        val rightSpeed = Units.cableSpeedInS(frame.rightCable, rightVel)
+        val speed = if (leftSpeed > MOVING_IN_S && rightSpeed > MOVING_IN_S) {
+            (leftSpeed + rightSpeed) / 2.0
+        } else {
+            max(leftSpeed, rightSpeed)
+        }
+
         // Smooth symmetry balance to prevent jitter
         val rawSigned = frame.rightCable.position - frame.leftCable.position
         smoothedSignedBalance = 0.25 * rawSigned + 0.75 * smoothedSignedBalance
@@ -554,6 +576,7 @@ class VbtTracker {
             }
             if (rawVel > currentRepPeakVel) currentRepPeakVel = rawVel
             if (rawVel > peakSetVelocity) peakSetVelocity = rawVel
+            if (speed > peakSetSpeed) peakSetSpeed = speed
 
             if (frame.repCount > lastRepCount) {
                 val repPeak = max(currentRepPeakVel, rawVel)
@@ -573,10 +596,12 @@ class VbtTracker {
         lastWeightEnabled = frame.weightEnabled
         lastRepCount = frame.repCount
         return VbtMetrics(
-            currentVelocityCmSec = avgVel,
-            peakSetVelocityCmSec = peakSetVelocity,
-            firstRepPeakCmSec = firstRepPeakVel,
-            lastRepPeakCmSec = lastRepPeakVel,
+            currentVelocity = avgVel,
+            peakSetVelocity = peakSetVelocity,
+            firstRepPeak = firstRepPeakVel,
+            lastRepPeak = lastRepPeakVel,
+            currentSpeedInS = speed,
+            peakSetSpeedInS = peakSetSpeed,
             velocityDropPct = velocityDropPct,
             fatigueAlert = fatigueAlert,
             symmetry = SymmetryMetrics.from(frame, smoothedSignedBalance)
@@ -591,6 +616,12 @@ class VbtTracker {
         velocityDropPct = 0.0
         fatigueAlert = false
         smoothedVelocity = 0.0
+        peakSetSpeed = 0.0
+    }
+
+    private companion object {
+        /** A cable slower than this isn't part of the lift. */
+        const val MOVING_IN_S = 0.5
     }
 }
 

@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 if not hasattr(BaseModel, "model_dump"):
     BaseModel.model_dump = BaseModel.dict  # type: ignore[attr-defined]
 
+from src.cable_speed import CableSpeed
 from src.machine_model import read_android_serial, resolve_machine_limits
 from src.mock_motor import MockMotorSimulator
 from src.profile_modes import COMPOSITE_PROFILES, profile_parts
@@ -528,10 +529,14 @@ class CableState(BaseModel):
     cable. That weight is what each cable pulls (the profile's base weight is per cable), so
     `load_lb` is the frame's `applied_resistance_lb`, the same on both sides, with the weight on
     (else 0). It was `applied / 2` before, half of each cable's real pull. Kept for older clients.
+
+    `position` counts in tenths of an inch. `velocity` is no real speed (see cable_speed.py): the
+    cutoffs are tuned on it. `speed_in_s` is the real one, in inches per second, for display only.
     """
 
     position: float = 0.0
     velocity: float = 0.0
+    speed_in_s: Optional[float] = None
     load_lb: float = 0.0
 
 
@@ -2233,6 +2238,7 @@ class MotorBridge:
         self._prev_cable_pos: Optional[tuple[float, float]] = None
         self._prev_cable_ts: float = 0.0
         self._smoothed_cable_vel: tuple[float, float] = (0.0, 0.0)
+        self._cable_speed = CableSpeed()
         self._start_point: Optional[StartPointWatch] = StartPointWatch()
         # What a start-point jump added to _smoothed_cable_vel, fading with it.
         self._start_point_spike: tuple[float, float] = (0.0, 0.0)
@@ -7548,6 +7554,7 @@ class MotorBridge:
 
     def _forget_start_point(self) -> None:
         """No live telemetry (the link is lost, or the loop starts): nothing seen before counts."""
+        self._cable_speed.reset()
         self._start_point_spike = (0.0, 0.0)
         self._start_point_spring_until = 0.0
         if self._start_point is not None and self._start_point.reset() == START_POINT_CLEARED:
@@ -7582,6 +7589,8 @@ class MotorBridge:
         if jumped:
             self._start_point_spike = self._smoothed_cable_vel
             frame.left_cable.velocity = frame.right_cable.velocity = 0.1
+            self._cable_speed.reset()
+            frame.left_cable.speed_in_s = frame.right_cable.speed_in_s = 0.0
             return
         if self._velocity_smoothed:  # fades with _smoothed_cable_vel, so only when that did
             left, right = (v * 0.82 if v >= 1.0 else 0.0 for v in self._start_point_spike)
@@ -7693,6 +7702,14 @@ class MotorBridge:
                         right_vel = round(sm_r, 1)
             self._prev_cable_pos = (left_pos, right_pos)
             self._prev_cable_ts = now_mono
+            left_speed, right_speed = self._cable_speed.update(
+                now_mono,
+                motor_t,
+                (
+                    float(getattr(motor_t, "left_cable_position", 0.0)),
+                    float(getattr(motor_t, "right_cable_position", 0.0)),
+                ),
+            )
             applied = round(
                 float(
                     getattr(
@@ -7719,11 +7736,13 @@ class MotorBridge:
                 left_cable=CableState(
                     position=left_pos,
                     velocity=left_vel,
+                    speed_in_s=left_speed,
                     load_lb=applied if hw_enabled else 0.0,
                 ),
                 right_cable=CableState(
                     position=right_pos,
                     velocity=right_vel,
+                    speed_in_s=right_speed,
                     load_lb=applied if hw_enabled else 0.0,
                 ),
                 arm_positions=arm_positions,
@@ -7788,6 +7807,9 @@ class MotorBridge:
 
                 await self._check_bar_tilt_safety(left_pos, right_pos)
                 await self._check_inactivity_safety(left_pos, right_pos, left_vel, right_vel)
+                left_speed, right_speed = self._cable_speed.update(
+                    time.monotonic(), object(), (left_pos, right_pos)
+                )
 
                 frame = TelemetryFrame(
                     type="telemetry",
@@ -7802,11 +7824,13 @@ class MotorBridge:
                     left_cable=CableState(
                         position=left_pos,
                         velocity=left_vel,
+                        speed_in_s=left_speed,
                         load_lb=applied if self.weight_enabled else 0.0,
                     ),
                     right_cable=CableState(
                         position=right_pos,
                         velocity=right_vel,
+                        speed_in_s=right_speed,
                         load_lb=applied if self.weight_enabled else 0.0,
                     ),
                     arm_positions=ArmPositions(**self._mock_sim.arm_positions),

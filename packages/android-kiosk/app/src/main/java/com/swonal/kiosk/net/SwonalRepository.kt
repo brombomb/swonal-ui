@@ -14936,7 +14936,7 @@ class SwonalRepository(
                     exerciseName = ui.activeExercise?.name,
                     currentWeightLb = telemetry.targetWeightLb,
                     repCount = telemetry.repCount,
-                    meanVelocity = vbt.currentVelocityCmSec,
+                    meanVelocity = Units.convertVelocity(vbt.currentSpeedInS, "KG"),
                     velocityDropPct = vbt.velocityDropPct,
                     weightLimits = limits,
                     barTotal = ui.activeBarMove

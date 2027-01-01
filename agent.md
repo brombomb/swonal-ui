@@ -20,7 +20,7 @@ Deep architecture, target-device quirks, browser compatibility rules, and operat
   - Device installs use `packages/tonal-daemon/requirements-termux-py38.txt` (pure-Python Pydantic v1 / FastAPI 0.99 / Uvicorn 0.22 wheels without Rust `pydantic-core` or `git`).
 - **`packages/server-app`** (`@swonal-ui/server-app`, Node 22 / Express / Prisma SQLite / Vite + React 18 / Tailwind CSS, port `3000`)
   - **Optional Power-User Sync Server & SPA Build Source:** Its compiled Vite React UI (`dist/client/`) is bundled directly into the Android Kiosk APK (`assets/web/`). When deployed optionally as an always-on Docker/Node server, it provides bi-directional `/api/sync/*` (LWW, tombstones, max-envelope PRs, idempotent `SetLog`, exercise name remap) + `/ws/sync`, 24/7 MCP queueing (`AppSetting.pending_queued_workout`), HA MQTT autodiscovery, and daily rotating `VACUUM INTO` backups (`backupService.ts`).
-  - Canonical weight storage is always **pounds (`LB`, `5.0–200.0 lb`)**; `KG` conversion (`1 lb = 0.45359237 kg`) happens at display/API boundaries; velocity displays in **`in/s`** (`cm/s / 2.54`) for `LB` and **`cm/s`** for `KG`.
+  - Canonical weight storage is always **pounds (`LB`, `5.0–200.0 lb`)**; `KG` conversion (`1 lb = 0.45359237 kg`) happens at display/API boundaries; cable speed displays in **`in/s`** for `LB` and **`cm/s`** (`in/s × 2.54`) for `KG`, from the frame's `speed_in_s`. A cable's `position` counts in tenths of an inch; its `velocity` is a smoothed stand-in that the cutoffs and rest zones are tuned on: never show it, and don't change it.
 - **`packages/device-assets`**
   - Tracked APKs (< 100 MB GitHub limit):
     - `termux-android5-v0.119.0-beta.3.apk` (`77.87 MB`, Android 5/6 universal Termux)

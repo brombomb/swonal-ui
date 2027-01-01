@@ -60,8 +60,8 @@ class StartPointNoticeTest {
             )
         }
         repeat(3) { frame(209.0, 0.0) }
-        assertEquals(0.0, frame(0.4, 0.1).peakSetVelocityCmSec)
-        assertEquals(0.0, frame(0.4, 0.1).peakSetVelocityCmSec)
+        assertEquals(0.0, frame(0.4, 0.1).peakSetVelocity)
+        assertEquals(0.0, frame(0.4, 0.1).peakSetVelocity)
     }
 
     @Test

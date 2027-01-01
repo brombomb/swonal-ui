@@ -220,8 +220,12 @@ export interface WorkoutSession {
 }
 
 export interface CableTelemetry {
+  /** Tenths of an inch. */
   position: number;
+  /** No real speed: the daemon's stand-in that its cutoffs are tuned on. Show `speed_in_s` (see cableSpeed.ts). */
   velocity: number;
+  /** How fast the cable really moves, out or in, in inches per second. Older daemons don't send it. */
+  speed_in_s?: number | null;
   /**
    * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
    * fix this equals the frame's applied_resistance_lb on both sides (weight off: 0); older daemons sent half of it.
@@ -452,8 +456,12 @@ export interface OverloadSuggestion {
 }
 
 export interface VbtMetrics {
+  /** From the cables' `velocity`, for the drop and the gauge only: no real speed. */
   currentVelocity: number;
   peakSetVelocity: number;
+  /** The speeds to show, in inches per second. */
+  currentSpeedInS: number;
+  peakSetSpeedInS: number;
   lastRepPeakVelocity: number;
   velocityDropPct: number;
   fatigueAlert: boolean;

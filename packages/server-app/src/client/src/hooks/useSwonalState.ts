@@ -61,6 +61,7 @@ import {
   type SentWeightLoad,
   WeightUnit,
 } from '../utils/units';
+import { cableSpeedInS, liftSpeedInS } from '../utils/cableSpeed';
 import {
   BOOTSTRAP_SLOW_THRESHOLD_MS,
   BOOTSTRAP_TIMEOUT_MS,
@@ -483,11 +484,16 @@ export function useSwonalState() {
   const [vbtMetrics, setVbtMetrics] = useState<VbtMetrics>({
     currentVelocity: 0,
     peakSetVelocity: 0,
+    currentSpeedInS: 0,
+    peakSetSpeedInS: 0,
     lastRepPeakVelocity: 0,
     velocityDropPct: 0,
     fatigueAlert: false,
   });
   const currentRepPeakVelRef = useRef<number>(0);
+  // Fed by every live frame: the state gets only some of them, and would miss the peak.
+  const peakSetSpeedRef = useRef<number>(0);
+  const peakSetSpeedGenerationRef = useRef<number>(0);
   const firstRepPeakVelRef = useRef<number>(0);
   const lastRepPeakVelRef = useRef<number>(0);
   const liveTelemetryListenersRef = useRef<Set<(frame: TelemetryFrame) => void>>(new Set());
@@ -903,6 +909,9 @@ export function useSwonalState() {
     setRepTrackerRef.current.reset();
     publishSetReps(setRepTrackerRef.current.setReps);
     setSetGeneration(setRepTrackerRef.current.generation);
+    // Still cables commit no telemetry, so the last set's top speed would stay up.
+    peakSetSpeedRef.current = 0;
+    setVbtMetrics((prev) => (prev.peakSetSpeedInS === 0 ? prev : { ...prev, peakSetSpeedInS: 0 }));
   }, [publishSetReps]);
   useEffect(() => {
     // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
@@ -1071,6 +1080,8 @@ export function useSwonalState() {
       (Math.abs(telemetry.left_cable.velocity ?? 0) +
         Math.abs(telemetry.right_cable.velocity ?? 0)) /
       2;
+    const speed = liftSpeedInS(telemetry);
+    const peakSpeed = telemetry.weight_enabled ? Math.max(peakSetSpeedRef.current, speed) : 0;
 
     if (!telemetry.weight_enabled || telemetry.rep_count === 0) {
       if (!telemetry.weight_enabled) {
@@ -1088,6 +1099,8 @@ export function useSwonalState() {
         if (
           prev.currentVelocity === avgVel &&
           prev.peakSetVelocity === nextPeak &&
+          prev.currentSpeedInS === speed &&
+          prev.peakSetSpeedInS === peakSpeed &&
           prev.velocityDropPct === nextDrop &&
           prev.fatigueAlert === nextAlert
         ) {
@@ -1097,6 +1110,8 @@ export function useSwonalState() {
           ...prev,
           currentVelocity: avgVel,
           peakSetVelocity: nextPeak,
+          currentSpeedInS: speed,
+          peakSetSpeedInS: peakSpeed,
           velocityDropPct: nextDrop,
           fatigueAlert: nextAlert,
         };
@@ -1109,16 +1124,23 @@ export function useSwonalState() {
     }
     setVbtMetrics((prev) => {
       const nextPeak = Math.max(prev.peakSetVelocity, avgVel);
-      if (prev.currentVelocity === avgVel && prev.peakSetVelocity === nextPeak) {
+      if (
+        prev.currentVelocity === avgVel &&
+        prev.peakSetVelocity === nextPeak &&
+        prev.currentSpeedInS === speed &&
+        prev.peakSetSpeedInS === peakSpeed
+      ) {
         return prev;
       }
       return {
         ...prev,
         currentVelocity: avgVel,
         peakSetVelocity: nextPeak,
+        currentSpeedInS: speed,
+        peakSetSpeedInS: peakSpeed,
       };
     });
-  }, [telemetry.weight_enabled, telemetry.rep_count, telemetry.left_cable.velocity, telemetry.right_cable.velocity]);
+  }, [telemetry.weight_enabled, telemetry.rep_count, telemetry.left_cable, telemetry.right_cable]);
 
   // Apply adaptive theme + per-user dynamic accent CSS variables
   useEffect(() => {
@@ -1753,7 +1775,15 @@ export function useSwonalState() {
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
             publishSetReps(setReps);
             intervalFrame.current(frame);
+            const generation = setRepTrackerRef.current.generation;
+            if (!frame.weight_enabled || generation !== peakSetSpeedGenerationRef.current) {
+              peakSetSpeedRef.current = 0;
+              peakSetSpeedGenerationRef.current = generation;
+            }
             if (!frame.snapshot) {
+              if (frame.weight_enabled) {
+                peakSetSpeedRef.current = Math.max(peakSetSpeedRef.current, liftSpeedInS(frame));
+              }
               // A frame's attachment never clears this client's declaration (see AccessoryDeclaration): with a
               // paired kiosk streaming, it can be the kiosk's view rather than the daemon's.
               // Only the command daemon's own frame counts for the owed step load (a paired kiosk's doesn't).
@@ -1837,7 +1867,9 @@ export function useSwonalState() {
               Math.abs(prev.left_cable.load_lb - frame.left_cable.load_lb) >= 0.5 ||
               Math.abs(prev.right_cable.load_lb - frame.right_cable.load_lb) >= 0.5 ||
               Math.abs(prev.left_cable.velocity - frame.left_cable.velocity) >= 0.2 ||
-              Math.abs(prev.right_cable.velocity - frame.right_cable.velocity) >= 0.2;
+              Math.abs(prev.right_cable.velocity - frame.right_cable.velocity) >= 0.2 ||
+              cableSpeedInS(prev.left_cable) !== cableSpeedInS(frame.left_cable) ||
+              cableSpeedInS(prev.right_cable) !== cableSpeedInS(frame.right_cable);
 
             const now = Date.now();
             liveTelemetryListenersRef.current.forEach((cb) => cb(frame));
