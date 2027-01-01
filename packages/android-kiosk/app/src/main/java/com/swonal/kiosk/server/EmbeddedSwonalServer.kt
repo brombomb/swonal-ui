@@ -1,5 +1,7 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.net.MOTOR_ASLEEP_MESSAGE
+import com.swonal.kiosk.util.DeepSleepPolicy.MOTOR_STATE_SLEEPING
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.ModeCombos
@@ -983,13 +985,17 @@ class EmbeddedSwonalServer(
                     }
                 }
                 "enable_weight" -> {
-                    if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
+                    if (repo.isMotorAsleep()) {
+                        sendError("enable_weight", MOTOR_STATE_SLEEPING, MOTOR_ASLEEP_MESSAGE)
+                    } else if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
                         repo.setWeightEnabled(true)
                     }
                 }
                 "toggle_weight" -> {
                     if (repo.isWeightCurrentlyEngaged()) {
                         repo.disableWeight()
+                    } else if (repo.isMotorAsleep()) {
+                        sendError("toggle_weight", MOTOR_STATE_SLEEPING, MOTOR_ASLEEP_MESSAGE)
                     } else if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
                         repo.setWeightEnabled(true)
                     }

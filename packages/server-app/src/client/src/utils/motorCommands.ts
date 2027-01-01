@@ -1,5 +1,6 @@
 import type { AccessoryType, DynamicMode, Exercise, RoutineStep, StepLoadStatus } from '../types';
 import { effectiveModifierPct, setWeightCommand } from './units';
+import { MOTOR_SLEEPING, MOTOR_SLEEPING_NOTICE, MOTOR_WAKING_NOTICE } from './accessoryDeclaration';
 
 // The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
 // kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on (the client then
@@ -355,15 +356,22 @@ export interface LastLoadWasApp {
  * weight-on or link-lost refusal says the step's load was not loaded; per command ([LastLoadWasApp]), the last load
  * of the refused command's kind. An unmarked set_weight refusal with no code (from the kiosk/server) or an unmarked
  * command-less daemon error with no code (e.g., an older daemon refusing a combined or disabled mode) shows its
- * message as a passing notice.
+ * message as a passing notice. [askedForWeightOn]: this client has just sent a Weight On. The server relays the refusal of
+ * one to every client as it came, so only the one that asked says anything.
  */
 export function refusalNotice(
   msg: { type?: unknown; command?: unknown; code?: unknown; origin?: unknown; message?: unknown },
-  lastLoadWasApp: boolean | LastLoadWasApp = false
+  lastLoadWasApp: boolean | LastLoadWasApp = false,
+  askedForWeightOn = false
 ): string | null {
   if (msg.type !== 'error' || msg.origin !== undefined) return null;
   if (msg.command === undefined && msg.code === undefined) {
     return typeof msg.message === 'string' && msg.message ? msg.message : null;
+  }
+  // Weight On refused in deep sleep: say so, or the tap does nothing and the lifter can't tell why.
+  if (msg.code === MOTOR_SLEEPING && (msg.command === 'enable_weight' || msg.command === 'toggle_weight')) {
+    if (!askedForWeightOn) return null;
+    return typeof msg.message === 'string' && /waking/i.test(msg.message) ? MOTOR_WAKING_NOTICE : MOTOR_SLEEPING_NOTICE;
   }
   if (msg.command !== 'set_weight' && msg.command !== 'set_accessory') return null;
   const appLoad = typeof lastLoadWasApp === 'boolean' ? lastLoadWasApp : lastLoadWasApp[msg.command];

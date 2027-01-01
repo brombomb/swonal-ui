@@ -32,9 +32,11 @@ from src.motor_bridge import (
     HELD_PRESS_NOT_CONFIRMED_OFF,
     LinkLostDuringBringUpError,
     MAX_DECLARATION_OWNER_LEN,
+    MotorAsleepEngageRefused,
     MotorBridge,
     MotorLoadRefused,
     MotorPortReleasedError,
+    SleepRefused,
 )
 
 logging.basicConfig(
@@ -167,17 +169,23 @@ async def _refuse_press_during_engage_hold(exc: ModeSwitchEngageRefused, note: s
     disengage_after_refused_press().)"""
     logger.warning("Button engage refused: %s%s", exc, note)
     await motor.disengage_after_refused_press()
-    await _broadcast_payload(
-        json.dumps(
-            {
-                "type": "safety_event",
-                "reason": exc.code,
-                "source": "button",
-                "message": str(exc),
-                "timestamp": time.time(),
-            }
+    event = {
+        "type": "safety_event",
+        "reason": exc.code,
+        "source": "button",
+        "message": str(exc),
+        "timestamp": time.time(),
+    }
+    if exc.code == MotorAsleepEngageRefused.code and motor.state == "FAULT" and motor.weight_enabled:
+        # The wake for that disengage failed: "asleep" would hide that the weight may be on.
+        logger.critical("Press while asleep: the weight is NOT confirmed off%s", note)
+        event["reason"] = HELD_PRESS_NOT_CONFIRMED_OFF
+        event["held_reason"] = exc.code
+        event["message"] = (
+            "A handle button press was refused while the motor slept, but the motor board has "
+            "not confirmed the weight off: it may still be on."
         )
-    )
+    await _broadcast_payload(json.dumps(event))
 
 
 async def _report_held_press(exc: ButtonEngageHeld, note: str = "") -> None:
@@ -244,9 +252,12 @@ async def handle_ble_event(event: dict) -> None:
                 return
             await _broadcast_payload(json.dumps(event))
             return
-        await _refuse_press_during_engage_hold(
-            ModeSwitchEngageRefused(reason), " (a press inside the debounce window)"
-        )
+        refusal = ModeSwitchEngageRefused(reason)
+        try:
+            motor._check_engage_block()
+        except ModeSwitchEngageRefused as exc:
+            refusal = exc  # the typed one: SLEEPING while waking
+        await _refuse_press_during_engage_hold(refusal, " (a press inside the debounce window)")
         await _broadcast_payload(json.dumps(event))
         return
     if motor is not None:
@@ -498,6 +509,11 @@ async def get_health():
         "composite_modes": True,
         # Answers a flagged set_weight / set_accessory with load_applied once it went to the motor.
         "load_acks": True,
+        # Sleep modes POST /api/motor/sleep offers here: ["deep"], or none.
+        "sleep_modes": motor.sleep_modes,
+        # Whether this daemon is watching the motor board now: not in Deep sleep or Stock mode, or
+        # while the link is down.
+        "supervised": motor.supervised,
         # Latest motor board thermal sample per location (0x1018: temperatures, fan duty and rpm,
         # read only), each with its age in seconds; null until the board sends one.
         "thermal": motor.get_thermal_status(),
@@ -801,6 +817,48 @@ async def route_motor_disable():
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "status": "ok",
+        "weight_enabled": motor.weight_enabled,
+        "state": motor.state,
+    }
+
+
+@app.post("/api/motor/sleep")
+async def route_motor_sleep():
+    """Deep sleep: release the motor port once the board has confirmed the weight off, so its USB
+    power can go with the screen. 409 with the reason if the motor stays awake."""
+    if motor is None or switcher is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        await switcher.sleep_motor()
+    except SleepRefused as exc:
+        logger.warning("%s", exc)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"status": "ok", "weight_enabled": motor.weight_enabled, "state": motor.state}
+
+
+class MotorWakeRequest(BaseModel):
+    # The caller never sent the screen-off that follows a sleep: nothing to wait for.
+    screen_stays_on: bool = False
+
+
+@app.post("/api/motor/wake")
+async def route_motor_wake(request: Optional[MotorWakeRequest] = None):
+    """Wake the motor from Deep sleep and answer once the board has confirmed the weight off.
+    Does nothing on a motor that isn't asleep: the reply's state says how it is."""
+    if motor is None:
+        raise HTTPException(status_code=503, detail="Motor bridge unavailable")
+    try:
+        woke = await motor.wake_from_sleep(
+            "asked by an app",
+            screen_stays_on=request is not None and request.screen_stays_on,
+        )
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "woke": woke,
         "weight_enabled": motor.weight_enabled,
         "state": motor.state,
     }

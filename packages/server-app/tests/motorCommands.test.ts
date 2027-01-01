@@ -19,6 +19,7 @@ import {
   stepLoadStatusNotice,
   WEIGHT_REFUSED_WEIGHT_ON,
 } from '../src/client/src/utils/motorCommands';
+import { MOTOR_SLEEPING_NOTICE, MOTOR_WAKING_NOTICE } from '../src/client/src/utils/accessoryDeclaration';
 
 describe('setWeightMessage', () => {
 
@@ -109,6 +110,23 @@ describe('refusalNotice', () => {
     expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'NOT_CURRENT' }, true)).toBe(
       STEP_LOAD_REFUSED_NOT_CURRENT
     );
+  });
+
+  it('says Tonal is asleep when Weight On is refused for it, and nothing for other commands', () => {
+    for (const command of ['enable_weight', 'toggle_weight']) {
+      const refused = { type: 'error', command, code: 'SLEEPING', message: 'Refused: Tonal is asleep; tap its screen' };
+      expect(refusalNotice(refused, false, true)).toBe(MOTOR_SLEEPING_NOTICE);
+      // The daemon's words while it wakes: the screen is on already, so tapping it is no help.
+      const waking = { ...refused, message: 'Refused: the motor is waking up; try again in a moment' };
+      expect(refusalNotice(waking, false, true)).toBe(MOTOR_WAKING_NOTICE);
+      // Relayed to every client as it came: one that didn't ask for weight says nothing.
+      expect(refusalNotice(refused)).toBeNull();
+      expect(refusalNotice(waking)).toBeNull();
+      expect(refusalNotice({ ...refused, origin: 'other-client' }, false, true)).toBeNull();
+      expect(refusalNotice({ type: 'error', command, code: 'MODE_SWITCH_IN_PROGRESS' })).toBeNull();
+    }
+    expect(refusalNotice({ type: 'error', command: 'set_weight', code: 'SLEEPING' }, false, true)).toBeNull();
+    expect(refusalNotice({ type: 'error', command: 'disable_weight', code: 'SLEEPING' }, false, true)).toBeNull();
   });
 
   it("says a step's app-made load was not loaded when the weight was on", () => {

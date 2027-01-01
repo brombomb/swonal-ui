@@ -17,6 +17,8 @@ export const STEP_LOAD_PENDING = 'STEP_LOAD_PENDING';
 export const OFF_TONAL_STEP = 'OFF_TONAL_STEP';
 /** The safety_event reason for a Smart Handle / Bar engage the daemon held while a mode switch (Custom / Stock) runs. */
 export const MODE_SWITCH_IN_PROGRESS = 'MODE_SWITCH_IN_PROGRESS';
+/** `safety_event` reason for a button engage held because the motor is in deep sleep or waking from it. */
+export const MOTOR_SLEEPING = 'SLEEPING';
 
 /**
  * Whether a `daemon_status` reading connected with daemon link id [next] shows that the server's daemon link dropped
@@ -473,14 +475,20 @@ export const STEP_LOAD_PENDING_FALLBACK =
 /** Said for a MODE_SWITCH_IN_PROGRESS hold (the daemon's own message is written for logs). */
 export const MODE_SWITCH_IN_PROGRESS_NOTICE = 'Mode switch in progress. Weight On is blocked until it finishes.';
 
+/** Said for a SLEEPING hold. */
+export const MOTOR_SLEEPING_NOTICE = 'Tonal is asleep; tap its screen';
+/** Said instead while it is waking: its screen is on already. */
+export const MOTOR_WAKING_NOTICE = 'Tonal is waking up; try again in a moment';
+
 /**
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a
  * cutout (the engage was held, not cut; the daemon's weight off for the press is best effort), or null for any
  * other reason (a real cutout).
  * ACCESSORY_PENDING: [accessoryPendingNotice], [ownDeclaration] being the attachment this client declares.
  * STEP_LOAD_PENDING: the daemon's own message. OFF_TONAL_STEP: [OFF_TONAL_STEP_NOTICE].
- * MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE]. The daemon reports one reason a press, in the order
- * MODE_SWITCH_IN_PROGRESS, OFF_TONAL_STEP, STEP_LOAD_PENDING, ACCESSORY_PENDING (DECISIONS section 8).
+ * MODE_SWITCH_IN_PROGRESS: [MODE_SWITCH_IN_PROGRESS_NOTICE]. SLEEPING: [MOTOR_SLEEPING_NOTICE]. The daemon reports
+ * one reason a press, in the order SLEEPING or MODE_SWITCH_IN_PROGRESS, OFF_TONAL_STEP, STEP_LOAD_PENDING,
+ * ACCESSORY_PENDING (DECISIONS section 8).
  */
 export function heldButtonEngageNotice(
   msg: { reason?: unknown; expected_accessory?: unknown; message?: unknown },
@@ -496,6 +504,9 @@ export function heldButtonEngageNotice(
   if (msg.reason === OFF_TONAL_STEP) return OFF_TONAL_STEP_NOTICE;
   if (msg.reason === MODE_SWITCH_IN_PROGRESS) {
     return MODE_SWITCH_IN_PROGRESS_NOTICE;
+  }
+  if (msg.reason === MOTOR_SLEEPING) {
+    return MOTOR_SLEEPING_NOTICE;
   }
   return null;
 }

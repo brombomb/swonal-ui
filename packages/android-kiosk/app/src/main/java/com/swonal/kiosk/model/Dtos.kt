@@ -113,7 +113,7 @@ data class TelemetryFrame(
     @SerialName("link_lost") val linkLost: Boolean = false,
     /**
      * Bridge state reported by tonal-daemon (e.g. "IDLE_WEIGHT_OFF", "ENGAGED", "FAULT",
-     * "STOCK_MODE"). Older daemons omit this field.
+     * "STOCK_MODE", "SLEEPING"). Older daemons omit this field.
      */
     @SerialName("motor_state") val motorState: String? = null,
     /**
@@ -670,7 +670,11 @@ data class DaemonHealth(
     // daemons without the command, which ignore it.
     @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
     // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
-    @SerialName("composite_modes") val compositeModes: Boolean? = null
+    @SerialName("composite_modes") val compositeModes: Boolean? = null,
+    // The sleep modes the daemon offers on this Tonal (["deep"]); null from daemons without them.
+    @SerialName("sleep_modes") val sleepModes: List<String>? = null,
+    // How the motor firmware was verified ("announcement", "last_cold_start" or "none").
+    @SerialName("firmware_verified_by") val firmwareVerifiedBy: String? = null
 )
 
 @Serializable
@@ -837,6 +841,8 @@ const val LOAD_REFUSED_LINK_LOST = "LINK_LOST"
 sealed interface WsInboundMessage {
     data object Pong : WsInboundMessage
     data class DaemonStatus(val connected: Boolean) : WsInboundMessage
+    /** The daemon's `motor_sleep`: "asleep", "waking", "awake" or "wake_failed". */
+    data class MotorSleep(val status: String) : WsInboundMessage
     /**
      * [fromPairedKiosk]: the server relayed another kiosk's frame (`source: "kiosk"`), which it shows in place of
      * its own daemon's while that kiosk streams. Older servers don't say.
@@ -891,6 +897,9 @@ object WsMessageParser {
                 "pong" -> WsInboundMessage.Pong
                 "daemon_status" -> WsInboundMessage.DaemonStatus(
                     connected = obj["connected"]?.jsonPrimitive?.booleanOrNull ?: false
+                )
+                "motor_sleep" -> WsInboundMessage.MotorSleep(
+                    status = obj["status"]?.jsonPrimitive?.content ?: ""
                 )
                 "telemetry" -> WsInboundMessage.Telemetry(
                     frame = SwonalJson.decodeFromJsonElement<TelemetryFrame>(obj),

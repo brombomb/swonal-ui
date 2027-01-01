@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -16,11 +17,14 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.theme.SwonalFonts
@@ -28,10 +32,12 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.theme.ThemeStyleGate
 import com.swonal.kiosk.theme.withStyle
+import com.swonal.kiosk.util.DeepSleepCoordinator
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import com.swonal.kiosk.util.SleepEngageGate
 import com.swonal.kiosk.util.WeightOffConfirmation
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,7 +52,9 @@ import kotlinx.coroutines.launch
  * "Sleep" blanks the screen instead of turning the display off: a black full-screen overlay
  * with the backlight forced to its minimum. The display stays on, so a touch anywhere wakes
  * it. A real screen-off isn't used: on a Tonal V1 it also cuts power to the USB hub in front
- * of the motor board, so the motor link would drop for the whole sleep. Android 6 won't take
+ * of the motor board, so the motor link would drop for the whole sleep.
+ * (The opt-in "Deep sleep" wants exactly that: with it on, the daemon first lets go of the
+ * motor, then the screen really goes off. See [DeepSleepCoordinator].) Android 6 won't take
  * a window's brightness below its minimum (10/255 on a V1), so with root and "Turn the screen
  * fully off while sleeping" on, [ScreenBacklight] also writes 0 to the backlight node and
  * restores it before the overlay goes away on wake.
@@ -74,6 +82,9 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     /** Keeps engaging blocked while an overlay is on screen, including while it waits to go on wake. */
     private val engageGate = SleepEngageGate { app.repository.setEngageBlockedWhileAsleep(it) }
     private var blankOverlay: ScreenBlankOverlay? = null
+
+    /** The wake from deep sleep under way, if any. */
+    private var motorWake: Job? = null
     private var cableBaselineLeft: Double? = null
     private var cableBaselineRight: Double? = null
     private var lastArmPositions: ArmPositions? = null
@@ -133,10 +144,18 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     }
 
     fun attach() {
+        // Deep sleep keeps the overlay and its engage block over a stop. An activity destroyed meanwhile
+        // takes both down; the motor stays blocked by its own sleep until the next activity wakes it.
+        activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY && blankOverlay != null) wakeScreen()
+        })
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Returning to (or waking up into) the kiosk always starts a fresh countdown.
                 resetIdleState()
+                // Asleep with the screen on, the first tick wakes the motor, whoever turned it on.
+                if (app.deepSleep.wakeOnStart(coverUp = blankOverlay != null)) wakeMotor()
+                reportWakeFailure() // one an activity now gone could not tell
                 // Watches for a backlight left at 0 while awake (e.g. a kiosk killed while dark).
                 ScreenBacklight.started(activity, enabled = app.prefs.screenSleepBacklightOff)
                 try {
@@ -147,7 +166,8 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                 } finally {
                     stopGeneration++
                     dismissWarning()
-                    wake()
+                    // Deep sleep's screen-off stops the kiosk: the overlay and the engage block stay.
+                    if (app.deepSleep.phase == DeepSleepCoordinator.Phase.AWAKE) wakeScreen()
                     ScreenBacklight.stopped()
                 }
             }
@@ -166,10 +186,14 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
 
     private fun resetIdleState() {
         IdleActivityTracker.noteActivity()
+        resetIdleBaselines()
+        lastTickMs = null
+    }
+
+    private fun resetIdleBaselines() {
         cableBaselineLeft = null
         cableBaselineRight = null
         lastArmPositions = null
-        lastTickMs = null
     }
 
     private fun tick() {
@@ -190,6 +214,18 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             screenWasOn = true
             resetIdleState()
             lastTickMs = now
+        }
+
+        // Deep sleep runs its own course, and there is no motor telemetry to go by meanwhile.
+        when (app.deepSleep.phase) {
+            DeepSleepCoordinator.Phase.AWAKE -> Unit
+            DeepSleepCoordinator.Phase.ASLEEP -> return wakeMotor() // the screen is on (checked above)
+            DeepSleepCoordinator.Phase.ENTERING -> return
+            DeepSleepCoordinator.Phase.WAKING -> {
+                // On already (a handle press once the motor was back): the cover must not hide WEIGHT OFF.
+                if (app.repository.isWeightCurrentlyEngaged() && blankOverlay != null) wakeScreen()
+                return
+            }
         }
 
         trackCableMovement()
@@ -294,9 +330,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             existing.update(secondsLeft)
             return
         }
-        val st = app.repository.uiStateFlow.value
-        val palette = st.palette(SwonalThemeTokens.isSystemNight(activity)).withStyle(ThemeStyleGate.shown)
-        warningDialog = ScreenSleepWarningDialog(activity, palette) {
+        warningDialog = ScreenSleepWarningDialog(activity, palette()) {
             IdleActivityTracker.noteActivity()
             dismissWarning()
         }.also {
@@ -305,6 +339,9 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         }
     }
 
+    private fun palette(): SwonalPalette = app.repository.uiStateFlow.value
+        .palette(SwonalThemeTokens.isSystemNight(activity)).withStyle(ThemeStyleGate.shown)
+
     private fun dismissWarning() {
         val dlg = warningDialog ?: return
         warningDialog = null
@@ -312,16 +349,95 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     }
 
     private fun blankScreen() {
-        if (blankOverlay != null || activity.isFinishing || activity.isDestroyed) return
-        val overlay = ScreenBlankOverlay(activity) { wake() }
+        if (blankOverlay != null) return
+        // A slow wake whose cover is gone already: let it end before the next sleep.
+        if (app.deepSleep.phase != DeepSleepCoordinator.Phase.AWAKE || motorWake?.isActive == true) return
+        val overlay = showOverlay() ?: return
+        if (app.prefs.deepSleepEnabled) deepSleepUnder(overlay) else turnBacklightOff()
+    }
+
+    private fun showOverlay(): ScreenBlankOverlay? {
+        if (activity.isFinishing || activity.isDestroyed) return null
+        val overlay = ScreenBlankOverlay(
+            activity,
+            palette(),
+            onWeightOff = { app.repository.disableWeight(reportIfUnanswered = true) },
+            onWake = { wake() }
+        )
         blankOverlay = overlay
         if (runCatching { overlay.show() }.isFailure) {
             blankOverlay = null
             IdleActivityTracker.noteActivity()
-            return
+            return null
         }
         engageGate.overlayShown()
-        ScreenBacklight.sleep(activity, enabled = app.prefs.screenSleepBacklightOff)
+        return overlay
+    }
+
+    private fun turnBacklightOff() = ScreenBacklight.sleep(activity, enabled = app.prefs.screenSleepBacklightOff)
+
+    /** Deep sleep with [overlay] already up; whatever stops it leaves the plain screen sleep. */
+    private fun deepSleepUnder(overlay: ScreenBlankOverlay) {
+        val wakeBefore = motorWake
+        activity.lifecycleScope.launch {
+            val entered = app.deepSleep.enter()
+            val tapped = motorWake !== wakeBefore // that wake sees to the overlay, and says so if it failed
+            when (entered) {
+                DeepSleepCoordinator.Entered.Asleep -> Unit
+                is DeepSleepCoordinator.Entered.MotorAwake -> {
+                    Log.w(TAG, "No deep sleep, screen only: ${entered.reason}")
+                    when {
+                        blankOverlay !== overlay || tapped -> Unit
+                        // Another app came to the front meanwhile: its screen, not ours to darken.
+                        !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) -> wakeScreen()
+                        else -> turnBacklightOff()
+                    }
+                }
+                is DeepSleepCoordinator.Entered.WakeFailed -> if (!tapped) {
+                    wakeScreen()
+                    reportWakeFailure()
+                }
+            }
+            // From here on the motor's frames count again.
+            resetIdleBaselines()
+        }
+    }
+
+    /**
+     * Wakes the motor from deep sleep, with "Waking the motor…" on screen until it is ready. The cover goes
+     * after [WAKE_COVER_MAX_MS] at the latest: it hides WEIGHT OFF. Engages stay refused until the wake is
+     * over ([com.swonal.kiosk.net.SwonalRepository.isMotorAsleep]), cover or not.
+     */
+    private fun wakeMotor() {
+        if (motorWake?.isActive == true) return
+        manualSleepStartedMs = null
+        if (blankOverlay == null) showOverlay() // e.g. the activity was recreated while asleep
+        blankOverlay?.showMessage("Waking the motor…")
+        ScreenBacklight.wake { }
+        motorWake = activity.lifecycleScope.launch {
+            val cover = launch {
+                delay(WAKE_COVER_MAX_MS)
+                wakeScreen()
+            }
+            val woken = app.deepSleep.wake()
+            cover.cancel()
+            wakeScreen()
+            resetIdleState()
+            if (woken is DeepSleepCoordinator.Woken.Failed) reportWakeFailure()
+        }
+    }
+
+    private fun reportWakeFailure() {
+        val reason = app.deepSleep.takeFailure() ?: return
+        Log.e(TAG, "The motor didn't wake up: $reason")
+        // The link-lost event itself was kept quiet while the motor slept; its banner shows by now.
+        app.soundEngine.play(SwonalSoundEngine.Cue.SAFETY_CUTOUT)
+        Toast.makeText(activity, "The motor didn't wake up properly: $reason. Press WEIGHT OFF before you go on.", Toast.LENGTH_LONG).show()
+    }
+
+    /** Someone or something wants the screen back: the motor first, if it is in deep sleep. */
+    private fun wake() {
+        if (app.deepSleep.phase == DeepSleepCoordinator.Phase.AWAKE) wakeScreen() else wakeMotor()
     }
 
     /**
@@ -330,7 +446,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
      * until the backlight is back (at most [com.swonal.kiosk.util.BacklightOffPolicy.RESTORE_WAIT_MS]),
      * and engaging stays blocked until it's gone: the overlay hides WEIGHT OFF.
      */
-    private fun wake() {
+    private fun wakeScreen() {
         manualSleepStartedMs = null
         val overlay = blankOverlay
         if (overlay == null) {
@@ -347,7 +463,9 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     }
 
     private companion object {
+        const val TAG = "ScreenSleep"
         const val TICK_MS = 1_000L
+        const val WAKE_COVER_MAX_MS = 8_000L
     }
 }
 
@@ -434,13 +552,69 @@ private class ScreenSleepWarningDialog(
 @SuppressLint("ClickableViewAccessibility")
 private class ScreenBlankOverlay(
     context: Context,
+    p: SwonalPalette,
+    private val onWeightOff: () -> Unit,
     private val onWake: () -> Unit
 ) : Dialog(context, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen) {
 
+    private val message = TextView(context).apply {
+        textSize = 26f
+        typeface = SwonalFonts.interSemiBold(context)
+        setTextColor(Color.WHITE)
+        visibility = View.GONE
+    }
+
+    /** The waking cover hides the dial: its own WEIGHT OFF, whatever the telemetry says. */
+    private val weightOff = TextView(context).apply {
+        val d = context.resources.displayMetrics.density
+        text = "WEIGHT OFF"
+        contentDescription = "Weight off"
+        textSize = 30f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        typeface = SwonalFonts.interExtraBold(context)
+        setTextColor(p.criticalText)
+        background = p.criticalBannerDrawable(d, 16f, interactive = true)
+        minHeight = dp(96)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onWeightOff() }
+    }.also { PressFeedback.attachSingle(it) }
+
+    /** Under [weightOff], whose fill is see-through: opaque, so light theme's dark text reads on black. */
+    private val weightOffBase = FrameLayout(context).apply {
+        background = GradientDrawable().apply {
+            setColor(p.bgDialog)
+            cornerRadius = 16f * context.resources.displayMetrics.density
+        }
+        addView(weightOff, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        visibility = View.GONE
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
+    /** Shows [text] at the screen's usual brightness, on the same touch-swallowing cover. */
+    fun showMessage(text: String) {
+        message.text = text
+        message.visibility = View.VISIBLE
+        weightOffBase.visibility = View.VISIBLE
+        window?.apply {
+            attributes = attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+        }
+    }
+
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val root = View(context).apply {
+        val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
+            addView(message, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            ))
+            addView(weightOffBase, FrameLayout.LayoutParams(dp(360), dp(96), Gravity.CENTER).apply {
+                topMargin = dp(200) // under the message
+            })
             setOnTouchListener { _, ev ->
                 if (ev.actionMasked == MotionEvent.ACTION_DOWN) onWake()
                 true

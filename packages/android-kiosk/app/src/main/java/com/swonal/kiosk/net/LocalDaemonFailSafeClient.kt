@@ -10,6 +10,8 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.model.WsMessageParser
+import com.swonal.kiosk.util.DeepSleepCoordinator
+import com.swonal.kiosk.util.DeepSleepPolicy
 import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +103,18 @@ class LocalDaemonFailSafeClient(
         .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
+    // Going to sleep: the board's off-confirmation and a profile write, about a second.
+    private val sleepHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
+    // Waking: the daemon waits up to 10 s for the motor port, then brings the board up.
+    private val wakeHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
+
     // Returning from Stock Tonal tears down machineclient2, disables mcb.service, locks
     // /dev/ttyACM*, and re-initializes the motor; normal teardown budget can reach 90s.
     private val customSwitchHttpClient = emergencyHttpClient.newBuilder()
@@ -116,6 +130,16 @@ class LocalDaemonFailSafeClient(
     private val _lastLocalTelemetry = MutableStateFlow<TelemetryFrame?>(null)
     val lastLocalTelemetry: StateFlow<TelemetryFrame?> = _lastLocalTelemetry.asStateFlow()
 
+    /**
+     * Called, in socket order, when the daemon is on the motor board: it says it is waking it, or a frame
+     * reads a live link and no sleep. What it says next about that link counts. True for the former: a wake.
+     */
+    @Volatile
+    var onMotorSupervised: ((waking: Boolean) -> Unit)? = null
+
+    /** Whether this kiosk put the motor to sleep and hasn't woken it yet, whatever the socket does. */
+    @Volatile
+    var motorPutToSleep: (() -> Boolean)? = null
     private val frameCounter = TelemetryFrameCounter()
 
     /**
@@ -124,6 +148,11 @@ class LocalDaemonFailSafeClient(
      * fresh reading compare snapshots taken before and after a request.
      */
     fun telemetrySnapshot(): TelemetryFrameCounter.Snapshot = frameCounter.snapshot()
+
+    private val boardFrameCounter = TelemetryFrameCounter()
+
+    /** [telemetrySnapshot] of the board's own readings alone, for a wake: no link_lost or snapshot frame reads off here. */
+    fun boardTelemetrySnapshot(): TelemetryFrameCounter.Snapshot = boardFrameCounter.snapshot()
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
@@ -494,11 +523,23 @@ class LocalDaemonFailSafeClient(
                     lastTelemetryNanoTime = receivedAt
                     noteAccessory(ws, msg.frame)
                     noteFrameForAck(ws, msg.frame)
-                    frameCounter.record(msg.frame.weightEnabled)
+                    // A sleeping motor's frame only says the daemon is alive: nobody is reading the
+                    // board, so its "off" confirms nothing.
+                    if (msg.frame.motorState != DeepSleepPolicy.MOTOR_STATE_SLEEPING) {
+                        frameCounter.record(msg.frame.weightEnabled)
+                        // A link_lost or snapshot frame isn't the board reading off; one reading on still counts.
+                        if (msg.frame.weightEnabled || (!msg.frame.linkLost && !msg.frame.snapshot)) {
+                            boardFrameCounter.record(msg.frame.weightEnabled)
+                        } else if (msg.frame.linkLost) {
+                            boardFrameCounter.endOffRun()
+                        }
+                        if (!msg.frame.linkLost) onMotorSupervised?.invoke(false)
+                    }
                     _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
                 }
+                is WsInboundMessage.MotorSleep -> if (msg.status == "waking") onMotorSupervised?.invoke(true)
                 is WsInboundMessage.Safety -> {
                     heldPresses.onSafetyEvent(msg.event.reason, monotonicMs(), null)
                     _localSafety.tryEmit(msg.event)
@@ -658,7 +699,12 @@ class LocalDaemonFailSafeClient(
     suspend fun emergencyDisableWeight(): Boolean {
         repeat(3) { attempt ->
             sendIfOpen(buildJsonObject { put("type", "disable_weight") })
-            if (postEmergencyDisableHttp()) return true
+            // A sleeping motor is woken first, and the answer comes only then: the first attempt waits for it.
+            // By its last frame only while its socket is up: one from a daemon since gone says nothing about this
+            // one. Without a socket, by this kiosk's own sleep ([motorPutToSleep]).
+            val asleep = attempt == 0 && (motorPutToSleep?.invoke() == true || (_connected.value &&
+                _lastLocalTelemetry.value?.motorState == DeepSleepPolicy.MOTOR_STATE_SLEEPING))
+            if (postEmergencyDisableHttp(if (asleep) wakeHttpClient else emergencyHttpClient)) return true
             if (attempt < 2) delay(80L)
         }
         return false
@@ -864,6 +910,32 @@ class LocalDaemonFailSafeClient(
         false to (detail?.takeIf { it.isNotBlank() } ?: "Motor recovery refused (HTTP $code)")
     }
 
+    /** Asks the daemon to put the motor in deep sleep; answered once it has, or with why not. */
+    suspend fun sleepMotorDirect(): DeepSleepCoordinator.SleepReply {
+        val (code, state, detail) = postMotorState("/api/motor/sleep", sleepHttpClient)
+        return DeepSleepPolicy.sleepReply(code, state, detail)
+    }
+
+    /** Asks the daemon to wake the motor; answered once the board confirmed the weight off. */
+    suspend fun wakeMotorDirect(screenStaysOn: Boolean): DeepSleepCoordinator.WakeReply {
+        val body = buildJsonObject { put("screen_stays_on", screenStaysOn) }.toString()
+        val (code, state, detail) = postMotorState("/api/motor/wake", wakeHttpClient, body)
+        return DeepSleepPolicy.wakeReply(code, state, detail)
+    }
+
+    /** POSTs to [path]: the HTTP code (null: no answer) and the reply's `state` and `detail`. */
+    private suspend fun postMotorState(path: String, client: OkHttpClient, json: String = "{}"): Triple<Int?, String?, String?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url("${safeLoopbackBaseUrl()}$path").post(json.toRequestBody(jsonMediaType)).build()
+                client.newCall(req).execute().use { resp ->
+                    val body = runCatching { SwonalJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                    fun text(key: String) = (body?.get(key) as? JsonPrimitive)?.contentOrNull
+                    Triple<Int?, String?, String?>(resp.code, text("state"), text("detail"))
+                }
+            }.getOrElse { Triple(null, null, it.message) }
+        }
+
     suspend fun getCalibrationDirect(): CalibrationStatus? = withContext(Dispatchers.IO) {
         val url = "${safeLoopbackBaseUrl()}/api/calibration"
         runCatching {
@@ -984,14 +1056,14 @@ class LocalDaemonFailSafeClient(
      * Tries a dedicated `/api/motor/disable` endpoint first (if supported by daemon),
      * then falls back to `/api/mock/ble-event` `emergency_stop`.
      */
-    private suspend fun postEmergencyDisableHttp(): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun postEmergencyDisableHttp(client: OkHttpClient): Boolean = withContext(Dispatchers.IO) {
         val base = safeLoopbackBaseUrl()
         val dedicatedOk = runCatching {
             val req = Request.Builder()
                 .url("$base/api/motor/disable")
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
         if (dedicatedOk) return@withContext true
 

@@ -56,4 +56,17 @@ class TelemetryFrameCounterTest {
         c.record(true); c.record(true); c.record(false)
         assertNull(confirm(c, baseline))
     }
+
+    @Test
+    fun `off readings from before a lost link don't count after it`() {
+        val c = TelemetryFrameCounter()
+        val baseline = c.snapshot()
+        repeat(3) { c.record(false) }
+        c.endOffRun()
+        assertNull(confirm(c, baseline))
+        c.record(false); c.record(false)
+        assertNull(confirm(c, baseline))
+        c.record(false)
+        assertEquals(WeightOffConfirmation.Result.CONFIRMED_OFF, confirm(c, baseline))
+    }
 }

@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 if not hasattr(BaseModel, "model_dump"):
     BaseModel.model_dump = BaseModel.dict  # type: ignore[attr-defined]
 
-from src.machine_model import read_android_serial, resolve_machine_limits
+from src.machine_model import TONAL1, read_android_serial, resolve_machine_limits
 from src.mock_motor import MockMotorSimulator
 from src.profile_modes import COMPOSITE_PROFILES, profile_parts
 from src.start_point import (
@@ -118,6 +118,52 @@ ROTATION_HYSTERESIS_DEG = 8
 # Only a good frame resets the count: a timeout is not counted, but it is no sign of a live link either.
 LINK_LOST_IO_ERRORS = 3
 LINK_RECONNECT_INTERVAL_SEC = 1.0
+# Deep sleep (MotorBridge.enter_sleep()): how often the released port is looked at (a stat, never an
+# open) and a SLEEPING frame goes out.
+SLEEP_WATCH_INTERVAL_SEC = 1.0
+# The app turns the screen off right after the daemon let go, and the tablet then cuts the motor
+# board's USB power. If the port is still there after this long, that didn't happen: the board is
+# powered with nobody watching it, so the daemon takes it back.
+SLEEP_POWER_OFF_WAIT_SEC = 15.0
+# How long after "asleep" the app's screen-off may still be on its way (the app gives its screen
+# command 5 s, and the hub loses power a moment later). A wake asked for meanwhile waits for the
+# port to vanish first: brought up before that, the link would be cut under it.
+SLEEP_SCREEN_OFF_GRACE_SEC = 7.0
+# A wake waits this long for the port to come back (screen on, hub powered, board enumerated: about
+# 1-2 s on a Tonal V1), then this long for Android to finish setting up the new device node.
+SLEEP_WAKE_PORT_WAIT_SEC = 10.0
+SLEEP_WAKE_PORT_SETTLE_SEC = 0.5
+# After sleep's minimum-weight profile write: how long to wait for a sample the board sent after it.
+SLEEP_FRESH_SAMPLE_WAIT_SEC = 0.5
+# How long sleep entry waits for the board to echo the minimum-weight profile, and how often it
+# writes it. A Tonal V1 echoed all 54 profile writes in one day's log, after 146 ms at the latest.
+SLEEP_PROFILE_ECHO_WAIT_SEC = 0.5
+SLEEP_PROFILE_WRITES = 2
+# Before that, how long after any earlier profile write: the board has echoed that one by then, or
+# never will. Then a sample sent later still, so what waited in the receive path has been read too:
+# no earlier echo can pass for the one of the sleep's own write.
+SLEEP_PROFILE_QUIET_SEC = PROFILE_ECHO_LATE_SEC
+# Turns the tablet's screen on, and with it the motor board's USB power (KEYCODE_WAKEUP: does
+# nothing if it is on already).
+SCREEN_ON_COMMAND = ("su", "-c", "input keyevent 224")
+SCREEN_ON_TIMEOUT_SEC = 5.0
+
+# The board's "Timed Weight Off" (feature 6): while on, the board takes the weight off by itself
+# once the cables have been still for the delay. On only in Deep sleep, when nothing else watches
+# the board; left on in normal use it would drop the weight during a still hold.
+MSG_TIMED_OFF_SET = 0x102A  # <4H: feature, enable, 2, delay_ms
+MSG_TIMED_OFF_GET = 0x102B  # <2H: feature, 0
+MSG_TIMED_OFF_REPLY = 0x102C  # <4H: feature, enabled, 0x12, delay_ms, ...; error <3H: feature, 3, 0
+TIMED_OFF_FEATURE = 6
+TIMED_OFF_READ = (MSG_TIMED_OFF_GET, struct.pack("<2H", TIMED_OFF_FEATURE, 0))
+TIMED_OFF_DELAY_MS = 1000  # the board raises anything under 350
+TIMED_OFF_REPLY_WAIT_SEC = 0.5
+TIMED_OFF_OWED_SEC = 1.0  # from a request: until then its answer may still be on the way
+TIMED_OFF_CLEAR_ATTEMPTS = 2  # for a board known to have the feature, else one
+# How long after an engage refused with the weight on to look for the weight off (see
+# _clear_timed_off_once_off()).
+TIMED_OFF_CLEAR_WAIT_SEC = 3.0
+TIMED_OFF_FIRMWARE = ("5.2.18.0",)  # has it (seen on a V1): silence from it is not "no feature"
 # After the reconnect disengage, how long to wait for the board's own enable latch to read off.
 # Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
@@ -741,6 +787,34 @@ class OffTonalStepRefused(ButtonEngageHeld):
         )
 
 
+class MotorAsleepEngageRefused(ModeSwitchEngageRefused):
+    """An engage was refused because the motor is in Deep sleep or still waking from it.
+
+    Never an implicit wake and engage. A ModeSwitchEngageRefused, so every engage path answers it
+    the same way (coded reply; a refused button press gets a disengage, which wakes the motor)."""
+
+    code = "SLEEPING"
+
+    def __init__(self, waking: bool = False) -> None:
+        RuntimeError.__init__(
+            self,
+            "Refused: the motor is waking up; try again in a moment"
+            if waking
+            else "Refused: Tonal is asleep; tap its screen",
+        )
+        self.reason = "motor waking up" if waking else "motor asleep"
+
+
+class MotorAsleepError(RuntimeError):
+    """A disengage reached the write step in Deep sleep, where there is no link to write to. The
+    caller wakes the motor (whose bring-up disengages and confirms) or fails; it is never taken
+    for a WEIGHT OFF."""
+
+
+class SleepRefused(RuntimeError):
+    """Deep sleep was refused; the motor stays awake and supervised, as before the request."""
+
+
 class DisengageOnRetiredLinkError(RuntimeError):
     """A disengage write returned after its link was retired (link loss, or a release to Stock
     mode): it says nothing about the current link, so it never counts as off."""
@@ -1167,8 +1241,9 @@ class _ProfileEchoTracker:
     echoed it at once, as its answer to the latest write, leaves the state ``unknown`` (not
     ``mismatch``) until another echo comes.
 
-    Report only: nothing is refused for any state, because the echo has only been checked on a
-    Tonal in two weight modes so far (DECISIONS.md section 13). What it can't tell: a write the
+    Report only for lifting: no load or engage is refused for any state, because the echo has only
+    been checked on a Tonal in two weight modes so far (DECISIONS.md section 13). Deep sleep alone
+    asks for ``confirmed``, for the plain minimum weight (_check_sleep_profile()). What it can't tell: a write the
     board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
     for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
     latest one confirms the latest. A write whose bytes aren't known isn't kept as an earlier
@@ -1193,6 +1268,8 @@ class _ProfileEchoTracker:
         self._echo: Optional[bytes] = None
         self._echo_ts: Optional[float] = None
         self._mismatch_warned = False  # a mismatch was reported for the latest write
+        # An earlier write's echo came after the one that confirmed the latest: see held_confirmed.
+        self._other_since_confirmed = False
 
     def reset(self, owner: Any = None) -> None:
         with self._lock:
@@ -1216,6 +1293,7 @@ class _ProfileEchoTracker:
         self._sent = payload
         self._sent_ts = self._clock()
         self._state = PROFILE_ECHO_UNKNOWN
+        self._other_since_confirmed = False
         self._echo = None  # the echo shown is always one since the latest write
         self._echo_ts = None
         self._mismatch_warned = False
@@ -1252,7 +1330,9 @@ class _ProfileEchoTracker:
                 and self._sent_ts is not None
                 and now - self._sent_ts < PROFILE_ECHO_LATE_SEC
             ):
+                self._other_since_confirmed = True
                 return False, None  # a late echo of an earlier write: says nothing of the latest
+            self._other_since_confirmed = False
             self._echo = echo
             self._echo_ts = now
             if len(echo) != PROFILE_ECHO_LEN:
@@ -1270,6 +1350,20 @@ class _ProfileEchoTracker:
     def state(self) -> str:
         with self._lock:
             return self._state
+
+    @property
+    def held_confirmed(self) -> bool:
+        """``confirmed``, and no other profile's echo has come since the one that said so. Echoes
+        come in the order of the writes, so another one after it means that it answered an earlier
+        write of the same bytes, and the latest may be lost. For Deep sleep, which relies on it."""
+        with self._lock:
+            return self._state == PROFILE_ECHO_CONFIRMED and not self._other_since_confirmed
+
+    @property
+    def since_write(self) -> float:
+        """Seconds since the latest profile write on this link started; infinite before any."""
+        with self._lock:
+            return float("inf") if self._sent_ts is None else self._clock() - self._sent_ts
 
     def snapshot(self) -> dict:
         """The /health ``profile_echo`` object."""
@@ -1999,6 +2093,27 @@ class MotorBridge:
         # _cmd_lock) until it returns. A refused button press's disengage is not queued behind
         # one (see disengage_after_refused_press()).
         self._port_releases = 0
+        # Deep sleep (enter_sleep()): the task that watches the released port, the wake in progress
+        # (shared by everyone who asks for one), and whether that wake has begun.
+        self._sleep_watch_task: Optional[asyncio.Task] = None
+        self._wake_task: Optional[asyncio.Task] = None
+        # Set while enter_sleep() runs, done when it ends; a wake meanwhile asks it to stop.
+        self._sleep_entry: Optional[asyncio.Future] = None
+        self._sleep_entry_cancelled = False
+        self._sleep_node: Optional[Tuple[str, int, int, int]] = None  # the port as released
+        # Timed Weight Off (see TIMED_OFF_FEATURE). Supported: the board has answered about it.
+        # Pending: it is on or unknown; an engage first switches it off. Set at every bring-up,
+        # as the setting outlives the daemon and Stock uses it too.
+        self._timed_off_supported = False
+        self._timed_off_pending = True
+        self._timed_off_clear_task: Optional[asyncio.Future] = None
+        self._timed_off_replies: Optional[list] = None  # answers to the request now waiting
+        self._timed_off_owed_until = 0.0  # an unanswered request's answer may arrive until then
+        self._timed_off_write_failed = False
+        # Until when the app's screen-off may still land (SLEEP_SCREEN_OFF_GRACE_SEC), or None.
+        self._sleep_screen_off_due: Optional[float] = None
+        self._weight_offs_running = 0  # disable_resistance() calls not yet returned
+        self._waking = False
         # Start at the configured minimum, not a fixed 45 lb: a handle/bar press right after the
         # daemon starts (or the board engaging on its own) must not apply a weight nobody chose.
         # This is only the daemon's record: the board keeps the last profile it was sent, so every
@@ -2262,6 +2377,9 @@ class MotorBridge:
         if msg_type == MSG_THERMAL_SAMPLE:
             self._record_thermal_sample(payload)
             return
+
+        if msg_type == MSG_TIMED_OFF_REPLY:
+            self._note_timed_off_frame(bytes(payload))  # and recorded as an aux frame below
 
         if msg_type == MSG_COLUMN_ROTATION and len(payload) == 4:
             raw_bytes = bytes(payload)
@@ -2695,6 +2813,7 @@ class MotorBridge:
         """
         self.update_heartbeat()
         self._link_io_errors = 0
+        self._stop_sleep_watch()
         if self.mock_mode:
             if not allow_stock_reacquire and self.state == "STOCK_MODE":
                 raise MotorPortReleasedError(
@@ -2780,6 +2899,14 @@ class MotorBridge:
             raise MotorPortReleasedError(
                 "Motor port is released to Stock mode; switch to Custom mode to re-acquire"
             )
+        if self.state == "SLEEPING":
+            await self.wake_from_sleep("fault recovery")
+            return {
+                "status": "ok",
+                "state": self.state,
+                "weight_enabled": self.weight_enabled,
+                "recovered": True,
+            }
         was_fault = self.state == "FAULT" or self._link_lost
         if self.mock_mode:
             if was_fault:
@@ -2911,6 +3038,10 @@ class MotorBridge:
                     self._controller = self._make_controller(self.port)
                 await self._bring_up_handshake()
                 link_up = True
+                if was_state == "SLEEPING" and self._hardware_reports_engaged():
+                    logger.critical(
+                        "Woke from sleep: the board had engaged by itself; disengaging it now"
+                    )
                 if sends_off:
                     try:
                         checked = await self._send_disengage_after_reconnect(
@@ -2981,10 +3112,11 @@ class MotorBridge:
                 self.weight_enabled = True
             if startup and not link_up and self._is_link_bring_up_error(exc):
                 detail = "%s: %s" % (type(exc).__name__, exc)
-                await self._hand_failed_startup_to_reconnect(detail)
+                when = "on wake from sleep" if was_state == "SLEEPING" else "at daemon startup"
+                await self._hand_failed_startup_to_reconnect(detail, when)
                 raise LinkLostDuringBringUpError(
-                    "Motor board link did not come up at daemon startup (%s); reconnecting, and "
-                    "the reconnect disengages first" % detail
+                    "Motor board link did not come up %s (%s); reconnecting, and "
+                    "the reconnect disengages first" % (when, detail)
                 ) from exc
             if isinstance(exc, MotorFirmwareNotVerifiedError) and (
                 disengage_error is not None or off_error is not None
@@ -3121,8 +3253,10 @@ class MotorBridge:
             cls.__name__ == "ControllerError" for cls in type(exc).__mro__
         )
 
-    async def _hand_failed_startup_to_reconnect(self, detail: str) -> None:
-        """The daemon's first bring-up failed before its link came up: no disengage has been
+    async def _hand_failed_startup_to_reconnect(
+        self, detail: str, when: str = "at daemon startup"
+    ) -> None:
+        """The daemon's first bring-up, or a wake from Deep sleep, failed before its link came up: no disengage has been
         confirmed, and the board may still hold the resistance a previous daemon left on, so the
         weight counts as possibly on (weight_enabled True) until the reconnect confirms it off.
 
@@ -3140,7 +3274,7 @@ class MotorBridge:
                 logger.warning(
                     "Closing the motor link that failed to come up failed (ignored): %s", close_exc
                 )
-        await self._on_link_lost("bring-up at daemon startup failed: %s" % detail)
+        await self._on_link_lost("bring-up %s failed: %s" % (when, detail))
         self._ensure_hardware_loop()
 
     def _ensure_hardware_loop(self) -> None:
@@ -3234,6 +3368,7 @@ class MotorBridge:
         # Nothing verified on this link yet (see firmware_status()): until _verify_link_firmware()
         # says otherwise, loads are refused (see _check_firmware_verified_for_load()).
         self._set_firmware_status(FIRMWARE_VERIFIED_BY_NONE, None, FIRMWARE_NOT_CHECKED_PROBLEM)
+        self._timed_off_pending = True  # unknown on this link until the board reads it off
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -3317,6 +3452,7 @@ class MotorBridge:
                 functools.partial(self._on_profile_echo_frame, self._controller)
             )
             self._frame_callback_ctrl = self._controller
+            self._timed_off_owed_until = 0.0  # a new link: nothing is on its way
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
@@ -3344,6 +3480,12 @@ class MotorBridge:
         failed = (
             firmware_problem is not None or profile_error is not None or redisengage_error is not None
         )
+        if write_profile and not failed:
+            # Only with the weight confirmed off: while it may be on, a feature left on is what
+            # takes it off. So not in a bring-up that ends in FAULT either (possibly on), and never
+            # to firmware that isn't verified: swolectl doesn't check a raw message for that. The
+            # setting outlives the daemon and the port, so every bring-up that succeeds does it.
+            await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
         if publish_idle and not failed:
             self.state = "IDLE_WEIGHT_OFF"
         self._ensure_hardware_loop()
@@ -4206,6 +4348,9 @@ class MotorBridge:
         """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""
         if self._link_lost:
             raise MotorLoadRefused("LINK_LOST", "Refused: motor board link lost (reconnecting)")
+        if self.state == "SLEEPING" or self._waking:
+            # Not now, as in Stock mode: owed until the motor is awake.
+            raise MotorLoadRefused("ENGAGED", "Refused: the motor is asleep")
         if self.weight_enabled or self._hardware_reports_engaged():
             raise MotorLoadRefused("ENGAGED", "Refused: weight is engaged")
         if not self.mock_mode and self._controller is None:
@@ -4258,11 +4403,19 @@ class MotorBridge:
             self._check_disengaged_for_load()
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
+        self._check_awake_for_load()
         async with self._cmd_lock:
+            self._check_awake_for_load()
             self._check_firmware_verified_for_load()
             if require_disengaged:
                 self._check_disengaged_for_load()
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
+
+    def _check_awake_for_load(self) -> None:
+        """Raise ValueError for a load in Deep sleep. Storing it instead would acknowledge a weight
+        that the wake's bring-up then replaces with the minimum, as every bring-up does."""
+        if self.state == "SLEEPING":
+            raise ValueError("Cannot change resistance: Tonal is asleep; tap its screen")
 
     def _check_firmware_verified_for_load(self) -> None:
         """Raise ValueError while the motor firmware on the live link isn't verified (/health
@@ -4474,6 +4627,40 @@ class MotorBridge:
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
+        # Where nothing can be asked (_can_ask_timed_off()) there is nothing to hold an engage for.
+        if self._timed_off_pending and self._can_ask_timed_off(self._controller):
+            # Never for a handle press: the board latches on by itself for it, which the telemetry
+            # may not show yet.
+            off = (
+                not from_button
+                and await self._weight_reads_off()
+                and await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
+            )
+            if self._weight_off_waits():
+                raise RuntimeError("Cannot enable resistance: WEIGHT OFF was asked for")
+            if from_button or (
+                not off and (self.weight_enabled or self._hardware_reports_engaged())
+            ):
+                # The press's answer turns its latch off (disengage_after_refused_press()), else
+                # the uncommanded-engage guard does; then the feature goes off, for the next one.
+                self._start_clearing_timed_off()
+                raise RuntimeError(
+                    "Cannot enable resistance: the motor board's Deep sleep auto weight-off is "
+                    "still on, and it is only switched off with the weight off. Try again in a "
+                    "moment"
+                )
+            if not off:
+                raise RuntimeError(
+                    "Cannot enable resistance: the motor board has not confirmed that its Deep "
+                    "sleep auto weight-off is off, so it could drop the weight during a set. Try "
+                    "again, or power-cycle the Tonal"
+                )
+            # State may have changed during the wait.
+            if self._link_lost:
+                raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
+            if self.state == "FAULT":
+                raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
+            self._check_engage_block()
         # If experimental modes were disabled while a lift was in progress (or an earlier revert
         # write failed), ensure the motor never re-engages with a stale experimental profile.
         # Never mutate the profile if weight is already engaged (e.g., repeated enable_weight).
@@ -4631,6 +4818,10 @@ class MotorBridge:
                 "Motor board link lost: cannot send disengage until it reconnects "
                 "(the reconnect disengages first; use the power switch if in doubt)"
             )
+        if self.state == "SLEEPING":
+            raise MotorAsleepError(
+                "The motor is in Deep sleep: WEIGHT OFF can't be sent until it is awake"
+            )
         if (
             self._controller is None
             and not self.mock_mode
@@ -4710,7 +4901,9 @@ class MotorBridge:
         if self.weight_enabled:
             return True
         return (
-            self.state != "STOCK_MODE"
+            # Asleep: the kiosk is expected to go quiet, and nothing was left on. A maintenance
+            # lock does wake the motor (set_maintenance_lock()).
+            self.state not in ("STOCK_MODE", "SLEEPING")
             and not self._read_only_link()
             and (self.mock_mode or not self._link_lost)
         )
@@ -4751,7 +4944,52 @@ class MotorBridge:
         it is refused instead of turning the weight on again right after the cutoff (_off_epoch,
         see _refuse_enable_after_weight_off()); one asked for afterwards engages. A WEIGHT OFF
         someone asked for doesn't do that: a newer engage queued behind it stands.
+
+        In Deep sleep it wakes the motor first, whose bring-up disengages and waits for the board
+        to confirm; it raises if that fails. The board may have engaged by itself on a handle press
+        meanwhile, so it is never answered from the daemon's own record.
+
+        While the motor is going to sleep it stops that, at whatever point the sleep is (the entry's
+        own disengage is disengage_and_confirm(), not this).
         """
+        self.cancel_sleep_entry()
+        self._weight_offs_running += 1
+        try:
+            await self._disable_resistance_or_wake(report_off, hold_on, by_daemon)
+        finally:
+            self._weight_offs_running -= 1
+
+    async def _disable_resistance_or_wake(
+        self, report_off: bool, hold_on: Optional[bool], by_daemon: bool
+    ) -> None:
+        """disable_resistance()'s disengage, waking the motor first if it sleeps."""
+        if self.state != "SLEEPING" and not self._waking:
+            try:
+                await self._disable_resistance_awake(report_off, hold_on, by_daemon)
+                return
+            except MotorAsleepError:
+                pass  # the motor went to sleep while this waited for the lock
+        elif self._can_preempt_bring_up():
+            # Waking, and the link already takes writes: at once, as during any bring-up.
+            await self._disable_resistance_awake(report_off, hold_on, by_daemon)
+            return
+        off_writes = self._off_write_gen
+        await self.wake_from_sleep("WEIGHT OFF")
+        if (
+            # No disengage has gone out since this was asked for: it joined a wake that had sent its
+            # own already, and a handle press may have latched the board on since, unread as yet.
+            self._off_write_gen == off_writes
+            or self.state != "IDLE_WEIGHT_OFF"
+            or self.weight_enabled
+            or (not self.mock_mode and self._hardware_reports_engaged())
+        ):
+            # E.g. the wake this joined ended before this ran and something changed since: send it.
+            await self._disable_resistance_awake(report_off, hold_on, by_daemon)
+
+    async def _disable_resistance_awake(
+        self, report_off: bool, hold_on: Optional[bool], by_daemon: bool
+    ) -> None:
+        """disable_resistance() on a motor that isn't asleep."""
         if self._can_preempt_bring_up():
             # A bring-up (startup, Stock -> Custom, re-init), or a refused button press confirming
             # its disengage, holds _cmd_lock on a link that can still take writes. Its handshake
@@ -5076,6 +5314,13 @@ class MotorBridge:
         was released (or lapsed) before it is answered, even if another acquire then took it
         again: its reply would describe a lock and a weight that no longer hold."""
         persist = None
+        if locked and (self.state == "SLEEPING" or self._waking or self._sleep_entry is not None):
+            # The acquire promises that the weight is off, which only the board can say. If the
+            # wake fails, the WEIGHT OFF below fails too: locked, but not acknowledged.
+            try:
+                await self.wake_from_sleep("maintenance lock")
+            except Exception as exc:
+                logger.error("Maintenance lock: the motor did not wake up: %s", exc)
         try:
             async with self._cmd_lock:
                 self.maintenance_locked = bool(locked)
@@ -5088,7 +5333,10 @@ class MotorBridge:
                 try:
                     # Sent whenever one can be, not only while weight_enabled: no reading proves
                     # the board's newest state (see automatic_disengage_wanted()).
-                    if self.maintenance_locked and self.automatic_disengage_wanted():
+                    # (Asleep only if it fell asleep since the wake above: the write then raises.)
+                    if self.maintenance_locked and (
+                        self.state == "SLEEPING" or self.automatic_disengage_wanted()
+                    ):
                         try:
                             # hold_on None: after a stuck stop's FAULT it reports nothing off,
                             # like the cutoffs and the other automatic disengages (see
@@ -5381,6 +5629,8 @@ class MotorBridge:
         WEIGHT OFF and never engages, even if a cutoff that held the command lock turned the
         weight off while it waited (it then sends one more disengage, as WEIGHT OFF would).
         """
+        if from_button or self.weight_enabled:
+            self.cancel_sleep_entry()  # a press, or a WEIGHT OFF
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
         turns_off = self._toggle_turns_off()
@@ -5538,6 +5788,8 @@ class MotorBridge:
 
         Returns True if a disengage was sent (or one sent after the press answered it).
         """
+        # Also where another write answers this press below: a sleep being entered stops.
+        self.cancel_sleep_entry()
         if self._refused_press_off_skipped():
             return False
         press_gen = self._off_write_gen  # disengage writes started before this press
@@ -5989,13 +6241,18 @@ class MotorBridge:
         self.step_load_hold = held
 
     def _check_engage_block(self) -> None:
-        """Raise ModeSwitchEngageRefused while begin_engage_block() holds engages."""
+        """Raise ModeSwitchEngageRefused while begin_engage_block() holds engages, or (its
+        MotorAsleepEngageRefused) while the motor is asleep or waking."""
+        if self.state == "SLEEPING" or self._waking:
+            raise MotorAsleepEngageRefused(waking=self._waking)
         if self._engage_blocks:
             raise ModeSwitchEngageRefused(self._engage_blocks[-1])
 
     @property
     def engage_block_reason(self) -> Optional[str]:
-        """Why engages are held right now (e.g. a mode switch), or None."""
+        """Why engages are held right now (e.g. a mode switch, or a wake from sleep), or None."""
+        if self._waking and not self._engage_blocks:
+            return "wake from sleep"
         return self._engage_blocks[-1] if self._engage_blocks else None
 
     def begin_engage_block(self, reason: str) -> None:
@@ -6018,6 +6275,663 @@ class MotorBridge:
         if not self._engage_blocks:
             logger.info("Engage hold released (%s)", reason)
 
+    async def _stop_loop_and_close_port_unlocked(self, what: str) -> None:
+        """Stop the telemetry loop and close the port, for a release to Stock mode or Deep sleep
+        (caller holds _cmd_lock, has seen to the disengage, and got begin_release()'s yes)."""
+        # Stopping the loop ends its ticks, but the watchdog stays armed until the port is
+        # closed, paused like a reconnect: a close stuck behind a hung disengage write
+        # still ends in the stall exit (see LoopStallWatchdog.begin_release()).
+        with self._loop_stall.pause():
+            if self._loop_task and not self._loop_task.done():
+                self._loop_task.cancel()
+                try:
+                    await self._loop_task
+                except asyncio.CancelledError:
+                    pass
+            self._loop_task = None
+
+            if self._controller:
+                await _invoke_controller(self._controller.close)
+                self._controller = None
+        if not self._loop_stall.disarm():
+            # The watchdog committed to exit while the port was closing: the process exits
+            # next, so the release must not count as done (no Stock launch).
+            raise RuntimeError(
+                "The daemon is restarting after a telemetry-loop stall during the motor "
+                "%s (WEIGHT OFF attempted)" % what
+            )
+        # Link-loss state belonged to the controller just closed; the next initialize()
+        # (switch_to_custom) opens a fresh link and must not start in recovery.
+        self._link_lost = False
+        self._link_io_errors = 0
+
+    # ---- Deep sleep -------------------------------------------------------------------------
+
+    @property
+    def sleep_modes(self) -> list:
+        """The sleep modes this daemon offers on this machine, for /health: ["deep"], or none on a
+        Tonal other than the V1 (untested), a read-only link (it can't turn the weight off) or a
+        board that has not answered about its Timed Weight Off."""
+        if self.machine_limits.model != TONAL1 or self._read_only_link():
+            return []
+        if not self.mock_mode and not self._timed_off_supported:
+            return []
+        return ["deep"]
+
+    @property
+    def supervised(self) -> bool:
+        """Whether this daemon is watching the motor board right now (/health)."""
+        if self.state in ("SLEEPING", "STOCK_MODE", "DISCONNECTED") or self._link_lost:
+            return False
+        return self.mock_mode or self._controller is not None
+
+    def _check_can_sleep(self) -> None:
+        """Raise SleepRefused unless the motor is idle, live, verified and nobody else's."""
+        why = None
+        if not self.sleep_modes:
+            why = "not supported on this Tonal"
+        elif self._maintenance_lock_active() or self._maintenance_lock_restoring:
+            why = "a system update holds the motor"
+        elif self._port_releases:
+            why = "the motor port is being released"
+        elif self._waking:
+            why = "the motor is waking up"
+        elif self._sleep_entry_cancelled:
+            why = "a wake was asked for meanwhile"
+        elif self._weight_offs_running:
+            why = "a WEIGHT OFF is in progress"
+        elif self._link_lost or (not self.mock_mode and self._controller is None):
+            why = "no motor board link"
+        elif self.state != "IDLE_WEIGHT_OFF" or self.weight_enabled:
+            why = "the weight is not known to be off (%s)" % self.state
+        elif not self.mock_mode and self.firmware_status()["firmware_problem"] is not None:
+            why = "the motor firmware is not verified"
+        elif self._hardware_reports_engaged():
+            why = "the motor board reads its weight on"
+        if why is not None:
+            raise SleepRefused("Sleep refused: %s" % why)
+
+    async def enter_sleep(self) -> None:
+        """Deep sleep: let go of the motor port, so the tablet can cut the board's USB power when
+        its screen goes off and the board parks its power stage, as with the Stock app.
+
+        Only once the board itself has confirmed resistance off, holds the minimum-weight profile
+        and reads its Timed Weight Off on: from here until the wake the daemon watches nothing, and
+        a handle press the board handles by itself engages the profile it holds. A press and a pull
+        can still give that weight while the cable moves; the board is to take it off once the
+        cable is still (not yet tried on a device). Anything short of all that raises SleepRefused
+        and the motor stays awake and supervised, with the feature switched off again. The caller
+        holds engages and mode switches meanwhile (ModeSwitcher.sleep_motor())."""
+        if self.state == "SLEEPING" and not self._waking:
+            return
+        entry = self._sleep_entry = asyncio.get_running_loop().create_future()
+        try:
+            await self._enter_sleep()
+        finally:
+            self._sleep_entry = None
+            self._sleep_entry_cancelled = False
+            entry.set_result(None)
+
+    async def _enter_sleep(self) -> None:
+        self._check_can_sleep()
+        self._sleep_screen_off_due = None
+        if not self.mock_mode:
+            try:
+                confirmed = await self.disengage_and_confirm(minimum_profile=True)
+            except Exception as exc:
+                raise SleepRefused("Sleep refused: WEIGHT OFF failed (%s)" % exc) from exc
+            if not confirmed:
+                raise SleepRefused("Sleep refused: the board did not confirm the weight off")
+        async with self._cmd_lock:
+            self._check_can_sleep()
+            try:
+                if not self.mock_mode:
+                    await self._prepare_board_for_sleep_unlocked()
+                self._loop_stops_blocked = True
+                self._retire_link_stops("motor going to sleep")
+                try:
+                    if not self._loop_stall.begin_release():
+                        raise SleepRefused("Sleep refused: the daemon is restarting")
+                    self._sleep_node = self._motor_port_node()
+                    try:
+                        await self._stop_loop_and_close_port_unlocked("sleep")
+                    except BaseException as exc:
+                        # No telemetry loop any more, and a port in an unknown state: take the link
+                        # for lost, so the loop reconnects (disengage first) instead of sleeping.
+                        self.weight_enabled = True
+                        await self._on_link_lost("closing the port for sleep failed: %s" % exc)
+                        self._ensure_hardware_loop()
+                        raise
+                    self.state = "SLEEPING"
+                    # No telemetry any more: nothing can clear a start-point notice later.
+                    self._forget_start_point()
+                finally:
+                    self._retire_link_stops("motor going to sleep")
+                    self._loop_stops_blocked = False
+                if self._sleep_entry_cancelled or self._weight_off_bypass_waiters:
+                    # A wake, a mode switch or a WEIGHT OFF came while the port was closing. Wake now,
+                    # even if whoever asked has given up, and say no: the caller of a refused sleep
+                    # leaves the board its power.
+                    self._start_wake("asked for while going to sleep")
+                    raise SleepRefused("Sleep refused: a wake was asked for meanwhile")
+                if not self.mock_mode:
+                    # The caller turns the screen off when it hears "asleep".
+                    self._sleep_screen_off_due = time.monotonic() + SLEEP_SCREEN_OFF_GRACE_SEC
+                self._stop_sleep_watch()
+                self._sleep_watch_task = asyncio.create_task(self._sleep_watch(self._sleep_node))
+            except BaseException:
+                # Refused or failed with the port still open: the feature off again now. Without a
+                # port, the wake's or reconnect's bring-up does it, and no engage goes before.
+                if self._timed_off_pending and self._controller and not self._link_lost:
+                    await self._undo_timed_off_unlocked()
+                raise
+        logger.warning(
+            "Motor asleep: weight confirmed off, %.1f lb profile confirmed, port released. The daemon "
+            "watches nothing until it wakes; the board's Timed Weight Off is %s. A handle press and "
+            "a pull can still give that weight while the cable moves.",
+            self.target_weight_lb,
+            "off (mock)" if self.mock_mode else "on (%d ms)" % TIMED_OFF_DELAY_MS,
+        )
+        self._emit_event({"type": "motor_sleep", "status": "asleep", "timestamp": time.time()})
+
+    async def _prepare_board_for_sleep_unlocked(self) -> None:
+        """The last steps before the port closes: the minimum profile written and echoed by the
+        board (a write has no acknowledgement, and the board engages a handle press with the
+        profile it holds), a sample the board sent after it that reads the latch off, and the
+        board's Timed Weight Off switched on and read back."""
+        ctrl = self._controller
+        if not callable(getattr(ctrl, "configure_resistance", None)) and not callable(
+            getattr(ctrl, "set_profile", None)
+        ):
+            raise SleepRefused("Sleep refused: the motor takes no resistance profile")
+        while self._profile_echo.since_write < SLEEP_PROFILE_QUIET_SEC:
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            await asyncio.sleep(0.01)
+        await self._sample_sent_after(ctrl, _rx_mark(ctrl), "before")
+        for _ in range(SLEEP_PROFILE_WRITES):
+            # Right before each write, with no wait between: never to a board that reads on (a press
+            # the waits above ended with), nor once something else stopped the sleep.
+            self._check_ready_to_sleep()
+            try:
+                await self._send_minimum_profile_unlocked(ctrl)
+            except Exception as exc:
+                raise SleepRefused(
+                    "Sleep refused: the minimum-weight profile was not written (%s)" % exc
+                ) from exc
+            after_write = _rx_mark(ctrl)
+            if await self._sleep_profile_echoed():
+                break
+        self._check_sleep_profile()
+        await self._sample_sent_after(ctrl, after_write, "after")
+        self._check_ready_to_sleep()
+        await self._switch_timed_off_on(ctrl)
+        self._check_ready_to_sleep()
+        self._check_sleep_profile()
+
+    async def _sample_sent_after(self, ctrl: Any, mark: Any, when: str) -> None:
+        """Waits for a motor sample the board sent after ``mark``. Raises SleepRefused without one,
+        or as soon as something else stops the sleep."""
+        rx = _rx_order_of(ctrl)
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while rx is None or not rx.after(getattr(ctrl, "telemetry", None), mark):
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            if rx is None or time.monotonic() >= deadline:
+                raise SleepRefused(
+                    "Sleep refused: no motor telemetry %s the profile write" % when
+                )
+            await asyncio.sleep(0.01)
+
+    async def _sleep_profile_echoed(self) -> bool:
+        """Waits a moment for the board to echo the profile just written. Raises SleepRefused as
+        soon as something else stops the sleep."""
+        deadline = time.monotonic() + SLEEP_PROFILE_ECHO_WAIT_SEC
+        while not self._profile_echo.held_confirmed:
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.01)
+        return True
+
+    def _check_sleep_profile(self) -> None:
+        """Raise SleepRefused unless the board's newest echo is the profile written last. Without
+        one the board may still hold the lifter's last weight, for a press nobody watches. Asked
+        again after the Timed Weight Off answers: every echo of an earlier write is in by then."""
+        if not self._profile_echo.held_confirmed:
+            raise SleepRefused(
+                "Sleep refused: the board did not confirm the minimum-weight profile (%s)"
+                % self._profile_echo.state
+            )
+
+    def _sleep_entry_must_stop(self) -> bool:
+        """Something came up that ends a wait of sleep entry at once."""
+        return (
+            self._sleep_entry_cancelled
+            or self._weight_off_waits()
+            or self._hardware_reports_engaged()
+            or self._controller_link_dead()
+        )
+
+    def _check_ready_to_sleep(self) -> None:
+        """State, link and latch may have changed during sleep entry's awaits."""
+        self._check_can_sleep()
+        if self._weight_off_bypass_waiters:
+            # Don't sleep over a WEIGHT OFF that waits for this lock (e.g. a handle press that was
+            # just refused): it goes out next, on the live link.
+            raise SleepRefused("Sleep refused: a WEIGHT OFF is waiting")
+        if self._controller_link_dead() or not self._latest_disengage_write_confirmed():
+            raise SleepRefused("Sleep refused: the board did not confirm the weight off")
+
+    async def _undo_timed_off_unlocked(self) -> None:
+        """A sleep that was armed and then refused: the feature off again, but only with the weight
+        confirmed off. While it may be on (e.g. a handle press latched it) the feature stays on:
+        it only takes weight off, and it stays pending."""
+        if self._hardware_reports_engaged() or not self._latest_disengage_write_confirmed():
+            return
+        await self._switch_timed_off_off(self._controller, self._timed_off_must_wait)
+
+    def _timed_off_must_wait(self) -> bool:
+        """Ends switching Timed Weight Off off: a WEIGHT OFF or press goes first, and with the
+        board's latch on (a handle press meanwhile) the feature stays on."""
+        return self._weight_off_waits() or self._hardware_reports_engaged()
+
+    async def _weight_reads_off(self) -> bool:
+        """The weight is confirmed off, by a sample that came after this was asked: the last
+        disengage may be long ago, and the board may have latched on since. Waits a moment for it,
+        but not with the weight on or a WEIGHT OFF waiting."""
+        before = getattr(self._controller, "telemetry", None)
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while not self.weight_enabled and not self._timed_off_must_wait():
+            if (
+                getattr(self._controller, "telemetry", None) is not before
+                and self._latest_disengage_write_confirmed()
+            ):
+                return True
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.01)
+        return False
+
+    def _start_clearing_timed_off(self) -> None:
+        """Caller holds _cmd_lock, so a task still running from an earlier press isn't writing: a
+        new one takes over, with its own time and on this link."""
+        if self._timed_off_clear_task is not None:
+            self._timed_off_clear_task.cancel()
+        self._timed_off_clear_task = asyncio.ensure_future(
+            self._clear_timed_off_once_off(self._controller)
+        )
+
+    async def _clear_timed_off_once_off(self, ctrl: Any) -> None:
+        """After an engage refused because the weight was on with Timed Weight Off still on: the
+        feature off as soon as the board reads off. The board latches on by itself for every handle
+        press, before the daemon hears of it, so without this every press would be refused."""
+        deadline = time.monotonic() + TIMED_OFF_CLEAR_WAIT_SEC
+        try:
+            while (
+                self._timed_off_pending
+                and ctrl is self._controller
+                and time.monotonic() < deadline
+            ):
+                await asyncio.sleep(0.05)  # first: the press's own disengage goes out now
+                if self.state != "IDLE_WEIGHT_OFF" or not self._board_disengage_confirmed():
+                    continue
+                async with self._cmd_lock:
+                    if (
+                        ctrl is not self._controller
+                        or self.state != "IDLE_WEIGHT_OFF"
+                        or not self._timed_off_pending
+                        or self._timed_off_must_wait()
+                    ):
+                        continue
+                    await self._undo_timed_off_unlocked()
+                    if not self._timed_off_must_wait():
+                        return  # the board had its say: no more until the next engage
+        except Exception as exc:  # still pending: the next engage tries again
+            logger.warning("Could not switch the auto weight-off off after a press: %s", exc)
+
+    def _weight_off_waits(self) -> bool:
+        """A WEIGHT OFF or a press waits for _cmd_lock: no feature writes ahead of it, and no wait
+        for the board's answer. One that goes past a bring-up's lock is not waiting."""
+        return bool(self._weight_off_bypass_waiters) or (
+            self._weight_offs_running > 0 and not self._can_preempt_bring_up()
+        )
+
+    def _note_timed_off_frame(self, payload: bytes) -> None:
+        """Reader thread: an 0x102C frame. Only feature 6's state or error answers count, never its
+        countdown events (second word 5, 6 or 2) or another feature's frames."""
+        reply: Optional[Tuple[int, int]] = None
+        words = struct.unpack_from("<4H", payload) if len(payload) >= 8 else ()
+        if words[0::2] == (TIMED_OFF_FEATURE, 0x12):
+            enabled, delay_ms = words[1::2]
+            if enabled not in (0, 1):
+                return
+            self._timed_off_supported = True
+            if enabled:
+                self._timed_off_pending = True
+            reply = (enabled, delay_ms)
+        elif payload != struct.pack("<3H", TIMED_OFF_FEATURE, 3, 0):
+            return
+        self._timed_off_owed_until = 0.0
+        replies = self._timed_off_replies
+        if replies is not None:
+            replies.append(reply)  # None: an error answer
+
+    async def _timed_off_exchange(
+        self, ctrl: Any, request: tuple, abort: Callable[[], bool]
+    ) -> Optional[Tuple[int, int]]:
+        """Send ``request`` and return the first answer received from then on, or None (an error
+        answer, a failed write, no answer in time, or ``abort``: the caller checks it before the
+        write). Caller holds _cmd_lock.
+
+        The answer to a set and to a read look alike, so while an earlier request's answer is
+        still owed, this one is not sent: it would be taken for this one's."""
+        while time.monotonic() < self._timed_off_owed_until:
+            if abort():
+                return None
+            await asyncio.sleep(0.01)
+        replies: list = []
+        self._timed_off_replies = replies
+        try:
+            message_type, payload = request
+            self._timed_off_owed_until = time.monotonic() + TIMED_OFF_OWED_SEC
+            await _finish_even_if_cancelled(
+                _invoke_controller(ctrl.send_raw, message_type, payload, destination=1)
+            )
+            deadline = time.monotonic() + TIMED_OFF_REPLY_WAIT_SEC
+            while not replies:
+                if abort() or time.monotonic() >= deadline:
+                    return None
+                await asyncio.sleep(0.01)
+            return replies[0]
+        except Exception as exc:
+            logger.warning("Motor board Timed Weight Off request failed: %s", exc)
+            self._timed_off_write_failed = True
+            return None
+        finally:
+            self._timed_off_replies = None
+
+    def _can_ask_timed_off(self, ctrl: Any) -> bool:
+        """``ctrl`` can send the request and hand us the answer, and motor commands are allowed."""
+        return (
+            not self.mock_mode
+            and self._motor_commands_allowed()
+            and callable(getattr(ctrl, "send_raw", None))
+            and callable(getattr(ctrl, "add_frame_callback", None))
+        )
+
+    @staticmethod
+    def _timed_off_set(enabled: bool) -> tuple:
+        payload = struct.pack("<4H", TIMED_OFF_FEATURE, int(enabled), 2, TIMED_OFF_DELAY_MS)
+        return MSG_TIMED_OFF_SET, payload
+
+    async def _switch_timed_off_on(self, ctrl: Any) -> None:
+        """For sleep entry: on, then read back. Raises SleepRefused unless the board reads it on
+        with our delay; the caller switches it off again."""
+        if not self._can_ask_timed_off(ctrl):
+            raise SleepRefused("Sleep refused: the board's auto weight-off can't be set")
+
+        abort = self._sleep_entry_must_stop
+        self._timed_off_pending = True  # from before the write until the board reads it off
+        # The set is answered too: taken first, so it isn't mistaken for the read's answer.
+        reply = None
+        if not abort():
+            await self._timed_off_exchange(ctrl, self._timed_off_set(True), abort)
+        if not abort():
+            reply = await self._timed_off_exchange(ctrl, TIMED_OFF_READ, abort)
+        self._check_ready_to_sleep()  # an aborted wait: say why
+        if reply != (1, TIMED_OFF_DELAY_MS):
+            raise SleepRefused("Sleep refused: the board did not confirm its auto weight-off")
+
+    async def _switch_timed_off_off(self, ctrl: Any, abort: Callable[[], bool]) -> bool:
+        """Switch the board's Timed Weight Off off and read it back (caller holds _cmd_lock, and
+        the weight is confirmed off). True: it reads off, or a board whose verified firmware is not
+        known to have it stayed silent through attempts nothing cut short, with every write gone
+        out (other boards or firmware: nothing to hold
+        engages for, and Deep sleep is not offered). Also True where nothing can be asked (mock,
+        read-only, a controller without raw frames). False: still pending, so the next engage
+        tries again; left on, it only ever takes weight off."""
+        if not self._can_ask_timed_off(ctrl):
+            return True
+        self._timed_off_pending = True
+
+        def absent() -> bool:
+            # No version (not verified on this link) says nothing. No setup turns the weight on
+            # like that: such a bring-up ends in FAULT.
+            versions = (None,) + TIMED_OFF_FIRMWARE
+            return not self._timed_off_supported and self._firmware_version not in versions
+
+        self._timed_off_write_failed = False
+        for _ in range(1 if absent() else TIMED_OFF_CLEAR_ATTEMPTS):
+            if abort():
+                return False
+            answer = await self._timed_off_exchange(ctrl, self._timed_off_set(False), abort)
+            if abort():
+                return False
+            if answer is None and absent():
+                continue  # a board without the feature: no second wait for the read
+            reply = await self._timed_off_exchange(ctrl, TIMED_OFF_READ, abort)
+            if reply is not None and reply[0] == 0:
+                self._timed_off_pending = False
+                return True
+        if abort():
+            return False
+        if absent() and not self._timed_off_write_failed:
+            self._timed_off_pending = False
+            logger.warning(
+                "The motor board did not answer about Timed Weight Off: Deep sleep not offered"
+            )
+            return True
+        logger.critical(
+            "The motor board has NOT confirmed Timed Weight Off is off: it could drop the weight "
+            "during a still hold, so engages are refused until it does"
+        )
+        return False
+
+    def _motor_port_node(self) -> Optional[Tuple[str, int, int, int]]:
+        """The motor port's device node (path, inode, owner, mode), or None while there is none.
+        A stat only. A board that went away and came back between two looks has a new node."""
+        candidates = [self._configured_port] + sorted(glob.glob("/dev/ttyACM*"))
+        for path in candidates:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            return (path, st.st_ino, st.st_uid, st.st_mode)
+        return None
+
+    def _sleeping_frame(self) -> dict:
+        """Tells clients the daemon is alive and the motor asleep. Marked as a snapshot, which
+        clients never take for the motor's current state: nobody is reading the board."""
+        frame = TelemetryFrame(
+            target_weight_lb=self.target_weight_lb,
+            profile_mode=self.profile_mode,
+            modifier_pct=self.modifier_pct,
+            rep_count=self.rep_count,
+            accessory=self.active_accessory,
+            arm_positions=self._hardware_arm_positions,
+            motor_state="SLEEPING",
+        )
+        return dict(frame.model_dump(), snapshot=True)
+
+    async def _sleep_watch(self, node: Optional[Tuple[str, int, int, int]]) -> None:
+        """While asleep: wake the motor when its port comes back (the screen came on, whatever
+        turned it on), or if the port never went away. ``node`` is the port as it was released."""
+        gone = False
+        since = time.monotonic()
+        while self.state == "SLEEPING":
+            self._emit_event(self._sleeping_frame())
+            await asyncio.sleep(SLEEP_WATCH_INTERVAL_SEC)
+            if self.mock_mode or self.state != "SLEEPING":
+                continue
+            now = self._motor_port_node()
+            if now is None:
+                if not gone:
+                    logger.info("Asleep: the motor board's USB power is off")
+                gone = True
+                continue
+            if gone or now != node:
+                why = "the motor port came back"
+            elif time.monotonic() - since >= SLEEP_POWER_OFF_WAIT_SEC:
+                why = "the motor board never lost its USB power"
+            else:
+                continue
+            try:
+                await self.wake_from_sleep(why)
+            except Exception as exc:
+                logger.critical("Waking the motor failed: %s", exc)
+            return
+
+    def _stop_sleep_watch(self) -> None:
+        task, self._sleep_watch_task = self._sleep_watch_task, None
+        if task is not None:
+            task.cancel()
+
+    def cancel_sleep_entry(self) -> None:
+        """Stop a sleep that is still being entered: enter_sleep() then raises SleepRefused, with
+        the motor awake, or asleep if the port was closing already (the caller wakes it)."""
+        if self._sleep_entry is not None:
+            self._sleep_entry_cancelled = True
+
+    async def wake_from_sleep(self, reason: str, screen_stays_on: bool = False) -> bool:
+        """Bring the motor back from Deep sleep: a bring-up that disengages first, waits for the
+        board to confirm off and checks its firmware, as after a link loss. Engages are refused
+        until it is done. True if this call woke it (or joined a wake), False if it wasn't asleep.
+        Raises if the bring-up failed: the bridge is then in FAULT, and reconnecting if there was
+        no link. One wake at a time; it runs on if its caller is cancelled.
+
+        While the motor is still going to sleep it stops that, or wakes it right after if the port
+        is closing already: a wake is never answered "awake" just before the motor sleeps.
+
+        Just after it went to sleep the app's screen-off may still be on its way, so the wake lets
+        that happen first and then turns the screen on again. ``screen_stays_on``: the caller knows
+        that no screen-off is coming (it never sent one), so there is nothing to wait for."""
+        entry = self._sleep_entry
+        if entry is not None:
+            before = self._wake_task
+            self.cancel_sleep_entry()
+            await asyncio.shield(entry)
+            woke = self._wake_task
+            if woke is not None and woke is not before:
+                # The entry woke it itself: its outcome is this caller's, also when already over.
+                await asyncio.shield(woke)
+                return True
+        if screen_stays_on:
+            self._sleep_screen_off_due = None  # also ends a wait already running
+        task = self._wake_task
+        if task is None or task.done():
+            if self.state != "SLEEPING":
+                return False
+            task = self._start_wake(reason)
+        await asyncio.shield(task)
+        return True
+
+    def _start_wake(self, reason: str) -> asyncio.Task:
+        self._waking = True
+        task = self._wake_task = asyncio.ensure_future(self._wake(reason))
+        # A caller that was cancelled doesn't read the outcome; _wake() has logged it.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return task
+
+    async def _wake(self, reason: str) -> None:
+        logger.warning("Waking the motor: %s", reason)
+        started = time.monotonic()
+        # Before anything can fail: clients hear that the daemon is on the board again.
+        self._emit_event({"type": "motor_sleep", "status": "waking", "timestamp": time.time()})
+        screen_on_was_in_vain = False
+        try:
+            if not self.mock_mode:
+                screen_on_was_in_vain = await self._wait_for_motor_port()
+            await self.initialize(disable_first=True, startup=True)
+            if self.state != "IDLE_WEIGHT_OFF":
+                raise RuntimeError("the motor is in %s after waking" % self.state)
+        except Exception as exc:
+            if not self.mock_mode:
+                # Whatever failed: FAULT, with telemetry running so clients see it.
+                self.state = "FAULT"
+                if not self._latest_disengage_write_confirmed():
+                    self.weight_enabled = True  # nobody watched the board: possibly on
+                if self._controller is None and not self._link_lost:
+                    # It failed before there was a link: take it for lost, so the loop reconnects.
+                    await self._on_link_lost("waking from sleep failed: %s" % exc)
+                self._ensure_hardware_loop()
+            logger.critical("Motor did not wake up (FAULT): %s", exc)
+            self._emit_event(
+                {
+                    "type": "motor_sleep",
+                    "status": "wake_failed",
+                    "detail": str(exc),
+                    "timestamp": time.time(),
+                }
+            )
+            if not self.mock_mode and not screen_on_was_in_vain and self._motor_port_node() is None:
+                # The screen went off under the wake: with it on again the reconnect above
+                # recovers by itself. After the event, which a recovery must not overtake.
+                await self._turn_screen_on()
+            raise
+        finally:
+            self._waking = False
+        logger.warning(
+            "Motor awake after %.1f s: weight confirmed off", time.monotonic() - started
+        )
+        self._emit_event({"type": "motor_sleep", "status": "awake", "timestamp": time.time()})
+
+    async def _wait_for_motor_port(self) -> bool:
+        """Wait for the motor port to exist, turning the tablet's screen on if it doesn't: with
+        the screen off the board has no USB power, and nothing could be sent to it. True if the
+        screen was turned on and the port still did not come back."""
+        await self._wait_for_screen_off()
+        node = self._motor_port_node()
+        if node is not None:
+            if node != self._sleep_node:  # it just came back: Android may still be setting it up
+                await asyncio.sleep(SLEEP_WAKE_PORT_SETTLE_SEC)
+            return False
+        await self._turn_screen_on()
+        deadline = time.monotonic() + SLEEP_WAKE_PORT_WAIT_SEC
+        while self._motor_port_node() is None:
+            if time.monotonic() >= deadline:
+                logger.critical(
+                    "The motor port did not come back within %.0f s of waking",
+                    SLEEP_WAKE_PORT_WAIT_SEC,
+                )
+                return True  # the bring-up fails to open it, and the reconnect keeps trying
+            await asyncio.sleep(0.1)
+        await asyncio.sleep(SLEEP_WAKE_PORT_SETTLE_SEC)
+        return False
+
+    async def _wait_for_screen_off(self) -> None:
+        """While the app's screen-off may still be on its way: wait until the port has vanished (or
+        been replaced), for at most the rest of the grace. A link opened before that is cut."""
+        while (
+            self._sleep_screen_off_due is not None
+            and time.monotonic() < self._sleep_screen_off_due
+            and self._motor_port_node() == self._sleep_node
+        ):
+            await asyncio.sleep(0.05)
+        self._sleep_screen_off_due = None
+
+    async def _turn_screen_on(self) -> None:
+        """Best effort: a failure shows as a port that doesn't come back."""
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *SCREEN_ON_COMMAND,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.wait(), SCREEN_ON_TIMEOUT_SEC)
+            if proc.returncode != 0:
+                logger.warning("Could not turn the screen on: exit code %s", proc.returncode)
+        except Exception as exc:
+            logger.warning("Could not turn the screen on: %s", exc or type(exc).__name__)
+        finally:
+            if proc is not None and proc.returncode is None:  # timed out, or cancelled
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(proc.wait(), 1.0)  # reaped, not left a zombie
+
     async def disengage_and_confirm(
         self, timeout: Optional[float] = None, minimum_profile: bool = False
     ) -> bool:
@@ -6031,8 +6945,8 @@ class MotorBridge:
         (mock mode, or the port is released for Stock). Returns False if it didn't confirm in
         time, with the bridge in FAULT and weight_enabled True ("possibly on"); the caller decides
         what to do (a switch to Custom then disengages again in its bring-up). The same if a
-        telemetry-loop fail-safe FAULT, or a newer disengage write the board hasn't confirmed,
-        comes before the commit. Until the commit, a WEIGHT OFF meanwhile still goes out but
+        telemetry-loop fail-safe FAULT comes before the commit, or the board doesn't confirm a
+        newer disengage write in time (LINK_DISENGAGE_CONFIRM_SEC again). Until the commit, a WEIGHT OFF meanwhile still goes out but
         leaves weight_enabled True (only this confirmation clears it). A failed disengage
         raises, as disable_resistance() does (weight_enabled stays True, state FAULT).
         ``timeout`` is ignored (kept for callers): the reconnect's deadline,
@@ -6096,24 +7010,31 @@ class MotorBridge:
             finally:
                 if tap is not None:
                     tap.stop()
-            async with self._cmd_lock:
-                # Not while the link is declared lost (the telemetry loop, or a handler's serial
-                # error, does that without _cmd_lock): the reconnect owns it now, and disengages
-                # first.
-                if (
-                    self._controller is ctrl
-                    and not self._link_lost
-                    and self._fault_events == fault_events
-                    and self._latest_disengage_write_confirmed()
-                ):
-                    self.weight_enabled = False
-                    if not was_fault and self.state not in ("STOCK_MODE", "DISCONNECTED"):
-                        self.state = "IDLE_WEIGHT_OFF"
-                    return True
-                if self._controller is ctrl:
-                    self.state = "FAULT"
-                    self.weight_enabled = True
-                return False
+            # A WEIGHT OFF (or any other disengage) sent while this one waited has no sample after
+            # it yet: wait for the board to confirm that one too, still FAULT and "possibly on"
+            # meanwhile, instead of leaving a board that is off in FAULT.
+            deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
+            while True:
+                async with self._cmd_lock:
+                    # Not while the link is declared lost (the telemetry loop, or a handler's
+                    # serial error, does that without _cmd_lock): the reconnect owns it now, and
+                    # disengages first.
+                    ours = (
+                        self._controller is ctrl
+                        and not self._link_lost
+                        and self._fault_events == fault_events
+                    )
+                    if ours and self._latest_disengage_write_confirmed():
+                        self.weight_enabled = False
+                        if not was_fault and self.state not in ("STOCK_MODE", "DISCONNECTED"):
+                            self.state = "IDLE_WEIGHT_OFF"
+                        return True
+                    if not ours or time.monotonic() >= deadline:
+                        if self._controller is ctrl:
+                            self.state = "FAULT"
+                            self.weight_enabled = True
+                        return False
+                await asyncio.sleep(0.01)
         except asyncio.CancelledError:
             # Also while it waits to reacquire the lock for the commit.
             if self._controller is ctrl:
@@ -6592,6 +7513,10 @@ class MotorBridge:
 
     async def _on_link_lost(self, detail: str) -> None:
         if self._link_lost:
+            return
+        if self.state == "SLEEPING" and not self._waking:
+            # The port was closed before the board lost its power: a late error from the old link.
+            logger.info("Motor link error while asleep ignored (%s)", detail)
             return
         self._link_lost = True
         self._last_reconnect_attempt = 0.0
@@ -7868,6 +8793,18 @@ class MotorBridge:
             motor_state=self.state,
         )
 
+    async def _release_timed_off_unlocked(self, ctrl: Any) -> None:
+        """Not left on for Stock: one more try, sent without waiting for the answer. Only once the
+        board has confirmed the release's disengage; a feature left on only takes weight off."""
+        deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
+        while not self._latest_disengage_write_confirmed():
+            if self._weight_off_waits() or time.monotonic() >= deadline:
+                return
+            await asyncio.sleep(0.01)
+        if not self._hardware_reports_engaged() and not self._weight_off_waits():
+            self._timed_off_owed_until = 0.0  # nothing is read after this: send it regardless
+            await self._timed_off_exchange(ctrl, self._timed_off_set(False), lambda: True)
+
     async def release_port(self) -> None:
         """Disengage motor power, stop telemetry loop, and release serial port for Stock mode / shutdown."""
         # Counted from here, with no await before the release takes its place in the _cmd_lock
@@ -7887,6 +8824,14 @@ class MotorBridge:
             # write, before the lock is released: the disengage below replaces it, and it must
             # not run after the release (its cutoff event would come with no write behind it).
             # The release's own disengage is not a loop stop: nothing here holds it up.
+            if self.state == "SLEEPING":
+                # Shutdown while asleep: the port is closed already and the board was confirmed off
+                # before that, so nothing is sent. (A switch to Stock wakes the motor first.)
+                self._stop_sleep_watch()
+                if self._wake_task is not None:
+                    self._wake_task.cancel()  # still waiting for the port or for this lock
+                logger.info("Motor port already released for sleep: nothing to send")
+                return
             self._loop_stops_blocked = True
             self._retire_link_stops("motor released to Stock mode")
             try:
@@ -7918,6 +8863,12 @@ class MotorBridge:
                 if possibly_on:
                     self.weight_enabled = True
                     self.state = "FAULT"
+                if (
+                    self._timed_off_pending
+                    and not release_off_failed
+                    and self._can_ask_timed_off(ctrl)
+                ):
+                    await self._release_timed_off_unlocked(ctrl)
                 if not self._loop_stall.begin_release():  # before the loop stops: no stall
                     # The watchdog has committed to exit (within LOOP_STALL_EXIT_GRACE_SEC): keep
                     # the port, and the weight as recorded above; a restart disengages first.
@@ -7938,32 +8889,7 @@ class MotorBridge:
                     pass  # no port open (e.g. a second release): nothing written, nothing reported
                 else:
                     self.weight_enabled = False
-                # Stopping the loop ends its ticks, but the watchdog stays armed until the port is
-                # closed, paused like a reconnect: a close stuck behind a hung disengage write
-                # still ends in the stall exit (see LoopStallWatchdog.begin_release()).
-                with self._loop_stall.pause():
-                    if self._loop_task and not self._loop_task.done():
-                        self._loop_task.cancel()
-                        try:
-                            await self._loop_task
-                        except asyncio.CancelledError:
-                            pass
-                    self._loop_task = None
-
-                    if self._controller:
-                        await _invoke_controller(self._controller.close)
-                        self._controller = None
-                if not self._loop_stall.disarm():
-                    # The watchdog committed to exit while the port was closing: the process exits
-                    # next, so the release must not count as done (no Stock launch).
-                    raise RuntimeError(
-                        "The daemon is restarting after a telemetry-loop stall during the motor "
-                        "release (WEIGHT OFF attempted)"
-                    )
-                # Link-loss state belonged to the controller just closed; the next initialize()
-                # (switch_to_custom) opens a fresh link and must not start in recovery.
-                self._link_lost = False
-                self._link_io_errors = 0
+                await self._stop_loop_and_close_port_unlocked("release")
                 self.state = "STOCK_MODE"
             finally:
                 self._retire_link_stops("motor released to Stock mode")

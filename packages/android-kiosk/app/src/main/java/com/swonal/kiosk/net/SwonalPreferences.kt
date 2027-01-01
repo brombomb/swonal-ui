@@ -312,6 +312,16 @@ class SwonalPreferences(context: Context) {
         }
 
     /**
+     * "Deep sleep" (default off): Sleep also lets the motor board power down, with a real screen-off.
+     * See [com.swonal.kiosk.util.DeepSleepCoordinator].
+     */
+    var deepSleepEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DEEP_SLEEP, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DEEP_SLEEP, value).apply()
+        }
+
+    /**
      * "Take over motor on boot" (default on). On: at boot, if the Swonal daemon is installed,
      * disable the stock motor service and make /dev/ttyACM0 root-only. Off: re-enable the stock
      * motor service at boot. Read by [com.swonal.kiosk.receiver.BootReceiver] before any UI.
@@ -652,6 +662,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_LOCAL_HTTPS_ENABLED = "local_https_enabled"
         private const val KEY_SCREEN_SLEEP_TIMEOUT_MIN = "screen_sleep_timeout_min"
         private const val KEY_SCREEN_SLEEP_BACKLIGHT_OFF = "screen_sleep_backlight_off"
+        private const val KEY_DEEP_SLEEP = "deep_sleep"
         private const val KEY_SCREEN_BRIGHTNESS_PCT = "screen_brightness_pct"
         private const val KEY_STOCK_TONAL_DISABLED = "stock_tonal_disabled"
         private const val KEY_BOOT_TAKE_OVER_MOTOR = "boot_take_over_motor"

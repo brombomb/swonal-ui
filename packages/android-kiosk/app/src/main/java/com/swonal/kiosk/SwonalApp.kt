@@ -38,6 +38,9 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var repository: SwonalRepository
         private set
+    /** Deep sleep's phase and steps, for the whole process: it outlives the activity that started it. */
+    lateinit var deepSleep: com.swonal.kiosk.util.DeepSleepCoordinator
+        private set
     lateinit var soundEngine: SwonalSoundEngine
         private set
     lateinit var deviceVolume: DeviceVolumeController
@@ -117,6 +120,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
+        deepSleep = com.swonal.kiosk.util.DeepSleepCoordinator(com.swonal.kiosk.ui.DeepSleepOps(this, repository))
         repository.localDb.programLibrary.mediaDir = java.io.File(filesDir, "media")
         // UI text follows the theme pack font the screens show: the active lifter's, once the weight
         // is confirmed off (ThemeStyleGate). The safety spine uses fixed Inter.

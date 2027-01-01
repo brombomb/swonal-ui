@@ -593,6 +593,9 @@ const val MODE_SWITCH_IN_PROGRESS_MESSAGE = "Mode switch in progress. Weight On 
 /** A "Done off the Tonal" confirmation with no weight entered and none prefilled: nothing is logged. */
 const val OFF_TONAL_WEIGHT_NEEDED = "Enter the weight you used to log this set. Nothing was logged."
 
+/** An engage (screen, handle button or Companion) while the motor is in deep sleep or waking from it. */
+const val MOTOR_ASLEEP_MESSAGE = "Tonal is asleep; tap its screen"
+
 /**
  * As [STEP_LOAD_PENDING_MESSAGE], once the set is logged: the next step's load is still held back (a lock, a
  * refusal's backoff, a part the motor refused and the kiosk sends again), or sent with no frame showing its
@@ -1617,6 +1620,7 @@ class SwonalRepository(
      * a fresh timestamp read here always comes with a weight state at least that new.
      */
     private fun weightOffConfirmed(nowMs: Long, lastEngageRequestAtMs: Long = lastEngageRequestAtMs()): Boolean {
+        if (isMotorAsleep()) return false
         val lastFrameAtMs = lastFrameAtMs()
         val engaged = isWeightCurrentlyEngaged()
         return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
@@ -1701,11 +1705,11 @@ class SwonalRepository(
      * Whether the daemon reports its link to the motor board down (it streams `link_lost` frames
      * while it reconnects; the board may keep its last resistance meanwhile): it refuses every
      * load sent with require_disengaged then (LINK_LOST), so the kiosk doesn't send one, and a step
-     * change waits as if no link could carry it. The frame shown, or the local link's latest while
+     * change waits as if no link could carry it. The same while the motor is in deep sleep. The frame shown, or the local link's latest while
      * that link is up.
      */
     private fun motorBoardLinkLost(): Boolean =
-        _telemetryFlow.value.linkLost ||
+        isMotorAsleep() || _telemetryFlow.value.linkLost ||
             (localDaemon.currentSocket() != null && localDaemon.lastLocalTelemetry.value?.linkLost == true)
 
     /**
@@ -2279,8 +2283,14 @@ class SwonalRepository(
                 }
             }
 
+            localDaemon.onMotorSupervised = ::motorSupervisedAgain
+            localDaemon.motorPutToSleep = { motorAsleep }
             managedJobs += scope.launch {
                 localDaemon.localSafety.collect { event ->
+                    // Asleep, the motor's power is off because this kiosk turned the screen off: no cutout. A daemon that
+                    // restarted meanwhile reports the missing link as lost. Waking says so if it doesn't come back.
+                    // Going to sleep or waking, a lost link is a real one.
+                    if (motorLinkLossPlanned && event.reason == MOTOR_LINK_LOST) return@collect
                     handleSafetyEvent(event)
                     // A held button press is no cutout: don't have the companion show one.
                     if (HeldButtonPressMatcher.heldPressMessage(event.reason) != null) return@collect
@@ -3253,7 +3263,8 @@ class SwonalRepository(
                 // Paired only on the current socket, and only with a press on that same socket: a closing one's late
                 // events never mark the new one's presses, nor does its held press mark a press on its replacement.
                 if (via == null || via === serverWs) serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs(), via)
-                handleSafetyEvent(msg.event)
+                // Planned sleep: a lost motor link is no cutout, as on the local link.
+                if (!(motorLinkLossPlanned && msg.event.reason == MOTOR_LINK_LOST)) handleSafetyEvent(msg.event)
             }
             is WsInboundMessage.Handle -> {
                 val held = (via == null || via === serverWs) && serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs(), via)
@@ -3361,6 +3372,7 @@ class SwonalRepository(
             // The server stored it with a new profile revision: a sync pull brings it in, last writer wins,
             // and the screen applies it once the weight is off.
             is WsInboundMessage.ScreenPrefsUpdated -> cloudSyncManager.requestDebouncedSync()
+            is WsInboundMessage.MotorSleep -> Unit // this Tonal's own daemon says it, on its own socket
             is WsInboundMessage.Unknown -> Unit
         }
     }
@@ -4701,7 +4713,7 @@ class SwonalRepository(
      */
     fun isWeightConfirmedOff(): Boolean {
         val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
-        return (localLive || serverTelemetryLive()) && !isWeightCurrentlyEngaged()
+        return !isMotorAsleep() && (localLive || serverTelemetryLive()) && !isWeightCurrentlyEngaged()
     }
 
     /**
@@ -4880,6 +4892,11 @@ class SwonalRepository(
         val now = monotonicNowMs()
         val prevTap = lastEnableTapMs.get()
         if (prevTap > 0L && now - prevTap < 350L) return
+        // Before the check below, whose WEIGHT OFF would wake the motor.
+        if (isMotorAsleep()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_ASLEEP_MESSAGE))
+            return
+        }
         // Engage only when telemetry shows the weight is off: an earlier enable that may still be
         // landing, or missing or stale telemetry, means the motor's state is unknown. Then this tap
         // turns weight off (always safe, so ahead of the lock and safety-banner checks) instead,
@@ -5153,6 +5170,10 @@ class SwonalRepository(
             disableWeight()
             return
         }
+        if (isMotorAsleep()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(MOTOR_ASLEEP_MESSAGE))
+            return
+        }
         // A client's engage request while the motor software isn't answering: refused, and nothing is
         // sent. Not turned into WEIGHT OFF (as a dial tap is): it asked for weight, and someone may be
         // lifting the load it would drop.
@@ -5203,6 +5224,64 @@ class SwonalRepository(
 
     fun setEngageBlockedWhileAsleep(blocked: Boolean) {
         engageBlockedWhileAsleep = blocked
+    }
+
+    /** Set by [com.swonal.kiosk.util.DeepSleepCoordinator] from the start of deep sleep to the end of the wake. */
+    @Volatile
+    private var motorAsleep = false
+
+    /** True only while the motor sleeps and the screen is off: a lost motor link is then no cutout. */
+    @Volatile
+    private var motorLinkLossPlanned = false
+
+    /** The daemon said it is waking the motor since this sleep began. */
+    private var motorWokenThisSleep = false
+    private val motorSleepLock = Any()
+
+    /** The daemon is on the board again, whoever woke it: the planned power cut is over. */
+    private fun motorSupervisedAgain(waking: Boolean) {
+        synchronized(motorSleepLock) {
+            if (waking) motorWokenThisSleep = true
+            motorLinkLossPlanned = false
+        }
+    }
+
+    /**
+     * [linkLossPlanned] counts only until the daemon wakes the motor: it can do that by itself before the kiosk
+     * has finished turning the screen off and says the motor is asleep.
+     */
+    fun setMotorAsleep(asleep: Boolean, linkLossPlanned: Boolean) {
+        synchronized(motorSleepLock) {
+            if (asleep && !motorAsleep) motorWokenThisSleep = false // a new sleep
+            motorAsleep = asleep
+            motorLinkLossPlanned = linkLossPlanned && !motorWokenThisSleep
+        }
+    }
+
+    /**
+     * Whether the motor is in deep sleep, going there or waking: nothing engages, and its frames say nothing
+     * about the weight. Also by the connected daemon's last frame alone, for a kiosk that restarted while the
+     * motor slept.
+     */
+    fun isMotorAsleep(): Boolean =
+        motorAsleep || (localDaemon.connected.value &&
+            localDaemon.lastLocalTelemetry.value?.motorState == com.swonal.kiosk.util.DeepSleepPolicy.MOTOR_STATE_SLEEPING)
+
+    /** Waits up to [timeoutMs] for telemetry from this Tonal's own daemon, received from now on, to read the weight off. */
+    suspend fun awaitFreshWeightOff(timeoutMs: Long = 3_000L): Boolean {
+        val before = localDaemon.boardTelemetrySnapshot().frames
+        val deadline = monotonicNowMs() + timeoutMs
+        while (true) {
+            val now = localDaemon.boardTelemetrySnapshot()
+            val result = WeightOffConfirmation.evaluate(
+                newLocalFrames = now.frames - before,
+                consecutiveLocalOffFrames = now.offRun,
+                engagedNow = isWeightCurrentlyEngaged(),
+                timedOut = monotonicNowMs() >= deadline
+            )
+            if (result != null) return result == WeightOffConfirmation.Result.CONFIRMED_OFF
+            delay(50L)
+        }
     }
 
     fun isEngageBlockedForPowerAction(): Boolean {
@@ -15452,6 +15531,8 @@ class SwonalRepository(
         const val OFF_TONAL_STEP = "OFF_TONAL_STEP"
         /** safety_event reason for a button engage the daemon held while a mode switch (Custom / Stock) runs. */
         const val MODE_SWITCH_IN_PROGRESS = "MODE_SWITCH_IN_PROGRESS"
+        /** safety_event reason for a motor board link that went away. */
+        private const val MOTOR_LINK_LOST = "MOTOR_LINK_LOST"
         /** A cutout reported this soon after a release can be that released lift's ([CutoutAttribution]). */
         private const val CUTOUT_GRACE_MS = 500L
         private const val AUTO_ADJUST_WRITE_ATTEMPTS = 3

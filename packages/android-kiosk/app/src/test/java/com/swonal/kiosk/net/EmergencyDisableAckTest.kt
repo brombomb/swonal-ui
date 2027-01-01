@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -38,6 +39,10 @@ class EmergencyDisableAckTest {
     /** How many `/api/motor/disable` calls fail (503) before one answers 200; -1 = all fail. */
     @Volatile
     private var httpFailuresBeforeOk = -1
+
+    /** How long the HTTP disengage takes to answer (waking a sleeping motor first). */
+    @Volatile
+    private var httpTakesMs = 0L
 
     /** While set, neither HTTP disengage route answers, except the second `/api/motor/disable` call. */
     @Volatile
@@ -69,6 +74,7 @@ class EmergencyDisableAckTest {
                         if (httpFailuresBeforeOk >= 0 && n > httpFailuresBeforeOk) {
                             MockResponse().setResponseCode(200)
                                 .setBody("""{"status":"ok","weight_enabled":false,"state":"IDLE_WEIGHT_OFF"}""")
+                                .setHeadersDelay(httpTakesMs, TimeUnit.MILLISECONDS)
                         } else {
                             MockResponse().setResponseCode(503).setBody("""{"detail":"motor board link lost"}""")
                         }
@@ -160,5 +166,20 @@ class EmergencyDisableAckTest {
         assertEquals(1, disableHttpCalls.get())
         waitForWsDisables(1)
         assertEquals(1, wsDisables.get(), "the WS disable still goes out first")
+    }
+
+    @Test
+    fun `without a socket, a WEIGHT OFF waits for the wake of a motor this kiosk put to sleep`() = runBlocking {
+        httpFailuresBeforeOk = 0
+        httpTakesMs = 2_000L // longer than a WEIGHT OFF waits for an awake motor
+        // Never started: no socket, so no frame says the motor sleeps.
+        val client = LocalDaemonFailSafeClient(daemonBaseUrlProvider = { "http://127.0.0.1:${server.port}" }, scope = scope)
+        var asleep = true
+        client.motorPutToSleep = { asleep }
+        assertTrue(client.emergencyDisableWeight())
+        assertEquals(1, disableHttpCalls.get())
+        // Awake, the short wait stands: a hung daemon is reported soon.
+        asleep = false
+        assertFalse(client.emergencyDisableWeight())
     }
 }

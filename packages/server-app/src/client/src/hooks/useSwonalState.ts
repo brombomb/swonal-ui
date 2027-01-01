@@ -188,6 +188,9 @@ declare global {
   }
 }
 
+/** A refusal of a Weight On this soon after this client sent one answers it: the daemon replies at once. */
+const WEIGHT_ON_REFUSAL_MATCH_MS = 3_000;
+
 const DEFAULT_TELEMETRY: TelemetryFrame = {
   type: 'telemetry',
   mode: 'CUSTOM',
@@ -657,6 +660,8 @@ export function useSwonalState() {
   // (not the lifter's own pick), so a refusal of it says the step's load was not loaded rather than "turn the weight
   // off first". Kept per command: a tap of one kind doesn't take the refusal of the step's load of the other.
   const lastLoadWasAppRef = useRef<LastLoadWasApp>({ set_weight: false, set_accessory: false });
+  // When this client last sent a Weight On (performance.now()), to know a relayed refusal of one as its own.
+  const weightOnAskedAtRef = useRef(Number.NEGATIVE_INFINITY);
   // Where step loads go out flagged (server-app): the attachment a refused step owes, declared to the daemon so a
   // Smart Handle / Bar press can't engage on the old one (see AccessoryDeclaration). Its methods return the
   // expect_accessory to send. Made once: the socket effect below, which runs once, uses the same instance.
@@ -1942,7 +1947,8 @@ export function useSwonalState() {
                 owedLoadFailed();
               }
             }
-            let notice = refusalNotice(msg, lastLoadWasAppRef.current);
+            const askedForWeightOn = performance.now() - weightOnAskedAtRef.current < WEIGHT_ON_REFUSAL_MATCH_MS;
+            let notice = refusalNotice(msg, lastLoadWasAppRef.current, askedForWeightOn);
             // A step's load refused because the weight is on is owed for the step shown: it goes out once the
             // weight is off (OwedStepLoad), and the lifter is told so. A part a live frame already shows on the
             // motor (a step that keeps the weight, refused anyway under load, or someone else's write) has nothing
@@ -2185,6 +2191,7 @@ export function useSwonalState() {
       return off;
     }
     const sent = sendWs({ type: 'toggle_weight' });
+    if (sent) weightOnAskedAtRef.current = performance.now();
     if (sent) setSafetyEvent(null);
     else showMotorNotice(NOT_CONNECTED);
     return sent;
@@ -2197,6 +2204,7 @@ export function useSwonalState() {
         return false;
       }
       const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
+      if (sent && enabled) weightOnAskedAtRef.current = performance.now();
       if (sent) setSafetyEvent(null);
       else showMotorNotice(NOT_CONNECTED);
       return sent;

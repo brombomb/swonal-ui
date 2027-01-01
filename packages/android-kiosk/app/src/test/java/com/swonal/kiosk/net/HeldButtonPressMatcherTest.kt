@@ -69,6 +69,7 @@ class HeldButtonPressMatcherTest {
             MODE_SWITCH_IN_PROGRESS_MESSAGE,
             HeldButtonPressMatcher.heldPressMessage(SwonalRepository.MODE_SWITCH_IN_PROGRESS),
         )
+        assertEquals(MOTOR_ASLEEP_MESSAGE, HeldButtonPressMatcher.heldPressMessage("SLEEPING"))
         assertNull(HeldButtonPressMatcher.heldPressMessage("BAR_TILT"))
         // A held press whose weight off wasn't confirmed is a cutout, whichever hold held it.
         assertNull(HeldButtonPressMatcher.heldPressMessage("HELD_PRESS_NOT_CONFIRMED_OFF"))
