@@ -5233,14 +5233,28 @@ class SwonalRepository(
     @Volatile
     private var motorLinkLossPlanned = false
 
+    /** The daemon said it is waking the motor since this sleep began. */
+    private var motorWokenThisSleep = false
+    private val motorSleepLock = Any()
+
     /** The daemon is on the board again, whoever woke it: the planned power cut is over. */
-    private fun motorSupervisedAgain() {
-        motorLinkLossPlanned = false
+    private fun motorSupervisedAgain(waking: Boolean) {
+        synchronized(motorSleepLock) {
+            if (waking) motorWokenThisSleep = true
+            motorLinkLossPlanned = false
+        }
     }
 
+    /**
+     * [linkLossPlanned] counts only until the daemon wakes the motor: it can do that by itself before the kiosk
+     * has finished turning the screen off and says the motor is asleep.
+     */
     fun setMotorAsleep(asleep: Boolean, linkLossPlanned: Boolean) {
-        motorAsleep = asleep
-        motorLinkLossPlanned = linkLossPlanned
+        synchronized(motorSleepLock) {
+            if (asleep && !motorAsleep) motorWokenThisSleep = false // a new sleep
+            motorAsleep = asleep
+            motorLinkLossPlanned = linkLossPlanned && !motorWokenThisSleep
+        }
     }
 
     /**

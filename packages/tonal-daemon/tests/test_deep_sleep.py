@@ -26,6 +26,7 @@ from src.motor_bridge import (
     MotorLoadRefused,
     SleepRefused,
 )
+from swolectl.messages import ResistanceMode, ResistanceProfile
 from tests.test_bring_up_profile import (  # noqa: F401  (_stop_board_readers is a fixture)
     COLD,
     MIN_LB,
@@ -60,13 +61,27 @@ class SleepyBoard(ProfileBoard):
         self.answers = None  # (kind, default payload) -> the payloads sent back
         self.takes = lambda kind: True  # False: the set is lost
         self.late = 0.0  # seconds after send_raw returns that the answer arrives (0: during it)
+        self.takes_profile = lambda profile: True  # False: the write is lost, and not echoed
+        self.echo = lambda profile: profile.encode()  # None: taken, but no echo comes
 
     def add_frame_callback(self, callback):
         self.frame_callbacks.append(callback)
 
-    def deliver(self, payload):
+    def deliver(self, payload, message_type=0x102C):
         for callback in list(self.frame_callbacks):
-            callback(SimpleNamespace(message_type=0x102C, payload=payload, source=1))
+            callback(SimpleNamespace(message_type=message_type, payload=payload, source=1))
+
+    def configure_resistance(self, profile):
+        held = self.held
+        super().configure_resistance(profile)
+        if not self.takes_profile(profile):
+            self.held = held
+            return
+        echo = self.echo(profile)
+        if echo is not None and self.late:
+            threading.Timer(self.late, self.deliver, (echo, mb.MSG_PROFILE_ECHO)).start()
+        elif echo is not None:
+            self.deliver(echo, mb.MSG_PROFILE_ECHO)
 
     def send_raw(self, message_type, payload=b"", *, destination=1):
         if message_type not in (0x102A, 0x102B):
@@ -88,6 +103,10 @@ class SleepyBoard(ProfileBoard):
                 threading.Timer(self.late, self.deliver, (sent,)).start()
             else:
                 self.deliver(sent)
+
+
+def mb_profile(weight_lb):
+    return ResistanceProfile.for_mode(weight_lb, ResistanceMode.BASIC).encode()
 
 
 def _mute(kind, reply):
@@ -257,6 +276,71 @@ async def test_no_sleep_when_the_minimum_profile_was_not_written(tablet):
     assert not tablet.first.closed
     assert _awake(tablet.bridge)
     assert tablet.bridge.engage_block_reason is None
+
+
+def _last_writes_lost(count):
+    """takes_profile for a board that loses the next ``count`` profile writes."""
+    lost = [count]
+
+    def takes(_profile):
+        lost[0] -= 1
+        return lost[0] < 0
+
+    return takes
+
+
+@pytest.mark.parametrize(
+    "what, state", [("lost", "unknown"), ("no echo", "unknown"), ("another profile", "mismatch")]
+)
+async def test_no_sleep_unless_the_board_confirms_the_minimum_profile(
+    tablet, monkeypatch, what, state
+):
+    """Off telemetry says nothing of the profile the board holds, and a press engages that one."""
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 0.1)
+    await tablet.bridge.initialize()
+    await tablet.bridge.set_target_weight(60.0)
+    if what == "lost":
+        tablet.first.takes_profile = lambda profile: False
+    elif what == "no echo":
+        tablet.first.echo = lambda profile: None
+    else:
+        other = mb_profile(70.0)
+        tablet.first.echo = lambda profile: other
+    tablet.log.clear()
+    with pytest.raises(SleepRefused, match="minimum-weight profile .%s" % state):
+        await tablet.switcher.sleep_motor()
+    if what == "lost":
+        assert tablet.first.held.base_tenths_lb == 600
+    assert not tablet.first.closed
+    assert _awake(tablet.bridge)
+    assert tablet.setting["enabled"] == 0
+    assert "timed_on" not in _writes(tablet.log, "first")
+    assert tablet.bridge.engage_block_reason is None
+
+
+async def test_a_lost_minimum_profile_is_written_once_more(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 0.1)
+    await tablet.bridge.initialize()
+    await tablet.bridge.set_target_weight(60.0)
+    tablet.first.takes_profile = _last_writes_lost(2)  # the disengage's own, and sleep's first
+    await tablet.switcher.sleep_motor()
+    assert tablet.bridge.state == "SLEEPING"
+    assert tablet.first.held.base_tenths_lb == MIN_LB * 10
+
+
+async def test_a_wake_ends_the_wait_for_the_profiles_echo(tablet, monkeypatch):
+    monkeypatch.setattr(mb, "SLEEP_PROFILE_ECHO_WAIT_SEC", 5.0)
+    await tablet.bridge.initialize()
+    tablet.first.echo = lambda profile: None
+    sleep = asyncio.ensure_future(tablet.switcher.sleep_motor())
+    assert await _wait_for(lambda: len(_writes(tablet.log, "first")) >= 2)
+    await asyncio.sleep(0.1)
+    started = time.monotonic()
+    await tablet.bridge.wake_from_sleep("test")
+    with pytest.raises(SleepRefused, match="wake was asked for"):
+        await sleep
+    assert time.monotonic() - started < 1.0
+    assert not tablet.first.closed
 
 
 async def test_a_press_after_the_last_profile_write_stops_the_sleep(tablet):

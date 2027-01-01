@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -567,6 +568,24 @@ class MotorUnreachableTest {
     }
 
     @Test
+    fun `a wake isn't confirmed by off readings from before the board link was lost`() = withRepo {
+        streamFrames(weightOn = false)
+        withTimeout(5_000) { while (!repo.isWeightConfirmedOff()) delay(10) }
+        streaming.set(null)
+        delay(200)
+        val off = """{"type":"telemetry","weight_enabled":false,"target_weight_lb":5.0,"applied_resistance_lb":0.0}"""
+        val lost = off.dropLast(1) + ""","link_lost":true}"""
+        val confirmed = CoroutineScope(Dispatchers.Default).async { repo.awaitFreshWeightOff(timeoutMs = 1_000L) }
+        delay(100)
+        listOf(off, off, lost, off).forEach { sendFromDaemon(it) }
+        assertFalse(confirmed.await())
+        val again = CoroutineScope(Dispatchers.Default).async { repo.awaitFreshWeightOff(timeoutMs = 2_000L) }
+        delay(100)
+        repeat(3) { sendFromDaemon(off) }
+        assertTrue(again.await())
+    }
+
+    @Test
     fun `a WEIGHT OFF that wakes a sleeping motor is acknowledged when the daemon answers`() = withRepo {
         streamFrames(weightOn = false)
         motorState.set("SLEEPING")
@@ -606,6 +625,29 @@ class MotorUnreachableTest {
     }
 
     @Test
+    fun `a wake the daemon starts before the kiosk counts the motor as asleep keeps its lost link real`() = withRepo {
+        val lost = """{"type":"safety_event","reason":"MOTOR_LINK_LOST"}"""
+        streamFrames(weightOn = false)
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
+        repo.setMotorAsleep(true, linkLossPlanned = false) // going to sleep, the screen not off yet
+        sendFromDaemon("""{"type":"motor_sleep","status":"waking"}""")
+        delay(300)
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        sendFromDaemon(lost)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent?.reason != "MOTOR_LINK_LOST") delay(10) }
+
+        // The next sleep starts afresh.
+        repo.acknowledgeSafetyEvent()
+        repo.setMotorAsleep(false, linkLossPlanned = false)
+        repo.setMotorAsleep(true, linkLossPlanned = false)
+        repo.setMotorAsleep(true, linkLossPlanned = true)
+        sendFromDaemon(lost)
+        delay(500)
+        assertEquals(null, repo.uiStateFlow.value.safetyEvent)
+    }
+
+    @Test
     fun `a lost motor link raises no cutout while this kiosk has the motor asleep, and does otherwise`() = withRepo {
         val lost = """{"type":"safety_event","reason":"MOTOR_LINK_LOST"}"""
         streamFrames(weightOn = false)
@@ -626,6 +668,9 @@ class MotorUnreachableTest {
         fun relay(reason: String) =
             repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent(reason = reason)))
         streamFrames(weightOn = false)
+        // First, or a frame of the awake motor ends the planned loss.
+        motorState.set("SLEEPING")
+        withTimeout(5_000) { while (!repo.isMotorAsleep()) delay(10) }
         repo.setMotorAsleep(true, linkLossPlanned = true)
         relay("MOTOR_LINK_LOST")
         assertEquals(null, repo.uiStateFlow.value.safetyEvent)

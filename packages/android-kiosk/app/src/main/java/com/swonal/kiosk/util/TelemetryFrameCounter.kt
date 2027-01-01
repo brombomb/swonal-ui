@@ -20,6 +20,11 @@ class TelemetryFrameCounter {
         }
     }
 
+    /** The source of the readings is gone: the "off" ones so far don't count toward a run after it is back. */
+    fun endOffRun() {
+        synchronized(lock) { offRun = 0L }
+    }
+
     fun snapshot(): Snapshot = synchronized(lock) { Snapshot(frames, offRun) }
 
     companion object {

@@ -477,6 +477,8 @@ export const MODE_SWITCH_IN_PROGRESS_NOTICE = 'Mode switch in progress. Weight O
 
 /** Said for a SLEEPING hold. */
 export const MOTOR_SLEEPING_NOTICE = 'Tonal is asleep; tap its screen';
+/** Said instead while it is waking: its screen is on already. */
+export const MOTOR_WAKING_NOTICE = 'Tonal is waking up; try again in a moment';
 
 /**
  * What to tell the lifter about a `safety_event` that is a Smart Handle / Bar engage the daemon held rather than a

@@ -135,6 +135,10 @@ SLEEP_WAKE_PORT_WAIT_SEC = 10.0
 SLEEP_WAKE_PORT_SETTLE_SEC = 0.5
 # After sleep's minimum-weight profile write: how long to wait for a sample the board sent after it.
 SLEEP_FRESH_SAMPLE_WAIT_SEC = 0.5
+# How long sleep entry waits for the board to echo the minimum-weight profile, and how often it
+# writes it. A Tonal V1 echoed all 54 profile writes in one day's log, after 146 ms at the latest.
+SLEEP_PROFILE_ECHO_WAIT_SEC = 0.5
+SLEEP_PROFILE_WRITES = 2
 # Turns the tablet's screen on, and with it the motor board's USB power (KEYCODE_WAKEUP: does
 # nothing if it is on already).
 SCREEN_ON_COMMAND = ("su", "-c", "input keyevent 224")
@@ -1233,8 +1237,9 @@ class _ProfileEchoTracker:
     echoed it at once, as its answer to the latest write, leaves the state ``unknown`` (not
     ``mismatch``) until another echo comes.
 
-    Report only: nothing is refused for any state, because the echo has only been checked on a
-    Tonal in two weight modes so far (DECISIONS.md section 13). What it can't tell: a write the
+    Report only for lifting: no load or engage is refused for any state, because the echo has only
+    been checked on a Tonal in two weight modes so far (DECISIONS.md section 13). Deep sleep alone
+    asks for ``confirmed``, for the plain minimum weight (_check_sleep_profile()). What it can't tell: a write the
     board dropped without echoing stays ``unknown``, not ``mismatch``; and with no proof of order
     for the echo (see _RxOrder), a late echo of an earlier write with the same bytes as the
     latest one confirms the latest. A write whose bytes aren't known isn't kept as an earlier
@@ -6398,7 +6403,7 @@ class MotorBridge:
                     await self._undo_timed_off_unlocked()
                 raise
         logger.warning(
-            "Motor asleep: weight confirmed off, %.1f lb profile written, port released. The daemon "
+            "Motor asleep: weight confirmed off, %.1f lb profile confirmed, port released. The daemon "
             "watches nothing until it wakes; the board's Timed Weight Off is %s. A handle press and "
             "a pull can still give that weight while the cable moves.",
             self.target_weight_lb,
@@ -6407,21 +6412,26 @@ class MotorBridge:
         self._emit_event({"type": "motor_sleep", "status": "asleep", "timestamp": time.time()})
 
     async def _prepare_board_for_sleep_unlocked(self) -> None:
-        """The last steps before the port closes: the minimum profile written (it must succeed
-        here), a sample the board sent after it that reads the latch off, and the board's Timed
-        Weight Off switched on and read back."""
+        """The last steps before the port closes: the minimum profile written and echoed by the
+        board (a write has no acknowledgement, and the board engages a handle press with the
+        profile it holds), a sample the board sent after it that reads the latch off, and the
+        board's Timed Weight Off switched on and read back."""
         ctrl = self._controller
         if not callable(getattr(ctrl, "configure_resistance", None)) and not callable(
             getattr(ctrl, "set_profile", None)
         ):
             raise SleepRefused("Sleep refused: the motor takes no resistance profile")
-        try:
-            await self._send_minimum_profile_unlocked(ctrl)
-        except Exception as exc:
-            raise SleepRefused(
-                "Sleep refused: the minimum-weight profile was not written (%s)" % exc
-            ) from exc
-        after_write = _rx_mark(ctrl)
+        for _ in range(SLEEP_PROFILE_WRITES):
+            try:
+                await self._send_minimum_profile_unlocked(ctrl)
+            except Exception as exc:
+                raise SleepRefused(
+                    "Sleep refused: the minimum-weight profile was not written (%s)" % exc
+                ) from exc
+            after_write = _rx_mark(ctrl)
+            if await self._sleep_profile_echoed():
+                break
+        self._check_sleep_profile()
         rx = _rx_order_of(ctrl)
         deadline = time.monotonic() + SLEEP_FRESH_SAMPLE_WAIT_SEC
         while rx is None or not rx.after(getattr(ctrl, "telemetry", None), after_write):
@@ -6431,6 +6441,37 @@ class MotorBridge:
         self._check_ready_to_sleep()
         await self._switch_timed_off_on(ctrl)
         self._check_ready_to_sleep()
+        self._check_sleep_profile()
+
+    async def _sleep_profile_echoed(self) -> bool:
+        """Waits a moment for the board to echo the profile just written. Raises SleepRefused as
+        soon as something else stops the sleep."""
+        deadline = time.monotonic() + SLEEP_PROFILE_ECHO_WAIT_SEC
+        while self._profile_echo.state != PROFILE_ECHO_CONFIRMED:
+            if self._sleep_entry_must_stop():
+                self._check_ready_to_sleep()
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.01)
+        return True
+
+    def _check_sleep_profile(self) -> None:
+        """Raise SleepRefused unless the board's newest echo is the profile written last. Without
+        one the board may still hold the lifter's last weight, for a press nobody watches."""
+        state = self._profile_echo.state
+        if state != PROFILE_ECHO_CONFIRMED:
+            raise SleepRefused(
+                "Sleep refused: the board did not confirm the minimum-weight profile (%s)" % state
+            )
+
+    def _sleep_entry_must_stop(self) -> bool:
+        """Something came up that ends a wait of sleep entry at once."""
+        return (
+            self._sleep_entry_cancelled
+            or self._weight_off_waits()
+            or self._hardware_reports_engaged()
+            or self._controller_link_dead()
+        )
 
     def _check_ready_to_sleep(self) -> None:
         """State, link and latch may have changed during sleep entry's awaits."""
@@ -6590,14 +6631,7 @@ class MotorBridge:
         if not self._can_ask_timed_off(ctrl):
             raise SleepRefused("Sleep refused: the board's auto weight-off can't be set")
 
-        def abort() -> bool:
-            return (
-                self._sleep_entry_cancelled
-                or self._weight_off_waits()
-                or self._hardware_reports_engaged()
-                or self._controller_link_dead()
-            )
-
+        abort = self._sleep_entry_must_stop
         self._timed_off_pending = True  # from before the write until the board reads it off
         # The set is answered too: taken first, so it isn't mistaken for the read's answer.
         reply = None

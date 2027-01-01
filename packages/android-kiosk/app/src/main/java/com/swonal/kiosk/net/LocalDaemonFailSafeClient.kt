@@ -132,10 +132,10 @@ class LocalDaemonFailSafeClient(
 
     /**
      * Called, in socket order, when the daemon is on the motor board: it says it is waking it, or a frame
-     * reads a live link and no sleep. What it says next about that link counts.
+     * reads a live link and no sleep. What it says next about that link counts. True for the former: a wake.
      */
     @Volatile
-    var onMotorSupervised: (() -> Unit)? = null
+    var onMotorSupervised: ((waking: Boolean) -> Unit)? = null
     private val frameCounter = TelemetryFrameCounter()
 
     /**
@@ -526,14 +526,16 @@ class LocalDaemonFailSafeClient(
                         // A link_lost or snapshot frame isn't the board reading off; one reading on still counts.
                         if (msg.frame.weightEnabled || (!msg.frame.linkLost && !msg.frame.snapshot)) {
                             boardFrameCounter.record(msg.frame.weightEnabled)
+                        } else if (msg.frame.linkLost) {
+                            boardFrameCounter.endOffRun()
                         }
-                        if (!msg.frame.linkLost) onMotorSupervised?.invoke()
+                        if (!msg.frame.linkLost) onMotorSupervised?.invoke(false)
                     }
                     _localTelemetryFrames.tryEmit(LocalTelemetryFrame(msg.frame, receivedAt))
                     _localTelemetry.tryEmit(msg.frame)
                     sendHoldOnce(ws)
                 }
-                is WsInboundMessage.MotorSleep -> if (msg.status == "waking") onMotorSupervised?.invoke()
+                is WsInboundMessage.MotorSleep -> if (msg.status == "waking") onMotorSupervised?.invoke(true)
                 is WsInboundMessage.Safety -> {
                     heldPresses.onSafetyEvent(msg.event.reason, monotonicMs(), null)
                     _localSafety.tryEmit(msg.event)
