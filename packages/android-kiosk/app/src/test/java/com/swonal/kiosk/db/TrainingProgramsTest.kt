@@ -986,6 +986,7 @@ class TrainingProgramsTest {
                 change: (com.swonal.kiosk.model.WorkoutBlockItem) -> com.swonal.kiosk.model.WorkoutBlockItem
             ) = map { b -> b.copy(items = b.items.map(change)) }
             suspend fun store(id: String, text: String) = db.withTx { c ->
+                db.setSettingUnlocked(c, SETTING_ROW_SIDES_CHECKED, "[]") // each shape: a plan not checked yet
                 c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=?, updated_at_ms=1 WHERE id=?").useStmt { s ->
                     s.bindText(1, text)
                     s.bindText(2, id)
@@ -1051,6 +1052,125 @@ class TrainingProgramsTest {
                 upgrade()
                 assertEquals(text to 1L, stored(other))
             }
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * A start reads the library for a program's row sides once. Whether it was read shows in a slot stripped of
+     * its sides: a read fills them back in.
+     */
+    @Test
+    fun aProgramIsCheckedForRowSidesOnce() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("program-sides-once").toFile()
+        val db = SwonalDatabase(File(root, "local.db").absolutePath)
+        // Program p runs workout w, q runs z. A broken workout names an exercise that isn't there.
+        fun catalog(programs: List<String> = listOf("p", "q"), broken: String? = null) {
+            val c = BundledSQLiteDriver().open(File(root, "program-library.db").absolutePath)
+            try {
+                c.execSQL("PRAGMA user_version=3")
+                for (view in listOf("program_summary", "program_workouts", "set_details")) c.execSQL("DROP VIEW IF EXISTS $view")
+                c.execSQL("CREATE TABLE IF NOT EXISTS program_cadence(program_id TEXT,weekday INTEGER)")
+                c.execSQL("CREATE VIEW program_summary AS " + programs.joinToString(" UNION ALL ") {
+                    "SELECT '$it' id,'Program $it' name,'Beginner' level,'' description,1 weeks,1 workoutsPerWeek," +
+                        "1 workouts,NULL coaches,NULL trainingType,NULL goals,NULL maxSeconds,NULL equipment,NULL regions"
+                })
+                val workouts = programs.map { it to if (it == "p") "w" else "z" }
+                c.execSQL("CREATE VIEW program_workouts AS " + workouts.joinToString(" UNION ALL ") { (p, w) ->
+                    "SELECT '$p' program_id,1 number,1 week,1 day,'$w' workout_id,'Core' title,60 duration_seconds"
+                })
+                c.execSQL("CREATE VIEW set_details AS " + listOf("w", "z").flatMap { w ->
+                    listOf("left", "left", "right", "right").mapIndexed { i, side ->
+                        val key = if (w == broken) "gone" else "pallof"
+                        "SELECT '$w' workoutId,${i + 1} position,1 block,'Pallof' movement,8 reps,NULL seconds," +
+                            "'$side' side,NULL modes,70 weightPercentage,0 warmUp,'$key' catalogKey,'name' matchMethod"
+                    }
+                }.joinToString(" UNION ALL "))
+            } finally {
+                c.close()
+            }
+        }
+        try {
+            db.createExercise("Pallof", "Core")
+            db.withTx { it.execSQL("UPDATE exercises SET catalog_key='pallof', sides='one-side' WHERE name='Pallof'") }
+            catalog()
+            suspend fun enroll(name: String, program: String): Pair<String, String> {
+                val plan = db.enrollLibraryProgram(db.createUser(name).id, program)
+                return plan.id to plan.weeks.single().single()
+            }
+            suspend fun strip(slot: String) {
+                val blocks = db.getTemplateById(slot)!!.blocks
+                    .map { b -> b.copy(items = b.items.map { it.copy(programSide = null) }) }
+                db.withTx { c ->
+                    c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=? WHERE id=?").useStmt { s ->
+                        s.bindText(1, com.swonal.kiosk.model.SwonalJson.encodeToString(blocks))
+                        s.bindText(2, slot)
+                        s.step()
+                    }
+                }
+            }
+            suspend fun sides(slot: String) = db.getTemplateById(slot)!!.blocks.flatMap { it.items }.map { it.programSide }
+            suspend fun checked(): Set<String> = db.getSetting(SETTING_ROW_SIDES_CHECKED)
+                ?.let { com.swonal.kiosk.model.SwonalJson.decodeFromString<Set<String>>(it) }.orEmpty()
+            suspend fun start() = db.upgradeLibrarySlots(db.listTemplates())
+            val filled = listOf<String?>("left", "right")
+            val none = listOf<String?>(null, null)
+
+            val (p, pSlot) = enroll("A", "p")
+            strip(pSlot)
+            start()
+            assertEquals(filled, sides(pSlot))
+            assertEquals(setOf(p), checked())
+            strip(pSlot)
+            start()
+            assertEquals(none, sides(pSlot), "a checked program is not read again")
+
+            // One that arrives later is checked once; the first is still left alone.
+            val (q, qSlot) = enroll("B", "q")
+            strip(qSlot)
+            start()
+            assertEquals(filled, sides(qSlot))
+            assertEquals(none, sides(pSlot))
+            assertEquals(setOf(p, q), checked())
+
+            // An unreadable note means check again, and ids of programs that are gone are dropped.
+            db.setSetting(SETTING_ROW_SIDES_CHECKED, "not json")
+            start()
+            assertEquals(filled, sides(pSlot))
+            db.setSetting(SETTING_ROW_SIDES_CHECKED, """["gone","$q"]""")
+            strip(pSlot)
+            start()
+            assertEquals(setOf(p, q), checked())
+
+            // A failure leaves that program unchecked and doesn't stop the other one.
+            for ((workout, bad, good) in listOf(Triple("w", p to pSlot, q to qSlot), Triple("z", q to qSlot, p to pSlot))) {
+                db.deleteSetting(SETTING_ROW_SIDES_CHECKED)
+                strip(pSlot)
+                strip(qSlot)
+                catalog(broken = workout)
+                start()
+                assertEquals(none, sides(bad.second))
+                assertEquals(filled, sides(good.second))
+                assertEquals(setOf(good.first), checked())
+                catalog()
+                start()
+                assertEquals(filled, sides(bad.second))
+                assertEquals(setOf(p, q), checked())
+            }
+
+            // A program the library doesn't have, or a library that can't be read, marks nothing.
+            db.deleteSetting(SETTING_ROW_SIDES_CHECKED)
+            strip(qSlot)
+            catalog(programs = listOf("p"))
+            start()
+            assertFalse(q in checked())
+            db.deleteSetting(SETTING_ROW_SIDES_CHECKED)
+            assertTrue(File(root, "program-library.db").delete())
+            strip(pSlot)
+            start()
+            assertEquals(emptySet<String>(), checked())
         } finally {
             db.close()
             root.deleteRecursively()

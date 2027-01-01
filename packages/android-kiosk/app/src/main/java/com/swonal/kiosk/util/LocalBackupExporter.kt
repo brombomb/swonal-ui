@@ -2,6 +2,7 @@ package com.swonal.kiosk.util
 
 import android.content.Context
 import com.swonal.kiosk.db.RestoreBundleDto
+import com.swonal.kiosk.db.SETTING_ROW_SIDES_CHECKED
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
@@ -378,6 +379,8 @@ object LocalBackupExporter {
                 programShelves = bundle.programShelves
             )
             db.applyPulledSync(pull, rebuildWholePrLog = true, restoreLocalVideoPacks = true, fromBackup = true) { engine.inProgressSessionIds() }
+            // The backup may hold program slots from before row sides: check them again at the next start
+            db.deleteSetting(SETTING_ROW_SIDES_CHECKED)
             Result.success(
                 RestoreSummary(
                     users = bundle.users.count { it.deletedAtMs == null },
