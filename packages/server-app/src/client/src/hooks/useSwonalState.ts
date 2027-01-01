@@ -1047,10 +1047,8 @@ export function useSwonalState() {
    */
   const applySharedSessionId = useCallback(
     (nextSessionId: string | null | undefined) => {
-      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) {
-        sharedSessionChangesRef.current += 1;
-        freeLiftExerciseOwnedRef.current = false;
-      }
+      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) sharedSessionChangesRef.current += 1;
+      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) freeLiftExerciseOwnedRef.current = false;
       if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
         resetSetReps();
         setRepConfirm(null);
