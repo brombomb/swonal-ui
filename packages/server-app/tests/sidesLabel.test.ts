@@ -47,7 +47,7 @@ describe('sides label (web views)', () => {
 });
 
 describe('a program step from a left or right row (web views)', () => {
-  const step = { setNumber: 1, totalSetsInItem: 2, targetReps: 10, side: null, programSide: 'left' };
+  const step = { setNumber: 1, totalSetsInItem: 2, targetReps: 10, side: null, programSide: 'left' as const };
 
   it('names the side in the tag, set line and Up Next', () => {
     expect(programSideTag(step)).toBe('Left side');

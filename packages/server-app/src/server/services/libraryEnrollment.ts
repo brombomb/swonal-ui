@@ -105,6 +105,27 @@ function withoutRowSides(blocks: Block[]): Block[] {
   return JSON.parse(JSON.stringify(blocks, (key, value) => (key === 'programSide' ? undefined : value)));
 }
 
+// [json] with the row sides of [blocks] added, and everything else as stored (the kiosk's nulls and perSide
+// included). Null when there is none to add, or the two differ by more than that (edited).
+function withRowSides(json: string, blocks: Block[]): string | null {
+  // Absent, null and the kiosk's perSide false all mean what the generator writes by leaving it out.
+  const plain = (value: unknown) =>
+    JSON.parse(JSON.stringify(value, (key, v) =>
+      v === null || key === 'programSide' || (key === 'perSide' && v === false) ? undefined : v));
+  const stored: Block[] = JSON.parse(json);
+  if (!isDeepStrictEqual(plain(stored), plain(blocks))) return null;
+  let added = false;
+  stored.forEach((block, b) =>
+    block.items.forEach((item, i) => {
+      const side = blocks[b].items[i].programSide;
+      if (!side || item.programSide) return;
+      item.programSide = side;
+      added = true;
+    }),
+  );
+  return added ? JSON.stringify(stored) : null;
+}
+
 function target(item: Block['items'][number]): SetTarget {
   const { targetReps: reps, targetSeconds: seconds, mode, modifierPct, programLoadPct, sourceSet, note } = item;
   return { reps, seconds, mode, modifierPct, programLoadPct, sourceSet, note };
@@ -304,9 +325,23 @@ export async function upgradeLibrarySlots() {
       const rows = await readProgramLibrary(undefined, day.workoutId);
       const blocks = libraryBlocks(rows, gear);
       if (isDeepStrictEqual(saved, JSON.parse(JSON.stringify(blocks)))) continue;
-      // Only the rows' sides are missing (set targets included): fill them in.
-      const unsided = isDeepStrictEqual(saved, withoutRowSides(blocks));
-      if (!unsided && saved.some((b) => b.items.some((item) => item.setTargets))) continue;
+      const write = (blocksJson: string) =>
+        prisma.workoutTemplate.updateMany({
+          where: {
+            id,
+            userId: plan.userId,
+            blocksJson: old.blocksJson,
+            archivedAt: { not: null },
+            deletedAt: null,
+          },
+          data: { blocksJson },
+        });
+      const sided = withRowSides(old.blocksJson, blocks);
+      if (sided) {
+        await write(sided);
+        continue;
+      }
+      if (saved.some((b) => b.items.some((item) => item.setTargets))) continue;
       const grouped = withoutRowSides(groupedLibraryBlocks(rows, gear, false));
       const legacy = grouped.map((b) => ({
         ...b,
@@ -324,7 +359,6 @@ export async function upgradeLibrarySlots() {
         JSON.stringify(grouped, (key, value) => (key === 'sourceSet' ? undefined : value)),
       );
       if (
-        !unsided &&
         !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(splitTrailingRests(grouped)))) &&
         !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(grouped))) &&
         !isDeepStrictEqual(saved, prior) &&
@@ -332,16 +366,7 @@ export async function upgradeLibrarySlots() {
         !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(androidLegacy)))
       )
         continue;
-      await prisma.workoutTemplate.updateMany({
-        where: {
-          id,
-          userId: plan.userId,
-          blocksJson: old.blocksJson,
-          archivedAt: { not: null },
-          deletedAt: null,
-        },
-        data: { blocksJson: JSON.stringify(blocks) },
-      });
+      await write(JSON.stringify(blocks));
     }
   }
 }

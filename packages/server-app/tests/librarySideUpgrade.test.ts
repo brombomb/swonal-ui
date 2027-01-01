@@ -2,17 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { libraryBlocks, upgradeLibrarySlots } from '../src/server/services/libraryEnrollment';
 import { stableId } from '../src/server/services/programIds';
 
-const state = vi.hoisted(() => ({ saved: '', written: [] as string[], plan: '', slot: '' }));
-
-const rows = ['Left', 'Right'].map((side, i) => ({
-  position: i + 1, block: 1, movement: 'Row', exerciseId: 'x', matchMethod: 'name',
-  reps: 10, seconds: null, warmUp: 0, side,
+const state = vi.hoisted(() => ({
+  saved: '', written: [] as string[], plan: '', slot: '', rows: [] as Record<string, unknown>[],
 }));
 
 vi.mock('../src/server/services/programLibrary', () => ({
   readProgramLibrary: async (id?: string, workoutId?: string) =>
     workoutId
-      ? rows.map((r) => ({ ...r, side: r.side }))
+      ? state.rows
       : id
         ? [{ number: 1, week: 1, day: 1, title: 'Back', workoutId: 'w' }]
         : [{ id: 'p', name: 'P', description: '', level: 'Beginner', weeks: 1, workouts: 1, workoutsPerWeek: 1 }],
@@ -31,46 +28,78 @@ vi.mock('../src/server/db', () => ({
   },
 }));
 
-const blocks = () => libraryBlocks(rows, new Map([['x', 'HANDLES']]));
-const withoutSide = (json: string) => JSON.stringify(JSON.parse(json, (k, v) => (k === 'programSide' ? undefined : v)));
+type Item = Record<string, unknown> & { setTargets?: Record<string, unknown>[] | null };
+type Block = { items: Item[] };
+
+// Two sets a side (compacted into one item with set targets), then one more left set on its own.
+const sidedRows = ['Left', 'Left', 'Right', 'Right'].map((side, i) => ({
+  position: i + 1, block: 1, movement: 'Row', exerciseId: 'x', matchMethod: 'name',
+  reps: 10, seconds: null, warmUp: 0, side,
+}));
+
+const change = (blocks: Block[], item: (i: Item) => Item) => blocks.map((b) => ({ ...b, items: b.items.map(item) }));
+const generated = (): Block[] => JSON.parse(JSON.stringify(libraryBlocks(state.rows, new Map([['x', 'HANDLES']]))));
+const unsided = (blocks: Block[]) => change(blocks, ({ programSide: _, ...i }) => i);
+
+// The kiosk writes every field, null or not, and perSide; it comes back from the server unchanged.
+const asKiosk = (blocks: Block[], perSide: boolean | null) =>
+  change(unsided(blocks), (i) => ({
+    targetSeconds: null, sourceSet: null, programLoadPct: null, note: null, ...i,
+    setTargets: i.setTargets?.map((t) => ({
+      seconds: null, programLoadPct: null, restSeconds: null, sourceSet: null, note: null, ...t,
+    })) ?? null,
+    perSide,
+    programSide: null,
+  }));
+
+/** [stored] with the generated sides: what the one write must be. */
+const sided = (stored: Block[]) => {
+  const sides = generated().map((b) => b.items.map((i) => i.programSide));
+  return stored.map((b, bi) => ({ ...b, items: b.items.map((i, ii) => ({ ...i, programSide: sides[bi][ii] })) }));
+};
 
 beforeEach(() => {
   state.plan = stableId('swonal:program:u:p');
   state.slot = stableId(state.plan + ':1');
   state.written = [];
+  state.rows = sidedRows;
 });
 
-it('fills in the row side on a slot enrolled without it, once', async () => {
-  state.saved = withoutSide(JSON.stringify(blocks()));
-  await upgradeLibrarySlots();
-  expect(state.written).toHaveLength(1);
-  expect(JSON.parse(state.written[0]).flatMap((b: { items: { programSide?: string }[] }) => b.items.map((i) => i.programSide)))
-    .toEqual(['left', 'right']);
-  state.saved = state.written[0];
-  await upgradeLibrarySlots();
-  expect(state.written).toHaveLength(1);
-});
-
-it('fills it in on a compacted slot and one synced back from the kiosk with nulls', async () => {
-  const twice = libraryBlocks(
-    [rows[0], { ...rows[0], position: 2 }, { ...rows[1], position: 3 }],
-    new Map([['x', 'HANDLES']]),
-  );
-  rows.splice(0, rows.length, rows[0], { ...rows[0], position: 2 }, { ...rows[1], position: 3 });
-  expect(JSON.stringify(twice)).toContain('setTargets');
-  state.saved = JSON.stringify(
-    JSON.parse(withoutSide(JSON.stringify(twice))).map((b: { items: object[] }) => ({
-      ...b,
-      items: b.items.map((i) => ({ setTargets: null, note: null, programSide: null, ...i })),
-    })),
-  );
-  await upgradeLibrarySlots();
-  expect(state.written).toEqual([JSON.stringify(twice)]);
-  rows.splice(0, rows.length, rows[0], { ...rows[2], position: 2 });
+it('adds only the row sides, once, to every shape a started program is stored in', async () => {
+  expect(JSON.stringify(generated())).toContain('setTargets');
+  for (const stored of [
+    unsided(generated()), // enrolled here
+    asKiosk(generated(), false), // enrolled on the kiosk, a one-side move, synced
+    asKiosk(generated(), null), // enrolled here or before perSide, round-tripped through the kiosk
+  ]) {
+    state.written = [];
+    state.saved = JSON.stringify(stored);
+    await upgradeLibrarySlots();
+    expect(state.written.map((w) => JSON.parse(w))).toEqual([sided(stored)]);
+    state.saved = state.written[0];
+    await upgradeLibrarySlots();
+    expect(state.written).toHaveLength(1);
+  }
 });
 
 it('leaves an edited slot alone', async () => {
-  state.saved = withoutSide(JSON.stringify(blocks())).replace('"targetReps":10', '"targetReps":15');
-  await upgradeLibrarySlots();
+  const kiosk = asKiosk(generated(), false);
+  for (const edited of [
+    change(kiosk, (i) => ({ ...i, setTargets: i.setTargets?.map((t) => ({ ...t, reps: 15 })) })),
+    change(kiosk, (i) => ({ ...i, perSide: true })),
+    change(unsided(generated()), (i) => ({ ...i, accessory: null })),
+  ]) {
+    state.saved = JSON.stringify(edited);
+    await upgradeLibrarySlots();
+  }
+  expect(state.written).toEqual([]);
+});
+
+it('never writes a program whose rows have no side', async () => {
+  state.rows = sidedRows.map(({ side: _, ...row }) => row);
+  for (const stored of [generated(), asKiosk(generated(), false), asKiosk(generated(), null)]) {
+    state.saved = JSON.stringify(stored);
+    await upgradeLibrarySlots();
+  }
   expect(state.written).toEqual([]);
 });
