@@ -72,8 +72,10 @@ class ArmTrace {
      */
     fun onFrame(frame: TelemetryFrame, weightOn: Boolean, setReps: Int, exercise: Exercise?, nowMs: Long, corrected: Boolean = false): Boolean {
         if (!weightOn) {
+            // A hold right up to the weight going off: no frame came to show how long it was
+            val held = recording && frame.live && addHeld(nowMs) > 0
             recording = false
-            return false
+            return held
         }
         if (!recording) {
             recording = true
@@ -82,8 +84,7 @@ class ArmTrace {
             // Logged with the weight still on: this is the next set
             reset()
         } else {
-            val missed = ((nowMs - lastMs) / FRAME_MS - 1).coerceIn(0L, HOLD_MAX).toInt()
-            repeat(missed) { add(heldLeft, heldRight, heldLeftVel, heldRightVel, reps) }
+            addHeld(nowMs)
         }
         lastMs = nowMs
         if (setReps > 0 || !corrected) seenReps = setReps
@@ -96,6 +97,16 @@ class ArmTrace {
         even = armsShouldMatch(exercise, frame.accessory) && (frame.accessory.equals("BAR", ignoreCase = true) || !oneCable)
         return true
     }
+
+    /** The frames since the last one, which stood still. Returns how many. */
+    private fun addHeld(nowMs: Long): Int {
+        val missed = ((nowMs - lastMs) / FRAME_MS - 1).coerceIn(0L, HOLD_MAX).toInt()
+        repeat(missed) { add(heldLeft, heldRight, heldLeftVel, heldRightVel, reps) }
+        return missed
+    }
+
+    /** Not a replayed or a lost link's frame: those don't say when the weight went off. */
+    private val TelemetryFrame.live: Boolean get() = !snapshot && !linkLost
 
     private var recording = false
     private var lastMs = 0L

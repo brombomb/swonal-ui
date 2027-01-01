@@ -222,6 +222,23 @@ class ArmTraceTest {
     }
 
     @Test
+    fun `a hold right up to the weight going off keeps its length, a lost link adds none`() {
+        fun afterHold(last: TelemetryFrame): Pair<Int, Boolean> {
+            val t = ArmTrace()
+            t.onFrame(frame(0.0), true, 0, null, 0L)
+            t.onFrame(frame(20.0), true, 0, null, 33L)
+            val changed = t.onFrame(last, false, 0, null, 10_033L)
+            assertFalse(t.onFrame(last, false, 0, null, 20_000L), "only once")
+            return t.size * t.perPoint to changed
+        }
+        val (frames, changed) = afterHold(frame(0.0))
+        assertTrue(changed)
+        assertEquals(302f, frames.toFloat(), 8f)
+        assertEquals(2 to false, afterHold(frame(0.0).copy(snapshot = true)))
+        assertEquals(2 to false, afterHold(frame(0.0).copy(linkLost = true)))
+    }
+
+    @Test
     fun `the attachment in use decides, not the exercise's usual one`() {
         val curl = Exercise(id = "x", name = "X", muscleGroup = "Arms", accessory = "HANDLES", sides = "alternating", unilateral = true)
         val t = ArmTrace()

@@ -360,8 +360,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 take(binding.telemetryStrip)
             }
             LayoutWidget.ARM_GRAPHS -> {
-                // Today's screen has no place for them, so they are hidden there.
-                binding.armGraphs.visibility = View.VISIBLE
+                // Hidden on today's screen and where the layout leaves them out: hidden, they cost nothing per frame.
+                binding.armGraphs.visibility = if (widget in plan.omitted) View.GONE else View.VISIBLE
                 take(binding.armGraphs)
             }
             LayoutWidget.HEART_RATE -> take(binding.btnHeartRatePill, height = wrap)
