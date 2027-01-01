@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.min
 
 /**
  * The new look (Settings > Profiles > Workout Screen, off by default): one screen for each part of a workout, around a
@@ -383,6 +384,7 @@ internal class WorkoutLook(
                     null
                 }
                 drawCard()
+                drawMoves()
             }
         }
         scope.launch { repo.liveHeartRateFlow.collect { if (::strip.isInitialized) strip.render() } }
@@ -702,7 +704,9 @@ internal class WorkoutLook(
         moves.show(r, r.moves.map { m -> ui.exercises.firstOrNull { it.id == m.exerciseId }?.name ?: "Unknown move" })
     }
 
+    /** After [drawCard]: its graphs take the moves' room. */
     private fun drawMoves() {
+        if (!::moves.isInitialized) return
         val r = routine
         val ready = seen.moment == Moment.READY
         // The last set's graphs reach down to the dial: the line under the title says it alone then.
@@ -1134,9 +1138,13 @@ internal class LookProgress(ctx: android.content.Context, private val k: LookKit
         val of = steps.size
         if (of == 0) return
         // Wider between blocks, so the bar shows how the workout is divided
-        val gap = k.s * if (of > 24) 1.5f else 3f
-        val blockGap = k.s * if (of > 24) 6f else 9f
+        var gap = k.s * if (of > 24) 1.5f else 3f
+        var blockGap = k.s * if (of > 24) 6f else 9f
         val blocks = (1 until of).count { steps[it].blockIndex != steps[it - 1].blockIndex }
+        // A very long workout: the gaps never take more than half the bar
+        val squeeze = min(1f, width / 2f / (gap * (of - 1 - blocks) + blockGap * blocks).coerceAtLeast(1f))
+        gap *= squeeze
+        blockGap *= squeeze
         val w = (width - gap * (of - 1 - blocks) - blockGap * blocks) / of
         var x = 0f
         for (i in 0 until of) {
