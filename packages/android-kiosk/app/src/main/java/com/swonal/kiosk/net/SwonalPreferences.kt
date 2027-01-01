@@ -312,6 +312,17 @@ class SwonalPreferences(context: Context) {
         }
 
     /**
+     * "Start At The Lowest Weight" (default off): the weight goes to the motor's lowest whenever nobody asked for one: as
+     * the app opens, for another lifter and for a Free Lift exercise. A routine still loads its own. The weight also only
+     * comes on while the load dial is on screen ([SwonalRepository.setDialOnScreen]).
+     */
+    var startsLow: Boolean
+        get() = prefs.getBoolean(KEY_STARTS_LOW, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_STARTS_LOW, value).apply()
+        }
+
+    /**
      * "Take over motor on boot" (default on). On: at boot, if the Swonal daemon is installed,
      * disable the stock motor service and make /dev/ttyACM0 root-only. Off: re-enable the stock
      * motor service at boot. Read by [com.swonal.kiosk.receiver.BootReceiver] before any UI.
@@ -651,6 +662,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_BUG_REPORT_WEBHOOK_URL = "bug_report_webhook_url"
         private const val KEY_LOCAL_HTTPS_ENABLED = "local_https_enabled"
         private const val KEY_SCREEN_SLEEP_TIMEOUT_MIN = "screen_sleep_timeout_min"
+        private const val KEY_STARTS_LOW = "starts_low"
         private const val KEY_SCREEN_SLEEP_BACKLIGHT_OFF = "screen_sleep_backlight_off"
         private const val KEY_SCREEN_BRIGHTNESS_PCT = "screen_brightness_pct"
         private const val KEY_STOCK_TONAL_DISABLED = "stock_tonal_disabled"

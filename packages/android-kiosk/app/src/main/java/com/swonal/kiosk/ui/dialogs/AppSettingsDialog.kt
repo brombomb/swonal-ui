@@ -721,6 +721,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "On: in a routine, a weight you set with +/- or the keypad stays for that exercise's other sets planned at the same weight, the other side included, until the workout ends. Sets planned at another weight, and the saved routine, don't change. Auto weights follow Auto-Adjust instead."
         ))
 
+        // Start At The Lowest Weight (this Tonal, Off by default)
+        val (lowRow, lowValTv) = makeLargeToggleRow("Start At The Lowest Weight", autoAdjustLabel(repo.startsLow))
+        lowRow.setOnClickListener {
+            if (!repo.setStartsLow(!repo.startsLow)) {
+                Toast.makeText(requireContext(), "Unlock Swonal before changing Start At The Lowest Weight", Toast.LENGTH_SHORT).show()
+            }
+            lowValTv.text = autoAdjustLabel(repo.startsLow)
+        }
+        prefsCard.addView(lowRow)
+        prefsCard.addView(makeRowNote(
+            "On, for everyone on this Tonal: the weight starts at the lowest when the app opens, for another lifter and for a Free Lift exercise. A routine still loads its own weights. The weight only comes on while the load dial is on screen, not with a menu open. WEIGHT OFF always works."
+        ))
+
         // Silent Mode (per profile, kiosk-only, Off by default): holds the Tonal's device volume at 0.
         silentModeCardUserId = cardUserId
         val (silentRow, silentValTv) = makeLargeToggleRow("Silent Mode", SilentMode.label(silentModeShown(ui)))
