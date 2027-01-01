@@ -38,7 +38,6 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     // Looked up before anything moves.
     private val exerciseHead = parentOf(binding.tvRoutinePill)
     private val repsLabel = parentOf(binding.tvRepsLabel)
-    private val repsTarget = parentOf(binding.tvTargetReps)
     private val navigateRow = parentOf(binding.btnPrevExercise)
     private val demoSlot = parentOf(binding.formDemoCard)
     private val attachmentRow = parentOf(binding.btnAccBar)
@@ -332,10 +331,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             LayoutWidget.REPS -> {
                 horizontal()
                 take(repsLabel, width = wrap)
-                take(binding.btnRepMinus, width = binding.btnRepMinus.layoutParams.width)
-                take(binding.tvCompletedReps, width = wrap)
-                take(binding.btnRepPlus, width = binding.btnRepPlus.layoutParams.width)
-                take(repsTarget, width = 0, weight = 1f)
+                take(binding.btnAdjustReps, width = 0, weight = 1f)
             }
             LayoutWidget.LOG_SET -> {
                 horizontal()

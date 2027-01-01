@@ -2961,15 +2961,21 @@ export function useSwonalState() {
   // the first log reset the count, a request for the next set logs that set, even while the first
   // log is still finishing.
   const completeSetInFlightRef = useRef<InFlightSlot<LogSetResult>['current']>(null);
+  const [pendingSetLogKey, setPendingSetLogKey] = useState<string | null>(null);
   const logSetOnce = useCallback(
-    (log: () => Promise<LogSetResult>) =>
-      singleFlight(
-        completeSetInFlightRef,
-        setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current),
-        log
-      ),
+    (log: () => Promise<LogSetResult>) => {
+      const key = setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current);
+      setPendingSetLogKey(key);
+      return singleFlight(completeSetInFlightRef, key, log).finally(() => {
+        if (completeSetInFlightRef.current?.key !== key) {
+          setPendingSetLogKey((prev) => (prev === key ? null : prev));
+        }
+      });
+    },
     [setKey]
   );
+  const currentSetLogKey = setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current);
+  const setLogPending = pendingSetLogKey !== null && pendingSetLogKey === currentSetLogKey;
   /** Log the current set (`rpe` from the companion), or open the rep prompt when nothing was counted. */
   const completeSet = useCallback(
     (rpe?: number | null) => logSetOnce(() => logCompletedSet(undefined, rpe)),
@@ -3009,6 +3015,17 @@ export function useSwonalState() {
       await refreshUserHistory(activeUser.id);
     }
   }, [sessionState.activeSessionId, activeUser, completeWorkout, refreshUserHistory, showMotorNotice]);
+
+  /** Adjust the current set's rep count by [delta] without touching the motor. */
+  const adjustSetReps = useCallback((delta: number): boolean => {
+    const key = setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current);
+    if (completeSetInFlightRef.current?.key === key) return false;
+    if (!setRepTrackerRef.current.adjust(delta)) return false;
+    const next = setRepTrackerRef.current.setReps;
+    setRepCountRef.current = next;
+    setSetRepCount(next);
+    return true;
+  }, [setKey]);
 
   /** Reset the board's rep counter and start the current set's count at 0. */
   const resetReps = useCallback(() => {
@@ -3532,6 +3549,8 @@ export function useSwonalState() {
     logCompletedSet,
     completeSet,
     setRepCount,
+    setLogPending,
+    adjustSetReps,
     setGeneration,
     resetReps,
     repConfirm,

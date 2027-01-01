@@ -22,9 +22,22 @@ class WorkoutLayoutTest {
     }
 
     @Test
+    fun `newly created lifters default to hiding cable bars while existing profiles keep them shown`() {
+        assertEquals(CardMode.SHOWN, WorkoutLayout.DEFAULT.modeOf(WorkoutCard.CABLE_BARS))
+        assertEquals(CardMode.SHOWN, WorkoutLayoutCodec.decode(null).modeOf(WorkoutCard.CABLE_BARS))
+        assertEquals(CardMode.SHOWN, WorkoutLayoutCodec.decode("""{"v":1,"cards":{}}""").modeOf(WorkoutCard.CABLE_BARS))
+
+        val newLifter = WorkoutLayout.NEW_LIFTER_DEFAULT
+        assertEquals(CardMode.HIDDEN, newLifter.modeOf(WorkoutCard.CABLE_BARS))
+        val encoded = WorkoutLayoutCodec.encode(newLifter)
+        assertEquals("""{"v":1,"cards":{"cableBars":{"mode":"hidden"}}}""", encoded)
+        assertEquals(CardMode.HIDDEN, WorkoutLayoutCodec.decode(encoded).modeOf(WorkoutCard.CABLE_BARS))
+    }
+
+    @Test
     fun `only the optional cards have a setting`() {
         assertEquals(
-            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "routineProgress", "coach", "audio"),
+            setOf("lastTime", "prLine", "symmetry", "velocity", "upNext", "routineProgress", "coach", "audio", "cableBars"),
             WorkoutCard.values().map { it.wire }.toSet()
         )
         WorkoutCard.values().forEach { card ->

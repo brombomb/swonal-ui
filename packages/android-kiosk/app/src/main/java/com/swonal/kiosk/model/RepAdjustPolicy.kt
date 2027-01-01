@@ -37,6 +37,17 @@ object RepAdjustPolicy {
         }
     }
 
+    /**
+     * Whether tapping COMPLETED REPS may open the rep-adjuster dialog. Never while weight is engaged
+     * (so WEIGHT OFF is never obstructed), while the kiosk is locked, or while a weight-off auto-log
+     * is in flight for the current set.
+     */
+    fun canOpenDialog(
+        locked: Boolean,
+        weightOn: Boolean,
+        releaseLogPending: Boolean = false
+    ): Boolean = !locked && !weightOn && !releaseLogPending
+
     /** The COMPLETED REPS label, naming a correction so a hand-corrected count is never mistaken for the board's. */
     fun label(adjustment: Int): String = when {
         adjustment > 0 -> "COMPLETED REPS · $adjustment ADDED"

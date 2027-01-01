@@ -95,12 +95,7 @@ class ArmSetupDiagramView @JvmOverloads constructor(
     fun update(newState: ArmSetupDiagramState) {
         if (newState == state) return
         state = newState
-        val t = newState.target
-        headerText = when {
-            t == null -> "NO MOVEMENT SELECTED"
-            newState.allMatched -> "ARMS SET  ${t.text}"
-            else -> "TARGET  ${t.text}"
-        }
+        headerText = ArmSetupDiagram.headerText(newState, diagramShown = true)
         contentDescription = describe(newState)
         fitHeader()
         invalidate()
@@ -151,7 +146,11 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         fanRightX = panelRightCx - fanShift
         wallY = headerY + dp(22f)
         numbersY = hf - dp(10f)
-        sideLabelY = numbersY - dp(15f)
+        sideLabelY = if (ArmSetupDiagram.shouldShowNumericLabels(diagramShown = true)) {
+            numbersY - dp(15f)
+        } else {
+            hf - dp(12f)
+        }
         fitHeader()
     }
 
@@ -262,7 +261,7 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         drawLabels(canvas, arm, isLeft, dim)
     }
 
-    /** Side label + "H4 R4 A2" centred in the arm's side panel, each number in its part's colour. */
+    /** Side label centred in the arm's side panel; H/R/A numeric codes stay hidden when the diagram is shown. */
     private fun drawLabels(canvas: Canvas, arm: ArmDiagramArm, isLeft: Boolean, dim: Float) {
         val p = palette
         val cx = if (isLeft) panelLeftCx else panelRightCx
@@ -276,6 +275,8 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         sidePaint.color = ColorMath.withAlpha(sideColor, if (arm.used) 1f else 0.7f)
         sidePaint.textAlign = Paint.Align.CENTER
         canvas.drawText(sideText, cx, sideLabelY, sidePaint)
+
+        if (!ArmSetupDiagram.shouldShowNumericLabels(diagramShown = true)) return
 
         val h = "H${arm.height}"
         val r = "R${arm.rotation}"

@@ -98,6 +98,24 @@ object ArmSetupDiagram {
     fun fanCanvasAngle(swingDeg: Float, isLeft: Boolean): Float = if (isLeft) 180f - swingDeg else swingDeg
 
     /**
+     * Whether redundant `H# R# A#` numeric text labels should be drawn. Hidden whenever the visual
+     * arm-position diagram is shown; kept only as a text fallback when no diagram is rendered.
+     */
+    fun shouldShowNumericLabels(diagramShown: Boolean): Boolean = !diagramShown
+
+    /**
+     * Header text for the arm-setup card. When [diagramShown] is true, redundant `H# R# A#` target
+     * codes are omitted because the rails and rotation fans already show the target visually.
+     */
+    fun headerText(state: ArmSetupDiagramState, diagramShown: Boolean = true): String {
+        val target = state.target ?: return "NO MOVEMENT SELECTED"
+        if (!shouldShowNumericLabels(diagramShown)) {
+            return if (state.allMatched) "ARMS SET" else "ADJUST ARMS"
+        }
+        return if (state.allMatched) "ARMS SET  ${target.text}" else "TARGET  ${target.text}"
+    }
+
+    /**
      * Everything about the exercise that changes the drawing: the allowed sets, the recommended values
      * (the ghost arm) and one-arm. The kiosk redraws when this, the alignment status or the arms change.
      */

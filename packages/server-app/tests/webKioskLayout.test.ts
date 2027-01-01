@@ -22,7 +22,7 @@ describe("the web kiosk is grouped like the machine's own screen", () => {
       'stepRoutine(-1)',
       "openLibrary('routines')",
       'stepRoutine(1)',
-      'formatArmTarget(activeExercise)}</span>',
+      '<ArmSetupDiagram',
       'ATTACHMENT_BUTTONS.map(',
       'MODE_PILLS.map(',
       'Completed Reps',

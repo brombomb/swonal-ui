@@ -57,7 +57,12 @@ import {
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
-import { nextScreenPrefsRevision, readStoredScreenPrefs, ScreenPrefsSchema } from '../utils/screenPrefs';
+import {
+  NEW_LIFTER_SCREEN_PREFS,
+  nextScreenPrefsRevision,
+  readStoredScreenPrefs,
+  ScreenPrefsSchema,
+} from '../utils/screenPrefs';
 import { publishWorkout } from '../services/nostrFriendsService';
 import { LIVE_SESSION, LIVE_SET, liveRecords, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import { rotationWeightHold } from '../services/rotationWeight';
@@ -490,8 +495,15 @@ const PUBLIC_USER_SELECT = {
   router.post('/users', async (req, res, next) => {
     try {
       const parsed = CreateUserSchema.parse(req.body);
+      const now = new Date();
       const user = await prisma.user.create({
-        data: { ...parsed, weekStart: parsed.weekStart ?? undefined },
+        data: {
+          ...parsed,
+          weekStart: parsed.weekStart ?? undefined,
+          screenPrefsJson: JSON.stringify(NEW_LIFTER_SCREEN_PREFS),
+          screenPrefsUpdatedAtMs: nextScreenPrefsRevision(null, now.getTime()),
+          screenPrefsChangedAt: now,
+        },
         select: PUBLIC_USER_SELECT,
       });
       bridge.broadcastToClients({ type: 'users_updated' });

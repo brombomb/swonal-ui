@@ -55,6 +55,10 @@ import { MusicPickerDialog } from './MusicPickerDialog';
 import { HealthBanner } from './HealthBanner';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
+import { RepAdjustDialog } from './RepAdjustDialog';
+import { ArmSetupDiagram } from './ArmSetupDiagram';
+import { modeOfCard } from '../utils/workoutScreen';
+import { canOpenRepAdjuster } from '../utils/setReps';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
@@ -90,7 +94,7 @@ import {
 } from '../utils/perSide';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesTag } from '../utils/sidesLabel';
-import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
+import { acceptedPositions, armsMatchExercise } from '../utils/armPositions';
 import {
   formatDisplayWeight,
   getContrastTextColor,
@@ -216,6 +220,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     wsConnected,
     experimentalModesEnabled,
     routineModes,
+    activeScreenPrefs,
     activeExercise,
     activeAccessory,
     currentStep, currentStepIdx,
@@ -257,6 +262,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     confirmRepCount,
     cancelRepConfirm,
     setRepCount,
+    setLogPending,
+    adjustSetReps,
     subscribeLiveTelemetry,
     setGeneration,
     skipRestTimer,
@@ -317,6 +324,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const [isMockMode, setIsMockMode] = useState(false);
   const [showArmInfo, setShowArmInfo] = useState(false);
   const [showRpeInfo, setShowRpeInfo] = useState(false);
+  const [repAdjustOpen, setRepAdjustOpen] = useState(false);
+  const showCableBars = modeOfCard(activeScreenPrefs, 'cableBars') === 'shown';
+  useLayoutEffect(() => subscribeLiveTelemetry((frame) => {
+    if (frame.weight_enabled) setRepAdjustOpen(false);
+  }), [subscribeLiveTelemetry]);
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
   const [routineSort, setRoutineSort] = useRoutineSort();
   const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
@@ -1501,16 +1513,6 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         </button>
         {activeExercise && (() => {
           const arms = telemetry.arm_positions;
-          const okH = acceptedPositions(activeExercise.allowedHeights, activeExercise.recommendedHeight);
-          const okR = acceptedPositions(activeExercise.allowedRotations, activeExercise.recommendedRotation);
-          const okA = acceptedPositions(activeExercise.allowedAngles, activeExercise.recommendedAngle);
-          const target = formatArmTarget(activeExercise);
-          const lH = Math.round(arms?.height?.left ?? 0);
-          const rH = Math.round(arms?.height?.right ?? 0);
-          const lR = Math.round(arms?.rotation?.left ?? 0);
-          const rR = Math.round(arms?.rotation?.right ?? 0);
-          const lA = Math.round(arms?.angle?.left ?? 0);
-          const rA = Math.round(arms?.angle?.right ?? 0);
           const armsSynced = daemonConnected && armsMatchExercise(activeExercise, arms);
           return (
             <div className="relative inline-block">
@@ -1526,29 +1528,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 }`}
               >
                 <span>
-                  {activeAccessory ?? activeExercise.accessory} • {target}
+                  {activeAccessory ?? activeExercise.accessory} • {armsSynced ? 'ARMS SET' : 'ADJUST ARMS'}
                 </span>
                 <Info size={12} />
               </button>
               {showArmInfo && (
-                <div className="absolute left-0 top-9 w-64 surface-card rounded-xl p-3 shadow-xl border text-[11px] font-mono space-y-1.5 z-30">
+                <div className="absolute left-0 top-9 w-64 surface-card rounded-xl p-3 shadow-xl border text-[11px] font-mono space-y-2 z-30">
                   <div className="flex items-center justify-between font-sans">
                     <span className="font-bold">Live Arm Sync</span>
                     <span className={armsSynced ? 'text-emerald-400 font-bold' : 'text-amber-300 font-bold'}>
                       {armsSynced ? 'SYNCED' : daemonConnected ? 'ADJUST ARMS' : 'OFFLINE'}
                     </span>
                   </div>
-                  <div className="space-y-0.5 text-[11px]">
-                    <p className="opacity-75">Target  {target}</p>
-                    <p>
-                      Left    <span className={okH.includes(lH) ? 'text-emerald-400' : 'text-rose-400'}>H{lH}</span>  <span className={okR.includes(lR) ? 'text-emerald-400' : 'text-rose-400'}>R{lR}</span>  <span className={okA.includes(lA) ? 'text-emerald-400' : 'text-rose-400'}>A{lA}</span>
-                    </p>
-                    <p>
-                      Right   <span className={okH.includes(rH) ? 'text-emerald-400' : 'text-rose-400'}>H{rH}</span>  <span className={okR.includes(rR) ? 'text-emerald-400' : 'text-rose-400'}>R{rR}</span>  <span className={okA.includes(rA) ? 'text-emerald-400' : 'text-rose-400'}>A{rA}</span>
-                    </p>
+                  <div className="flex justify-center py-1">
+                    <ArmSetupDiagram exercise={activeExercise} armPositions={arms} compact />
                   </div>
                   <p className="font-sans text-[10px] opacity-65 pt-1 border-t border-[var(--border-subtle)]">
-                    H: Height 1 bottom–9 top • R: Rotation 2–6 latches (1 stowed) • A: Angle 1 down–5 up (0 folded)
+                    Green = matched, amber = adjust rail height, rotation fan, or arm tilt.
                   </p>
                 </div>
               )}
@@ -2168,7 +2164,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     {!!currentStep?.targetSeconds && <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />}
                   </div>
                   {!isTimedOnly(currentStep) && (!cameraEnabled || !cameraUsesTonalReps) && (
-                    <div className="text-right font-mono tabular-nums shrink-0">
+                    <button
+                      type="button"
+                      disabled={!canOpenRepAdjuster(telemetry.weight_enabled)}
+                      onClick={() => {
+                        if (canOpenRepAdjuster(telemetry.weight_enabled)) setRepAdjustOpen(true);
+                      }}
+                      aria-label="Adjust completed reps"
+                      title={telemetry.weight_enabled ? 'Turn weight off to adjust reps' : 'Tap to adjust reps'}
+                      className={`text-right font-mono tabular-nums shrink-0 rounded-2xl px-3 py-1.5 transition ${
+                        canOpenRepAdjuster(telemetry.weight_enabled)
+                          ? 'elevated-pill hover:opacity-90 cursor-pointer'
+                          : 'cursor-default'
+                      }`}
+                    >
                       <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                       <p className="text-4xl font-black leading-none mt-0.5">
                         {setRepCount}
@@ -2176,7 +2185,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           <span className="text-lg opacity-55"> / {currentStep.targetReps}</span>
                         ) : null}
                       </p>
-                    </div>
+                    </button>
                   )}
                 </div>
 
@@ -2253,7 +2262,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
               {cameraEnabled && workoutControls}
 
-              {/* Left / Right Cable ROM Mini Bars */}
+              {/* Left / Right Cable ROM Mini Bars (hidden by default; opt-in via Workout Screen settings) */}
+              {showCableBars && (
               <div className="grid grid-cols-2 gap-3 font-mono tabular-nums text-xs">
                 <div className="elevated-pill rounded-2xl p-3">
                   <div className="flex justify-between mb-1.5">
@@ -2286,6 +2296,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Weight Adjustment Stepper */}
               <div>
@@ -3816,6 +3827,17 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
         </div>
       </nav>
+
+      <RepAdjustDialog
+        open={repAdjustOpen}
+        repCount={setRepCount}
+        targetReps={currentStep && !isTimedOnly(currentStep) ? currentStep.targetReps : null}
+        weightEnabled={telemetry.weight_enabled}
+        logPending={setLogPending}
+        accentTextColor={accentTextColor}
+        onAdjust={adjustSetReps}
+        onClose={() => setRepAdjustOpen(false)}
+      />
 
       <RepCountDialog
         request={repConfirm}

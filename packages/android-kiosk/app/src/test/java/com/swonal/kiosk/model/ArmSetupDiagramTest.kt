@@ -254,4 +254,21 @@ class ArmSetupDiagramTest {
             ArmSetupDiagram.build(frame(4 to 4, 4 to 4, 2 to 2), row.copy(recommendedHeight = 5)).target?.recommendedHeightFraction
         )
     }
+
+    @Test
+    fun `H R A numeric labels are hidden when the arm diagram is shown and shown only as text fallback`() {
+        assertFalse(ArmSetupDiagram.shouldShowNumericLabels(diagramShown = true))
+        assertTrue(ArmSetupDiagram.shouldShowNumericLabels(diagramShown = false))
+
+        val aligned = ArmSetupDiagram.build(frame(4 to 4, 4 to 4, 2 to 2), row)
+        assertEquals("ARMS SET", ArmSetupDiagram.headerText(aligned, diagramShown = true))
+        assertEquals("ARMS SET  H3–6 R4–5 A2", ArmSetupDiagram.headerText(aligned, diagramShown = false))
+
+        val adjust = ArmSetupDiagram.build(frame(9 to 4, 4 to 4, 2 to 2), row)
+        assertEquals("ADJUST ARMS", ArmSetupDiagram.headerText(adjust, diagramShown = true))
+        assertEquals("TARGET  H3–6 R4–5 A2", ArmSetupDiagram.headerText(adjust, diagramShown = false))
+
+        val none = ArmSetupDiagram.build(frame(4 to 4, 4 to 4, 2 to 2), ex = null)
+        assertEquals("NO MOVEMENT SELECTED", ArmSetupDiagram.headerText(none, diagramShown = true))
+    }
 }

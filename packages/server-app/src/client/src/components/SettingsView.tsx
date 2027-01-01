@@ -1229,8 +1229,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                   Workout Screen — {activeUser.name}
                 </p>
                 <p className="text-xs opacity-70 leading-relaxed">
-                  Show, shrink or hide the optional cards on the Tonal&apos;s workout screen. WEIGHT OFF, the
-                  cable bars, ±weight, the rest timer, safety banners, Complete &amp; Log Set and the modes always
+                  Show, shrink or hide the optional cards on the Tonal&apos;s workout screen. WEIGHT OFF,
+                  ±weight, the rest timer, safety banners, Complete &amp; Log Set and the modes always
                   stay. The kiosk applies a change once the weight is off, never mid-set.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

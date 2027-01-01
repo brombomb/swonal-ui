@@ -23,6 +23,16 @@ export const ScreenPrefsSchema = z
 
 export type ScreenPrefs = z.infer<typeof ScreenPrefsSchema>;
 
+/**
+ * Initial Workout Screen layout written for newly created lifter profiles: starts with the cleaner
+ * weight dial (cable travel bars hidden), while existing profiles without an explicit setting keep
+ * cable travel bars shown on upgrade.
+ */
+export const NEW_LIFTER_SCREEN_PREFS: ScreenPrefs = {
+  v: 1,
+  cards: { cableBars: { mode: 'hidden' } },
+};
+
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** Whether any string in [value] (keys included) has a surrogate code unit that isn't half of a pair. */

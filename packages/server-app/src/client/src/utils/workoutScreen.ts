@@ -2,7 +2,7 @@
  * The Workout Screen cards a lifter can show, shrink or hide on the kiosk, in the kiosk's order. This is
  * the one list the Companion uses; it mirrors the kiosk's allow-list (`WorkoutCard` in
  * android-kiosk `model/WorkoutLayout.kt`, checked by tests/screenPrefs.test.ts). The first mode is
- * today's screen and the default. WEIGHT OFF, the cable bars, ±weight, the rest timer, safety banners,
+ * today's screen and the default. WEIGHT OFF, ±weight, the rest timer, safety banners,
  * Complete & Log Set and the mode buttons have no entry, so no layout can reach them.
  */
 export const WORKOUT_SCREEN_CARDS = [
@@ -18,6 +18,7 @@ export const WORKOUT_SCREEN_CARDS = [
     title: 'Audio bar (volume + Voice)',
     modes: [shown(), { id: 'button', label: 'Speaker button' }, hidden()],
   },
+  { id: 'cableBars', title: 'Cable travel bars', modes: [shown(), hidden()] },
 ] as const satisfies ReadonlyArray<WorkoutScreenCard>;
 
 export interface WorkoutScreenCard {
