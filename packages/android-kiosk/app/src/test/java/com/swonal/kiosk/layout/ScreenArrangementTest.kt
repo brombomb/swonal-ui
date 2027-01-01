@@ -32,7 +32,7 @@ class ScreenArrangementTest {
         val rows = (0 until column.childNodes.length).mapNotNull { column.childNodes.item(it) as? Element }
             .map { it.getAttribute("android:id").removePrefix("@+id/") }
         // arrange() moves the named rows after the others, so the others have to be first already.
-        assertEquals(listOf("topStatusBar", "queuedWorkoutBanner") + ScreenPart.values().map { it.viewId }, rows)
+        assertEquals(listOf("topStatusBar", "queuedWorkoutBanner", "pausedWorkoutBanner") + ScreenPart.values().map { it.viewId }, rows)
         assertEquals(ScreenArrangement.Result.Parts(ScreenPart.values().toList()), arrange(standard))
     }
 

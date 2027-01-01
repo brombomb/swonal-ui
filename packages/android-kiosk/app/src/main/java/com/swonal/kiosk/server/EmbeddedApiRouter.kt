@@ -1006,6 +1006,69 @@ class EmbeddedApiRouter(
             repo.notifyDirtySync()
             return jsonOk(SwonalJson.encodeToString(WorkoutSession.serializer(), completed))
         }
+        if (segs.size == 4 && segs[3] == "pause" && m == Method.POST) {
+            val b = runCatching { parseJsonBody(session) }.getOrElse { JsonObject(emptyMap()) }
+            val stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+            val exerciseId = b["exerciseId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val paused = when (val r = repo.pauseSessionUnlessLoaded(sid, stepIndex, exerciseId)) {
+                is SwonalRepository.RemotePause.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_FINISH_WEIGHT_ON else REMOTE_FINISH_WEIGHT_UNKNOWN,
+                )
+                SwonalRepository.RemotePause.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
+                is SwonalRepository.RemotePause.Paused -> r
+            }
+            repo.refreshAppState()
+            repo.notifyDirtySync()
+            val payload = buildJsonObject {
+                put("session", SwonalJson.encodeToJsonElement(WorkoutSession.serializer(), paused.session))
+                paused.pausedWorkout?.let {
+                    put("pausedWorkout", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.PausedWorkoutSummary.serializer(), it))
+                } ?: put("pausedWorkout", JsonNull)
+            }
+            return jsonOk(payload.toString())
+        }
+        if (segs.size == 4 && segs[3] == "resume" && m == Method.POST) {
+            val resumed = when (val r = repo.resumeSessionUnlessLoaded(sid)) {
+                is SwonalRepository.RemoteResume.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_START_WEIGHT_ON else REMOTE_START_WEIGHT_UNKNOWN,
+                )
+                SwonalRepository.RemoteResume.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
+                SwonalRepository.RemoteResume.CheckpointChanged -> return server.jsonError(
+                    Status.CONFLICT,
+                    "Paused workout changed; please retry resuming.",
+                )
+                is SwonalRepository.RemoteResume.Resumed -> r.data
+            }
+            repo.refreshAppState()
+            repo.notifyDirtySync()
+            val payload = buildJsonObject {
+                put("session", SwonalJson.encodeToJsonElement(WorkoutSession.serializer(), resumed.session))
+                resumed.stepIndex?.let { put("stepIndex", it) } ?: put("stepIndex", JsonNull)
+                resumed.exerciseId?.let { put("exerciseId", it) } ?: put("exerciseId", JsonNull)
+                resumed.template?.let {
+                    put("template", SwonalJson.encodeToJsonElement(WorkoutTemplate.serializer(), it))
+                } ?: put("template", JsonNull)
+            }
+            return jsonOk(payload.toString())
+        }
+        if (segs.size == 4 && segs[3] == "discard" && m == Method.POST) {
+            when (val r = repo.discardSessionUnlessLoaded(sid)) {
+                is SwonalRepository.RemoteDiscard.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_FINISH_WEIGHT_ON else REMOTE_FINISH_WEIGHT_UNKNOWN,
+                )
+                SwonalRepository.RemoteDiscard.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
+                SwonalRepository.RemoteDiscard.Discarded -> Unit
+            }
+            repo.refreshAppState()
+            repo.notifyDirtySync()
+            return jsonOk(buildJsonObject {
+                put("discarded", true)
+                put("sessionId", sid)
+            }.toString())
+        }
         return server.jsonError(Status.NOT_FOUND, "Session route not found")
     }
 

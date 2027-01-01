@@ -352,6 +352,7 @@ class MainActivity : AppCompatActivity() {
             row = binding.deviceVolumeRow,
             keepClear = listOf(
                 binding.queuedWorkoutBanner,
+                binding.pausedWorkoutBanner,
                 binding.safetyCutoutBanner,
                 binding.motorUnreachableBanner,
                 binding.bootMotorNoticeBanner,
@@ -365,6 +366,7 @@ class MainActivity : AppCompatActivity() {
                 panels = screen.panels,
                 keepClear = listOf(
                     binding.queuedWorkoutBanner,
+                    binding.pausedWorkoutBanner,
                     binding.safetyCutoutBanner,
                     binding.motorUnreachableBanner,
                     binding.bootMotorNoticeBanner,
@@ -1396,7 +1398,37 @@ class MainActivity : AppCompatActivity() {
         binding.btnRepMinus.setOnClickListener { repo.adjustSetReps(-1) }
         binding.btnRepPlus.setOnClickListener { repo.adjustSetReps(+1) }
         binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
-        binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
+        binding.btnFinishWorkout.setOnClickListener {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(this, "Turn weight off before finishing workout", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val ui = repo.uiStateFlow.value
+            val sid = ui.sessionState.activeSessionId ?: return@setOnClickListener
+            val workoutName = ui.activeTemplateName ?: ui.activeExercise?.name ?: "Free Lift"
+            val progressText = if (ui.routineSteps.isNotEmpty()) {
+                "Step ${ui.currentStepIdx + 1} of ${ui.routineSteps.size}"
+            } else {
+                "Free Lift"
+            }
+            showDialogOnce(com.swonal.kiosk.ui.dialogs.FinishWorkoutDialog.TAG) {
+                com.swonal.kiosk.ui.dialogs.FinishWorkoutDialog.newInstance(
+                    sessionId = sid,
+                    workoutName = workoutName,
+                    progressText = progressText
+                )
+            }
+        }
+        binding.btnResumePaused.setOnClickListener {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(this, "Turn weight off before resuming workout", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            repo.resumePausedWorkout()
+        }
+        binding.btnDiscardPaused.setOnClickListener {
+            repo.discardPausedWorkout()
+        }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
         binding.btnModeEccentric.setOnClickListener { repo.setDynamicMode("eccentric") }
         binding.btnModeChains.setOnClickListener { repo.setDynamicMode("chains") }
@@ -2672,6 +2704,27 @@ class MainActivity : AppCompatActivity() {
             binding.queuedWorkoutBanner.visibility = View.GONE
         }
 
+        val paused = ui.sessionState.pausedWorkout
+        val currentUser = ui.activeUser
+        val showPaused = ui.sessionState.activeSessionId == null &&
+            paused != null &&
+            (currentUser == null || paused.userId == currentUser.id)
+        if (showPaused) {
+            val pausedSession = paused!!
+            binding.pausedWorkoutBanner.visibility = View.VISIBLE
+            val baseName = pausedSession.templateName ?: pausedSession.exerciseName ?: "Free Lift"
+            val detail = when {
+                pausedSession.stepIndex != null && pausedSession.totalSteps != null && pausedSession.totalSteps > 0 ->
+                    " • Step ${pausedSession.stepIndex + 1} of ${pausedSession.totalSteps}"
+                pausedSession.setsLogged > 0 ->
+                    " • ${pausedSession.setsLogged} ${if (pausedSession.setsLogged == 1) "set" else "sets"}"
+                else -> ""
+            }
+            binding.tvPausedTitle.text = "$baseName$detail"
+        } else {
+            binding.pausedWorkoutBanner.visibility = View.GONE
+        }
+
         renderSafetyAndFaultBanner(ui, app.repository.telemetryFlow.value)
 
         // 7. Exercise Header Card
@@ -3585,6 +3638,15 @@ class MainActivity : AppCompatActivity() {
         binding.btnDismissQueued.setTextColor(p.textPrimary)
         binding.btnStartQueued.background = banner.accentPillDrawable(d, 10f)
         binding.btnStartQueued.setTextColor(p.accentTextColor)
+
+        binding.pausedWorkoutBanner.background = banner.surfaceCardDrawable(d, 14f, p.accentPrimary, 2f)
+        binding.ivPausedIcon.setColorFilter(p.accentInk)
+        binding.tvPausedSubtitle.setTextColor(p.accentInk)
+        binding.tvPausedTitle.setTextColor(p.textPrimary)
+        binding.btnDiscardPaused.background = banner.elevatedPillDrawable(d, 10f)
+        binding.btnDiscardPaused.setTextColor(p.textPrimary)
+        binding.btnResumePaused.background = banner.accentPillDrawable(d, 10f)
+        binding.btnResumePaused.setTextColor(p.accentTextColor)
 
         // The warnings float over the cards and their fills are see-through: an opaque surface goes behind
         fun overCards(fill: Drawable): Drawable {

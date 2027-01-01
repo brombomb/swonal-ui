@@ -30,7 +30,7 @@ import {
 } from '../mcp/mcpServer';
 import { RESISTANCE_MODES } from '../mcp/resistanceModes';
 import { COMPOSITE_MODES } from '../modeCombos';
-import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
+import { endDeletedActiveSession, PausedWorkoutSummary, sessionCoordinator } from '../services/sessionState';
 import {
   lastCompletedByTemplate,
   listWorkoutTemplates,
@@ -88,6 +88,11 @@ export interface DaemonCommandSender {
   notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isDaemonConnected: () => boolean;
   isTonalSyncConnected?: () => boolean;
+  /**
+   * Returns a refusal if connected hardware has weight engaged or stale/unconfirmed telemetry,
+   * or null when hardware is disconnected or freshly confirmed disengaged.
+   */
+  getHardwareDisengageRefusal?: () => { code: string; reason: string } | null;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
   disableResistance: () => Promise<boolean>;
   updateExperimentalModes?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
@@ -389,6 +394,96 @@ const PUBLIC_USER_SELECT = {
   updatedAt: true,
 } as const;
 
+  const countTemplateSteps = async (blocksJson?: string | null): Promise<number | null> => {
+    if (!blocksJson) return null;
+    try {
+      const blocks = JSON.parse(blocksJson);
+      if (!Array.isArray(blocks)) return null;
+      const exerciseIds = new Set<string>();
+      for (const b of blocks) {
+        const items = Array.isArray(b?.items) ? b.items : [];
+        for (const item of items) {
+          if (typeof item?.exerciseId === 'string' && item.exerciseId) {
+            exerciseIds.add(item.exerciseId);
+          }
+        }
+      }
+      const oneSideIds = new Set<string>();
+      if (exerciseIds.size > 0) {
+        const exRows = await prisma.exercise.findMany({
+          where: { id: { in: Array.from(exerciseIds) } },
+          select: { id: true, sides: true, unilateral: true },
+        });
+        for (const ex of exRows) {
+          const eff =
+            ex.sides === 'together' || ex.sides === 'alternating' || ex.sides === 'one-side'
+              ? ex.sides
+              : ex.unilateral
+                ? 'one-side'
+                : 'together';
+          if (eff === 'one-side') oneSideIds.add(ex.id);
+        }
+      }
+      let total = 0;
+      for (const b of blocks) {
+        const items = Array.isArray(b?.items) ? b.items : [];
+        for (const item of items) {
+          const sets = typeof item?.sets === 'number' && Number.isFinite(item.sets) ? Math.max(0, Math.trunc(item.sets)) : 0;
+          const isPrescription =
+            item?.sourceSet != null ||
+            item?.programLoadPct != null ||
+            item?.setTargets != null ||
+            item?.targetSeconds != null;
+          const perSide =
+            typeof item?.perSide === 'boolean'
+              ? item.perSide
+              : Boolean(typeof item?.exerciseId === 'string' && oneSideIds.has(item.exerciseId) && !isPrescription);
+          total += sets * (perSide ? 2 : 1);
+        }
+      }
+      return total > 0 ? total : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const loadPausedWorkoutForUser = async (userId: string): Promise<PausedWorkoutSummary | null> => {
+    if (!userId) return null;
+    const paused = await prisma.workoutSession.findFirst({
+      where: {
+        userId,
+        completedAt: null,
+        pausedAt: { not: null },
+        ...LIVE_SESSION,
+      },
+      orderBy: [{ pausedAt: 'desc' }, { startedAt: 'desc' }],
+      include: {
+        template: { select: { id: true, name: true, blocksJson: true } },
+        setLogs: {
+          where: { deletedAtMs: null },
+          select: { id: true, exerciseId: true },
+        },
+      },
+    });
+    if (!paused || !paused.pausedAt) return null;
+    const exerciseId = paused.pausedExerciseId ?? paused.setLogs[paused.setLogs.length - 1]?.exerciseId ?? null;
+    const exercise = exerciseId
+      ? await prisma.exercise.findUnique({ where: { id: exerciseId }, select: { name: true } })
+      : null;
+    return {
+      sessionId: paused.id,
+      userId: paused.userId,
+      templateId: paused.templateId ?? null,
+      templateName: paused.template?.name ?? null,
+      pausedAt: paused.pausedAt.toISOString(),
+      stepIndex: paused.pausedStepIndex ?? null,
+      totalSteps: await countTemplateSteps(paused.template?.blocksJson),
+      exerciseId,
+      exerciseName: exercise?.name ?? null,
+      setsLogged: paused.setLogs.length,
+    };
+  };
+
   router.get('/state', async (_req, res, next) => {
     try {
       const [users, exercises, templates] = await Promise.all([
@@ -402,6 +497,11 @@ const PUBLIC_USER_SELECT = {
         // seeing them, and newer ones filter. lastCompletedAt feeds the "Recently done" sort.
         listWorkoutTemplates({ archived: 'include', sort: 'newest' }),
       ]);
+      const currentUid = sessionCoordinator.getState().activeUserId || users[0]?.id || '';
+      if (currentUid) {
+        const paused = await loadPausedWorkoutForUser(currentUid);
+        sessionCoordinator.setPausedWorkout(paused);
+      }
       res.json({
         serverMode: getServerMode(),
         sessionState: sessionCoordinator.getState(),
@@ -1561,7 +1661,7 @@ const PUBLIC_USER_SELECT = {
       const finished = await prisma.$transaction(async (tx) => {
         const marked = await tx.workoutSession.updateMany({
           where: { id: req.params.id, completedAt: null, ...LIVE_SESSION },
-          data: { completedAt },
+          data: { completedAt, pausedAt: null, pausedStepIndex: null, pausedExerciseId: null },
         });
         const completed = await tx.workoutSession.findFirst({ where: { id: req.params.id, ...LIVE_SESSION }, include });
         return completed ? { marked, completed } : null;
@@ -1584,6 +1684,14 @@ const PUBLIC_USER_SELECT = {
       if (sessionCoordinator.getState().activeSessionId === req.params.id) {
         sessionCoordinator.setActiveSession(null, null);
         sessionCoordinator.setRestTimer(null);
+      }
+      if (sessionCoordinator.getState().pausedWorkout?.sessionId === req.params.id) {
+        try {
+          const nextPaused = await loadPausedWorkoutForUser(sessionCoordinator.getState().activeUserId || completed.userId);
+          sessionCoordinator.setPausedWorkout(nextPaused);
+        } catch (refreshErr) {
+          console.warn('[Sessions] Failed to refresh paused workout summary after completion:', refreshErr);
+        }
       }
       if (marked.count === 0) {
         res.json(completed);
@@ -1614,6 +1722,250 @@ const PUBLIC_USER_SELECT = {
         console.warn('[Nostr] Auto-publish failed:', err);
       });
       res.json(completed);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Pause / park an active workout ("Resume Later")
+  router.post('/sessions/:id/pause', async (req, res, next) => {
+    try {
+      const schema = z.object({
+        stepIndex: z.number().int().min(0).max(500).nullable().optional(),
+        exerciseId: z.string().trim().max(120).nullable().optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      const isActivePause = sessionCoordinator.getState().activeSessionId === req.params.id;
+      if (isActivePause) {
+        const refusal =
+          bridge.getHardwareDisengageRefusal?.() ??
+          (bridge.isDaemonConnected() ? { code: 'ENGAGED', reason: 'unknown' } : null);
+        if (refusal) {
+          res.status(409).json({
+            error:
+              refusal.reason === 'engaged'
+                ? 'Turn weight off before pausing workout'
+                : 'Waiting for trainer telemetry to confirm weight is off before pausing',
+            code: refusal.code,
+          });
+          return;
+        }
+      }
+      const pausedAt = new Date();
+      const fallbackExerciseId = isActivePause
+        ? sessionCoordinator.getState().activeExerciseId
+        : null;
+      const pauseResult = await prisma.$transaction(async (tx) => {
+        const current = await tx.workoutSession.findFirst({
+          where: { id: req.params.id, ...LIVE_SESSION },
+          select: { id: true, userId: true, completedAt: true, pausedStepIndex: true, pausedExerciseId: true },
+        });
+        if (!current) return { status: 'not_found' as const };
+        if (current.completedAt) return { status: 'completed' as const };
+        const nextStepIndex = parsed.stepIndex !== undefined ? parsed.stepIndex : current.pausedStepIndex ?? null;
+        const nextExerciseId =
+          parsed.exerciseId !== undefined
+            ? parsed.exerciseId
+            : fallbackExerciseId ?? current.pausedExerciseId ?? null;
+        const updatedCount = await tx.workoutSession.updateMany({
+          where: { id: current.id, completedAt: null, ...LIVE_SESSION },
+          data: {
+            pausedAt,
+            pausedStepIndex: nextStepIndex,
+            pausedExerciseId: nextExerciseId,
+          },
+        });
+        if (updatedCount.count === 0) {
+          const latest = await tx.workoutSession.findFirst({
+            where: { id: current.id, ...LIVE_SESSION },
+            select: { completedAt: true },
+          });
+          return latest?.completedAt ? { status: 'completed' as const } : { status: 'not_found' as const };
+        }
+        const session = await tx.workoutSession.findUnique({
+          where: { id: current.id },
+          include: {
+            template: { select: { name: true } },
+            setLogs: {
+              where: { deletedAtMs: null },
+              include: {
+                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+              },
+              orderBy: { timestamp: 'asc' as const },
+            },
+          },
+        });
+        if (!session) return { status: 'not_found' as const };
+        return { status: 'paused' as const, session };
+      });
+      if (pauseResult.status === 'not_found') {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
+      if (pauseResult.status === 'completed') {
+        res.status(409).json({ error: 'Completed workout cannot be paused' });
+        return;
+      }
+      const updated = pauseResult.session;
+      if (isActivePause && sessionCoordinator.getState().activeSessionId === updated.id) {
+        sessionCoordinator.setActiveSession(null, null);
+        sessionCoordinator.setRestTimer(null);
+      }
+      const pausedWorkout = await loadPausedWorkoutForUser(updated.userId);
+      const latestState = sessionCoordinator.getState();
+      if (
+        (!latestState.activeUserId || latestState.activeUserId === updated.userId) &&
+        latestState.activeSessionId !== updated.id
+      ) {
+        sessionCoordinator.setPausedWorkout(pausedWorkout);
+      }
+      res.json({ session: updated, pausedWorkout });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Resume a paused workout
+  router.post('/sessions/:id/resume', async (req, res, next) => {
+    try {
+      const resumeResult = await prisma.$transaction(async (tx) => {
+        const current = await tx.workoutSession.findFirst({
+          where: { id: req.params.id, ...LIVE_SESSION },
+          include: {
+            template: true,
+            setLogs: {
+              where: { deletedAtMs: null },
+              include: {
+                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+              },
+              orderBy: { timestamp: 'asc' as const },
+            },
+          },
+        });
+        if (!current) return { status: 'not_found' as const };
+        if (current.completedAt) return { status: 'completed' as const };
+        const updatedCount = await tx.workoutSession.updateMany({
+          where: { id: current.id, completedAt: null, ...LIVE_SESSION },
+          data: {
+            pausedAt: null,
+            pausedStepIndex: null,
+            pausedExerciseId: null,
+          },
+        });
+        if (updatedCount.count === 0) {
+          const latest = await tx.workoutSession.findFirst({
+            where: { id: current.id, ...LIVE_SESSION },
+            select: { completedAt: true },
+          });
+          return latest?.completedAt ? { status: 'completed' as const } : { status: 'not_found' as const };
+        }
+        const resumed = await tx.workoutSession.findUnique({
+          where: { id: current.id },
+          include: {
+            template: { select: { name: true } },
+            setLogs: {
+              where: { deletedAtMs: null },
+              include: {
+                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+              },
+              orderBy: { timestamp: 'asc' as const },
+            },
+          },
+        });
+        if (!resumed) return { status: 'not_found' as const };
+        const stepIndex = current.pausedStepIndex ?? null;
+        const exerciseId = current.pausedExerciseId ?? current.setLogs[current.setLogs.length - 1]?.exerciseId ?? null;
+        return { status: 'resumed' as const, resumed, stepIndex, exerciseId, template: current.template };
+      });
+      if (resumeResult.status === 'not_found') {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
+      if (resumeResult.status === 'completed') {
+        res.status(409).json({ error: 'Completed workout cannot be resumed' });
+        return;
+      }
+      const { resumed, stepIndex, exerciseId, template } = resumeResult;
+      sessionCoordinator.setActiveSession(resumed.id, exerciseId);
+      sessionCoordinator.setRestTimer(null);
+      if (sessionCoordinator.getState().pausedWorkout?.sessionId === resumed.id) {
+        const nextPaused = await loadPausedWorkoutForUser(sessionCoordinator.getState().activeUserId || resumed.userId);
+        sessionCoordinator.setPausedWorkout(nextPaused);
+      }
+      res.json({
+        session: resumed,
+        stepIndex,
+        exerciseId,
+        template: template
+          ? {
+              ...template,
+              blocks: (() => {
+                try {
+                  const parsedBlocks = JSON.parse(template.blocksJson);
+                  return Array.isArray(parsedBlocks) ? parsedBlocks : [];
+                } catch {
+                  return [];
+                }
+              })(),
+              scheduleDays: parseScheduleDays(template.scheduleDays),
+            }
+          : null,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Discard an in-progress or paused workout without saving it to history
+  router.post('/sessions/:id/discard', async (req, res, next) => {
+    try {
+      const discardResult = await prisma.$transaction(async (tx) => {
+        const current = await tx.workoutSession.findFirst({
+          where: { id: req.params.id, ...LIVE_SESSION },
+          select: { id: true, userId: true, completedAt: true, revisionMs: true, startedAt: true },
+        });
+        if (!current) return { status: 'not_found' as const };
+        if (current.completedAt) return { status: 'completed' as const };
+        const nowMs = Math.max(Date.now(), Math.trunc(current.revisionMs ?? current.startedAt.getTime()) + 1);
+        const updatedCount = await tx.workoutSession.updateMany({
+          where: { id: current.id, completedAt: null, ...LIVE_SESSION },
+          data: {
+            deletedAtMs: nowMs,
+            revisionMs: nowMs,
+            pausedAt: null,
+            pausedStepIndex: null,
+            pausedExerciseId: null,
+          },
+        });
+        if (updatedCount.count === 0) {
+          const latest = await tx.workoutSession.findFirst({
+            where: { id: current.id, ...LIVE_SESSION },
+            select: { completedAt: true },
+          });
+          return latest?.completedAt ? { status: 'completed' as const } : { status: 'not_found' as const };
+        }
+        await tx.setLog.updateMany({
+          where: { sessionId: current.id, deletedAtMs: null },
+          data: { deletedAtMs: nowMs, revisionMs: nowMs },
+        });
+        return { status: 'discarded' as const, id: current.id, userId: current.userId };
+      });
+      if (discardResult.status === 'not_found') {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
+      if (discardResult.status === 'completed') {
+        res.status(409).json({ error: 'Completed workout cannot be discarded' });
+        return;
+      }
+      endDeletedActiveSession(discardResult.id, bridge.disableResistance);
+      if (sessionCoordinator.getState().pausedWorkout?.sessionId === discardResult.id) {
+        const nextPaused = await loadPausedWorkoutForUser(
+          sessionCoordinator.getState().activeUserId || discardResult.userId
+        );
+        sessionCoordinator.setPausedWorkout(nextPaused);
+      }
+      res.json({ discarded: true, sessionId: discardResult.id });
     } catch (err) {
       next(err);
     }

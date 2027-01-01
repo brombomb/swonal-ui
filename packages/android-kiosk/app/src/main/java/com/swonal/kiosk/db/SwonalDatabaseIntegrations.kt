@@ -487,12 +487,15 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val sessions = mutableListOf<StoredSessionSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE $outgoingSessions"
+        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks, paused_at, paused_step_index, paused_exercise_id FROM workout_sessions WHERE $outgoingSessions"
     ).useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4),
+                pausedAt = getNullableText(s, 10),
+                pausedStepIndex = if (s.isNull(11)) null else s.getInt(11),
+                pausedExerciseId = getNullableText(s, 12),
                 totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
                 heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
@@ -1334,11 +1337,14 @@ suspend fun SwonalDatabase.applyPulledSync(
     // same set (same session; a set id under another session is left alone). Push and
     // export send NULL for an inferred lifter, so a fallback never travels as a recorded one.
     for (sess in pull.sessions) {
-        val before = if (sess.revisionMs != null) HistoryEditSync.sessionStateUnlocked(c, sess.id) else null
+        val before = HistoryEditSync.sessionStateUnlocked(c, sess.id)
+        val insertPausedAt = if (sess.pausedAt.isOmittedPausedText() || sess.completedAt != null) null else sess.pausedAt
+        val insertPausedStep = if (sess.pausedStepIndex.isOmittedPausedStep() || sess.completedAt != null) null else sess.pausedStepIndex
+        val insertPausedEx = if (sess.pausedExerciseId.isOmittedPausedText() || sess.completedAt != null) null else sess.pausedExerciseId
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json, program_clocks)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms, heart_rate_summary_json, program_clocks, paused_at, paused_step_index, paused_exercise_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 program_clocks = CASE WHEN workout_sessions.user_id = excluded.user_id
                     AND workout_sessions.prepared=0
@@ -1352,7 +1358,10 @@ suspend fun SwonalDatabase.applyPulledSync(
                 completed_at = COALESCE(workout_sessions.completed_at, excluded.completed_at),
                 total_volume = MAX(workout_sessions.total_volume, excluded.total_volume),
                 updated_at_ms = MAX(workout_sessions.updated_at_ms, excluded.updated_at_ms),
-                heart_rate_summary_json = COALESCE(workout_sessions.heart_rate_summary_json, excluded.heart_rate_summary_json)
+                heart_rate_summary_json = COALESCE(workout_sessions.heart_rate_summary_json, excluded.heart_rate_summary_json),
+                paused_at = CASE WHEN COALESCE(workout_sessions.completed_at, excluded.completed_at) IS NOT NULL THEN NULL ELSE workout_sessions.paused_at END,
+                paused_step_index = CASE WHEN COALESCE(workout_sessions.completed_at, excluded.completed_at) IS NOT NULL THEN NULL ELSE workout_sessions.paused_step_index END,
+                paused_exercise_id = CASE WHEN COALESCE(workout_sessions.completed_at, excluded.completed_at) IS NOT NULL THEN NULL ELSE workout_sessions.paused_exercise_id END
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sess.id); s.bindText(2, sess.userId); bindNullableText(s, 3, sess.templateId)
@@ -1361,7 +1370,58 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 8, if (sess.revisionMs != null && !sess.deletedAtMs.isOmittedMark()) sess.deletedAtMs else null)
             bindNullableText(s, 9, sess.heartRateSummaryJson)
             s.bindText(10, SwonalJson.encodeToString(sess.programClocks))
+            bindNullableText(s, 11, insertPausedAt)
+            if (insertPausedStep != null) s.bindInt(12, insertPausedStep) else s.bindNull(12)
+            bindNullableText(s, 13, insertPausedEx)
             s.step()
+        }
+        val incomingRev = HistoryEditSync.storedRevision(sess.revisionMs, sess.updatedAtMs)
+        val hasPausedFields = !sess.pausedAt.isOmittedPausedText() ||
+            !sess.pausedStepIndex.isOmittedPausedStep() ||
+            !sess.pausedExerciseId.isOmittedPausedText()
+        if (before != null && hasPausedFields &&
+            HistoryEditSync.isNewerRevision(incomingRev, before.updatedAtMs)
+        ) {
+            if (sess.id in inProgressIds) {
+                val incomingAttemptsPause =
+                    (!sess.pausedAt.isOmittedPausedText() && sess.pausedAt != null) ||
+                        (!sess.pausedStepIndex.isOmittedPausedStep() && sess.pausedStepIndex != null) ||
+                        (!sess.pausedExerciseId.isOmittedPausedText() && sess.pausedExerciseId != null)
+                if (incomingAttemptsPause && sess.completedAt == null) {
+                    // The workout is active locally and wins over incoming pause fields: bump revision
+                    // past incomingRev and mark dirty so this kiosk publishes its active (unpaused)
+                    // decision back out instead of silently diverging on a later pull.
+                    c.prepare(
+                        "UPDATE workout_sessions SET updated_at_ms = MAX(updated_at_ms, ?) + 1, dirty_sync = 1 WHERE id = ?"
+                    ).useStmt { s ->
+                        s.bindLong(1, maxOf(incomingRev, before.updatedAtMs))
+                        s.bindText(2, sess.id)
+                        s.step()
+                    }
+                }
+            } else {
+                c.prepare(
+                    """
+                    UPDATE workout_sessions SET
+                        paused_at = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_at END,
+                        paused_step_index = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_step_index END,
+                        paused_exercise_id = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_exercise_id END
+                    WHERE id = ?
+                    """.trimIndent()
+                ).useStmt { s ->
+                    val hasAt = !sess.pausedAt.isOmittedPausedText()
+                    val hasStep = !sess.pausedStepIndex.isOmittedPausedStep()
+                    val hasEx = !sess.pausedExerciseId.isOmittedPausedText()
+                    s.bindInt(1, if (hasAt) 1 else 0)
+                    bindNullableText(s, 2, if (hasAt) sess.pausedAt else null)
+                    s.bindInt(3, if (hasStep) 1 else 0)
+                    if (hasStep && sess.pausedStepIndex != null) s.bindInt(4, sess.pausedStepIndex) else s.bindNull(4)
+                    s.bindInt(5, if (hasEx) 1 else 0)
+                    bindNullableText(s, 6, if (hasEx) sess.pausedExerciseId else null)
+                    s.bindText(7, sess.id)
+                    s.step()
+                }
+            }
         }
         HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
         historyChanges.sessions += sess.id
@@ -1564,11 +1624,15 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks FROM workout_sessions WHERE prepared = 0").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms, heart_rate_summary_json, program_clocks, paused_at, paused_step_index, paused_exercise_id FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
-                startedAt = s.getText(3), completedAt = getNullableText(s, 4), totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
+                startedAt = s.getText(3), completedAt = getNullableText(s, 4),
+                pausedAt = getNullableText(s, 10),
+                pausedStepIndex = if (s.isNull(11)) null else s.getInt(11),
+                pausedExerciseId = getNullableText(s, 12),
+                totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
                 deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6),
                 heartRateSummaryJson = getNullableText(s, 8), programClocks = getNullableText(s, 9)?.let { SwonalJson.decodeFromString<Map<String, Long>?>(it) }
             )

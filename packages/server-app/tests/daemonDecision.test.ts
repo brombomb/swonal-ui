@@ -189,7 +189,8 @@ describe("server-app's load checks", () => {
     const fed = server.indexOf('commandDaemon.frame(msg, monoNowMs());');
     expect(fed).toBeGreaterThanOrEqual(0);
     expect(fed).toBeLessThan(server.indexOf('const decision = daemonDecisions.next(msg, daemonLinkId, monoNowMs());'));
-    expect(server.match(/commandDaemon\.loadRefusal\(monoNowMs\(\)\)/g)).toHaveLength(2);
+    // set_accessory, set_weight, and getHardwareDisengageRefusal (pause/resume/discard)
+    expect(server.match(/commandDaemon\.loadRefusal\(monoNowMs\(\)\)/g)).toHaveLength(3);
     expect(server.match(/commandDaemon\.reset\(\);/g)).toHaveLength(2);
     expect(server).not.toContain('latestTelemetry.weight_enabled ? ');
     expect(server).not.toContain('latestTelemetry.weight_enabled && (daemonConnected');

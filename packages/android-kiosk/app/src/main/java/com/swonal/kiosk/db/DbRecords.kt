@@ -216,6 +216,15 @@ const val DELETION_MARK_UNKNOWN = -1L
 /** True for a deletedAtMs the sender left out ([DELETION_MARK_UNKNOWN]; any negative reads so). */
 internal fun Long?.isOmittedMark(): Boolean = this != null && this < 0
 
+internal const val PAUSED_TEXT_UNKNOWN = "\u0000"
+internal const val PAUSED_STEP_UNKNOWN = -1
+
+/** True for a pausedAt / pausedExerciseId field the sender left out (older peer). */
+internal fun String?.isOmittedPausedText(): Boolean = this == PAUSED_TEXT_UNKNOWN
+
+/** True for a pausedStepIndex field the sender left out (older peer; any negative reads so). */
+internal fun Int?.isOmittedPausedStep(): Boolean = this != null && this < 0
+
 @Serializable
 data class StoredSessionSyncRecord(
     val id: String,
@@ -223,6 +232,9 @@ data class StoredSessionSyncRecord(
     val templateId: String? = null,
     val startedAt: String = "",
     val completedAt: String? = null,
+    val pausedAt: String? = PAUSED_TEXT_UNKNOWN,
+    val pausedStepIndex: Int? = PAUSED_STEP_UNKNOWN,
+    val pausedExerciseId: String? = PAUSED_TEXT_UNKNOWN,
     val totalVolume: Double = 0.0,
     val updatedAtMs: Long = 0L,
     /**

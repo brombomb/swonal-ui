@@ -1457,6 +1457,20 @@ export async function createSwonalServer(
         notifyTonalSyncPoke: () => broadcastToSyncClients({ type: 'sync_poke' }),
         isDaemonConnected: () => daemonConnected,
         isTonalSyncConnected: () => tonalSyncClients.size > 0,
+        getHardwareDisengageRefusal: () => {
+          if (daemonConnected) {
+            return commandDaemon.loadRefusal(monoNowMs());
+          }
+          if (tonalSyncClients.size > 0) {
+            if (latestTelemetry.weight_enabled) {
+              return { code: 'ENGAGED', reason: 'engaged' };
+            }
+            if (!lastSyncTelemetryAt || Date.now() - lastSyncTelemetryAt >= 10_000) {
+              return { code: 'ENGAGED', reason: 'unknown' };
+            }
+          }
+          return null;
+        },
         disableResistance,
         updateExperimentalModes,
       },

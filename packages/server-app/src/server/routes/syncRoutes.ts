@@ -228,6 +228,9 @@ const SyncSessionSchema = z.object({
   templateId: z.string().nullable().optional(),
   startedAt: z.string(),
   completedAt: z.string().nullable().optional(),
+  pausedAt: z.string().nullable().optional(),
+  pausedStepIndex: z.number().int().min(0).max(500).nullable().optional(),
+  pausedExerciseId: z.string().max(120).nullable().optional(),
   totalVolume: z.number().default(0),
   updatedAtMs: z.number().nonnegative().default(0),
   ...historyEditFields,
@@ -852,13 +855,17 @@ export async function applySyncBundle(
             const ownerExists = await tx.user.findUnique({ where: { id: s.userId }, select: { id: true } });
             if (!ownerExists) continue;
           }
+          const completedAt = s.completedAt ? toSafeDate(null, s.completedAt) : null;
           await tx.workoutSession.create({
             data: {
               id: s.id,
               userId: s.userId,
               templateId: validTemplate ? s.templateId : null,
               startedAt: toSafeDate(null, s.startedAt),
-              completedAt: s.completedAt ? toSafeDate(null, s.completedAt) : null,
+              completedAt,
+              pausedAt: completedAt ? null : (s.pausedAt ? toSafeDate(null, s.pausedAt) : null),
+              pausedStepIndex: completedAt ? null : (s.pausedStepIndex ?? null),
+              pausedExerciseId: completedAt ? null : (s.pausedExerciseId ?? null),
               totalVolume: s.totalVolume,
               deletedAtMs: editAware ? (s.deletedAtMs ?? null) : null,
               revisionMs: editAware ? s.revisionMs : null,
@@ -869,6 +876,17 @@ export async function applySyncBundle(
           acceptedCounts.sessions += 1;
         } else {
           const newer = editAware && isNewerRevision(s.revisionMs, sessionRevisionMs(existing));
+          const mergedCompletedAt =
+            existing.completedAt ?? (s.completedAt ? toSafeDate(null, s.completedAt) : null);
+          const pausedUpdate = mergedCompletedAt
+            ? { pausedAt: null, pausedStepIndex: null, pausedExerciseId: null }
+            : newer
+              ? {
+                  ...(s.pausedAt !== undefined ? { pausedAt: s.pausedAt ? toSafeDate(null, s.pausedAt) : null } : {}),
+                  ...(s.pausedStepIndex !== undefined ? { pausedStepIndex: s.pausedStepIndex } : {}),
+                  ...(s.pausedExerciseId !== undefined ? { pausedExerciseId: s.pausedExerciseId } : {}),
+                }
+              : {};
           await tx.workoutSession.update({
             where: { id: s.id },
             data: {
@@ -880,9 +898,8 @@ export async function applySyncBundle(
               // A legacy server could previously have stored this session without its native routine.
               ...(existing.templateId === null && existing.userId === s.userId && validTemplate
                 ? { templateId: validTemplate.id } : {}),
-              completedAt:
-                existing.completedAt ??
-                (s.completedAt ? toSafeDate(null, s.completedAt) : null),
+              completedAt: mergedCompletedAt,
+              ...pausedUpdate,
               // Recomputed from the live sets below when the workout has any.
               totalVolume: Math.max(existing.totalVolume, s.totalVolume),
               // An omitted mark is no change; only an explicit null is an Undo.
@@ -1372,6 +1389,9 @@ export async function buildPullPayload(
       templateId: s.templateId,
       startedAt: s.startedAt.toISOString(),
       completedAt: s.completedAt ? s.completedAt.toISOString() : null,
+      pausedAt: s.pausedAt ? s.pausedAt.toISOString() : null,
+      pausedStepIndex: s.pausedStepIndex ?? null,
+      pausedExerciseId: s.pausedExerciseId ?? null,
       totalVolume: s.totalVolume,
       updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
       deletedAtMs: s.deletedAtMs == null ? null : wireMs(s.deletedAtMs),

@@ -23,6 +23,7 @@ import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.OverloadSuggestion
 import com.swonal.kiosk.model.PartnerRotation
+import com.swonal.kiosk.model.PausedWorkoutSummary
 import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
@@ -409,6 +410,90 @@ class LocalWorkoutEngine(
 
     fun clearQueuedWorkout(): SharedSessionState {
         return updateSessionState { copy(queuedWorkout = null) }
+    }
+
+    fun setPausedWorkout(paused: PausedWorkoutSummary?): SharedSessionState {
+        return updateSessionState {
+            if (pausedWorkout == paused) this else copy(pausedWorkout = paused)
+        }
+    }
+
+    internal var latestPausedWorkoutReader: suspend (String) -> PausedWorkoutSummary? = { db.latestPausedWorkout(it) }
+
+    private suspend fun bestEffortLatestPausedWorkout(userId: String, action: String): PausedWorkoutSummary? {
+        if (userId.isBlank()) return null
+        return runCatching { latestPausedWorkoutReader(userId) }.onFailure { t ->
+            if (t is CancellationException) throw t
+            runCatching {
+                android.util.Log.w("LocalWorkoutEngine", "Paused banner refresh failed after $action: ${t.message}", t)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun refreshPausedWorkout(userId: String? = null): SharedSessionState {
+        val uid = userId ?: getSessionState().activeUserId
+        val paused = if (uid.isNotBlank()) latestPausedWorkoutReader(uid) else null
+        return setPausedWorkout(paused)
+    }
+
+    suspend fun pauseSession(
+        sessionId: String,
+        stepIndex: Int?,
+        exerciseId: String?
+    ): Pair<WorkoutSession, PausedWorkoutSummary?>? {
+        val result = db.pauseSession(sessionId, stepIndex, exerciseId) ?: return null
+        synchronized(stateLock) {
+            if (sessionState.activeSessionId == sessionId) {
+                clearActiveSessionIf(sessionId)
+            }
+            val uid = sessionState.activeUserId
+            if (uid.isBlank() || uid == result.first.userId) {
+                updateSessionState { copy(pausedWorkout = result.second) }
+            }
+        }
+        return result
+    }
+
+    suspend fun peekPausedSession(sessionId: String): SwonalDatabase.ResumedSessionData? =
+        db.peekPausedSession(sessionId)
+
+    suspend fun resumeSession(sessionId: String): SwonalDatabase.ResumedSessionData? =
+        (resumeSessionChecked(sessionId) as? SwonalDatabase.ResumeSessionResult.Resumed)?.data
+
+    suspend fun resumeSessionChecked(
+        sessionId: String,
+        expectedCheckpoint: SwonalDatabase.PauseCheckpoint? = null
+    ): SwonalDatabase.ResumeSessionResult {
+        val result = db.resumeSessionChecked(sessionId, expectedCheckpoint)
+        val resumed = (result as? SwonalDatabase.ResumeSessionResult.Resumed)?.data ?: return result
+        val uid = getSessionState().activeUserId.ifBlank { resumed.session.userId }
+        val nextPaused = bestEffortLatestPausedWorkout(uid, "resume")
+        updateSessionState {
+            copy(
+                activeSessionId = resumed.session.id,
+                activeExerciseId = resumed.exerciseId ?: activeExerciseId,
+                restTimerEndsAt = null,
+                pausedWorkout = if (pausedWorkout?.sessionId == resumed.session.id) nextPaused else pausedWorkout
+            )
+        }
+        return result
+    }
+
+    suspend fun discardSession(sessionId: String): Boolean {
+        val discarded = db.discardSession(sessionId)
+        if (!discarded) return false
+        val uid = getSessionState().activeUserId
+        val nextPaused = bestEffortLatestPausedWorkout(uid, "discard")
+        updateSessionState {
+            val wasActive = activeSessionId == sessionId
+            copy(
+                activeSessionId = if (wasActive) null else activeSessionId,
+                activeExerciseId = if (wasActive) null else activeExerciseId,
+                restTimerEndsAt = if (wasActive) null else restTimerEndsAt,
+                pausedWorkout = if (pausedWorkout?.sessionId == sessionId) nextPaused else pausedWorkout
+            )
+        }
+        return true
     }
 
     /**
@@ -1235,6 +1320,13 @@ class LocalWorkoutEngine(
             val active = sessionState.activeSessionId == completed.id
             clearActiveSessionIf(sessionId)
             active
+        }
+        if (getSessionState().pausedWorkout?.sessionId == completed.id) {
+            val uid = getSessionState().activeUserId.ifBlank { completed.userId }
+            val nextPaused = bestEffortLatestPausedWorkout(uid, "complete")
+            updateSessionState {
+                if (pausedWorkout?.sessionId == completed.id) copy(pausedWorkout = nextPaused) else this
+            }
         }
         onSessionEvent(
             "workout_completed",

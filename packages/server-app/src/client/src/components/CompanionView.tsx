@@ -55,6 +55,7 @@ import { MusicPickerDialog } from './MusicPickerDialog';
 import { HealthBanner } from './HealthBanner';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
+import { FinishWorkoutModal } from './FinishWorkoutModal';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
@@ -253,6 +254,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     stepRoutine,
     completeSet,
     finishActiveWorkout,
+    pauseActiveWorkout,
+    resumePausedWorkout,
+    discardActiveWorkout,
     repConfirm,
     confirmRepCount,
     cancelRepConfirm,
@@ -311,6 +315,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     }
   }, [isSyncHub, tab]);
   const [selectedRpe, setSelectedRpe] = useState<number>(8);
+  const [showFinishModal, setShowFinishModal] = useState(false);
+
   const [toast, setToast] = useState<string | null>(null);
   const [holdingEngage, setHoldingEngage] = useState(false);
   const [cameraOwner, setCameraOwner] = useState<string | null>(null);
@@ -1581,8 +1587,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           // could end a workout only by logging its last set, and could not retry a refused finish.
           <button
             type="button"
-            onClick={() => void finishActiveWorkout()}
-            disabled={swonal.busy !== null}
+            onClick={() => {
+              if (telemetry.weight_enabled) {
+                showToast('Turn weight off before finishing workout');
+                return;
+              }
+              setShowFinishModal(true);
+            }}
+            disabled={swonal.busy !== null || telemetry.weight_enabled}
+            title={telemetry.weight_enabled ? 'Turn weight off before finishing workout' : undefined}
             className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
           >
             <Check size={14} />
@@ -1962,6 +1975,61 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               </div>
             )}
           </div>
+          {!isSyncHub &&
+            !sessionState.activeSessionId &&
+            sessionState.pausedWorkout &&
+            (!activeUser || sessionState.pausedWorkout.userId === activeUser.id) && (
+              <div className="pt-3">
+                <div
+                  className="surface-card rounded-2xl px-4 py-3 flex items-center justify-between gap-3 border-2"
+                  style={{ borderColor: 'var(--accent-primary)' }}
+                >
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-widest font-bold opacity-70">
+                      Paused Workout
+                    </p>
+                    <p className="text-sm font-extrabold truncate">
+                      {sessionState.pausedWorkout.templateName ??
+                        sessionState.pausedWorkout.exerciseName ??
+                        'Free Lift'}
+                      {sessionState.pausedWorkout.stepIndex != null && sessionState.pausedWorkout.totalSteps
+                        ? ` • Step ${sessionState.pausedWorkout.stepIndex + 1} of ${sessionState.pausedWorkout.totalSteps}`
+                        : sessionState.pausedWorkout.setsLogged > 0
+                          ? ` • ${sessionState.pausedWorkout.setsLogged} ${sessionState.pausedWorkout.setsLogged === 1 ? 'set' : 'sets'}`
+                          : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void discardActiveWorkout(sessionState.pausedWorkout!.sessionId).then((ok) => {
+                          if (ok) showToast('Paused workout discarded');
+                        })
+                      }
+                      disabled={swonal.busy !== null}
+                      className="elevated-pill px-3 py-1.5 rounded-xl font-semibold text-xs disabled:opacity-40"
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void resumePausedWorkout(sessionState.pausedWorkout!.sessionId).then((ok) => {
+                          if (ok) showToast('Resumed workout');
+                        })
+                      }
+                      disabled={swonal.busy !== null || telemetry.weight_enabled}
+                      title={telemetry.weight_enabled ? 'Turn weight off before resuming workout' : undefined}
+                      className="px-3.5 py-1.5 rounded-xl font-extrabold text-xs disabled:opacity-40"
+                      style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
+                    >
+                      Resume Workout
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
         </div>
 
         {/* Non-blocking sync error banner after initial load */}
@@ -3828,6 +3896,33 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         }}
         onCancel={cancelRepConfirm}
         onWeightOff={() => setWeightEnabled(false)}
+      />
+
+      <FinishWorkoutModal
+        open={showFinishModal && Boolean(sessionState.activeSessionId)}
+        workoutName={swonal.activeTemplateName ?? activeExercise?.name ?? 'Free Lift'}
+        progressText={
+          swonal.routineSteps.length > 0
+            ? `Step ${currentStepIdx + 1} of ${swonal.routineSteps.length}`
+            : 'Free Lift'
+        }
+        weightEnabled={telemetry.weight_enabled}
+        busy={swonal.busy !== null}
+        onSave={async () => {
+          setShowFinishModal(false);
+          await finishActiveWorkout();
+        }}
+        onPause={async () => {
+          setShowFinishModal(false);
+          const ok = await pauseActiveWorkout();
+          if (ok) showToast('Workout paused — resume anytime');
+        }}
+        onDiscard={async () => {
+          setShowFinishModal(false);
+          const ok = await discardActiveWorkout();
+          if (ok) showToast('Workout discarded');
+        }}
+        onClose={() => setShowFinishModal(false)}
       />
 
       <MusicPickerDialog

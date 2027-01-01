@@ -19,7 +19,7 @@ class WidgetPanelWiringTest {
     fun `SAFETY panels keep clear of the weight control and every warning, and of what takes the whole screen`() {
         val keepClear = activity.substringAfter("panelHost = PanelHost(").substringAfter("keepClear = listOf(").substringBefore("),")
         listOf(
-            "queuedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner",
+            "queuedWorkoutBanner", "pausedWorkoutBanner", "safetyCutoutBanner", "motorUnreachableBanner", "bootMotorNoticeBanner", "startPointBanner",
             "centerLoadStage", "loadDialView", "mediaStageOverlay", "authLockScrim"
         ).forEach { assertTrue("binding.$it" in keepClear, "a panel may cover $it") }
         // Looked at before every frame, so a warning that appears moves or closes an open panel.

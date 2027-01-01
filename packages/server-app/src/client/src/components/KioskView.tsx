@@ -90,6 +90,7 @@ import {
 import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
+import { FinishWorkoutModal } from './FinishWorkoutModal';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { TrainingPrograms, useWorkoutSelection } from './TrainingPrograms';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
@@ -230,6 +231,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setRepCount,
     resetReps,
     finishActiveWorkout,
+    pauseActiveWorkout,
+    resumePausedWorkout,
+    discardActiveWorkout,
     lastCompletedWorkoutSummary,
     dismissWorkoutSummary,
     skipRestTimer,
@@ -246,6 +250,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     refreshMusicNow,
     refreshBootstrap,
   } = swonal;
+
+  const [showFinishModal, setShowFinishModal] = useState(false);
 
   // Native <dialog> refs
   const qrDialogRef = useRef<HTMLDialogElement>(null);
@@ -1537,6 +1543,58 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         </div>
       </header>
 
+        {!sessionState.activeSessionId &&
+          sessionState.pausedWorkout &&
+          (!activeUser || sessionState.pausedWorkout.userId === activeUser.id) && (
+            <div
+              className="surface-card rounded-2xl px-6 py-3.5 mt-3 shrink-0 flex items-center justify-between border-2"
+              style={{
+                background: 'var(--bg-canvas)',
+                borderColor: 'var(--accent-primary)',
+                boxShadow: '0 0 24px var(--accent-glow)',
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Sparkles size={24} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
+                <div className="min-w-0">
+                  <p className="text-xs uppercase tracking-widest font-bold opacity-70">
+                    Paused Workout
+                  </p>
+                  <p className="text-xl font-extrabold truncate">
+                    {sessionState.pausedWorkout.templateName ??
+                      sessionState.pausedWorkout.exerciseName ??
+                      'Free Lift'}
+                    {sessionState.pausedWorkout.stepIndex != null && sessionState.pausedWorkout.totalSteps
+                      ? ` • Step ${sessionState.pausedWorkout.stepIndex + 1} of ${sessionState.pausedWorkout.totalSteps}`
+                      : sessionState.pausedWorkout.setsLogged > 0
+                        ? ` • ${sessionState.pausedWorkout.setsLogged} ${sessionState.pausedWorkout.setsLogged === 1 ? 'set' : 'sets'}`
+                        : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void discardActiveWorkout(sessionState.pausedWorkout!.sessionId)}
+                  disabled={swonal.busy !== null}
+                  className="elevated-pill px-4 py-2.5 rounded-xl font-semibold text-sm disabled:opacity-40"
+                >
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void resumePausedWorkout(sessionState.pausedWorkout!.sessionId)}
+                  disabled={swonal.busy !== null || telemetry.weight_enabled}
+                  title={telemetry.weight_enabled ? 'Turn weight off before resuming workout' : undefined}
+                  className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
+                  style={{ backgroundColor: 'var(--accent-primary)' }}
+                >
+                  Resume Workout
+                </button>
+              </div>
+            </div>
+          )}
+
       {/* NOTIFICATION BANNERS (QUEUED WORKOUT / SAFETY CUTOUT): over the exercise card, so they never move or cover
           the load dial and its WEIGHT OFF */}
       <div className="relative z-20 h-4 shrink-0">
@@ -2030,8 +2088,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             {sessionState.activeSessionId && (
               <button
                 type="button"
-                onClick={() => void finishActiveWorkout()}
-                disabled={swonal.busy !== null}
+                onClick={() => setShowFinishModal(true)}
+                disabled={swonal.busy !== null || telemetry.weight_enabled}
+                title={telemetry.weight_enabled ? 'Turn weight off before finishing workout' : undefined}
                 className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition disabled:opacity-40"
               >
                 Finish Workout
@@ -3566,6 +3625,31 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         onConfirm={(reps) => void confirmRepCount(reps)}
         onCancel={cancelRepConfirm}
         onWeightOff={() => setWeightEnabled(false)}
+      />
+
+      <FinishWorkoutModal
+        open={showFinishModal && Boolean(sessionState.activeSessionId)}
+        workoutName={activeTemplateName ?? activeExercise?.name ?? 'Free Lift'}
+        progressText={
+          routineSteps.length > 0
+            ? `Step ${currentStepIdx + 1} of ${routineSteps.length}`
+            : 'Free Lift'
+        }
+        weightEnabled={telemetry.weight_enabled}
+        busy={swonal.busy !== null}
+        onSave={async () => {
+          setShowFinishModal(false);
+          await finishActiveWorkout();
+        }}
+        onPause={async () => {
+          setShowFinishModal(false);
+          await pauseActiveWorkout();
+        }}
+        onDiscard={async () => {
+          setShowFinishModal(false);
+          await discardActiveWorkout();
+        }}
+        onClose={() => setShowFinishModal(false)}
       />
 
       {/* POST-WORKOUT SUMMARY MODAL */}

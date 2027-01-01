@@ -108,7 +108,7 @@ class WorkoutScreenLayoutXmlTest {
         val order = byId("mainColumn")!!.children().map { it.id() }
         assertEquals(
             listOf(
-                "queuedWorkoutBanner", "programStrip", "exerciseSetupStage", "routineProgressStrip", "setControlDeck",
+                "queuedWorkoutBanner", "pausedWorkoutBanner", "programStrip", "exerciseSetupStage", "routineProgressStrip", "setControlDeck",
                 "telemetrySlot",
                 "centerLoadStage", "footerRow", "musicDock"
             ),
@@ -182,8 +182,8 @@ class WorkoutScreenLayoutXmlTest {
         stack.children().forEach {
             assertTrue("binding.${it.id()}.background = overCards(" in activity, "the cards show through ${it.id()}")
         }
-        // Every other banner is a row of its own, and only a queued workout is one
-        assertEquals(listOf("queuedWorkoutBanner"), byId("mainColumn")!!.children().map { it.id() }.filter { "Banner" in it })
+        // Every other banner is a row of its own (queued workout and paused workout)
+        assertEquals(listOf("queuedWorkoutBanner", "pausedWorkoutBanner"), byId("mainColumn")!!.children().map { it.id() }.filter { "Banner" in it })
         val under = stage.descendantIds()
         listOf("setControlDeck", "centerLoadStage", "loadDialView", "restTimerOverlay").forEach {
             assertTrue(it !in under, "a warning could cover $it")

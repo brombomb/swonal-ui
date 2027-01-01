@@ -84,6 +84,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
@@ -1501,6 +1502,13 @@ class SwonalRepository(
      */
     private var finishHolds = 0
     /**
+     * Number of paused-workout resume transitions currently in flight (from guarded motor setup
+     * through DB commit and UI publication or rollback). While above 0, weight engagement is
+     * inhibited so resistance cannot engage on the old exercise while resume is committing.
+     * Emergency WEIGHT OFF ([disableWeight]) is NEVER blocked by this counter.
+     */
+    private val resumeInFlightCount = AtomicInteger(0)
+    /**
      * Counts the kiosk's own finishes ([finishWorkoutInternal]). A remote finish whose write failed
      * puts its session back only if none went ahead since it took the session, nor another client's
      * finish of that same session ([remoteFinishSeqs]): [completeSessionUnlessLoaded]. Guarded by
@@ -2692,6 +2700,9 @@ class SwonalRepository(
             // resolves the incoming lifter's remembered attachment from it without loading anything.
             loadRememberedSettings()
             val activeUid = _uiStateFlow.value.activeUser?.id
+            if (!activeUid.isNullOrBlank()) {
+                runCatching { localEngine.refreshPausedWorkout(activeUid) }
+            }
             if (activeUid != null) {
                 refreshUserScopedData(activeUid)
             }
@@ -4918,6 +4929,10 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Switching to Stock Tonal UI — weight engagement is temporarily blocked."))
             return
         }
+        if (resumeInFlightCount.get() > 0) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Resuming workout — wait a moment before engaging weight."))
+            return
+        }
 
         val ui = _uiStateFlow.value
         if (ui.authRequired) {
@@ -4960,13 +4975,15 @@ class SwonalRepository(
         var weightNowUnknown = false
         var owedRemote: String? = null
         var offTonalAtAdmission = false
+        var resumeInFlightAtAdmission = false
         afterEngageAdmissionCheckForTest?.invoke()
         // telemetryLock (after frameAdmissionLock, before the gate's lock, as a frame takes them) keeps a Companion's
         // step load or a refusal from owing an attachment between this check and the sends.
         val engaged = synchronized(frameAdmissionLock) { synchronized(telemetryLock) {
             owedRemote = remoteAttachmentHoldsEngageLocked()
             offTonalAtAdmission = offTonalShown()
-            owedRemote == null && !offTonalAtAdmission && motorAccessoryGate.engageAfterFlush { held, route ->
+            resumeInFlightAtAdmission = resumeInFlightCount.get() > 0
+            owedRemote == null && !offTonalAtAdmission && !resumeInFlightAtAdmission && motorAccessoryGate.engageAfterFlush { held, route ->
                 // The socket is picked first and the checks apply to it: a local connection that opened
                 // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
                 // first frame, so the daemon's HANDLES restore is in [held] ahead of the enable.
@@ -4984,6 +5001,11 @@ class SwonalRepository(
                 }
             }
         } }
+        if (resumeInFlightAtAdmission) {
+            lastEnableTapMs.compareAndSet(now, prevTap)
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Resuming workout — wait a moment before engaging weight."))
+            return
+        }
         if (offTonalAtAdmission) {
             // No engage went out: this tap no longer counts as one.
             lastEnableTapMs.compareAndSet(now, prevTap)
@@ -5032,6 +5054,10 @@ class SwonalRepository(
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
+        if (resumeInFlightCount.get() > 0) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Resuming workout — wait a moment before engaging weight."))
+            return MotorAccessoryGate.Handoff.NOT_SENT
+        }
         if (experimentalSyncPending.get() && !prefs.experimentalModesEnabled) {
             _effectsFlow.tryEmit(
                 KioskEffect.ShowMessage("Confirming experimental modes off with motor daemon — try again in a moment.")
@@ -13970,6 +13996,637 @@ class SwonalRepository(
 
     fun finishWorkout() {
         scope.launch { finishWorkoutInternal() }
+    }
+
+    fun pauseWorkout() {
+        scope.launch { pauseWorkoutInternal() }
+    }
+
+    fun resumePausedWorkout(sessionId: String? = null) {
+        scope.launch { resumePausedWorkoutInternal(sessionId) }
+    }
+
+    fun discardWorkout() {
+        scope.launch { discardWorkoutInternal(null) }
+    }
+
+    fun discardPausedWorkout(sessionId: String? = null) {
+        scope.launch {
+            val targetId = sessionId ?: _uiStateFlow.value.sessionState.pausedWorkout?.sessionId ?: return@launch
+            discardWorkoutInternal(targetId)
+        }
+    }
+
+    private suspend fun pauseWorkoutInternal() {
+        if (isWeightCurrentlyEngaged()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Turn weight off before pausing workout"))
+            return
+        }
+        val (sessionId, stepIndex, exerciseId) = synchronized(telemetryLock) {
+            val cur = _uiStateFlow.value
+            val sid = cur.sessionState.activeSessionId ?: return@synchronized Triple(null, null, null)
+            finishHolds++
+            finishEpoch++
+            lastAutoLoggedStepKey = null
+            loggedAwaitingAdvance = null
+            pendingAttachmentResend = null
+            lifterAttachmentPick = null
+            bumpWeightIntent()
+            val stepIdx = if (cur.routineSteps.isNotEmpty()) cur.currentStepIdx else null
+            val exId = cur.activeExerciseId
+            _uiStateFlow.update {
+                it.copy(
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
+                )
+            }
+            Triple(sid, stepIdx, exId)
+        }
+        if (sessionId == null) return
+        cancelAutoComplete()
+        try {
+            disableWeight()
+            skipRestTimer()
+            runCatching { localEngine.pauseSession(sessionId, stepIndex, exerciseId) }
+        } finally {
+            synchronized(telemetryLock) {
+                autoCompleteTimer.discardReps()
+                autoCompleteFired = null
+                autoCompleteTickSec = 0
+                finishHolds--
+            }
+            _uiStateFlow.update {
+                it.copy(
+                    autoCompleteCountdown = null,
+                    sessionState = localEngine.getSessionState()
+                )
+            }
+        }
+        resetSetReps()
+        notifyDirtySync()
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage("Workout paused — resume anytime"))
+    }
+
+    private class MotorLoadSnapshot(
+        val exerciseId: String?,
+        val accessory: String?,
+        val weightLb: Double,
+        val mode: String,
+        val modifierPct: Int
+    )
+
+    private fun snapshotCurrentMotorLoadLocked(): MotorLoadSnapshot {
+        val t = _telemetryFlow.value
+        val ex = _uiStateFlow.value.activeExercise
+        return MotorLoadSnapshot(
+            exerciseId = ex?.id,
+            accessory = ex?.let { attachmentOwedFor(it) },
+            weightLb = t.targetWeightLb,
+            mode = t.profileMode,
+            modifierPct = t.modifierPct
+        )
+    }
+
+    private fun restorePreviousMotorLoadLocked(snapshot: MotorLoadSnapshot?) {
+        restoreChangeDeclaration()
+        if (snapshot != null) {
+            if (snapshot.accessory != null) {
+                declareAccessory(snapshot.accessory)
+                setAccessory(snapshot.accessory, allowWhileEngaged = false)
+            }
+            if (snapshot.weightLb in Units.MIN_WEIGHT_LB..Units.MAX_WEIGHT_LB) {
+                loadingFor(snapshot.exerciseId) {
+                    setWeightTracked(
+                        snapshot.weightLb,
+                        snapshot.mode,
+                        snapshot.modifierPct,
+                        allowWhileEngaged = false,
+                        owedIfLinkLost = true,
+                        byLifter = false
+                    )
+                }
+            }
+        }
+        syncOffTonalHoldLocked()
+    }
+
+    private suspend fun resumePausedWorkoutInternal(explicitSessionId: String?) {
+        val initialRefusal = synchronized(telemetryLock) { remoteChangeRefusal() }
+        if (initialRefusal != null) {
+            val msg = if (initialRefusal == RemoteRefusal.WEIGHT_ON) {
+                "Turn weight off before resuming workout"
+            } else {
+                changeRefusedMessage(null)
+            }
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+            return
+        }
+        val targetId = explicitSessionId ?: _uiStateFlow.value.sessionState.pausedWorkout?.sessionId ?: return
+        val request = exerciseChangeSeq.incrementAndGet()
+        val peeked = runCatching { localEngine.peekPausedSession(targetId) }.getOrNull()
+        if (peeked == null) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Paused workout is no longer available"))
+            return
+        }
+        val tpl = peeked.template ?: peeked.session.templateId?.let { id ->
+            _uiStateFlow.value.templates.firstOrNull { it.id == id }
+        }
+        val steps = tpl?.let { t ->
+            val blocks = t.blocks.ifEmpty {
+                runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(t.blocksJson) }.getOrDefault(emptyList())
+            }
+            Units.flattenTemplateBlocks(blocks, Units.oneSideLookup(_uiStateFlow.value.exercises))
+        }.orEmpty()
+        val clampedIdx = if (steps.isNotEmpty()) {
+            (peeked.stepIndex ?: 0).coerceIn(0, steps.lastIndex)
+        } else {
+            0
+        }
+        val step = steps.getOrNull(clampedIdx)
+        val resumeExerciseId = step?.exerciseId ?: peeked.exerciseId
+        val uid = peeked.session.userId.ifBlank { _uiStateFlow.value.activeUser?.id.orEmpty() }
+        if (uid.isNotBlank()) loadPreferredAccessories(listOf(uid))
+        val prs0 = if (step != null && uid.isNotBlank() && step.autoWeight && (autoAdjustFor(uid) || step.programLoadPct != null)) {
+            runCatchingCancellable { localEngine.getPrs(uid) }.getOrNull()
+        } else null
+        val ex0 = resumeExerciseId?.let { exId -> _uiStateFlow.value.exercises.firstOrNull { it.id == exId } }
+        val freeLiftPrs = if (step == null && ex0 != null) {
+            if (uid.isNotBlank()) runCatchingCancellable { localEngine.getPrs(uid) }.getOrNull()
+            else _uiStateFlow.value.prs
+        } else null
+        var sendResult = MotorSend.SENT
+        var refusalInSend: RemoteRefusal? = null
+        var prevMotorLoad: MotorLoadSnapshot? = null
+        resumeInFlightCount.incrementAndGet()
+        try {
+            val setupOk = synchronized(telemetryLock) {
+                if (exerciseChangeSeq.get() != request || loadBlockedNow()) return@synchronized false
+                val blocked = remoteChangeRefusal()
+                if (blocked != null) {
+                    refusalInSend = blocked
+                    return@synchronized false
+                }
+                prevMotorLoad = snapshotCurrentMotorLoadLocked()
+                val nextUi = _uiStateFlow.value.let {
+                    it.copy(
+                        activeTemplateName = if (steps.isNotEmpty()) tpl?.name else null,
+                        routineSteps = steps,
+                        currentStepIdx = clampedIdx,
+                        freeLiftSide = if (steps.isNotEmpty()) FreeLiftSide() else it.freeLiftSide,
+                        activeExerciseId = resumeExerciseId ?: it.activeExerciseId
+                    )
+                }
+                val sent = withNoticeBarMove({ nextUi.activeBarMove }) {
+                    if (step != null) {
+                        val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step, uid) }
+                        sendResult = sendAttachmentAndWeight(accessory, loadFor = step.exerciseId, disengageIfRefused = true) {
+                            setWeightTracked(
+                                routineStepWeightLocked(uid, step, prs0), step.mode, step.modifierPct,
+                                allowWhileEngaged = false, owedIfLinkLost = false
+                            )
+                        }
+                        sendResult == MotorSend.SENT
+                    } else if (ex0 != null) {
+                        val pr = freeLiftPrs?.firstOrNull { it.exerciseId == ex0.id }
+                        val suggested = if (pr != null && pr.maxWeightLb > 0) {
+                            (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+                                .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
+                        } else null
+                        val now = _uiStateFlow.value
+                        val settings = freeLiftSettingsLocked(uid.ifBlank { now.activeUser?.id }, ex0, suggested)
+                        sendResult = sendAttachmentAndWeight(now.accessoryFor(ex0), loadFor = ex0.id, disengageIfRefused = true) {
+                            sendFreeLiftLoad(settings)
+                        }
+                        sendResult == MotorSend.SENT
+                    } else {
+                        true
+                    }
+                }
+                if (!sent) {
+                    restoreChangeDeclaration()
+                    syncOffTonalHoldLocked()
+                    return@synchronized false
+                }
+                true
+            }
+            if (!setupOk) {
+                if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
+                    val msg = changeRefusedMessage(if (refusalInSend != null) null else sendResult)
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                }
+                return
+            }
+            if (exerciseChangeSeq.get() != request) {
+                return
+            }
+            val resumeResult = runCatching {
+                localEngine.resumeSessionChecked(targetId, expectedCheckpoint = peeked.checkpoint)
+            }.getOrNull()
+            if (resumeResult !is com.swonal.kiosk.db.SwonalDatabase.ResumeSessionResult.Resumed) {
+                synchronized(telemetryLock) {
+                    if (exerciseChangeSeq.get() == request) {
+                        restorePreviousMotorLoadLocked(prevMotorLoad)
+                    }
+                }
+                if (resumeResult is com.swonal.kiosk.db.SwonalDatabase.ResumeSessionResult.CheckpointChanged) {
+                    runCatching { localEngine.refreshPausedWorkout() }
+                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Paused workout updated — tap Resume again"))
+                } else {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Paused workout is no longer available"))
+                }
+                return
+            }
+            val published = synchronized(telemetryLock) {
+                if (exerciseChangeSeq.get() != request) return@synchronized false
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = if (steps.isNotEmpty()) tpl?.name else null,
+                        routineSteps = steps,
+                        currentStepIdx = clampedIdx,
+                        freeLiftSide = if (steps.isNotEmpty()) FreeLiftSide() else it.freeLiftSide,
+                        activeExerciseId = resumeExerciseId ?: it.activeExerciseId,
+                        sessionState = localEngine.getSessionState()
+                    )
+                }
+                syncOffTonalHoldLocked()
+                appliedExerciseChangeSeq = request
+                lastAutoLoggedStepKey = null
+                loggedAwaitingAdvance = null
+                dropPendingAutoCompleteFire()
+                noteChangeAttachment()
+                pendingAttachmentResend = null
+                lifterAttachmentPick = null
+                bumpWeightIntent()
+                cancelAutoCompleteLocked()
+                setRepTracker.onSetKey(setKeyOf(_uiStateFlow.value))
+                resetSetRepsLocked()
+                true
+            }
+            if (!published) {
+                if (localEngine.getSessionState().activeSessionId == targetId) {
+                    runCatching { localEngine.pauseSession(targetId, peeked.stepIndex, peeked.exerciseId) }
+                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+                }
+                return
+            }
+        } finally {
+            resumeInFlightCount.decrementAndGet()
+        }
+        notifyDirtySync()
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage("Resumed workout"))
+    }
+
+    private suspend fun discardWorkoutInternal(explicitSessionId: String?) {
+        val activeSid = _uiStateFlow.value.sessionState.activeSessionId
+        val targetId = explicitSessionId ?: activeSid ?: return
+        val isActive = targetId == activeSid
+        if (isActive && isWeightCurrentlyEngaged()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Turn weight off before discarding workout"))
+            return
+        }
+        if (isActive) {
+            synchronized(telemetryLock) {
+                finishHolds++
+                finishEpoch++
+                lastAutoLoggedStepKey = null
+                loggedAwaitingAdvance = null
+                pendingAttachmentResend = null
+                lifterAttachmentPick = null
+                bumpWeightIntent()
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = null,
+                        routineSteps = emptyList(),
+                        currentStepIdx = 0,
+                        sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
+                    )
+                }
+            }
+            cancelAutoComplete()
+        }
+        val discarded = try {
+            if (isActive) {
+                disableWeight()
+                skipRestTimer()
+            }
+            runCatching { localEngine.discardSession(targetId) }.getOrDefault(false)
+        } finally {
+            if (isActive) {
+                synchronized(telemetryLock) {
+                    autoCompleteTimer.discardReps()
+                    autoCompleteFired = null
+                    autoCompleteTickSec = 0
+                    finishHolds--
+                }
+            }
+            _uiStateFlow.update {
+                it.copy(
+                    autoCompleteCountdown = if (isActive) null else it.autoCompleteCountdown,
+                    sessionState = localEngine.getSessionState()
+                )
+            }
+        }
+        if (isActive) resetSetReps()
+        if (discarded) {
+            dropSummaryPrReads(targetId)
+            _uiStateFlow.value.activeUser?.id?.let { uid ->
+                runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
+                    if (_uiStateFlow.value.activeUser?.id == uid) {
+                        _uiStateFlow.update { it.copy(recentSessions = sessions) }
+                    }
+                }
+                runCatching { localEngine.getPrs(uid) }.onSuccess { prs ->
+                    if (_uiStateFlow.value.activeUser?.id == uid) {
+                        _uiStateFlow.update { it.copy(prs = prs) }
+                    }
+                }
+            }
+            notifyDirtySync()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Workout discarded"))
+        }
+    }
+
+    sealed class RemotePause {
+        data class Paused(val session: WorkoutSession, val pausedWorkout: com.swonal.kiosk.model.PausedWorkoutSummary?) : RemotePause()
+        object NotFound : RemotePause()
+        data class Refused(val reason: RemoteRefusal) : RemotePause()
+    }
+
+    sealed class RemoteResume {
+        data class Resumed(val data: com.swonal.kiosk.db.SwonalDatabase.ResumedSessionData) : RemoteResume()
+        object NotFound : RemoteResume()
+        object CheckpointChanged : RemoteResume()
+        data class Refused(val reason: RemoteRefusal) : RemoteResume()
+    }
+
+    sealed class RemoteDiscard {
+        object Discarded : RemoteDiscard()
+        object NotFound : RemoteDiscard()
+        data class Refused(val reason: RemoteRefusal) : RemoteDiscard()
+    }
+
+    suspend fun pauseSessionUnlessLoaded(sessionId: String, stepIndex: Int?, exerciseId: String?): RemotePause {
+        var wasOwned = false
+        var resolvedStepIndex = stepIndex
+        var resolvedExerciseId = exerciseId
+        val refusal = synchronized(telemetryLock) {
+            val owned = isShownSession(sessionId)
+            wasOwned = owned
+            if (owned) {
+                remoteChangeRefusal()?.let { return@synchronized it }
+                val ui = _uiStateFlow.value
+                if (resolvedStepIndex == null && ui.routineSteps.isNotEmpty()) {
+                    resolvedStepIndex = ui.currentStepIdx
+                }
+                if (resolvedExerciseId == null || (stepIndex == null && ui.routineSteps.isNotEmpty())) {
+                    resolvedExerciseId = ui.currentStep?.exerciseId ?: ui.activeExerciseId ?: resolvedExerciseId
+                }
+            }
+            null
+        }
+        if (refusal != null) return RemotePause.Refused(refusal)
+        val result = localEngine.pauseSession(sessionId, resolvedStepIndex, resolvedExerciseId) ?: return RemotePause.NotFound
+        synchronized(telemetryLock) {
+            val currentEngineSid = localEngine.getSessionState().activeSessionId
+            val currentUiSid = _uiStateFlow.value.sessionState.activeSessionId
+            val stillSameOrCleared = (currentEngineSid == null || currentEngineSid == sessionId) &&
+                (currentUiSid == null || currentUiSid == sessionId)
+            if (wasOwned && stillSameOrCleared) {
+                lastAutoLoggedStepKey = null
+                loggedAwaitingAdvance = null
+                pendingAttachmentResend = null
+                lifterAttachmentPick = null
+                bumpWeightIntent()
+                cancelAutoCompleteLocked()
+                resetSetRepsLocked()
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = null,
+                        routineSteps = emptyList(),
+                        currentStepIdx = 0,
+                        autoCompleteCountdown = null,
+                        sessionState = localEngine.getSessionState()
+                    )
+                }
+            } else {
+                _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+            }
+        }
+        return RemotePause.Paused(result.first, result.second)
+    }
+
+    suspend fun resumeSessionUnlessLoaded(sessionId: String): RemoteResume {
+        val refusal = synchronized(telemetryLock) { remoteChangeRefusal() }
+        if (refusal != null) return RemoteResume.Refused(refusal)
+        val request = exerciseChangeSeq.incrementAndGet()
+        val peeked = localEngine.peekPausedSession(sessionId) ?: return RemoteResume.NotFound
+        val tpl = peeked.template ?: peeked.session.templateId?.let { id ->
+            _uiStateFlow.value.templates.firstOrNull { it.id == id }
+        }
+        val steps = tpl?.let { t ->
+            val blocks = t.blocks.ifEmpty {
+                runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(t.blocksJson) }.getOrDefault(emptyList())
+            }
+            Units.flattenTemplateBlocks(blocks, Units.oneSideLookup(_uiStateFlow.value.exercises))
+        }.orEmpty()
+        val clampedIdx = if (steps.isNotEmpty()) {
+            (peeked.stepIndex ?: 0).coerceIn(0, steps.lastIndex)
+        } else {
+            0
+        }
+        val step = steps.getOrNull(clampedIdx)
+        val resumeExerciseId = step?.exerciseId ?: peeked.exerciseId
+        val uid = peeked.session.userId.ifBlank { _uiStateFlow.value.activeUser?.id.orEmpty() }
+        if (uid.isNotBlank()) loadPreferredAccessories(listOf(uid))
+        val prs0 = if (step != null && uid.isNotBlank() && step.autoWeight && (autoAdjustFor(uid) || step.programLoadPct != null)) {
+            runCatchingCancellable { localEngine.getPrs(uid) }.getOrNull()
+        } else null
+        val ex0 = resumeExerciseId?.let { exId -> _uiStateFlow.value.exercises.firstOrNull { it.id == exId } }
+        val freeLiftPrs = if (step == null && ex0 != null) {
+            if (uid.isNotBlank()) runCatchingCancellable { localEngine.getPrs(uid) }.getOrNull()
+            else _uiStateFlow.value.prs
+        } else null
+        var sendResult = MotorSend.SENT
+        var refusalInSend: RemoteRefusal? = null
+        var prevMotorLoad: MotorLoadSnapshot? = null
+        resumeInFlightCount.incrementAndGet()
+        try {
+            val setupOk = synchronized(telemetryLock) {
+                if (exerciseChangeSeq.get() != request || loadBlockedNow()) return@synchronized false
+                val blocked = remoteChangeRefusal()
+                if (blocked != null) {
+                    refusalInSend = blocked
+                    return@synchronized false
+                }
+                prevMotorLoad = snapshotCurrentMotorLoadLocked()
+                val nextUi = _uiStateFlow.value.let {
+                    it.copy(
+                        activeTemplateName = if (steps.isNotEmpty()) tpl?.name else null,
+                        routineSteps = steps,
+                        currentStepIdx = clampedIdx,
+                        freeLiftSide = if (steps.isNotEmpty()) FreeLiftSide() else it.freeLiftSide,
+                        activeExerciseId = resumeExerciseId ?: it.activeExerciseId
+                    )
+                }
+                val sent = withNoticeBarMove({ nextUi.activeBarMove }) {
+                    if (step != null) {
+                        val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step, uid) }
+                        sendResult = sendAttachmentAndWeight(accessory, loadFor = step.exerciseId, disengageIfRefused = false) {
+                            setWeightTracked(
+                                routineStepWeightLocked(uid, step, prs0), step.mode, step.modifierPct,
+                                allowWhileEngaged = false, owedIfLinkLost = false
+                            )
+                        }
+                        sendResult == MotorSend.SENT
+                    } else if (ex0 != null) {
+                        val pr = freeLiftPrs?.firstOrNull { it.exerciseId == ex0.id }
+                        val suggested = if (pr != null && pr.maxWeightLb > 0) {
+                            (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+                                .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
+                        } else null
+                        val now = _uiStateFlow.value
+                        val settings = freeLiftSettingsLocked(uid.ifBlank { now.activeUser?.id }, ex0, suggested)
+                        sendResult = sendAttachmentAndWeight(now.accessoryFor(ex0), loadFor = ex0.id, disengageIfRefused = false) {
+                            sendFreeLiftLoad(settings)
+                        }
+                        sendResult == MotorSend.SENT
+                    } else {
+                        true
+                    }
+                }
+                if (!sent) {
+                    restoreChangeDeclaration()
+                    syncOffTonalHoldLocked()
+                    return@synchronized false
+                }
+                true
+            }
+            if (!setupOk) {
+                val reason = refusalInSend ?: if (isWeightCurrentlyEngaged()) {
+                    RemoteRefusal.WEIGHT_ON
+                } else {
+                    RemoteRefusal.WEIGHT_STATE_UNKNOWN
+                }
+                return RemoteResume.Refused(reason)
+            }
+            if (exerciseChangeSeq.get() != request) {
+                return RemoteResume.Refused(
+                    if (isWeightCurrentlyEngaged()) RemoteRefusal.WEIGHT_ON else RemoteRefusal.WEIGHT_STATE_UNKNOWN
+                )
+            }
+            val resumeResult = try {
+                localEngine.resumeSessionChecked(sessionId, expectedCheckpoint = peeked.checkpoint)
+            } catch (t: Throwable) {
+                synchronized(telemetryLock) {
+                    if (exerciseChangeSeq.get() == request) {
+                        restorePreviousMotorLoadLocked(prevMotorLoad)
+                    }
+                }
+                throw t
+            }
+            val resumed = when (resumeResult) {
+                is com.swonal.kiosk.db.SwonalDatabase.ResumeSessionResult.Resumed -> resumeResult.data
+                com.swonal.kiosk.db.SwonalDatabase.ResumeSessionResult.CheckpointChanged -> {
+                    synchronized(telemetryLock) {
+                        if (exerciseChangeSeq.get() == request) {
+                            restorePreviousMotorLoadLocked(prevMotorLoad)
+                        }
+                    }
+                    runCatching { localEngine.refreshPausedWorkout() }
+                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+                    return RemoteResume.CheckpointChanged
+                }
+                com.swonal.kiosk.db.SwonalDatabase.ResumeSessionResult.NotFound -> {
+                    synchronized(telemetryLock) {
+                        if (exerciseChangeSeq.get() == request) {
+                            restorePreviousMotorLoadLocked(prevMotorLoad)
+                        }
+                    }
+                    return RemoteResume.NotFound
+                }
+            }
+            val published = synchronized(telemetryLock) {
+                if (exerciseChangeSeq.get() != request) return@synchronized false
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = if (steps.isNotEmpty()) tpl?.name else null,
+                        routineSteps = steps,
+                        currentStepIdx = clampedIdx,
+                        freeLiftSide = if (steps.isNotEmpty()) FreeLiftSide() else it.freeLiftSide,
+                        activeExerciseId = resumeExerciseId ?: it.activeExerciseId,
+                        sessionState = localEngine.getSessionState()
+                    )
+                }
+                syncOffTonalHoldLocked()
+                appliedExerciseChangeSeq = request
+                lastAutoLoggedStepKey = null
+                loggedAwaitingAdvance = null
+                dropPendingAutoCompleteFire()
+                noteChangeAttachment()
+                pendingAttachmentResend = null
+                lifterAttachmentPick = null
+                bumpWeightIntent()
+                cancelAutoCompleteLocked()
+                setRepTracker.onSetKey(setKeyOf(_uiStateFlow.value))
+                resetSetRepsLocked()
+                true
+            }
+            if (!published) {
+                if (localEngine.getSessionState().activeSessionId == sessionId) {
+                    runCatching { localEngine.pauseSession(sessionId, peeked.stepIndex, peeked.exerciseId) }
+                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+                }
+                return RemoteResume.Refused(
+                    if (isWeightCurrentlyEngaged()) RemoteRefusal.WEIGHT_ON else RemoteRefusal.WEIGHT_STATE_UNKNOWN
+                )
+            }
+            return RemoteResume.Resumed(resumed)
+        } finally {
+            resumeInFlightCount.decrementAndGet()
+        }
+    }
+
+    suspend fun discardSessionUnlessLoaded(sessionId: String): RemoteDiscard {
+        var wasOwned = false
+        val refusal = synchronized(telemetryLock) {
+            val owned = isShownSession(sessionId)
+            wasOwned = owned
+            if (owned) remoteChangeRefusal() else null
+        }
+        if (refusal != null) return RemoteDiscard.Refused(refusal)
+        val discarded = localEngine.discardSession(sessionId)
+        if (!discarded) return RemoteDiscard.NotFound
+        synchronized(telemetryLock) {
+            val currentEngineSid = localEngine.getSessionState().activeSessionId
+            val currentUiSid = _uiStateFlow.value.sessionState.activeSessionId
+            val stillSameOrCleared = (currentEngineSid == null || currentEngineSid == sessionId) &&
+                (currentUiSid == null || currentUiSid == sessionId)
+            if (wasOwned && stillSameOrCleared) {
+                lastAutoLoggedStepKey = null
+                loggedAwaitingAdvance = null
+                pendingAttachmentResend = null
+                lifterAttachmentPick = null
+                bumpWeightIntent()
+                cancelAutoCompleteLocked()
+                resetSetRepsLocked()
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = null,
+                        routineSteps = emptyList(),
+                        currentStepIdx = 0,
+                        autoCompleteCountdown = null,
+                        sessionState = localEngine.getSessionState()
+                    )
+                }
+            } else {
+                _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+            }
+        }
+        dropSummaryPrReads(sessionId)
+        return RemoteDiscard.Discarded
     }
 
     /** Under telemetryLock, serialize session publication with attachment and weight delivery. */
