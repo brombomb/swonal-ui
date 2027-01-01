@@ -98,6 +98,7 @@ export function evaluatePrAchievements(input: EvaluatePrInput): PrAchievement[] 
   let best1Rm = 0;
   let bestWeight = 0;
   let bestReps = 0;
+  let bestRepsWeightLb = 0;
   let bestVolume = 0;
 
   for (const s of priorSets) {
@@ -110,7 +111,13 @@ export function evaluatePrAchievements(input: EvaluatePrInput): PrAchievement[] 
         : s.weightLb * s.repsCompleted;
     if (s1Rm > best1Rm) best1Rm = s1Rm;
     if (s.weightLb > bestWeight) bestWeight = s.weightLb;
-    if (s.repsCompleted > bestReps) bestReps = s.repsCompleted;
+    if (
+      s.repsCompleted > bestReps ||
+      (s.repsCompleted === bestReps && s.weightLb > bestRepsWeightLb)
+    ) {
+      bestReps = s.repsCompleted;
+      bestRepsWeightLb = s.weightLb;
+    }
     if (sVol > bestVolume) bestVolume = sVol;
   }
 
@@ -163,7 +170,7 @@ export function evaluatePrAchievements(input: EvaluatePrInput): PrAchievement[] 
     });
   }
 
-  if (hasPriorSets && repsCompleted > bestReps) {
+  if (hasPriorSets && repsCompleted > bestReps && safeWeight >= bestRepsWeightLb - EPS) {
     out.push({
       type: 'max_reps',
       value: repsCompleted,

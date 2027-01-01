@@ -8,6 +8,7 @@ import {
   dismissCurrentPrNotification,
   enqueuePrNotification,
   formatPrNotification,
+  hasExplicitPrAchievements,
   parsePrAchievements,
 } from '../src/client/src/utils/prNotifications';
 
@@ -93,6 +94,48 @@ describe('evaluatePrAchievements (server)', () => {
       unit: 'reps',
       firstTime: false,
     });
+  });
+
+  it('uses weight-aware comparison for weighted rep PRs while keeping bodyweight rep-only', () => {
+    const sameWeightMoreReps = evaluatePrAchievements({
+      weightLb: 100,
+      repsCompleted: 6,
+      priorSets: [{ weightLb: 100, repsCompleted: 5, volumeLb: 500 }],
+    });
+    expect(sameWeightMoreReps.map((a) => a.type)).toContain('max_reps');
+    expect(sameWeightMoreReps.find((a) => a.type === 'max_reps')).toEqual({
+      type: 'max_reps',
+      value: 6,
+      previousBest: 5,
+      delta: 1,
+      unit: 'reps',
+      firstTime: false,
+    });
+
+    const lighterWeightMoreReps = evaluatePrAchievements({
+      weightLb: 50,
+      repsCompleted: 6,
+      priorSets: [{ weightLb: 100, repsCompleted: 5, volumeLb: 500 }],
+    });
+    expect(lighterWeightMoreReps.map((a) => a.type)).not.toContain('max_reps');
+    expect(lighterWeightMoreReps).toEqual([]);
+
+    const bodyweightMoreReps = evaluatePrAchievements({
+      weightLb: 0,
+      repsCompleted: 16,
+      bodyweight: true,
+      priorSets: [{ weightLb: 0, repsCompleted: 15, volumeLb: 0 }],
+    });
+    expect(bodyweightMoreReps).toEqual([
+      {
+        type: 'max_reps',
+        value: 16,
+        previousBest: 15,
+        delta: 1,
+        unit: 'reps',
+        firstTime: false,
+      },
+    ]);
   });
 
   it('detects standalone set volume PR when 1RM, max weight, and max reps are not beaten', () => {
@@ -237,9 +280,14 @@ describe('formatPrNotification (client)', () => {
     expect(item!.previousBestText).toBe('Prev 41 kg');
   });
 
-  it('parses prAchievements defensively and builds fallback when omitted', () => {
+  it('parses prAchievements defensively and distinguishes explicit empty arrays from omitted legacy fields', () => {
     expect(parsePrAchievements(null)).toEqual([]);
     expect(parsePrAchievements({ prAchievements: [{ type: 'invalid', value: 10, unit: 'lb' }] })).toEqual([]);
+    expect(hasExplicitPrAchievements({ prAchievements: [] })).toBe(true);
+    expect(hasExplicitPrAchievements({ newPr: true })).toBe(false);
+    expect(hasExplicitPrAchievements({ prAchievements: null })).toBe(false);
+    expect(hasExplicitPrAchievements(null)).toBe(false);
+
     const parsed = parsePrAchievements({
       prAchievements: [
         { type: 'set_volume', value: 800, previousBest: 700, delta: 100, unit: 'lb', firstTime: false },
@@ -250,6 +298,40 @@ describe('formatPrNotification (client)', () => {
 
     const fallback = buildFallbackPrAchievement(55, 8, 50, 60);
     expect(fallback.map((a) => a.type)).toEqual(['one_rep_max', 'max_weight']);
+  });
+
+  it('does not treat unavailable legacy history as a first record', () => {
+    // Omitted priors (e.g. legacy WS broadcast without prior history) -> neutral NEW PR, not FIRST RECORD
+    const unknownHistory = buildFallbackPrAchievement(80, 2);
+    expect(unknownHistory).toHaveLength(1);
+    expect(unknownHistory[0].firstTime).toBe(false);
+    expect(unknownHistory[0].previousBest).toBeNull();
+    const formattedUnknown = formatPrNotification({
+      id: 'set-unknown',
+      exerciseName: 'Bench Press',
+      achievements: unknownHistory,
+      unit: 'LB',
+    });
+    expect(formattedUnknown!.deltaText).toBe('NEW PR');
+    expect(formattedUnknown!.previousBestText).toBeNull();
+
+    // With priors (75 lb × 20 -> 125 1RM), 80 lb × 2 breaks only max_weight
+    const withPriors = buildFallbackPrAchievement(80, 2, 75, 125);
+    expect(withPriors.map((a) => a.type)).toEqual(['max_weight']);
+    expect(withPriors[0].firstTime).toBe(false);
+    expect(withPriors[0].previousBest).toBe(75);
+    expect(withPriors[0].delta).toBe(5);
+
+    // Explicit null priors (confirmed no prior record) -> FIRST RECORD
+    const confirmedFirst = buildFallbackPrAchievement(50, 8, null, null);
+    expect(confirmedFirst[0].firstTime).toBe(true);
+    const formattedFirst = formatPrNotification({
+      id: 'set-confirmed-first',
+      exerciseName: 'Bench Press',
+      achievements: confirmedFirst,
+      unit: 'LB',
+    });
+    expect(formattedFirst!.deltaText).toBe('FIRST RECORD');
   });
 });
 

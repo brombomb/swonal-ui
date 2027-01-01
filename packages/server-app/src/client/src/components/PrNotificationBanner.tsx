@@ -41,7 +41,7 @@ export const PrNotificationBanner: React.FC<PrNotificationBannerProps> = ({
 
   return (
     <div
-      className={`fixed ${topOffsetClassName} left-1/2 -translate-x-1/2 z-40 pointer-events-none w-[calc(100%-2rem)] max-w-xl px-1`}
+      className={`fixed ${topOffsetClassName} left-1/2 -translate-x-1/2 z-40 pointer-events-none w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-xl px-0.5 sm:px-1`}
       role="status"
       aria-live="polite"
       aria-atomic="true"
@@ -61,7 +61,7 @@ export const PrNotificationBanner: React.FC<PrNotificationBannerProps> = ({
           entered ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-4 scale-95'
         }`}
         style={{
-          backgroundColor: 'var(--bg-card)',
+          backgroundColor: 'var(--bg-surface-solid)',
           borderColor: accent,
           boxShadow: '0 14px 36px rgba(0, 0, 0, 0.35), 0 0 24px var(--accent-glow)',
         }}
@@ -69,84 +69,87 @@ export const PrNotificationBanner: React.FC<PrNotificationBannerProps> = ({
         {/* Top accent shimmer bar */}
         <div className="h-1 w-full" style={{ backgroundColor: accent }} />
 
-        <div className="flex items-center gap-3.5 px-4 py-3.5">
+        <div className="flex items-start sm:items-center gap-2.5 sm:gap-3.5 px-3 py-2.5 sm:px-4 sm:py-3.5">
           {/* Trophy icon medallion */}
           <div
-            className="shrink-0 w-12 h-12 rounded-xl flex items-center justify-center shadow-inner"
+            className="shrink-0 w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shadow-inner"
             style={{ backgroundColor: accent, color: accentText }}
           >
-            <Trophy size={24} strokeWidth={2.4} />
+            <Trophy size={22} strokeWidth={2.4} />
           </div>
 
-          {/* Center: PR type badges, exercise name, previous best */}
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
-              <span
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider"
-                style={{ backgroundColor: accent, color: accentText }}
-              >
-                <Sparkles size={10} />
-                {notification.badgeText}
-              </span>
-              {notification.secondaryBadges.map((badge) => (
+          {/* Content: stacks on narrow phones (320px+) so exercise name and bar-move values stay readable */}
+          <div className="min-w-0 flex-1 flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+            {/* PR type badges, exercise name, previous best */}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
                 <span
-                  key={badge}
-                  className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border"
-                  style={{
-                    borderColor: 'var(--border-subtle)',
-                    color: 'var(--accent-ink)',
-                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider"
+                  style={{ backgroundColor: accent, color: accentText }}
                 >
-                  +{badge}
+                  <Sparkles size={10} />
+                  {notification.badgeText}
                 </span>
-              ))}
-              {notification.lifterName && (
-                <span
-                  className="text-[11px] font-bold uppercase tracking-wide truncate"
+                {notification.secondaryBadges.map((badge) => (
+                  <span
+                    key={badge}
+                    className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider border"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--accent-ink)',
+                    }}
+                  >
+                    +{badge}
+                  </span>
+                ))}
+                {notification.lifterName && (
+                  <span
+                    className="text-[11px] font-bold uppercase tracking-wide truncate max-w-full"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    · {notification.lifterName}
+                  </span>
+                )}
+              </div>
+
+              <div
+                className="text-sm sm:text-base font-black leading-tight break-words sm:truncate"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {notification.exerciseName}
+              </div>
+
+              {notification.previousBestText && (
+                <div
+                  className="text-xs font-semibold tabular-nums mt-0.5 truncate"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  · {notification.lifterName}
-                </span>
+                  {notification.previousBestText}
+                </div>
               )}
             </div>
 
-            <div
-              className="text-base font-black leading-tight truncate"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              {notification.exerciseName}
-            </div>
-
-            {notification.previousBestText && (
+            {/* New record value + Delta pill (yields width on narrow viewports so exercise name stays readable) */}
+            <div className="min-w-0 max-w-full flex flex-wrap items-baseline gap-x-2 gap-y-1 sm:flex-col sm:items-end sm:text-right sm:shrink sm:max-w-[48%]">
               <div
-                className="text-xs font-semibold tabular-nums mt-0.5"
-                style={{ color: 'var(--text-muted)' }}
+                className="text-base sm:text-xl font-mono font-black tabular-nums leading-tight break-words"
+                style={{ color: 'var(--accent-ink)' }}
               >
-                {notification.previousBestText}
+                {notification.valueText}
               </div>
-            )}
-          </div>
-
-          {/* Right: New record value + Delta pill */}
-          <div className="shrink-0 text-right flex flex-col items-end gap-1">
-            <div
-              className="text-xl font-mono font-black tabular-nums leading-none"
-              style={{ color: 'var(--accent-ink)' }}
-            >
-              {notification.valueText}
+              <span
+                className="inline-flex items-center max-w-full px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] font-mono font-black tabular-nums tracking-tight whitespace-normal sm:whitespace-nowrap"
+                style={{ backgroundColor: accent, color: accentText }}
+              >
+                {notification.deltaText}
+              </span>
             </div>
-            <span
-              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono font-black tabular-nums tracking-tight"
-              style={{ backgroundColor: accent, color: accentText }}
-            >
-              {notification.deltaText}
-            </span>
           </div>
 
           {/* Subtle close affordance */}
           <span
             aria-hidden="true"
-            className="shrink-0 p-1 rounded-lg opacity-55 hover:opacity-100 transition-opacity"
+            className="shrink-0 self-start sm:self-center p-1 rounded-lg opacity-55 hover:opacity-100 transition-opacity"
             style={{ color: 'var(--text-muted)' }}
           >
             <X size={16} />

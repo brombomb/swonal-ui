@@ -2755,7 +2755,7 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Pelotonal-style non-blocking PR celebration banner pinned to upper stage (never obscures dial / WEIGHT OFF) -->
+    <!-- Pelotonal-style non-blocking PR celebration banner pinned to upper stage (never obscures dial / WEIGHT OFF, and suppressed whenever any warning in warningStack is visible) -->
     <com.swonal.kiosk.ui.views.PrNotificationBannerView
         android:id="@+id/prNotificationBanner"
         android:layout_width="match_parent"

@@ -92,6 +92,42 @@ class PrNotificationModelTest {
     }
 
     @Test
+    fun `evaluator uses weight-aware comparison for weighted rep PRs and keeps bodyweight rep-only`() {
+        val sameWeightMoreReps = PrAchievementEvaluator.evaluate(
+            weightLb = 100.0,
+            repsCompleted = 6,
+            priorSets = listOf(PriorSetSample(weightLb = 100.0, repsCompleted = 5, volumeLb = 500.0))
+        )
+        assertTrue(sameWeightMoreReps.any { it.type == "max_reps" })
+        val repPr = sameWeightMoreReps.first { it.type == "max_reps" }
+        assertEquals(6.0, repPr.value)
+        assertEquals(5.0, repPr.previousBest)
+        assertEquals(1.0, repPr.delta)
+        assertFalse(repPr.firstTime)
+
+        val lighterWeightMoreReps = PrAchievementEvaluator.evaluate(
+            weightLb = 50.0,
+            repsCompleted = 6,
+            priorSets = listOf(PriorSetSample(weightLb = 100.0, repsCompleted = 5, volumeLb = 500.0))
+        )
+        assertTrue(lighterWeightMoreReps.none { it.type == "max_reps" })
+        assertTrue(lighterWeightMoreReps.isEmpty())
+
+        val bodyweightMoreReps = PrAchievementEvaluator.evaluate(
+            weightLb = 0.0,
+            repsCompleted = 16,
+            bodyweight = true,
+            priorSets = listOf(PriorSetSample(weightLb = 0.0, repsCompleted = 15, volumeLb = 0.0))
+        )
+        assertEquals(1, bodyweightMoreReps.size)
+        assertEquals("max_reps", bodyweightMoreReps[0].type)
+        assertEquals(16.0, bodyweightMoreReps[0].value)
+        assertEquals(15.0, bodyweightMoreReps[0].previousBest)
+        assertEquals(1.0, bodyweightMoreReps[0].delta)
+        assertFalse(bodyweightMoreReps[0].firstTime)
+    }
+
+    @Test
     fun `evaluator uses storedFallback when no prior sets exist`() {
         val result = PrAchievementEvaluator.evaluate(
             weightLb = 55.0,
@@ -196,6 +232,18 @@ class PrNotificationModelTest {
         assertEquals("14 reps", repItem.valueText)
         assertEquals("NEW PR \u00B7 +3 reps", repItem.deltaText)
         assertEquals("Prev 11 reps", repItem.previousBestText)
+
+        val unknownHistoryItem = PrNotificationFormatter.format(
+            id = "set-unknown",
+            exerciseName = "Bench Press",
+            achievements = listOf(
+                PrAchievementDto("max_weight", 80.0, null, null, "lb", false)
+            ),
+            unit = "LB"
+        )
+        assertNotNull(unknownHistoryItem)
+        assertEquals("NEW PR", unknownHistoryItem!!.deltaText)
+        assertNull(unknownHistoryItem.previousBestText)
     }
 
     @Test

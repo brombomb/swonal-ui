@@ -1617,9 +1617,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         style={{ backgroundColor: 'var(--accent-muted)' }}
       />
 
-      {/* Pelotonal-style non-blocking PR celebration banner pinned below header (never obscures weight controls) */}
+      {/* Pelotonal-style non-blocking PR celebration banner pinned below header (deferred while weight is engaged so sticky WEIGHT OFF is never obstructed) */}
       <PrNotificationBanner
-        notification={activePrNotification}
+        notification={telemetry.weight_enabled ? null : activePrNotification}
         onDismiss={dismissPrNotification}
         topOffsetClassName="top-16"
       />

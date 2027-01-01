@@ -118,6 +118,7 @@ object PrAchievementEvaluator {
         var best1Rm = 0.0
         var bestWeight = 0.0
         var bestReps = 0
+        var bestRepsWeightLb = 0.0
         var bestVolume = 0.0
 
         for (s in priorSets) {
@@ -131,7 +132,10 @@ object PrAchievementEvaluator {
             }
             if (s1Rm > best1Rm) best1Rm = s1Rm
             if (s.weightLb > bestWeight) bestWeight = s.weightLb
-            if (s.repsCompleted > bestReps) bestReps = s.repsCompleted
+            if (s.repsCompleted > bestReps || (s.repsCompleted == bestReps && s.weightLb > bestRepsWeightLb)) {
+                bestReps = s.repsCompleted
+                bestRepsWeightLb = s.weightLb
+            }
             if (sVol > bestVolume) bestVolume = sVol
         }
 
@@ -183,7 +187,7 @@ object PrAchievementEvaluator {
                 )
             )
         }
-        if (hasPriorSets && repsCompleted > bestReps) {
+        if (hasPriorSets && repsCompleted > bestReps && safeWeight >= bestRepsWeightLb - EPS) {
             out.add(
                 PrAchievementDto(
                     type = PrNotificationType.MAX_REPS.wireType,
@@ -307,8 +311,11 @@ object PrNotificationFormatter {
         val deltaText: String
         val previousBestText: String?
 
-        if (primary.firstTime || primary.previousBest == null) {
+        if (primary.firstTime) {
             deltaText = "FIRST RECORD"
+            previousBestText = null
+        } else if (primary.previousBest == null) {
+            deltaText = "NEW PR"
             previousBestText = null
         } else {
             val displayPrev = displayMetricValue(primary.previousBest, primary.unit, unit, isBarWeight)

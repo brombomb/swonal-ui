@@ -44,6 +44,7 @@ class PrNotificationBannerView @JvmOverloads constructor(
     private var palette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var progressAnimator: ValueAnimator? = null
     private var dismissing = false
+    private var suppressed = false
 
     private val cardContainer: LinearLayout
     private val topAccentBar: View
@@ -237,10 +238,30 @@ class PrNotificationBannerView @JvmOverloads constructor(
         }
     }
 
-    /** Enqueues a PR notification; displays immediately if idle or queues FIFO behind the active one. */
+    /**
+     * Suppresses or restores banner display without losing queued celebrations (e.g. while a motor
+     * safety warning in `warningStack` is visible so `Recover Motor` / `Acknowledge` is never covered).
+     * Zero-allocation no-op when state has not changed (safe to call on the 30 Hz telemetry path).
+     */
+    fun setSuppressed(shouldSuppress: Boolean) {
+        if (suppressed == shouldSuppress) return
+        suppressed = shouldSuppress
+        if (shouldSuppress) {
+            cancelTimersAndAnimations()
+            dismissing = false
+            visibility = View.GONE
+        } else {
+            val active = queue.active
+            if (active != null && visibility != View.VISIBLE) {
+                showItem(active)
+            }
+        }
+    }
+
+    /** Enqueues a PR notification; displays immediately if idle and unsuppressed, or queues FIFO. */
     fun enqueue(item: PrNotificationItem) {
         val becameActive = queue.enqueue(item)
-        if (becameActive) {
+        if (becameActive && !suppressed) {
             showItem(item)
         }
     }
@@ -337,7 +358,7 @@ class PrNotificationBannerView @JvmOverloads constructor(
             .withEndAction {
                 dismissing = false
                 val next = queue.dismissCurrent()
-                if (next != null) {
+                if (next != null && !suppressed) {
                     showItem(next)
                 } else {
                     visibility = View.GONE

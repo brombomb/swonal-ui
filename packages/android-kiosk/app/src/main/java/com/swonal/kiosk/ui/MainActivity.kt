@@ -728,11 +728,13 @@ class MainActivity : AppCompatActivity() {
         }
         if (notice == null || prefs.bootMotorNoticeDismissed) {
             binding.bootMotorNoticeBanner.visibility = View.GONE
+            syncPrBannerWarningSuppression()
             return
         }
         binding.tvBootMotorNoticeTitle.text = notice.title
         binding.tvBootMotorNoticeBody.text = notice.body
         binding.bootMotorNoticeBanner.visibility = View.VISIBLE
+        syncPrBannerWarningSuppression()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -2128,6 +2130,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             is KioskEffect.ShowPrNotification -> if (!repo.uiStateFlow.value.authRequired) {
+                                syncPrBannerWarningSuppression()
                                 binding.prNotificationBanner.enqueue(effect.notification)
                             }
                             is KioskEffect.DismissRepPrompt -> {
@@ -2188,6 +2191,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun hasVisibleMotorWarning(): Boolean =
+        binding.safetyCutoutBanner.visibility == View.VISIBLE ||
+            binding.motorUnreachableBanner.visibility == View.VISIBLE ||
+            binding.bootMotorNoticeBanner.visibility == View.VISIBLE ||
+            binding.startPointBanner.visibility == View.VISIBLE
+
+    /** Keeps `prNotificationBanner` hidden/deferred whenever any motor warning in `warningStack` is visible. */
+    private fun syncPrBannerWarningSuppression() {
+        binding.prNotificationBanner.setSuppressed(hasVisibleMotorWarning())
+    }
+
     /**
      * Shows or hides the "motor software not responding" banner, switches the dial's no-status look
      * ([LoadDialView.setMotorStatusUnknown]) and the hardware status pill's "NO TELEMETRY". The
@@ -2196,6 +2210,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderMotorUnreachable(unreachable: Boolean) {
         binding.motorUnreachableBanner.visibility = if (unreachable) View.VISIBLE else View.GONE
+        syncPrBannerWarningSuppression()
         binding.loadDialView.setMotorStatusUnknown(unreachable)
         // The hardware status pill reads this state too (its key changes, so it redraws).
         renderHardwareStatusPill(app.repository.uiStateFlow.value)
@@ -2210,7 +2225,10 @@ class MainActivity : AppCompatActivity() {
     private fun renderStartPointNotice(frame: TelemetryFrame) {
         val shown = StartPointNotice.isShown(frame, app.repository.motorUnreachableFlow.value)
         val visibility = if (shown) View.VISIBLE else View.GONE
-        if (binding.startPointBanner.visibility != visibility) binding.startPointBanner.visibility = visibility
+        if (binding.startPointBanner.visibility != visibility) {
+            binding.startPointBanner.visibility = visibility
+            syncPrBannerWarningSuppression()
+        }
     }
 
     /** The hardware status pill and its pulsing dot; redraws only when what it shows changed. */
@@ -2247,6 +2265,7 @@ class MainActivity : AppCompatActivity() {
                 binding.safetyCutoutBanner.visibility = View.GONE
             }
         }
+        syncPrBannerWarningSuppression()
     }
 
     private fun renderHardwareStatusPill(ui: KioskUiState) {

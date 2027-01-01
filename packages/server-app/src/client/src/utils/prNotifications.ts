@@ -117,6 +117,16 @@ function formatMetricWithUnit(
   return `${formatNumber(value)} ${suffix}`;
 }
 
+/**
+ * Returns true when the payload explicitly includes a `prAchievements` array (even if empty),
+ * indicating a structured-PR-aware server whose empty array is authoritative and must not fall
+ * back to legacy `newPr` synthesis.
+ */
+export function hasExplicitPrAchievements(body: unknown): boolean {
+  if (body === null || typeof body !== 'object') return false;
+  return Array.isArray((body as { prAchievements?: unknown }).prAchievements);
+}
+
 /** Parses `prAchievements` from a POST /sets HTTP body or `set_logged` WS payload safely. */
 export function parsePrAchievements(body: unknown): PrAchievementPayload[] {
   if (body === null || typeof body !== 'object') return [];
@@ -163,8 +173,10 @@ export function formatPrNotification(input: FormatPrNotificationInput): PrNotifi
   let deltaText: string;
   let previousBestText: string | null = null;
 
-  if (primary.firstTime || primary.previousBest === null) {
+  if (primary.firstTime) {
     deltaText = 'FIRST RECORD';
+  } else if (primary.previousBest === null) {
+    deltaText = 'NEW PR';
   } else {
     const displayPrev = displayMetricValue(primary.previousBest, primary.unit, input.unit, barMove);
     const displayDelta =
@@ -201,6 +213,10 @@ export function formatPrNotification(input: FormatPrNotificationInput): PrNotifi
 /**
  * Fallback builder when connected to an older backend that only returns `newPr: true` without
  * `prAchievements`.
+ *
+ * Distinguishes unavailable history (`priorMaxWeightLb === undefined && priorOneRepMaxLb === undefined`)
+ * from a confirmed absence of prior records (`null` / `0`), so unknown history produces a neutral
+ * `NEW PR` rather than a misleading `FIRST RECORD`.
  */
 export function buildFallbackPrAchievement(
   weightLb: number,
@@ -213,6 +229,20 @@ export function buildFallbackPrAchievement(
     repsCompleted <= 1
       ? weightLb
       : Math.round(weightLb * (1 + repsCompleted / 30) * 10) / 10;
+  const historyUnavailable =
+    priorMaxWeightLb === undefined && priorOneRepMaxLb === undefined;
+  if (historyUnavailable) {
+    return [
+      {
+        type: repsCompleted > 1 ? 'one_rep_max' : 'max_weight',
+        value: repsCompleted > 1 ? est1Rm : weightLb,
+        previousBest: null,
+        delta: null,
+        unit: 'lb',
+        firstTime: false,
+      },
+    ];
+  }
   const hasPrior =
     (priorOneRepMaxLb != null && priorOneRepMaxLb > 0) ||
     (priorMaxWeightLb != null && priorMaxWeightLb > 0);
@@ -259,7 +289,7 @@ export function buildFallbackPrAchievement(
           ? Math.round((est1Rm - priorOneRepMaxLb) * 10) / 10
           : null,
       unit: 'lb',
-      firstTime: priorOneRepMaxLb == null,
+      firstTime: false,
     });
   }
   return out;

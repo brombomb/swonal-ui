@@ -13051,7 +13051,21 @@ class SwonalRepository(
                         }
                         countCommitted()
                     }
-                    savedOutcome?.let { publishSavedSet(it.setLog, it.newPr, it.totalVolume, it.prAchievements) }
+                    savedOutcome?.let { outcome ->
+                        publishSavedSet(outcome.setLog, outcome.newPr, outcome.totalVolume, outcome.prAchievements)
+                        emitPrNotification(
+                            ui = ui,
+                            lifter = user,
+                            exerciseId = exercise.id,
+                            exerciseName = exercise.name,
+                            setLog = outcome.setLog,
+                            newPr = outcome.newPr,
+                            firstTime = outcome.firstTime,
+                            previousBestWeightLb = outcome.previousBest?.weightLb,
+                            previousBestReps = outcome.previousBest?.reps,
+                            prAchievements = outcome.prAchievements
+                        )
+                    }
                     notifyDirtySync()
                 }
                 _setsLoggedFlow.update { it + 1 }
@@ -13136,9 +13150,7 @@ class SwonalRepository(
                 celebrationFor(ui, user, exercise.id, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp),
                 resp.setLog.id
             )
-            prNotificationFor(ui, user, exercise.id, exercise.name, resp)?.let { notif ->
-                _effectsFlow.tryEmit(KioskEffect.ShowPrNotification(notif))
-            }
+            emitPrNotification(ui, user, exercise.id, exercise.name, resp)
             awardSet = AwardCelebrations.SetToCheck.of(ui, user, resp.setLog.sessionId, resp.setLog.id, prEvent)
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
@@ -14784,42 +14796,72 @@ class SwonalRepository(
             celebrationFor(ui, lifter, set.exerciseId, exerciseName, accessory, set.weightLb, set.repsCompleted, resp),
             set.id
         )
-        prNotificationFor(ui, lifter, set.exerciseId, exerciseName, resp)?.let { notif ->
-            _effectsFlow.tryEmit(KioskEffect.ShowPrNotification(notif))
-        }
+        emitPrNotification(ui, lifter, set.exerciseId, exerciseName, resp)
         // After the PR's emit, so an award line can only ever follow it.
         awardCelebrations.afterSetLogged(AwardCelebrations.SetToCheck.of(ui, lifter, set.sessionId, set.id, prEvent))
     }
 
-    /** Formats a Pelotonal-style PR banner notification for a logged set (null when no PRs were earned). */
-    private fun prNotificationFor(
+    /** Formats and dispatches a Pelotonal-style PR banner notification for a [SetLogResponse]. */
+    private fun emitPrNotification(
         ui: KioskUiState,
         lifter: User,
         exerciseId: String,
         exerciseName: String,
         resp: SetLogResponse
-    ): PrNotificationItem? {
+    ) {
+        emitPrNotification(
+            ui = ui,
+            lifter = lifter,
+            exerciseId = exerciseId,
+            exerciseName = exerciseName,
+            setLog = resp.setLog,
+            newPr = resp.newPr,
+            firstTime = resp.firstTime,
+            previousBestWeightLb = resp.previousBestWeightLb,
+            previousBestReps = resp.previousBestReps,
+            prAchievements = resp.prAchievements
+        )
+    }
+
+    /**
+     * Shared PR banner dispatcher used by the normal save path, committed-recovery path (when a
+     * post-commit partner lookup throws), and remote/external set-log path.
+     */
+    private fun emitPrNotification(
+        ui: KioskUiState,
+        lifter: User,
+        exerciseId: String,
+        exerciseName: String,
+        setLog: SetLog,
+        newPr: Boolean,
+        firstTime: Boolean,
+        previousBestWeightLb: Double?,
+        previousBestReps: Int?,
+        prAchievements: List<PrAchievementDto>
+    ) {
         val achievements = when {
-            resp.prAchievements.isNotEmpty() -> resp.prAchievements
-            resp.newPr || resp.firstTime -> PrNotificationFormatter.buildFallbackAchievements(
-                weightLb = resp.setLog.weightLb,
-                repsCompleted = resp.setLog.repsCompleted,
-                previousBestWeightLb = resp.previousBestWeightLb,
-                previousBestReps = resp.previousBestReps,
-                firstTime = resp.firstTime
+            prAchievements.isNotEmpty() -> prAchievements
+            newPr || firstTime -> PrNotificationFormatter.buildFallbackAchievements(
+                weightLb = setLog.weightLb,
+                repsCompleted = setLog.repsCompleted,
+                previousBestWeightLb = previousBestWeightLb,
+                previousBestReps = previousBestReps,
+                firstTime = firstTime
             )
             else -> emptyList()
         }
-        if (achievements.isEmpty()) return null
-        return PrNotificationFormatter.format(
-            id = resp.setLog.id,
+        if (achievements.isEmpty()) return
+        PrNotificationFormatter.format(
+            id = setLog.id,
             exerciseName = exerciseName,
             achievements = achievements,
             unit = lifter.weightUnit,
             barMove = BarWeight.isBarMove(exerciseId, ui.exercises),
             lifterName = celebratedLifterName(ui, lifter),
             accentHex = lifter.accentColor
-        )
+        )?.let { notif ->
+            _effectsFlow.tryEmit(KioskEffect.ShowPrNotification(notif))
+        }
     }
 
     /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */
