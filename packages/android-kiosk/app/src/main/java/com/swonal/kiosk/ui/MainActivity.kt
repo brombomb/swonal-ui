@@ -1359,8 +1359,9 @@ class MainActivity : AppCompatActivity() {
         // Rest Timer Controls
         binding.tvTargetReps.setOnClickListener { repo.toggleInterval() }
         binding.tvRestCountdown.setOnClickListener { repo.toggleRestPause() }
-        binding.btnRestAdd15.setOnClickListener { repo.addRestSeconds(15) }
-        binding.btnRestSkip.setOnClickListener { repo.skipRestTimer() }
+        binding.btnRestSkip.setOnClickListener {
+            if (repo.uiStateFlow.value.restOverSeconds != null) repo.endRestOver() else repo.skipRestTimer()
+        }
 
         // Weight Stepper Strip
         binding.btnStepMinusLarge.setOnClickListener {
@@ -1611,7 +1612,6 @@ class MainActivity : AppCompatActivity() {
             binding.btnNextExercise,
             binding.btnCloseFormDemo,
             binding.btnRestoreFormDemo,
-            binding.btnRestAdd15,
             binding.btnRestSkip,
             binding.btnStepMinusLarge,
             binding.btnStepMinusSmall,
@@ -2399,7 +2399,7 @@ class MainActivity : AppCompatActivity() {
             (layoutShowsSymmetry || layoutShowsVelocity)
         // The rest timer takes its spot, except once the weight is on again (the timer still counts). On today's
         // screen that spot is the strip's, which it only gives back to a strip that shows.
-        val showRest = screen.restRule.showsTimer(ui.restSecondsRemaining > 0, frame.weightEnabled, showTelemetry)
+        val showRest = screen.restRule.showsTimer(ui.restSecondsRemaining > 0 || ui.restOverSeconds != null, frame.weightEnabled, showTelemetry)
         val restVis = if (showRest) View.VISIBLE else View.GONE
         if (binding.restTimerOverlay.visibility != restVis) binding.restTimerOverlay.visibility = restVis
         // INVISIBLE keeps the strip's height, so the dial below stays put
@@ -2763,11 +2763,17 @@ class MainActivity : AppCompatActivity() {
 
         // 10. Rest Timer countdown & Atmospheric Edge Glow (shown or hidden by renderTelemetryHotPath, below)
         val restSec = ui.restSecondsRemaining
+        val restOver = ui.restOverSeconds?.takeIf { restSec <= 0 }
         binding.backdropView.setRestTimerActive(restSec > 0)
         if (restSec > 0) {
             binding.tvRestCountdown.text = (if(ui.restPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(restSec)
             binding.tvRestLabel.text = if (ui.restIsSideSwitch && step?.side != null) PerSide.SWITCH_SIDES_LABEL else PerSide.REST_LABEL
+        } else if (restOver != null) {
+            binding.tvRestCountdown.text = "+" + Units.formatCountdown(restOver)
+            binding.tvRestLabel.text = PerSide.REST_OVER_LABEL
         }
+        binding.tvRestSkip.text = if (restOver != null) "Done" else "Skip"
+        binding.tvRestCountdown.isClickable = restOver == null // nothing left to pause
 
         // 11. PR 1RM, PR Celebration & Progressive Overload Badges
         val pr = ui.activeExercisePr
@@ -3660,8 +3666,6 @@ class MainActivity : AppCompatActivity() {
         // Rest Timer
         binding.tvRestLabel.setTextColor(p.textMuted)
         binding.tvRestCountdown.setTextColor(p.accentInk)
-        binding.btnRestAdd15.background = p.elevatedPillDrawable(d, 10f)
-        binding.btnRestAdd15.setTextColor(p.textPrimary)
         binding.btnRestSkip.background = p.accentPillDrawable(d, 10f)
         binding.ivRestSkip.setColorFilter(p.accentTextColor)
         binding.tvRestSkip.setTextColor(p.accentTextColor)

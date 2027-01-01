@@ -17,6 +17,7 @@ object PerSide {
     /** Shown in the rest overlay while the short pause after Side 1 runs. */
     const val SWITCH_SIDES_LABEL = "SWITCH SIDES"
     const val REST_LABEL = "REST TIMER"
+    const val REST_OVER_LABEL = "REST OVER"
 
     /**
      * Shown, until the lifter moves on, once Side 1 is logged and its step is still on screen. It never

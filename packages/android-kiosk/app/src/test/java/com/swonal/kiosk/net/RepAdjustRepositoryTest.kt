@@ -36,6 +36,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -281,6 +283,90 @@ class RepAdjustRepositoryTest {
         repo.toggleRestPause()
         withTimeout(5000) { while (repo.uiStateFlow.value.restPaused) delay(20) }
         assertNotNull(repo.localEngine.getSessionState().restTimerEndsAt)
+    }
+
+    private suspend fun Harness.restAfterASet(seconds: Int) {
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.id == calfId })
+        withTimeout(5000) { while (repo.uiStateFlow.value.activeExerciseId != calfId) delay(20) }
+        repo.logCompletedSet(6)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
+        repo.addRestSeconds(seconds - repo.uiStateFlow.value.restSecondsRemaining)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restSecondsRemaining !in 1..seconds) delay(20) }
+    }
+
+    @Test
+    fun `a rest that runs out counts up until Done or the next lift`() = withRepo {
+        restAfterASet(1)
+        withTimeout(5000) { while ((repo.uiStateFlow.value.restOverSeconds ?: 0) < 1) delay(20) }
+        repo.skipRestTimer()
+        delay(400)
+        assertNotNull(repo.uiStateFlow.value.restOverSeconds, "the web page skips every rest that ends")
+        repo.endRestOver()
+        delay(400)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
+
+        repo.addRestSeconds(1)
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds == null) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":true,"rep_count":0,"accessory":"HANDLES"}""")
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds != null) delay(20) }
+    }
+
+    @Test
+    fun `a rest skipped in its last second doesn't count up`() = withRepo {
+        restAfterASet(1)
+        repo.skipRestTimer()
+        delay(1_600) // past when it would have run out
+        assertEquals(0, repo.uiStateFlow.value.restSecondsRemaining)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
+    }
+
+    /** Runs [change] between two looks at the rest clock, [afterTheEnd] of a running rest or before it; the next look comes after the end. */
+    private suspend fun Harness.betweenTwoLooks(afterTheEnd: Boolean, change: () -> Unit) {
+        restAfterASet(2)
+        val endsAt = repo.uiStateFlow.value.sessionState.restTimerEndsAt!!
+        val stopped = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        repo.beforeRestTickForTest = {
+            stopped.countDown()
+            goOn.await(10, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(stopped.await(5, TimeUnit.SECONDS))
+            assertTrue(System.currentTimeMillis() < endsAt, "the clock was stopped while the rest ran")
+            assertNull(repo.uiStateFlow.value.restOverSeconds)
+            if (!afterTheEnd) change()
+            while (System.currentTimeMillis() <= endsAt) delay(5)
+            if (afterTheEnd) change()
+        } finally {
+            repo.beforeRestTickForTest = null
+            goOn.countDown()
+        }
+    }
+
+    @Test
+    fun `a rest that ran out counts up also when a Companion's skip for it comes first`() = withRepo {
+        betweenTwoLooks(afterTheEnd = true) { repo.skipRestTimer() }
+        withTimeout(5000) { while (repo.uiStateFlow.value.restOverSeconds == null) delay(20) }
+    }
+
+    @Test
+    fun `a rest skipped just before its end doesn't count up when that is noticed after it`() = withRepo {
+        betweenTwoLooks(afterTheEnd = false) { repo.skipRestTimer() }
+        delay(600)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
+    }
+
+    @Test
+    fun `a rest that ran out in another workout doesn't count up in this one`() = withRepo {
+        betweenTwoLooks(afterTheEnd = true) {
+            val other = repo.uiStateFlow.value.sessionState.copy(activeSessionId = "another-workout", restTimerEndsAt = null)
+            SwonalRepository::class.java.declaredMethods.single { it.name == "applyServerSessionState" }
+                .apply { isAccessible = true }.invoke(repo, other, other.activeUserId)
+        }
+        assertEquals("another-workout", repo.uiStateFlow.value.sessionState.activeSessionId)
+        delay(600)
+        assertNull(repo.uiStateFlow.value.restOverSeconds)
     }
 
     @Test
