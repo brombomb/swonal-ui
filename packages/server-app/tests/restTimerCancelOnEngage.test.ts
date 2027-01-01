@@ -254,5 +254,39 @@ describe('Rest timer auto-cancellation on weight engage and set start', () => {
         await offlineSrv.close();
       }
     });
+
+    it('preserves rest timer on redundant offline enable_weight when already engaged', async () => {
+      const offlineSrv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+      const client = await openClient(offlineSrv);
+      try {
+        await until('offline initial session_state', () => client.got.some((m) => m.type === 'session_state'));
+        client.got.length = 0;
+
+        // First engage weight offline.
+        client.ws.send(JSON.stringify({ type: 'enable_weight' }));
+        await until('offline weight engaged', () =>
+          client.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true)
+        );
+
+        // Start a rest timer while weight is already engaged.
+        const endsAt = Date.now() + 60_000;
+        sessionCoordinator.setRestTimer(endsAt);
+        await until('offline rest active', () =>
+          client.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt === endsAt)
+        );
+        client.got.length = 0;
+
+        // Redundant enable_weight while already engaged must preserve the rest timer.
+        client.ws.send(JSON.stringify({ type: 'enable_weight' }));
+        await until('redundant enable telemetry broadcast', () =>
+          client.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true)
+        );
+        expect(sessionCoordinator.getState().restTimerEndsAt).toBe(endsAt);
+        expect(client.got.filter((m) => m.type === 'session_state')).toHaveLength(0);
+      } finally {
+        client.ws.close();
+        await offlineSrv.close();
+      }
+    });
   });
 });

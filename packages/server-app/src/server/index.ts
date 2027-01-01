@@ -1147,18 +1147,19 @@ export async function createSwonalServer(
             };
             broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && (type === 'toggle_weight' || type === 'enable_weight' || type === 'disable_weight')) {
+            const wasEnabled = Boolean(latestTelemetry.weight_enabled);
             const nextEnabled =
               type === 'enable_weight'
                 ? true
                 : type === 'disable_weight'
                   ? false
-                  : !Boolean(latestTelemetry.weight_enabled);
+                  : !wasEnabled;
             latestTelemetry = {
               ...latestTelemetry,
               weight_enabled: nextEnabled,
               applied_resistance_lb: nextEnabled ? Number(latestTelemetry.target_weight_lb ?? 45) : 0,
             };
-            if (nextEnabled) {
+            if (nextEnabled && !wasEnabled) {
               sessionCoordinator.clearRestTimerIfActive();
             }
             broadcastToClients({ ...latestTelemetry, snapshot: true });

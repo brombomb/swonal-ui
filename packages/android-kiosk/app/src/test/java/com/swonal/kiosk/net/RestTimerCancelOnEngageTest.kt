@@ -85,7 +85,8 @@ class RestTimerCancelOnEngageTest {
     private class Harness(
         val repo: SwonalRepository,
         private val daemonSocket: AtomicReference<WebSocket?>,
-        val wsBroadcasts: CopyOnWriteArrayList<JsonObject>
+        val wsBroadcasts: CopyOnWriteArrayList<JsonObject>,
+        val daemonCommands: CopyOnWriteArrayList<JsonObject>
     ) {
         fun daemonSends(json: String) {
             assertTrue(daemonSocket.get()?.send(json) == true, "no daemon socket to send on")
@@ -103,6 +104,7 @@ class RestTimerCancelOnEngageTest {
         }
         val daemon = MockWebServer()
         val daemonSocket = AtomicReference<WebSocket?>(null)
+        val daemonCommands = CopyOnWriteArrayList<JsonObject>()
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 daemonSocket.set(webSocket)
@@ -114,6 +116,7 @@ class RestTimerCancelOnEngageTest {
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                daemonCommands.add(obj)
                 if (obj["type"]?.jsonPrimitive?.content == "ping") webSocket.send("""{"type":"pong"}""")
             }
         }
@@ -150,7 +153,7 @@ class RestTimerCancelOnEngageTest {
                 withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
                 repo.start()
                 withTimeout(5_000) { while (repo.uiStateFlow.value.exercises.isEmpty()) delay(20) }
-                Harness(repo, daemonSocket, broadcasts).body()
+                Harness(repo, daemonSocket, broadcasts, daemonCommands).body()
             }
         } finally {
             collectJob.cancel()
@@ -296,7 +299,13 @@ class RestTimerCancelOnEngageTest {
         assertNotNull(endsAt)
 
         // Command alone defers cancellation until confirmed non-held telemetry arrives.
+        daemonCommands.clear()
         repo.toggleWeight()
+        withTimeout(5_000) {
+            while (daemonCommands.none { it["type"]?.jsonPrimitive?.content == "enable_weight" }) {
+                delay(20)
+            }
+        }
         assertEquals(endsAt, repo.localEngine.getSessionState().restTimerEndsAt)
 
         daemonSends("""{"type":"telemetry","weight_enabled":true,"rep_count":0,"accessory":"HANDLES"}""")
