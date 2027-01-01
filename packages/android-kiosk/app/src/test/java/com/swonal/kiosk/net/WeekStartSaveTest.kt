@@ -228,7 +228,7 @@ class WeekStartSaveTest {
         val mediaDir = Files.createTempDirectory("swonal-week-start-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo,
-            port = 0,
+            hostname = "127.0.0.1", port = 0,
             mediaDir = mediaDir,
             webAssetOpener = { null },
             mediaAssetOpener = { null }

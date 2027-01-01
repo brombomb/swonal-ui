@@ -68,8 +68,13 @@ class EmbeddedSwonalServer(
     private val allowTestRemoteIpHeader: Boolean = false,
     val caCertPemProvider: (() -> String?)? = null,
     private val secureCompanion: Boolean = false,
-    private val authSessions: ConcurrentHashMap<String, AuthSession> = ConcurrentHashMap()
-) : NanoWSD("0.0.0.0", port) {
+    private val authSessions: ConcurrentHashMap<String, AuthSession> = ConcurrentHashMap(),
+    /**
+     * Every address, for phones. Tests listen on 127.0.0.1 alone: with port 0 on every address, macOS can give a
+     * port that another program (an IDE, a dev server) holds on 127.0.0.1, and the test's requests go to that one.
+     */
+    hostname: String = "0.0.0.0"
+) : NanoWSD(hostname, port) {
 
     data class AuthSession(val expiresAt: Long, val generation: Long)
 

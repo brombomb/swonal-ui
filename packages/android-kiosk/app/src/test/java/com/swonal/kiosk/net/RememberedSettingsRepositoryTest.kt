@@ -1413,7 +1413,7 @@ class RememberedSettingsRepositoryTest {
     private fun postSet(sessionId: String, userId: String, exerciseId: String, weightLb: Double): kotlinx.serialization.json.JsonObject {
         val mediaDir = Files.createTempDirectory("swonal-remembered-media-").toFile()
         val server = com.swonal.kiosk.server.EmbeddedSwonalServer(
-            repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
+            repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
         )
         server.startServer()
         try {

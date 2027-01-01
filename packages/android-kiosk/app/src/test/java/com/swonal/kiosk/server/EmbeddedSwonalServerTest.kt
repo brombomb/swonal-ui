@@ -131,7 +131,7 @@ class EmbeddedSwonalServerTest {
             localDbPath = ":memory:",
             secretCipherOverride = PlaintextTestCipher
         )
-        val server = EmbeddedSwonalServer(repo, 0, tempDir, { null }, { null }, secureCompanion = true)
+        val server = EmbeddedSwonalServer(repo, 0, tempDir, { null }, { null }, secureCompanion = true, hostname = "127.0.0.1")
         val executor = Executors.newFixedThreadPool(2)
         try {
             val material = LocalTlsCertManager(tempDir).createMaterial(emptyList())
@@ -208,7 +208,7 @@ class EmbeddedSwonalServerTest {
             ca: () -> String?
         ) = EmbeddedSwonalServer(
             repo, port, tempDir, { null }, { null }, allowTestRemoteIpHeader = true,
-            caCertPemProvider = ca, secureCompanion = secure, authSessions = sessions
+            caCertPemProvider = ca, secureCompanion = secure, authSessions = sessions, hostname = "127.0.0.1"
         )
         var httpsPort = 0
         val listener = LocalHttpsListener(LocalTlsCertManager(tempDir)) { material, sessions ->
@@ -409,7 +409,7 @@ class EmbeddedSwonalServerTest {
         repo.useLegacyWeightRangeForTest()
         val server = EmbeddedSwonalServer(
             repo = repo,
-            port = 0,
+            hostname = "127.0.0.1", port = 0,
             mediaDir = tempDir,
             webAssetOpener = { null },
             mediaAssetOpener = { null }
@@ -555,7 +555,7 @@ class EmbeddedSwonalServerTest {
 
         val server = EmbeddedSwonalServer(
             repo = repo,
-            port = 0,
+            hostname = "127.0.0.1", port = 0,
             mediaDir = mediaDir,
             webAssetOpener = { rel ->
                 if (rel == "index.html") ByteArrayInputStream("<html><body>Swonal SPA</body></html>".toByteArray()) else null

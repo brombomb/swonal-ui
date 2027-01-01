@@ -120,7 +120,7 @@ class ThemeLibraryContractTest {
         prefs = SwonalPreferences(ctx)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         repo = SwonalRepository(prefs = prefs, scope = scope, localDbPath = ":memory:", secretCipherOverride = PlaintextTestCipher)
-        server = EmbeddedSwonalServer(repo = repo, port = 0, mediaDir = File(tempDir, "media"), webAssetOpener = { null }, mediaAssetOpener = { null })
+        server = EmbeddedSwonalServer(repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = File(tempDir, "media"), webAssetOpener = { null }, mediaAssetOpener = { null })
         server.startServer()
     }
 

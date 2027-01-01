@@ -126,7 +126,7 @@ class CompanionWorkInNextStepTest {
     private fun postSet(sessionId: String, exerciseId: String, nextStep: String?, extraFields: String = ""): JsonObject {
         val mediaDir = Files.createTempDirectory("swonal-companion-workin-media-").toFile()
         val server = EmbeddedSwonalServer(
-            repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
+            repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
         )
         server.startServer()
         try {

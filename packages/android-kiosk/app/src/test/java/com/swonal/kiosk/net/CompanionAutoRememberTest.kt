@@ -127,7 +127,7 @@ class CompanionAutoRememberTest {
     ): Int {
         val mediaDir = Files.createTempDirectory("swonal-companion-auto-media-").toFile()
         val server = EmbeddedSwonalServer(
-            repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
+            repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null }
         )
         server.startServer()
         try {
