@@ -228,7 +228,10 @@ class WorkoutScreenLayoutXmlTest {
         assertTrue("if (progress == null || mode == CardMode.HIDDEN) {" in card)
         assertTrue("return progress?.side" in card, "a hidden card must still tell the header the side")
         assertTrue("val sideStatus = renderRoutineProgress(ui)" in main)
-        assertTrue("binding.tvSidesTag.text = sideStatus?.tag ?: sidesTag" in main)
+        // The per-side status wins, then a program row's side, then the exercise's own tag
+        assertTrue("val headerTag = sideStatus?.tag ?: rowSideTag ?: sidesTag\n" in main)
+        assertTrue("val rowSideTag = SidesLabel.programTag(step?.programSide)\n" in main)
+        assertTrue("binding.tvSidesTag.text = headerTag ?: \"\"\n" in main)
         assertTrue("PerSide.SIDE_1_DONE_SHORT" in main)
     }
 

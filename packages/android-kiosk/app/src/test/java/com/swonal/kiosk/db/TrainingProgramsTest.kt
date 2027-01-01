@@ -928,13 +928,129 @@ class TrainingProgramsTest {
             for (old in listOf(blocks, before)) {
                 store(old.map { b -> b.copy(items = b.items.map { it.copy(programSide = null) }) })
                 db.upgradeLibrarySlots(db.listTemplates())
-                assertEquals(blocks, db.getTemplateById(id)!!.blocks)
+                // Only the side is added: a program's prescription keeps its stored perSide.
+                assertEquals(old, db.getTemplateById(id)!!.blocks)
             }
             val edited = before.map { b -> b.copy(items = b.items.map { it.copy(targetReps = 15, programSide = null) }) }
             store(edited)
             db.upgradeLibrarySlots(db.listTemplates())
             assertEquals(edited, db.getTemplateById(id)!!.blocks)
             assertEquals(2, Units.flattenTemplateBlocks(edited, oneSide).size)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * Slots as a real program leaves them: sets compacted into one item with per-set targets, a left and right
+     * move that isn't marked one-side, and perSide either false (enrolled here) or absent (enrolled before it
+     * existed, or on the server). The upgrade adds the row sides and nothing else, and writes nothing otherwise.
+     */
+    @Test
+    fun startedProgramsGetOnlyTheirRowSides() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("program-row-sides").toFile()
+        val db = SwonalDatabase(File(root, "local.db").absolutePath)
+        fun rows(sided: Boolean) = listOf("pallof left", "pallof left", "pallof right", "pallof right",
+            "curl left", "curl right", "press -", "press -").mapIndexed { i, row ->
+            val (key, side) = row.split(" ")
+            val sideSql = if (sided && side != "-") "'$side'" else "NULL"
+            "SELECT 'w' workoutId,${i + 1} position,1 block,'$key' movement,8 reps,NULL seconds,$sideSql side," +
+                "NULL modes,70 weightPercentage,0 warmUp,'$key' catalogKey,'name' matchMethod"
+        }.joinToString(" UNION ALL ")
+        fun catalog(sided: Boolean) {
+            val c = BundledSQLiteDriver().open(File(root, "program-library.db").absolutePath)
+            try {
+                c.execSQL("PRAGMA user_version=3")
+                c.execSQL("DROP VIEW IF EXISTS set_details")
+                c.execSQL("""CREATE VIEW IF NOT EXISTS program_summary AS SELECT 'p' id,'Strength' name,'Beginner' level,
+                    '' description,1 weeks,1 workoutsPerWeek,1 workouts,NULL coaches,NULL trainingType,NULL goals,
+                    NULL maxSeconds,NULL equipment,NULL regions""")
+                c.execSQL("CREATE TABLE IF NOT EXISTS program_cadence(program_id TEXT,weekday INTEGER)")
+                c.execSQL("""CREATE VIEW IF NOT EXISTS program_workouts AS SELECT 'p' program_id,1 number,1 week,1 day,
+                    'w' workout_id,'Core' title,60 duration_seconds""")
+                c.execSQL("CREATE VIEW set_details AS ${rows(sided)}")
+            } finally {
+                c.close()
+            }
+        }
+        try {
+            for ((key, sides) in listOf("pallof" to "one-side", "curl" to "together", "press" to "together")) {
+                db.createExercise("Move $key", "Core")
+                db.withTx { it.execSQL("UPDATE exercises SET catalog_key='$key', sides='$sides' WHERE name='Move $key'") }
+            }
+            val json = com.swonal.kiosk.model.SwonalJson
+            // The server leaves out what is null.
+            val serverJson = kotlinx.serialization.json.Json(json) { explicitNulls = false }
+            fun List<com.swonal.kiosk.model.WorkoutBlock>.items(
+                change: (com.swonal.kiosk.model.WorkoutBlockItem) -> com.swonal.kiosk.model.WorkoutBlockItem
+            ) = map { b -> b.copy(items = b.items.map(change)) }
+            suspend fun store(id: String, text: String) = db.withTx { c ->
+                c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=?, updated_at_ms=1 WHERE id=?").useStmt { s ->
+                    s.bindText(1, text)
+                    s.bindText(2, id)
+                    s.step()
+                }
+            }
+            suspend fun stored(id: String) = db.withDb { c ->
+                c.prepare("SELECT native_blocks_json, updated_at_ms FROM workout_templates WHERE id=?").useStmt { s ->
+                    s.bindText(1, id)
+                    s.step()
+                    s.getText(0) to s.getLong(1)
+                }
+            }
+            suspend fun upgrade() = db.upgradeLibrarySlots(db.listTemplates())
+
+            catalog(sided = true)
+            val id = db.enrollLibraryProgram(db.createUser("Lifter").id, "p").weeks.single().single()
+            val blocks = db.getTemplateById(id)!!.blocks
+            val items = blocks.flatMap { it.items }
+            assertEquals(listOf(2, 2, 1, 1, 2), items.map { it.sets })
+            assertEquals(listOf(false, false, null, null, null), items.map { it.perSide })
+            assertEquals(listOf("left", "right", "left", "right", null), items.map { it.programSide })
+            val here = blocks.items { it.copy(programSide = null) }
+            val older = here.items { it.copy(perSide = null) }
+            for ((text, upgraded) in listOf(
+                json.encodeToString(here) to blocks,
+                json.encodeToString(older) to blocks.items { it.copy(perSide = null) },
+                serverJson.encodeToString(older) to blocks.items { it.copy(perSide = null) }
+            )) {
+                store(id, text)
+                upgrade()
+                assertEquals(upgraded, db.getTemplateById(id)!!.blocks, text)
+                val once = stored(id)
+                upgrade()
+                assertEquals(once, stored(id))
+            }
+
+            // Back from a server that already filled the sides in: nothing to do.
+            store(id, serverJson.encodeToString(blocks))
+            upgrade()
+            assertEquals(serverJson.encodeToString(blocks) to 1L, stored(id))
+
+            // Edited by the lifter: left exactly as it is.
+            for (edited in listOf(
+                here.items { item -> item.copy(setTargets = item.setTargets?.map { it.copy(reps = 15) }) },
+                older.items { item -> item.copy(setTargets = item.setTargets?.map { it.copy(reps = 15) }) },
+                here.items { it.copy(perSide = true) }
+            )) {
+                val text = json.encodeToString(edited)
+                store(id, text)
+                upgrade()
+                assertEquals(text to 1L, stored(id))
+            }
+
+            // A program whose rows have no side is read, never rewritten, whichever shape it is in.
+            catalog(sided = false)
+            val other = db.enrollLibraryProgram(db.createUser("Other").id, "p").weeks.single().single()
+            val plain = db.getTemplateById(other)!!.blocks
+            assertTrue(plain.flatMap { it.items }.all { it.programSide == null })
+            for (text in listOf(json.encodeToString(plain), json.encodeToString(plain.items { it.copy(perSide = null) }),
+                serverJson.encodeToString(plain.items { it.copy(perSide = null) }))) {
+                store(other, text)
+                upgrade()
+                assertEquals(text to 1L, stored(other))
+            }
         } finally {
             db.close()
             root.deleteRecursively()
