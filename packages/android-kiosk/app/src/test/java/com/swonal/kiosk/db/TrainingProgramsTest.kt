@@ -1066,13 +1066,14 @@ class TrainingProgramsTest {
     fun aProgramIsCheckedForRowSidesOnce() = runBlocking {
         val root = java.nio.file.Files.createTempDirectory("program-sides-once").toFile()
         val db = SwonalDatabase(File(root, "local.db").absolutePath)
-        // Program p runs workout w, q runs z. A broken workout names an exercise that isn't there.
+        // Program p runs workout w, q runs z. Reading a broken workout fails (SQLite's abs overflows).
         fun catalog(programs: List<String> = listOf("p", "q"), broken: String? = null) {
             val c = BundledSQLiteDriver().open(File(root, "program-library.db").absolutePath)
             try {
                 c.execSQL("PRAGMA user_version=3")
                 for (view in listOf("program_summary", "program_workouts", "set_details")) c.execSQL("DROP VIEW IF EXISTS $view")
                 c.execSQL("CREATE TABLE IF NOT EXISTS program_cadence(program_id TEXT,weekday INTEGER)")
+                c.execSQL("CREATE TABLE IF NOT EXISTS overflow AS SELECT -9223372036854775807 - 1 AS n")
                 c.execSQL("CREATE VIEW program_summary AS " + programs.joinToString(" UNION ALL ") {
                     "SELECT '$it' id,'Program $it' name,'Beginner' level,'' description,1 weeks,1 workoutsPerWeek," +
                         "1 workouts,NULL coaches,NULL trainingType,NULL goals,NULL maxSeconds,NULL equipment,NULL regions"
@@ -1083,9 +1084,10 @@ class TrainingProgramsTest {
                 })
                 c.execSQL("CREATE VIEW set_details AS " + listOf("w", "z").flatMap { w ->
                     listOf("left", "left", "right", "right").mapIndexed { i, side ->
-                        val key = if (w == broken) "gone" else "pallof"
-                        "SELECT '$w' workoutId,${i + 1} position,1 block,'Pallof' movement,8 reps,NULL seconds," +
-                            "'$side' side,NULL modes,70 weightPercentage,0 warmUp,'$key' catalogKey,'name' matchMethod"
+                        "SELECT '$w' workoutId,${i + 1} position,1 block,'Pallof' movement," +
+                            "${if (w == broken) "abs(n)" else "8"} reps,NULL seconds,'$side' side,NULL modes," +
+                            "70 weightPercentage,0 warmUp,'pallof' catalogKey,'name' matchMethod" +
+                            if (w == broken) " FROM overflow" else ""
                     }
                 }.joinToString(" UNION ALL "))
             } finally {
@@ -1171,6 +1173,102 @@ class TrainingProgramsTest {
             strip(pSlot)
             start()
             assertEquals(emptySet<String>(), checked())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    /**
+     * A workout that can't be converted (its exercise was deleted) skips only its own slot, and the program still
+     * counts as checked. One that can't be read skips its slot too, but leaves the program to be checked again.
+     */
+    @Test
+    fun oneBadWorkoutDoesNotHoldBackTheOthers() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("program-bad-workout").toFile()
+        val db = SwonalDatabase(File(root, "local.db").absolutePath)
+        // Program p runs "early" (Curl) then "late" (Pallof); q runs "late".
+        fun catalog(unreadable: Boolean = false) {
+            val c = BundledSQLiteDriver().open(File(root, "program-library.db").absolutePath)
+            try {
+                c.execSQL("PRAGMA user_version=3")
+                for (view in listOf("program_summary", "program_workouts", "set_details")) c.execSQL("DROP VIEW IF EXISTS $view")
+                c.execSQL("CREATE TABLE IF NOT EXISTS program_cadence(program_id TEXT,weekday INTEGER)")
+                c.execSQL("CREATE TABLE IF NOT EXISTS overflow AS SELECT -9223372036854775807 - 1 AS n")
+                c.execSQL("CREATE VIEW program_summary AS " + listOf("p" to 2, "q" to 1).joinToString(" UNION ALL ") { (p, n) ->
+                    "SELECT '$p' id,'Program $p' name,'Beginner' level,'' description,1 weeks,$n workoutsPerWeek," +
+                        "$n workouts,NULL coaches,NULL trainingType,NULL goals,NULL maxSeconds,NULL equipment,NULL regions"
+                })
+                c.execSQL("CREATE VIEW program_workouts AS " + listOf(Triple("p", 1, "early"), Triple("p", 2, "late"),
+                    Triple("q", 1, "late")).joinToString(" UNION ALL ") { (p, n, w) ->
+                    "SELECT '$p' program_id,$n number,1 week,$n day,'$w' workout_id,'Core' title,60 duration_seconds"
+                })
+                c.execSQL("CREATE VIEW set_details AS " + listOf("early" to "curl", "late" to "pallof").flatMap { (w, key) ->
+                    val bad = unreadable && w == "early"
+                    listOf("left", "left", "right", "right").mapIndexed { i, side ->
+                        "SELECT '$w' workoutId,${i + 1} position,1 block,'$key' movement,${if (bad) "abs(n)" else "8"} reps," +
+                            "NULL seconds,'$side' side,NULL modes,70 weightPercentage,0 warmUp,'$key' catalogKey," +
+                            "'name' matchMethod" + if (bad) " FROM overflow" else ""
+                    }
+                }.joinToString(" UNION ALL "))
+            } finally {
+                c.close()
+            }
+        }
+        try {
+            for (key in listOf("curl", "pallof")) {
+                db.createExercise("Move $key", "Core")
+                db.withTx { it.execSQL("UPDATE exercises SET catalog_key='$key', sides='one-side' WHERE name='Move $key'") }
+            }
+            catalog()
+            val p = db.enrollLibraryProgram(db.createUser("A").id, "p")
+            val q = db.enrollLibraryProgram(db.createUser("B").id, "q")
+            val (early, late) = p.weeks.single()
+            val other = q.weeks.single().single()
+            suspend fun strip(slot: String) {
+                val blocks = db.getTemplateById(slot)!!.blocks
+                    .map { b -> b.copy(items = b.items.map { it.copy(programSide = null) }) }
+                db.withTx { c ->
+                    c.prepare("UPDATE workout_templates SET blocks_json='[]', native_blocks_json=? WHERE id=?").useStmt { s ->
+                        s.bindText(1, com.swonal.kiosk.model.SwonalJson.encodeToString(blocks))
+                        s.bindText(2, slot)
+                        s.step()
+                    }
+                }
+            }
+            suspend fun sided(slot: String) = db.getTemplateById(slot)!!.blocks.flatMap { it.items }.all { it.programSide != null }
+            suspend fun checked(): Set<String> = db.getSetting(SETTING_ROW_SIDES_CHECKED)
+                ?.let { com.swonal.kiosk.model.SwonalJson.decodeFromString<Set<String>>(it) }.orEmpty()
+            suspend fun start() = db.upgradeLibrarySlots(db.listTemplates())
+            suspend fun unchecked() {
+                db.deleteSetting(SETTING_ROW_SIDES_CHECKED)
+                for (slot in listOf(early, late, other)) strip(slot)
+            }
+
+            // The early workout can't be read: the later one and the other program still get their sides.
+            unchecked()
+            catalog(unreadable = true)
+            start()
+            assertFalse(sided(early))
+            assertTrue(sided(late))
+            assertTrue(sided(other))
+            assertEquals(setOf(q.id), checked())
+            catalog()
+            start()
+            assertTrue(sided(early))
+            assertEquals(setOf(p.id, q.id), checked())
+
+            // Its exercise is deleted: it stays that way, so the program counts as checked.
+            unchecked()
+            db.withTx { it.execSQL("UPDATE exercises SET deleted_at_ms=1 WHERE catalog_key='curl'") }
+            start()
+            assertFalse(sided(early))
+            assertTrue(sided(late))
+            assertTrue(sided(other))
+            assertEquals(setOf(p.id, q.id), checked())
+            strip(late)
+            start()
+            assertFalse(sided(late), "not read again")
         } finally {
             db.close()
             root.deleteRecursively()

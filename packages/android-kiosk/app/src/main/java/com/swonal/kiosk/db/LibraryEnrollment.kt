@@ -241,37 +241,50 @@ internal suspend fun SwonalDatabase.upgradeLibrarySlots(templates: List<com.swon
             try {
                 val days = programLibrary.days(source.id)
                 require(days.isNotEmpty()) // an unreadable library reads as empty
+                var complete = true
                 for (day in days) {
                     val id = UUID.nameUUIDFromBytes("${plan.state.root}:${day.number}".toByteArray()).toString()
                     val old = candidates[id] ?: continue
                     if (id !in slots || old.userId != plan.userId) continue
-                    val rows = workouts.getOrPut(day.workoutId) { programLibrary.sets(day.workoutId, exercises) }
-                    val blocks = libraryBlocks(rows, byId)
-                    if (old.blocks == blocks) continue
-                    val grouped = groupedLibraryBlocks(rows, byId, compact = false).withoutSides().withoutRowSides()
-                    val legacy = grouped.map { b -> b.copy(items = b.items.map {
-                        it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
-                    }) }
-                    val replace = outdated(old) && (old.blocks == blocks.withoutSides() || old.blocks == grouped.splitTrailingRests() || old.blocks == grouped || old.blocks == legacy || old.blocks == grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) })
-                    // Row sides to add come first; an older generator's slot without any is replaced as before
-                    val next = withRowSides(old.blocks, blocks)?.takeIf { it != old.blocks } ?: if (replace) blocks else continue
-                    withTx { c ->
-                        c.prepare("""
-                            UPDATE workout_templates SET blocks_json=?, native_blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1
-                            WHERE id=? AND user_id=? AND COALESCE(native_blocks_json, blocks_json)=? AND archived_at_ms IS NOT NULL AND deleted_at_ms IS NULL
-                        """.trimIndent()).useStmt { s ->
-                            val now = System.currentTimeMillis()
-                            bindTemplateBlocks(s, 1, 2, SwonalJson.encodeToString(next))
-                            s.bindText(3, IsoTime.formatUtc(now))
-                            s.bindLong(4, now)
-                            s.bindText(5, id)
-                            s.bindText(6, plan.userId)
-                            s.bindText(7, old.blocksJson)
-                            s.step()
+                    try {
+                        val rows = workouts.getOrPut(day.workoutId) { programLibrary.sets(day.workoutId, exercises) }
+                        // A workout that can't be converted (a deleted exercise, say) stays that way: it is skipped
+                        // and the plan still counts as checked, so it isn't read at every start for good.
+                        val (blocks, plain) = try {
+                            libraryBlocks(rows, byId) to groupedLibraryBlocks(rows, byId, compact = false)
+                        } catch (_: IllegalArgumentException) {
+                            continue
                         }
+                        if (old.blocks == blocks) continue
+                        val grouped = plain.withoutSides().withoutRowSides()
+                        val legacy = grouped.map { b -> b.copy(items = b.items.map {
+                            it.copy(sourceSet=null,autoWeight = false, programLoadPct = null, mode = "standard", modifierPct = 0)
+                        }) }
+                        val replace = outdated(old) && (old.blocks == blocks.withoutSides() || old.blocks == grouped.splitTrailingRests() || old.blocks == grouped || old.blocks == legacy || old.blocks == grouped.map { b -> b.copy(items=b.items.map { it.copy(sourceSet=null) }) })
+                        // Row sides to add come first; an older generator's slot without any is replaced as before
+                        val next = withRowSides(old.blocks, blocks)?.takeIf { it != old.blocks } ?: if (replace) blocks else continue
+                        withTx { c ->
+                            c.prepare("""
+                                UPDATE workout_templates SET blocks_json=?, native_blocks_json=?, updated_at=?, updated_at_ms=?, dirty_sync=1
+                                WHERE id=? AND user_id=? AND COALESCE(native_blocks_json, blocks_json)=? AND archived_at_ms IS NOT NULL AND deleted_at_ms IS NULL
+                            """.trimIndent()).useStmt { s ->
+                                val now = System.currentTimeMillis()
+                                bindTemplateBlocks(s, 1, 2, SwonalJson.encodeToString(next))
+                                s.bindText(3, IsoTime.formatUtc(now))
+                                s.bindLong(4, now)
+                                s.bindText(5, id)
+                                s.bindText(6, plan.userId)
+                                s.bindText(7, old.blocksJson)
+                                s.step()
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        complete = false // couldn't be read or saved: try this plan again next start
                     }
                 }
-                if (done.add(plan.id) || done.size != checked.size) {
+                if (complete && (done.add(plan.id) || done.size != checked.size)) {
                     setSetting(SETTING_ROW_SIDES_CHECKED, SwonalJson.encodeToString<Set<String>>(done))
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
