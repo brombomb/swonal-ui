@@ -10,7 +10,7 @@ import kotlin.math.abs
  * ([liftingNow], from the motion [noteMotion] saw).
  *
  * A lift has started since the pop-up showed ([onShown], then [onFrame]) when the weight came on,
- * or, with the weight on, a cable was pulled out more than [AutoCompleteSetTimer.MOVE_RESET_CM]
+ * or, with the weight on, a cable was pulled out more than [AutoCompleteSetTimer.MOVE_RESET]
  * past its anchor. As in [AutoCompleteSetTimer], letting a cable retract is not a lift (handles
  * settling after Auto-Complete): the anchor follows it down, and a later pull is measured from
  * there. While the weight is off nothing the cables do counts (slack cables, putting the handles
@@ -71,8 +71,8 @@ class CelebrationGuard {
         if (!weightWasOn) return true
         if (leftPos < leftAnchor) leftAnchor = leftPos
         if (rightPos < rightAnchor) rightAnchor = rightPos
-        return leftPos - leftAnchor > AutoCompleteSetTimer.MOVE_RESET_CM ||
-            rightPos - rightAnchor > AutoCompleteSetTimer.MOVE_RESET_CM
+        return leftPos - leftAnchor > AutoCompleteSetTimer.MOVE_RESET ||
+            rightPos - rightAnchor > AutoCompleteSetTimer.MOVE_RESET
     }
 
     private fun movingUnderLoad(weightOn: Boolean, leftVelocity: Double, rightVelocity: Double, replayed: Boolean): Boolean =

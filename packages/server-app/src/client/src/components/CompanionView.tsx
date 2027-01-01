@@ -101,6 +101,7 @@ import {
   routineModifierPctShown,
   routineStepWeightLb,
 } from '../utils/units';
+import { CM_PER_INCH, formatSpeed } from '../utils/cableSpeed';
 import {
   isBarExerciseId,
   isBarMove,
@@ -948,7 +949,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           exerciseName: activeExercise?.name,
           currentWeightLb: telemetry.target_weight_lb,
           repCount: telemetry.rep_count,
-          meanVelocity: vbtMetrics.currentVelocity,
+          meanVelocity: vbtMetrics.currentSpeedInS * CM_PER_INCH,
           velocityDropPct: vbtMetrics.velocityDropPct,
           ...(askedBar ? { barTotal: true } : {}),
         }),
@@ -2527,19 +2528,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   </span>
                 </div>
                 <p className="text-lg font-mono font-black tabular-nums">
-                  {activeUnit === 'LB'
-                    ? (vbtMetrics.currentVelocity / 2.54).toFixed(1)
-                    : vbtMetrics.currentVelocity.toFixed(1)}{' '}
+                  {formatSpeed(vbtMetrics.currentSpeedInS, activeUnit).value}{' '}
                   <span className="text-[11px] opacity-70">
-                    {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
+                    {formatSpeed(vbtMetrics.currentSpeedInS, activeUnit).unitLabel}
                   </span>
                 </p>
                 <p className="text-[10px] font-mono opacity-65">
                   Peak{' '}
-                  {activeUnit === 'LB'
-                    ? (vbtMetrics.peakSetVelocity / 2.54).toFixed(1)
-                    : vbtMetrics.peakSetVelocity.toFixed(1)}{' '}
-                  {activeUnit === 'LB' ? 'in/s' : 'cm/s'}
+                  {formatSpeed(vbtMetrics.peakSetSpeedInS, activeUnit).value}{' '}
+                  {formatSpeed(vbtMetrics.peakSetSpeedInS, activeUnit).unitLabel}
                 </p>
               </div>
 

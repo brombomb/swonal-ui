@@ -41,8 +41,8 @@ data class AutoCompleteCountdown(
  *   edge does not, and reps the board counted before this timer saw them (its baseline) never
  *   make a set "counted only by hand".
  * - **Weight on:** once every cable used in this set has been nearly still
- *   (< [STILL_VELOCITY] cm/s) *and* back in its rest zone (within [REST_ZONE_CM] of the set's
- *   bottom, and at least [BELOW_TOP_CM] below the set's highest point) for [SETTLE_MS].
+ *   (its `velocity` under [STILL_VELOCITY]) *and* back in its rest zone (within [REST_ZONE] of the set's
+ *   bottom, and at least [BELOW_TOP] below the set's highest point) for [SETTLE_MS].
  *   The set's bottom is the lowest weight-on position across its *complete* rep cycles after
  *   rep 1 (a cycle runs from one rep count to the next, so it holds a real bottom whether the
  *   firmware counts the rep at the top or at the bottom). Frames after the latest rep count
@@ -55,7 +55,7 @@ data class AutoCompleteCountdown(
  *   the timer from starting during a slow grind or an isometric hold away from the bottom,
  *   so finishing a routine (which turns the weight off) can never happen under load.
  *
- * With the weight on it fails closed: if neither cable traveled at least [USED_TRAVEL_CM] since
+ * With the weight on it fails closed: if neither cable traveled at least [USED_TRAVEL] since
  * the set started, there is no evidence of where "rest" is, so no countdown starts until the
  * weight is turned off.
  *
@@ -68,7 +68,7 @@ data class AutoCompleteCountdown(
  * - a different lifter or exercise (`setKey`): the cable ranges are forgotten and only reps
  *   counted after the change arm the timer, so one lifter's reps never complete another's set;
  * - with the weight on: a used cable leaving its rest zone or being pulled out more than
- *   [MOVE_RESET_CM] past where the countdown started (letting it retract is fine).
+ *   [MOVE_RESET] past where the countdown started (letting it retract is fine).
  *
  * When the motor board moves the load's start point (`startPointMoved`), the cable positions jump to a
  * new zero: the cable ranges are forgotten and the weight-on countdown waits for new reps.
@@ -107,23 +107,23 @@ class AutoCompleteSetTimer {
         /** Frames come at ~30 Hz; a longer gap than this restarts the countdown (see [onFrame]). */
         const val MAX_FRAME_GAP_MS: Long = 1_000L
 
-        /** Cable speed (cm/s) below which a cable counts as still. */
+        /** The frame's `velocity` (no real speed, see CableData) below which a cable counts as still. */
         const val STILL_VELOCITY: Double = 2.0
 
-        /** How far (cm) above the set's lowest cable position still counts as "at rest". */
-        const val REST_ZONE_CM: Double = 10.0
+        /** How far (tenths of an inch) above the set's lowest cable position still counts as "at rest". */
+        const val REST_ZONE: Double = 10.0
 
         /** How long the cables must be still and at rest before the countdown starts (weight on). */
         const val SETTLE_MS: Long = 1_000L
 
-        /** Pulling a cable out this far (cm) past the countdown's starting point cancels it (weight on). */
-        const val MOVE_RESET_CM: Double = 4.0
+        /** Pulling a cable out this far (tenths of an inch) past the countdown's starting point cancels it (weight on). */
+        const val MOVE_RESET: Double = 4.0
 
-        /** A cable that traveled at least this far (cm) during the set is "in use". */
-        const val USED_TRAVEL_CM: Double = 15.0
+        /** A cable that traveled at least this far (tenths of an inch) during the set is "in use". */
+        const val USED_TRAVEL: Double = 15.0
 
-        /** A used cable must also be at least this far (cm) below the set's highest point to be "at rest". */
-        const val BELOW_TOP_CM: Double = 10.0
+        /** A used cable must also be at least this far (tenths of an inch) below the set's highest point to be "at rest". */
+        const val BELOW_TOP: Double = 10.0
 
         /** Unknown, negative or out-of-range values: 0 stays Off, everything else is clamped. */
         fun normalizeSeconds(seconds: Int): Int = when {
@@ -172,7 +172,7 @@ class AutoCompleteSetTimer {
         /** A rep was counted on this frame: close the cycle (it includes this frame) and start the next. */
         fun newRep(pos: Double, weightOn: Boolean) {
             if (cyclesClosed == 0) {
-                val countedAtLow = weightOn && !cycleMin.isNaN() && pos <= cycleMin + REST_ZONE_CM
+                val countedAtLow = weightOn && !cycleMin.isNaN() && pos <= cycleMin + REST_ZONE
                 firstCycleMin = if (countedAtLow) cycleMin else Double.NaN
             } else if (!cycleMin.isNaN()) {
                 repsBottom = if (repsBottom.isNaN()) cycleMin else minOf(repsBottom, cycleMin)
@@ -196,8 +196,8 @@ class AutoCompleteSetTimer {
          * hold at the top right after a rep never counts). Without a known bottom it fails closed.
          */
         fun inRestZone(pos: Double): Boolean {
-            val nearBottom = !restMin.isNaN() && pos <= restMin + REST_ZONE_CM
-            val belowTop = setMax.isNaN() || pos <= setMax - BELOW_TOP_CM
+            val nearBottom = !restMin.isNaN() && pos <= restMin + REST_ZONE
+            val belowTop = setMax.isNaN() || pos <= setMax - BELOW_TOP
             return nearBottom && belowTop
         }
     }
@@ -451,8 +451,8 @@ class AutoCompleteSetTimer {
         } else {
             // 6b. Weight on: only the cables used in this set matter. If neither traveled far
             // enough to tell where the bottom of the rep is, fail closed: no countdown under load.
-            val useLeft = left.travel >= USED_TRAVEL_CM
-            val useRight = right.travel >= USED_TRAVEL_CM
+            val useLeft = left.travel >= USED_TRAVEL
+            val useRight = right.travel >= USED_TRAVEL
             if (!useLeft && !useRight) {
                 stopCountdown()
                 return false
@@ -497,7 +497,7 @@ class AutoCompleteSetTimer {
     private fun moved(track: CableTrack, pos: Double): Boolean {
         if (track.anchor.isNaN()) return false
         if (pos < track.anchor) track.anchor = pos
-        return pos - track.anchor > MOVE_RESET_CM
+        return pos - track.anchor > MOVE_RESET
     }
 
     private fun startCountdown(nowMs: Long, durationSec: Int, leftPos: Double, rightPos: Double) {

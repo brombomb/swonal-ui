@@ -363,12 +363,14 @@ export async function createSwonalServer(
     const inLeft = isObj(incoming.left_cable) ? incoming.left_cable : {};
     const inRight = isObj(incoming.right_cable) ? incoming.right_cable : {};
     const inArms = isObj(incoming.arm_positions) ? incoming.arm_positions : {};
+    // An older daemon sends a cable without its real speed: the last one known isn't this frame's.
+    const noSpeed = (cable: Record<string, unknown>) => ('velocity' in cable ? { speed_in_s: null } : {});
     return {
       ...fallback,
       ...incoming,
       type: 'telemetry',
-      left_cable: { ...fbLeft, ...inLeft },
-      right_cable: { ...fbRight, ...inRight },
+      left_cable: { ...fbLeft, ...noSpeed(inLeft), ...inLeft },
+      right_cable: { ...fbRight, ...noSpeed(inRight), ...inRight },
       arm_positions: {
         height: {
           ...(isObj(fbArms.height) ? fbArms.height : { left: 4, right: 4 }),

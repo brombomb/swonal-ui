@@ -2,6 +2,7 @@ package com.swonal.kiosk.model
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -51,10 +52,10 @@ class UnitsAndMathTest {
 
     @Test
     fun `velocity conversion and cable travel percent clamp cleanly`() {
-        assertEquals(10.0, Units.convertVelocity(25.4, "LB"), 0.001)
-        assertEquals(25.4, Units.convertVelocity(25.4, "KG"), 0.001)
-        assertEquals("10.0 in/s", Units.formatVelocity(25.4, "LB"))
-        assertEquals("25.4 cm/s", Units.formatVelocity(25.4, "KG"))
+        assertEquals(10.0, Units.convertVelocity(10.0, "LB"), 0.001)
+        assertEquals(25.4, Units.convertVelocity(10.0, "KG"), 0.001)
+        assertEquals("10.0 in/s", Units.formatVelocity(10.0, "LB"))
+        assertEquals("25.4 cm/s", Units.formatVelocity(10.0, "KG"))
         assertEquals(0f, Units.cableTravelPercent(-10.0), 0.001f)
         assertEquals(50f, Units.cableTravelPercent(100.0), 0.001f)
         assertEquals(100f, Units.cableTravelPercent(250.0), 0.001f)
@@ -106,6 +107,58 @@ class UnitsAndMathTest {
         // Symmetric bounds around 50%: 6.0 and 94.0
         assertEquals(6.0f, extremeLeft.puckPercent, 0.01f)
         assertEquals(94.0f, extremeRight.puckPercent, 0.01f)
+    }
+
+    @Test
+    fun `a cable shows the daemon's speed, and an estimate from an older daemon`() {
+        assertEquals(30.0, Units.cableSpeedInS(CableData(velocity = 150.0, speedInS = 30.0)), 0.001)
+        assertEquals(0.0, Units.cableSpeedInS(CableData(velocity = 150.0, speedInS = 0.0)), 0.001)
+        assertEquals(30.0, Units.cableSpeedInS(CableData(velocity = -150.0)), 0.001)
+        val old = SwonalJson.decodeFromString(CableData.serializer(), """{"position":1.0,"velocity":150.0}""")
+        assertNull(old.speedInS)
+        val new = SwonalJson.decodeFromString(CableData.serializer(), """{"velocity":150.0,"speed_in_s":31.5}""")
+        assertEquals(31.5, Units.cableSpeedInS(new), 0.001)
+    }
+
+    @Test
+    fun `the shown speed is the moving cables', with the set's fastest kept until it ends`() {
+        val tracker = VbtTracker()
+        fun frame(left: Double, right: Double, reps: Int = 0, on: Boolean = true) = tracker.update(
+            TelemetryFrame(
+                weightEnabled = on,
+                repCount = reps,
+                leftCable = CableData(speedInS = left),
+                rightCable = CableData(speedInS = right)
+            )
+        )
+        assertEquals(25.0, frame(30.0, 20.0).currentSpeedInS, 0.001)
+        val oneArm = frame(0.0, 28.0)
+        assertEquals(28.0, oneArm.currentSpeedInS, 0.001)
+        assertEquals(28.0, oneArm.peakSetSpeedInS, 0.001)
+        val still = frame(0.0, 0.0, reps = 1)
+        assertEquals(0.0, still.currentSpeedInS, 0.001)
+        assertEquals(28.0, still.peakSetSpeedInS, 0.001)
+        // The tuned readings don't follow it
+        assertEquals(0.0, still.peakSetVelocity, 0.001)
+        assertEquals(0.0, still.velocityDropPct, 0.001)
+        assertEquals(0.0, frame(10.0, 10.0, on = false).peakSetSpeedInS, 0.001)
+    }
+
+    @Test
+    fun `an old daemon's moving cables without a velocity still show a speed, a new one's 0 stays 0`() {
+        fun shown(speed: Double?): Double {
+            val tracker = VbtTracker()
+            var last = 0.0
+            for (i in 0..3) {
+                last = tracker.update(
+                    TelemetryFrame(weightEnabled = true, leftCable = CableData(position = i * 30.0, speedInS = speed))
+                ).currentSpeedInS
+                Thread.sleep(60)
+            }
+            return last
+        }
+        assertTrue(shown(null) > 1.0)
+        assertEquals(0.0, shown(0.0), 0.001)
     }
 
     @Test

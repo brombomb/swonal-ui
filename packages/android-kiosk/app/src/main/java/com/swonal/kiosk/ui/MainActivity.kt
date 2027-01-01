@@ -2550,7 +2550,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val velStr = Units.formatVelocityValue(vbt.currentVelocityCmSec, unit)
+        val velStr = Units.formatVelocityValue(vbt.currentSpeedInS, unit)
         if (velStr != lastVelCurrentStr) {
             lastVelCurrentStr = velStr
             binding.tvVelocityCurrent.text = velStr
@@ -2560,7 +2560,7 @@ class MainActivity : AppCompatActivity() {
             lastVelUnitStr = velUnit
             binding.tvVelocityUnit.text = velUnit
         }
-        val peakStr = "Peak ${Units.formatVelocity(vbt.peakSetVelocityCmSec, unit)}"
+        val peakStr = "Peak ${Units.formatVelocity(vbt.peakSetSpeedInS, unit)}"
         if (peakStr != lastVelPeakStr) {
             lastVelPeakStr = peakStr
             binding.tvVelocityPeak.text = peakStr

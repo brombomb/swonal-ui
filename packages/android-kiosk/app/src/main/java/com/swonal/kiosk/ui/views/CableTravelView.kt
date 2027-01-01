@@ -43,7 +43,7 @@ class CableTravelView @JvmOverloads constructor(
     private var travelFraction: Float = 0f
     private var cachedVelStr: String = "0.0 in/s"
     private var cachedRomStr: String = "ROM 0"
-    private var lastVelTenth: Int = Int.MIN_VALUE
+    private var lastVelHundredth: Int = Int.MIN_VALUE
     private var lastRomInt: Int = Int.MIN_VALUE
     private var lastUnit: String = ""
 
@@ -100,13 +100,14 @@ class CableTravelView @JvmOverloads constructor(
     fun updateCable(newCable: CableData, unit: String) {
         travelFraction = Units.cableTravelPercent(newCable.position) / 100f
 
-        val velTenth = (newCable.velocity * 10.0).roundToInt()
+        val speed = Units.cableSpeedInS(newCable)
+        val velHundredth = (speed * 100.0).roundToInt()
         val romInt = newCable.position.roundToInt()
         val unitChanged = unit != lastUnit
 
-        if (unitChanged || velTenth != lastVelTenth) {
-            lastVelTenth = velTenth
-            cachedVelStr = Units.formatVelocity(newCable.velocity, unit)
+        if (unitChanged || velHundredth != lastVelHundredth) {
+            lastVelHundredth = velHundredth
+            cachedVelStr = Units.formatVelocity(speed, unit)
         }
         if (romInt != lastRomInt) {
             lastRomInt = romInt

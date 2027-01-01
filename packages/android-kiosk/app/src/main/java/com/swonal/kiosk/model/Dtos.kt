@@ -58,13 +58,17 @@ val SwonalJson = Json {
 
 @Serializable
 data class CableData(
+    /** Tenths of an inch. */
     val position: Double = 0.0,
+    /** No real speed: the daemon's stand-in that the cutoffs and rest zones are tuned on. Show [Units.cableSpeedInS]. */
     val velocity: Double = 0.0,
     /**
      * Not measured per cable: the board reports one applied weight, which each cable pulls in full. Since the daemon
      * fix this equals the frame's applied weight on both sides (weight off: 0); older daemons sent half of it.
      */
-    @SerialName("load_lb") val loadLb: Double = 0.0
+    @SerialName("load_lb") val loadLb: Double = 0.0,
+    /** How fast the cable really moves, out or in, in inches per second. Older daemons don't send it. */
+    @SerialName("speed_in_s") val speedInS: Double? = null
 )
 
 @Serializable
