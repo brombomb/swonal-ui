@@ -2148,7 +2148,15 @@ class SwonalRepository(
     /** The workout [restOver] counts in. */
     private var restOverSessionId: String? = null
     /** The end of the rest last seen running (not paused), for the timer loop. */
-    private var seenRestEndsAt: Long? = null
+    private var runningRest: RunningRest? = null
+
+    /** When a rest was last skipped, here or by a Companion: one skipped before its end never ran out. */
+    @Volatile
+    private var restClearedAtMs = 0L
+
+    /** Unit tests only: runs before each look at the rest clock. */
+    @Volatile
+    internal var beforeRestTickForTest: (() -> Unit)? = null
 
     private val managedJobs = mutableListOf<Job>()
 
@@ -3420,6 +3428,7 @@ class SwonalRepository(
             // the server, resends it), and not the kiosk's copy differing from it (the session
             // mirror writes the local engine's session there). A state naming no session leaves the
             // set alone, and so does one naming the session shown.
+            if (state.restTimerEndsAt == null && ui.sessionState.restTimerEndsAt != null) restClearedAtMs = System.currentTimeMillis()
             val serverSession = state.activeSessionId
             val prevServerSession = lastServerSessionId
             if (serverSession != null) lastServerSessionId = serverSession
@@ -4616,8 +4625,10 @@ class SwonalRepository(
         restTimerJob?.cancel()
         restTimerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
+                beforeRestTickForTest?.invoke()
                 tickInterval()
-                val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
+                val session = _uiStateFlow.value.sessionState
+                val endsAt = session.restTimerEndsAt
                 val remaining = if (frozenRest>0) frozenRest else if (endsAt != null) {
                     val diff = endsAt - System.currentTimeMillis()
                     if (diff > 0L) ceil(diff / 1000.0).toInt() else 0
@@ -4626,16 +4637,16 @@ class SwonalRepository(
                 }
                 if (endsAt == null) {
                     // It ran out since the last look, and a Companion's skip for it came in first
-                    seenRestEndsAt?.takeIf { it <= System.currentTimeMillis() }?.let(::noteRestRanOut)
+                    runningRest?.takeIf { it.endsAt <= restClearedAtMs }?.let(::noteRestRanOut)
                     prevRestCountdown = 0
                 }
-                seenRestEndsAt = endsAt.takeIf { frozenRest == 0 && remaining > 0 }
+                runningRest = endsAt?.takeIf { frozenRest == 0 && remaining > 0 }?.let { RunningRest(it, session.activeSessionId) }
                 if (remaining != _uiStateFlow.value.restSecondsRemaining) {
                     _uiStateFlow.update { it.copy(restSecondsRemaining = remaining) }
                     if (remaining in 1..3 && remaining < prevRestCountdown) {
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
                     } else if (remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
-                        noteRestRanOut(endsAt)
+                        noteRestRanOut(RunningRest(endsAt, session.activeSessionId))
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
                         localEngine.setRestTimer(null)
                         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
@@ -4649,10 +4660,13 @@ class SwonalRepository(
     }
 
     @Synchronized
-    private fun noteRestRanOut(endsAt: Long) {
-        restOver.ranOut(System.currentTimeMillis() - endsAt, monotonicNowMs())
-        restOverSessionId = _uiStateFlow.value.sessionState.activeSessionId
+    private fun noteRestRanOut(rest: RunningRest) {
+        restOver.ranOut(System.currentTimeMillis() - rest.endsAt, monotonicNowMs())
+        restOverSessionId = rest.sessionId
     }
+
+    /** A rest counting down, and the workout it belongs to. */
+    private class RunningRest(val endsAt: Long, val sessionId: String?)
 
     /** Over with once the next lift, timed set or rest begins, or the workout ends or gives way to another. */
     @Synchronized
@@ -14511,6 +14525,7 @@ class SwonalRepository(
         frozenRest=0
         restOwner=null
         prevRestCountdown = 0
+        if (_uiStateFlow.value.sessionState.restTimerEndsAt != null) restClearedAtMs = System.currentTimeMillis()
         val nextState = localEngine.setRestTimer(null)
         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
         _uiStateFlow.update {
