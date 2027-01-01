@@ -26,7 +26,7 @@ class WhenWiringTest {
     fun `SAFETY a closed gate keeps its room, and the app's own views keep their visibility`() {
         assertTrue("setVisibility(if (open) View.VISIBLE else View.INVISIBLE)" in gate)
         assertFalse(Regex("""(content|held)\??\.(visibility =[^=]|setVisibility)""").containsMatchIn(gate))
-        assertTrue("content.visibility == View.GONE) View.GONE" in gate)
+        assertTrue("content.visibility == View.GONE)) View.GONE" in gate)
         // The gate takes the view's own layout params, and a press held on it is canceled.
         assertTrue("parent.addView(this, index, outer)" in gate)
         assertTrue("MotionEvent.ACTION_CANCEL" in gate)
@@ -52,6 +52,18 @@ class WhenWiringTest {
         val tick = activity.substringAfter("if (screen.armDemo != null || screen.gates != null)").substringBefore("delay(ARM_DEMO_CHECK_MS)")
         assertTrue("updateWhenRules()" in tick)
         assertTrue("screen.gates?.rules?.restartWait()" in function("override fun onStop()"))
+    }
+
+    @Test
+    fun `a gate whose view is elsewhere takes no part, as if the view had simply left`() {
+        assertTrue("content != null && (content.parent !== this || content.visibility == View.GONE)) View.GONE" in gate)
+    }
+
+    @Test
+    fun `SAFETY the demo's tap is inside the layer a gate closes`() {
+        val shared = source("ui/WorkoutScreenBuilder.kt").substringAfter("val demo = FrameLayout(context).apply {").substringBefore("\n        }")
+        assertTrue("addView(tap, fill())" in shared)
+        assertTrue("armDemo?.demo ?:" in source("ui/WhenGates.kt"))
     }
 
     @Test

@@ -33,8 +33,8 @@ class RuleGate(content: View) : FrameLayout(content.context) {
 
     override fun getVisibility(): Int {
         val content = held
-        // Moved away (the volume row in its popup), it says nothing about this gate.
-        return if (content != null && content.parent === this && content.visibility == View.GONE) View.GONE
+        // Also while it is elsewhere (the volume row in its popup): the parent is then as it is without a gate.
+        return if (content != null && (content.parent !== this || content.visibility == View.GONE)) View.GONE
         else super.getVisibility()
     }
 
