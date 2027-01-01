@@ -286,4 +286,86 @@ class FinishWorkoutInterstitialTest {
         assertEquals(2, resumedSteps[clampedIdx].side)
         assertEquals(oneSideExercise.id, resumedSteps[clampedIdx].exerciseId)
     }
+
+    @Test
+    fun `checkpoint mismatch rejects resume without consuming updated pause checkpoint`() = runBlocking {
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        val session = engine.createSession(userId, templateId)
+        engine.pauseSession(session.id, stepIndex = 1, exerciseId = exerciseId)
+
+        val peekedBefore = engine.peekPausedSession(session.id)
+        assertNotNull(peekedBefore)
+        assertEquals(1, peekedBefore!!.stepIndex)
+        assertEquals(1, peekedBefore.checkpoint.stepIndex)
+
+        // Concurrent pause advances the stored checkpoint to step 3
+        engine.pauseSession(session.id, stepIndex = 3, exerciseId = exerciseId)
+
+        val staleResult = engine.resumeSessionChecked(
+            sessionId = session.id,
+            expectedCheckpoint = peekedBefore.checkpoint
+        )
+        assertTrue(staleResult is SwonalDatabase.ResumeSessionResult.CheckpointChanged)
+        assertNull(engine.getSessionState().activeSessionId)
+
+        // Updated checkpoint at step 3 must still be intact and not consumed
+        val peekedAfter = engine.peekPausedSession(session.id)
+        assertNotNull(peekedAfter)
+        assertEquals(3, peekedAfter!!.stepIndex)
+        assertNotNull(peekedAfter.checkpoint.pausedAt)
+
+        // Resuming with the current checkpoint succeeds
+        val freshResult = engine.resumeSessionChecked(
+            sessionId = session.id,
+            expectedCheckpoint = peekedAfter.checkpoint
+        )
+        assertTrue(freshResult is SwonalDatabase.ResumeSessionResult.Resumed)
+        assertEquals(3, (freshResult as SwonalDatabase.ResumeSessionResult.Resumed).data.stepIndex)
+        assertEquals(session.id, engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `best-effort banner refresh failure does not fail resume discard or complete commits`() = runBlocking {
+        val completedHookIds = mutableListOf<String>()
+        val hookEvents = mutableListOf<String>()
+        val testEngine = LocalWorkoutEngine(
+            db = db,
+            onSessionEvent = { type, _ -> hookEvents += type },
+            onSessionCompletedHook = { completed, _ -> completedHookIds += completed.id }
+        )
+        val (userId, exerciseId, templateId) = seedAndCreateRoutine()
+        testEngine.setActiveUser(userId)
+
+        // 1. Resume with failing banner refresh
+        val s1 = testEngine.createSession(userId, templateId)
+        testEngine.pauseSession(s1.id, stepIndex = 1, exerciseId = exerciseId)
+        assertEquals(s1.id, testEngine.getSessionState().pausedWorkout?.sessionId)
+
+        testEngine.latestPausedWorkoutReader = { throw IllegalStateException("simulated banner read failure") }
+
+        val resumed = testEngine.resumeSession(s1.id)
+        assertNotNull(resumed)
+        assertEquals(s1.id, testEngine.getSessionState().activeSessionId)
+        assertNull(testEngine.getSessionState().pausedWorkout)
+
+        // 2. Discard with failing banner refresh
+        testEngine.pauseSession(s1.id, stepIndex = 2, exerciseId = exerciseId)
+        assertEquals(s1.id, testEngine.getSessionState().pausedWorkout?.sessionId)
+        val discarded = testEngine.discardSession(s1.id)
+        assertTrue(discarded)
+        assertNull(testEngine.getSessionState().activeSessionId)
+        assertNull(testEngine.getSessionState().pausedWorkout)
+
+        // 3. Complete with failing banner refresh still cleans up and fires events & completion hook
+        val s2 = testEngine.createSession(userId, templateId)
+        testEngine.pauseSession(s2.id, stepIndex = 0, exerciseId = exerciseId)
+        assertEquals(s2.id, testEngine.getSessionState().pausedWorkout?.sessionId)
+        val completed = testEngine.completeSession(s2.id)
+        assertNotNull(completed)
+        assertNotNull(completed!!.completedAt)
+        assertNull(testEngine.getSessionState().activeSessionId)
+        assertNull(testEngine.getSessionState().pausedWorkout)
+        assertTrue("workout_completed" in hookEvents)
+        assertTrue(s2.id in completedHookIds)
+    }
 }

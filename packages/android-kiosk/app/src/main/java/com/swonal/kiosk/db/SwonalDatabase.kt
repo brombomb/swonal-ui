@@ -2321,12 +2321,29 @@ class SwonalDatabase(
         row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId), heartRateSummary = finalSummary)
     }
 
+    data class PauseCheckpoint(
+        val pausedAt: String?,
+        val stepIndex: Int?,
+        val exerciseId: String?
+    )
+
     data class ResumedSessionData(
         val session: WorkoutSession,
         val stepIndex: Int?,
         val exerciseId: String?,
-        val template: WorkoutTemplate?
+        val template: WorkoutTemplate?,
+        val checkpoint: PauseCheckpoint = PauseCheckpoint(
+            pausedAt = session.pausedAt,
+            stepIndex = session.pausedStepIndex,
+            exerciseId = session.pausedExerciseId
+        )
     )
+
+    sealed class ResumeSessionResult {
+        data class Resumed(val data: ResumedSessionData) : ResumeSessionResult()
+        object NotFound : ResumeSessionResult()
+        object CheckpointChanged : ResumeSessionResult()
+    }
 
     private fun countBlocksSteps(c: SQLiteConnection, blocksJson: String?): Int? {
         if (blocksJson.isNullOrBlank()) return null
@@ -2442,15 +2459,18 @@ class SwonalDatabase(
      */
     suspend fun peekPausedSession(sessionId: String): ResumedSessionData? = withDb { c ->
         val meta = c.prepare(
-            "SELECT template_id, paused_step_index, paused_exercise_id FROM workout_sessions " +
+            "SELECT template_id, paused_at, paused_step_index, paused_exercise_id FROM workout_sessions " +
                 "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) {
-                Triple(
+                Pair(
                     getNullableText(s, 0),
-                    if (s.isNull(1)) null else s.getInt(1),
-                    getNullableText(s, 2)
+                    PauseCheckpoint(
+                        pausedAt = getNullableText(s, 1),
+                        stepIndex = if (s.isNull(2)) null else s.getInt(2),
+                        exerciseId = getNullableText(s, 3)
+                    )
                 )
             } else {
                 null
@@ -2458,12 +2478,14 @@ class SwonalDatabase(
         } ?: return@withDb null
         val session = readSessionRowUnlocked(c, sessionId) ?: return@withDb null
         val template = meta.first?.let { tplId -> getTemplateByIdUnlocked(c, tplId) }
-        val fallbackExercise = meta.third ?: session.setLogs.lastOrNull()?.exerciseId
+        val checkpoint = meta.second
+        val fallbackExercise = checkpoint.exerciseId ?: session.setLogs.lastOrNull()?.exerciseId
         ResumedSessionData(
             session = session,
-            stepIndex = meta.second,
+            stepIndex = checkpoint.stepIndex,
             exerciseId = fallbackExercise,
-            template = template
+            template = template,
+            checkpoint = checkpoint
         )
     }
 
@@ -2471,22 +2493,39 @@ class SwonalDatabase(
      * Resumes a paused/unfinished live workout, returning its saved step index, exercise id, and template,
      * and clearing its paused columns in the database.
      */
-    suspend fun resumeSession(sessionId: String): ResumedSessionData? = withTx { c ->
+    suspend fun resumeSession(sessionId: String): ResumedSessionData? =
+        (resumeSessionChecked(sessionId) as? ResumeSessionResult.Resumed)?.data
+
+    /**
+     * Resumes a paused/unfinished live workout, optionally validating that its pause checkpoint
+     * ([PauseCheckpoint]) has not changed since it was peeked before clearing its paused columns.
+     */
+    suspend fun resumeSessionChecked(
+        sessionId: String,
+        expectedCheckpoint: PauseCheckpoint? = null
+    ): ResumeSessionResult = withTx { c ->
         val meta = c.prepare(
-            "SELECT template_id, paused_step_index, paused_exercise_id FROM workout_sessions " +
+            "SELECT template_id, paused_at, paused_step_index, paused_exercise_id FROM workout_sessions " +
                 "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) {
-                Triple(
+                Pair(
                     getNullableText(s, 0),
-                    if (s.isNull(1)) null else s.getInt(1),
-                    getNullableText(s, 2)
+                    PauseCheckpoint(
+                        pausedAt = getNullableText(s, 1),
+                        stepIndex = if (s.isNull(2)) null else s.getInt(2),
+                        exerciseId = getNullableText(s, 3)
+                    )
                 )
             } else {
                 null
             }
-        } ?: return@withTx null
+        } ?: return@withTx ResumeSessionResult.NotFound
+        val checkpoint = meta.second
+        if (expectedCheckpoint != null && checkpoint != expectedCheckpoint) {
+            return@withTx ResumeSessionResult.CheckpointChanged
+        }
         val nowMs = System.currentTimeMillis()
         c.prepare(
             "UPDATE workout_sessions SET paused_at = NULL, paused_step_index = NULL, paused_exercise_id = NULL, " +
@@ -2497,14 +2536,17 @@ class SwonalDatabase(
             s.bindText(2, sessionId)
             s.step()
         }
-        val session = readSessionRowUnlocked(c, sessionId) ?: return@withTx null
+        val session = readSessionRowUnlocked(c, sessionId) ?: return@withTx ResumeSessionResult.NotFound
         val template = meta.first?.let { tplId -> getTemplateByIdUnlocked(c, tplId) }
-        val fallbackExercise = meta.third ?: session.setLogs.lastOrNull()?.exerciseId
-        ResumedSessionData(
-            session = session,
-            stepIndex = meta.second,
-            exerciseId = fallbackExercise,
-            template = template
+        val fallbackExercise = checkpoint.exerciseId ?: session.setLogs.lastOrNull()?.exerciseId
+        ResumeSessionResult.Resumed(
+            ResumedSessionData(
+                session = session,
+                stepIndex = checkpoint.stepIndex,
+                exerciseId = fallbackExercise,
+                template = template,
+                checkpoint = checkpoint
+            )
         )
     }
 

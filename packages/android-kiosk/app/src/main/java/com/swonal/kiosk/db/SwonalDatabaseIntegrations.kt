@@ -1379,29 +1379,48 @@ suspend fun SwonalDatabase.applyPulledSync(
         val hasPausedFields = !sess.pausedAt.isOmittedPausedText() ||
             !sess.pausedStepIndex.isOmittedPausedStep() ||
             !sess.pausedExerciseId.isOmittedPausedText()
-        if (before != null && hasPausedFields && sess.id !in inProgressIds &&
+        if (before != null && hasPausedFields &&
             HistoryEditSync.isNewerRevision(incomingRev, before.updatedAtMs)
         ) {
-            c.prepare(
-                """
-                UPDATE workout_sessions SET
-                    paused_at = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_at END,
-                    paused_step_index = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_step_index END,
-                    paused_exercise_id = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_exercise_id END
-                WHERE id = ?
-                """.trimIndent()
-            ).useStmt { s ->
-                val hasAt = !sess.pausedAt.isOmittedPausedText()
-                val hasStep = !sess.pausedStepIndex.isOmittedPausedStep()
-                val hasEx = !sess.pausedExerciseId.isOmittedPausedText()
-                s.bindInt(1, if (hasAt) 1 else 0)
-                bindNullableText(s, 2, if (hasAt) sess.pausedAt else null)
-                s.bindInt(3, if (hasStep) 1 else 0)
-                if (hasStep && sess.pausedStepIndex != null) s.bindInt(4, sess.pausedStepIndex) else s.bindNull(4)
-                s.bindInt(5, if (hasEx) 1 else 0)
-                bindNullableText(s, 6, if (hasEx) sess.pausedExerciseId else null)
-                s.bindText(7, sess.id)
-                s.step()
+            if (sess.id in inProgressIds) {
+                val incomingAttemptsPause =
+                    (!sess.pausedAt.isOmittedPausedText() && sess.pausedAt != null) ||
+                        (!sess.pausedStepIndex.isOmittedPausedStep() && sess.pausedStepIndex != null) ||
+                        (!sess.pausedExerciseId.isOmittedPausedText() && sess.pausedExerciseId != null)
+                if (incomingAttemptsPause && sess.completedAt == null) {
+                    // The workout is active locally and wins over incoming pause fields: bump revision
+                    // past incomingRev and mark dirty so this kiosk publishes its active (unpaused)
+                    // decision back out instead of silently diverging on a later pull.
+                    c.prepare(
+                        "UPDATE workout_sessions SET updated_at_ms = MAX(updated_at_ms, ?) + 1, dirty_sync = 1 WHERE id = ?"
+                    ).useStmt { s ->
+                        s.bindLong(1, maxOf(incomingRev, before.updatedAtMs))
+                        s.bindText(2, sess.id)
+                        s.step()
+                    }
+                }
+            } else {
+                c.prepare(
+                    """
+                    UPDATE workout_sessions SET
+                        paused_at = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_at END,
+                        paused_step_index = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_step_index END,
+                        paused_exercise_id = CASE WHEN completed_at IS NOT NULL THEN NULL WHEN ? = 1 THEN ? ELSE paused_exercise_id END
+                    WHERE id = ?
+                    """.trimIndent()
+                ).useStmt { s ->
+                    val hasAt = !sess.pausedAt.isOmittedPausedText()
+                    val hasStep = !sess.pausedStepIndex.isOmittedPausedStep()
+                    val hasEx = !sess.pausedExerciseId.isOmittedPausedText()
+                    s.bindInt(1, if (hasAt) 1 else 0)
+                    bindNullableText(s, 2, if (hasAt) sess.pausedAt else null)
+                    s.bindInt(3, if (hasStep) 1 else 0)
+                    if (hasStep && sess.pausedStepIndex != null) s.bindInt(4, sess.pausedStepIndex) else s.bindNull(4)
+                    s.bindInt(5, if (hasEx) 1 else 0)
+                    bindNullableText(s, 6, if (hasEx) sess.pausedExerciseId else null)
+                    s.bindText(7, sess.id)
+                    s.step()
+                }
             }
         }
         HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)

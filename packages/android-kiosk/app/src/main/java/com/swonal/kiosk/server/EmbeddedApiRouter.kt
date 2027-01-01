@@ -1035,6 +1035,10 @@ class EmbeddedApiRouter(
                     if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_START_WEIGHT_ON else REMOTE_START_WEIGHT_UNKNOWN,
                 )
                 SwonalRepository.RemoteResume.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
+                SwonalRepository.RemoteResume.CheckpointChanged -> return server.jsonError(
+                    Status.CONFLICT,
+                    "Paused workout changed; please retry resuming.",
+                )
                 is SwonalRepository.RemoteResume.Resumed -> r.data
             }
             repo.refreshAppState()
