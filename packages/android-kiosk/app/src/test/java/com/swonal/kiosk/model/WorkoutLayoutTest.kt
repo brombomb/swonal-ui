@@ -15,11 +15,23 @@ class WorkoutLayoutTest {
         val layout = WorkoutLayout.DEFAULT
         assertTrue(layout.isDefault)
         WorkoutCard.values().forEach { card ->
-            val expectedDefault = if (card == WorkoutCard.CABLE_BARS) CardMode.HIDDEN else CardMode.SHOWN
-            assertEquals(expectedDefault, card.defaultMode, card.wire)
-            assertEquals(expectedDefault, layout.modeOf(card), card.wire)
+            assertEquals(CardMode.SHOWN, card.defaultMode, card.wire)
+            assertEquals(CardMode.SHOWN, layout.modeOf(card), card.wire)
         }
         assertEquals("""{"v":1,"cards":{}}""", WorkoutLayoutCodec.encode(layout))
+    }
+
+    @Test
+    fun `newly created lifters default to hiding cable bars while existing profiles keep them shown`() {
+        assertEquals(CardMode.SHOWN, WorkoutLayout.DEFAULT.modeOf(WorkoutCard.CABLE_BARS))
+        assertEquals(CardMode.SHOWN, WorkoutLayoutCodec.decode(null).modeOf(WorkoutCard.CABLE_BARS))
+        assertEquals(CardMode.SHOWN, WorkoutLayoutCodec.decode("""{"v":1,"cards":{}}""").modeOf(WorkoutCard.CABLE_BARS))
+
+        val newLifter = WorkoutLayout.NEW_LIFTER_DEFAULT
+        assertEquals(CardMode.HIDDEN, newLifter.modeOf(WorkoutCard.CABLE_BARS))
+        val encoded = WorkoutLayoutCodec.encode(newLifter)
+        assertEquals("""{"v":1,"cards":{"cableBars":{"mode":"hidden"}}}""", encoded)
+        assertEquals(CardMode.HIDDEN, WorkoutLayoutCodec.decode(encoded).modeOf(WorkoutCard.CABLE_BARS))
     }
 
     @Test
@@ -40,11 +52,8 @@ class WorkoutLayoutTest {
     @Test
     fun `no mode makes a card bigger than today`() {
         WorkoutCard.values().forEach { card ->
-            // Cable bars flank the dial horizontally and take zero vertical height from the dial.
-            if (card != WorkoutCard.CABLE_BARS) {
-                card.modes.forEach { mode ->
-                    assertTrue(mode.footprint <= card.defaultMode.footprint, "${card.wire}: ${mode.wire}")
-                }
+            card.modes.forEach { mode ->
+                assertTrue(mode.footprint <= card.defaultMode.footprint, "${card.wire}: ${mode.wire}")
             }
             assertEquals(card.modes.size, card.modes.toSet().size, "${card.wire} lists a mode twice")
         }

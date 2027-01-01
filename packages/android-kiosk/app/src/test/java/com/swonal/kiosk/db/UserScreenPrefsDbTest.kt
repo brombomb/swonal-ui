@@ -2,7 +2,9 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.model.CardMode
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayoutCodec
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -91,10 +93,28 @@ class UserScreenPrefsDbTest {
     }
 
     @Test
+    fun `newly created lifters start with cableBars hidden while legacy profiles keep them shown`() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val newId = db.createUser("New Lifter").id
+            val stored = db.getScreenPrefsJson(newId)
+            assertEquals("""{"v":1,"cards":{"cableBars":{"mode":"hidden"}}}""", stored)
+            assertEquals(CardMode.HIDDEN, WorkoutLayoutCodec.decode(stored).modeOf(WorkoutCard.CABLE_BARS))
+            assertTrue(row(db, newId).layoutRevision!! > 0L)
+
+            val legacyId = db.createUser("Legacy Lifter", screenPrefsJson = null).id
+            assertNull(db.getScreenPrefsJson(legacyId))
+            assertEquals(CardMode.SHOWN, WorkoutLayoutCodec.decode(db.getScreenPrefsJson(legacyId)).modeOf(WorkoutCard.CABLE_BARS))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `an edit gets its own later revision and is marked for sync, the profile's revision untouched`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
-            val id = db.createUser("Lifter").id
+            val id = db.createUser("Lifter", screenPrefsJson = null).id
             clean(db)
             val before = row(db, id)
 
@@ -131,7 +151,7 @@ class UserScreenPrefsDbTest {
     fun `it syncs both ways by its own revision, and a pull without it keeps the local value`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
-            val id = db.createUser("Lifter").id
+            val id = db.createUser("Lifter", screenPrefsJson = null).id
             // Never set: pushed as missing (no revision either), so the server keeps whatever it has.
             db.collectSyncPushRequest().users.single { it.id == id }.let {
                 assertNull(it.screenPrefs)
@@ -301,10 +321,10 @@ class UserScreenPrefsDbTest {
     fun `the move from SharedPreferences fills empty live profiles only, as the oldest revision`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
-            val empty = db.createUser("Empty").id
-            val newer = db.createUser("Newer").id
-            val corrupt = db.createUser("Corrupt").id
-            val deleted = db.createUser("Deleted").id
+            val empty = db.createUser("Empty", screenPrefsJson = null).id
+            val newer = db.createUser("Newer", screenPrefsJson = null).id
+            val corrupt = db.createUser("Corrupt", screenPrefsJson = null).id
+            val deleted = db.createUser("Deleted", screenPrefsJson = null).id
             db.updateScreenPrefsJson(newer) { compact }
             db.deleteUser(deleted)
             clean(db)

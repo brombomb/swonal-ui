@@ -28,7 +28,7 @@ enum class CardMode(val wire: String, val footprint: Int) {
 
 /**
  * The optional cards a lifter can show, shrink or hide. This list is the whole allow-list: the load
- * dial (WEIGHT ON/OFF), cable bars, ±weight buttons, rest timer, safety/queued/boot banners,
+ * dial (WEIGHT ON/OFF), ±weight buttons, rest timer, safety/queued/boot banners,
  * Complete & Log Set, Finish and the mode buttons have no entry, so no stored layout, sync payload
  * or bug can reach them. [views] names the layout ids each card controls (checked against
  * [SAFETY_SPINE_VIEWS] and `activity_kiosk.xml` by unit tests). The first of [modes] is today's
@@ -48,7 +48,7 @@ enum class WorkoutCard(
     PROGRESS("routineProgress", "Routine progress", listOf(CardMode.SHOWN, CardMode.COMPACT, CardMode.HIDDEN), setOf("routineProgressStrip")),
     COACH("coach", "AI coach bar", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("inlineCoachRow")),
     AUDIO("audio", "Audio bar (volume + Voice)", listOf(CardMode.SHOWN, CardMode.BUTTON, CardMode.HIDDEN), setOf("deviceVolumeRow")),
-    CABLE_BARS("cableBars", "Cable travel bars", listOf(CardMode.HIDDEN, CardMode.SHOWN), setOf("leftCableBar", "rightCableBar"));
+    CABLE_BARS("cableBars", "Cable travel bars", listOf(CardMode.SHOWN, CardMode.HIDDEN), setOf("leftCableBar", "rightCableBar"));
 
     val defaultMode: CardMode get() = modes.first()
 
@@ -144,6 +144,13 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
 
     companion object {
         val DEFAULT = WorkoutLayout(emptyMap())
+
+        /**
+         * Initial layout written for newly created lifter profiles: starts with the cleaner
+         * weight dial (cable travel bars hidden), while existing profiles without an explicit
+         * setting keep [DEFAULT] (cable travel bars shown) on upgrade.
+         */
+        val NEW_LIFTER_DEFAULT = DEFAULT.with(WorkoutCard.CABLE_BARS, CardMode.HIDDEN)
 
         /** Builds a layout, dropping default modes and any mode a card doesn't offer (it stays default). */
         fun of(modes: Map<WorkoutCard, CardMode>): WorkoutLayout {

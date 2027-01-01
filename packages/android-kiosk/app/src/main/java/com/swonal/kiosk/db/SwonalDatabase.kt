@@ -33,6 +33,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WorkoutLayoutCodec
 import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.history.MuscleReadiness
@@ -917,17 +918,22 @@ class SwonalDatabase(
         weightUnit: String = "LB",
         preferredMusicProvider: String = "spotify",
         /** A java.util.Calendar day; null (the default) = none stored, so each device shows its region's. */
-        weekStart: Int? = null
+        weekStart: Int? = null,
+        /** Initial Workout Screen layout JSON; defaults to [WorkoutLayout.NEW_LIFTER_DEFAULT] (cable bars hidden). */
+        screenPrefsJson: String? = WorkoutLayoutCodec.encode(WorkoutLayout.NEW_LIFTER_DEFAULT)
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
+        val normalizedScreenPrefs = WorkoutLayoutCodec.normalizeWire(screenPrefsJson)
+        val screenPrefsRev = normalizedScreenPrefs?.let { nextScreenPrefsRevision(null) }
         c.prepare(
             """
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color,
-                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync, week_start
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1, ?)
+                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync, week_start,
+                screen_prefs_json, screen_prefs_updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -941,6 +947,8 @@ class SwonalDatabase(
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
             bindNullableLong(s, 11, weekStart?.toLong())
+            bindNullableText(s, 12, normalizedScreenPrefs)
+            bindNullableLong(s, 13, screenPrefsRev)
             s.step()
         }
         User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
