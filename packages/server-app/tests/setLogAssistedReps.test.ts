@@ -7,6 +7,7 @@ import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
+import { getWorkoutHistory } from '../src/server/services/workoutHistory';
 import { ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
 import {
   assistedColumns,
@@ -185,6 +186,47 @@ describe('SetLog lighter reps through the API, sync and exports', () => {
     await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds } } });
     await srv.close();
     await prisma.$disconnect();
+  });
+
+  it('keeps a pushed set\'s timing and gives it back, junk as not measured', async () => {
+    const sid = await newSession();
+    const light = { weightLb: 5, repsCompleted: 1, volumeLb: 5 }; // no record for the tests after it
+    const timingJson = JSON.stringify({ workSec: 32, breakSec: 48.5, plannedBreakSec: 45, breakKind: 'rest' });
+    await push([syncSet(`${sid}-t1`, sid, { ...light, timingJson }), syncSet(`${sid}-t2`, sid, { ...light, timingJson: 'junk' }), syncSet(`${sid}-t3`, sid, light)], sid);
+    const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    const pulled = ((await res.json()) as { setLogs: Array<{ id: string; timingJson: string | null }> }).setLogs;
+    const of = (n: number) => pulled.find((l) => l.id === `${sid}-t${n}`)?.timingJson;
+    expect(JSON.parse(of(1)!)).toMatchObject({ workSec: 32, breakSec: 48.5, plannedBreakSec: 45, breakKind: 'rest' });
+    expect([of(2), of(3)]).toEqual([null, null]);
+    // Sent again: fills one stored without, never replaces one
+    const later = JSON.stringify({ workSec: 20 });
+    await push([syncSet(`${sid}-t1`, sid, { ...light, timingJson: later }), syncSet(`${sid}-t3`, sid, { ...light, timingJson: later })], sid);
+    const stored = await prisma.setLog.findMany({ where: { sessionId: sid }, orderBy: { id: 'asc' }, select: { timingJson: true } });
+    expect(stored.map((s) => (s.timingJson ? JSON.parse(s.timingJson).workSec : null))).toEqual([32, null, 20]);
+    const history = await getWorkoutHistory({ userId, limit: 50 });
+    expect(JSON.stringify(history)).toContain('"timing":{"workSec":32,"breakSec":48.5,"plannedBreakSec":45,"breakKind":"rest"}');
+  });
+
+  it('saves a set whose weight changed partway at its lightest, with the volume lifted, and never a false record', async () => {
+    const sid = await newSession();
+    await prisma.personalRecord.deleteMany({ where: { userId, exerciseId } });
+    const weightParts = [{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 8 }];
+    const { setLog, totalVolume } = (await logSet(sid, { mode: 'standard', weightLb: 35, repsCompleted: 12, weightParts })) as {
+      setLog: { id: string; weightLb: number; volumeLb: number };
+      totalVolume: number;
+    };
+    expect([setLog.weightLb, setLog.volumeLb, totalVolume]).toEqual([30, 400, 400]);
+    expect(await prisma.personalRecord.findUniqueOrThrow({ where: { userId_exerciseId: { userId, exerciseId } } })).toMatchObject({
+      maxWeightLb: 30,
+      oneRepMaxEst: estimateOneRepMaxLb(30, 12),
+    });
+    const parts = '"parts":[{"weight":30,"reps":4},{"weight":35,"reps":8}]';
+    expect(JSON.stringify(await getWorkoutHistory({ userId, limit: 50 }))).toContain(parts);
+    // Edited since: the parts no longer say what it is
+    await prisma.setLog.update({ where: { id: setLog.id }, data: { repsCompleted: 10 } });
+    expect(JSON.stringify(await getWorkoutHistory({ userId, limit: 50 }))).not.toContain(parts);
+    await prisma.personalRecord.deleteMany({ where: { userId, exerciseId } });
+    await prisma.setLog.delete({ where: { id: setLog.id } });
   });
 
   it('saves lighter reps apart, counts their volume, and keeps the record on full reps', async () => {

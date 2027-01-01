@@ -173,6 +173,29 @@ class CompanionWorkInNextStepTest {
     }
 
     @Test
+    fun `the rest a Companion's log starts is setup when it says so`() {
+        val sessionId = companionRoutineOnRow()
+        val next = """{"exerciseId":"$BENCH","mode":"standard","modifierPct":0,"targetWeightLb":60,"targetReps":8}"""
+        postSet(sessionId, ROW, next, ""","blockIndex":0,"stepIndex":0,"restSeconds":90,"restIsSetup":true""")
+        awaitTrue("setup") { repo.uiStateFlow.value.restIsSetup }
+        repo.addRestSeconds(15)
+        assertTrue(repo.uiStateFlow.value.restIsSetup, "made longer")
+        repo.toggleRestPause()
+        repo.toggleRestPause()
+        assertTrue(repo.uiStateFlow.value.restIsSetup, "paused and gone on")
+        repo.addRestSeconds(-5)
+        repo.skipRestTimer()
+        repo.addRestSeconds(60)
+        repo.noteCompanionSetup("another workout")
+        assertTrue(repo.uiStateFlow.value.run { sessionState.restTimerEndsAt != null && !restIsSetup }, "a rest of its own")
+        repo.skipRestTimer()
+        repo.addRestSeconds(60, companionSetup = true)
+        assertTrue(repo.uiStateFlow.value.restIsSetup, "a phone's setup after its pause")
+        postSet(sessionId, BENCH, null, ""","blockIndex":1,"stepIndex":1,"restSeconds":60""")
+        awaitTrue("an ordinary rest") { repo.uiStateFlow.value.run { sessionState.restTimerEndsAt != null && !restIsSetup } }
+    }
+
+    @Test
     fun `a Companion's AUTO next step gives the partner their own AUTO weight`() {
         runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
         remember(ExercisePref("u-sam", PRESS, 72.0, scope = ExercisePref.routineScope(10)))

@@ -331,7 +331,9 @@ data class WorkoutBlockItem(
 data class WorkoutBlock(
     val blockType: String = "STRAIGHT_SET",
     val restSeconds: Int = 60,
-    val items: List<WorkoutBlockItem> = emptyList()
+    val items: List<WorkoutBlockItem> = emptyList(),
+    /** Time to change equipment before this block's first set, in place of the rest after the block before. Null or 0: no setup time. */
+    val setupSeconds: Int? = null
 )
 
 @Serializable
@@ -371,6 +373,8 @@ data class RoutineStep(
     /** Imported percentage of this lifter's working weight, independent of the curve modifier. */
     val programLoadPct: Double? = null,
     val note: String? = null,
+    /** The block's setup time, on its first step only; 0 = none. */
+    val setupSeconds: Int = 0,
     /** 1 or 2 on the two steps of a per-side set ([WorkoutBlockItem.perSide]); null on any other step. */
     val side: Int? = null
 ) {
@@ -450,6 +454,8 @@ data class SetLog(
     val targetWeightLb: Double? = null,
     val blockIndex: Int? = null,
     val stepIndex: Int? = null,
+    /** How long the set and the break before it took; null = not measured. */
+    val timing: SetTiming? = null,
     /** Which side of a one-side move's set (1 or 2, see [SetPlan.side]); null for any other set or an older one. */
     val side: Int? = null,
     val timestamp: String = "",

@@ -246,9 +246,33 @@ export interface SetLoad {
 
 const NO_LOAD: SetLoad = {};
 
-function sameLoad(a: SetLoad, b: SetLoad): boolean {
+/** Reps of a set done at one weight. */
+export interface WeightPart {
+  weightLb: number;
+  reps: number;
+}
+
+/** As the kiosk's SetTiming.MAX_PARTS. */
+const MAX_WEIGHT_PARTS = 50;
+
+/** [parts] summing to [reps]: a correction made by hand is taken from, or added to, the end. Same as the kiosk's. */
+export function fitWeightParts(parts: readonly WeightPart[], reps: number): WeightPart[] {
+  const out = parts.map((p) => ({ ...p }));
+  let over = out.reduce((n, p) => n + p.reps, 0) - reps;
+  while (over > 0 && out.length > 0) {
+    const last = out[out.length - 1];
+    const taken = Math.min(over, last.reps);
+    last.reps -= taken;
+    over -= taken;
+    if (last.reps === 0) out.pop();
+  }
+  if (over < 0 && out.length > 0) out[out.length - 1].reps -= over;
+  return out;
+}
+
+function sameLoad(a: SetLoad, b: SetLoad, anyWeight: boolean): boolean {
   return (
-    a.target_weight_lb === b.target_weight_lb &&
+    (anyWeight || a.target_weight_lb === b.target_weight_lb) &&
     a.profile_mode === b.profile_mode &&
     a.modifier_pct === b.modifier_pct
   );
@@ -284,8 +308,9 @@ export function continueBelowOf(
  *   a re-grip, no keeping the highest.
  * - Except a paused set: in Free Lift until it is logged, on a routine step while the held count is
  *   below the step's target (`continueBelow`), an engagement at the load the set was released at
- *   (weight, mode, modifier) goes on counting from the held count. Not at another load, and not when
- *   the board restarted without the weight going off.
+ *   (weight, mode, modifier) goes on counting from the held count. At another weight only on a routine
+ *   step (`anyWeight`; `weightParts` says which reps were done at which), never in another mode, and not
+ *   when the board restarted without the weight going off.
  * - `reset()` (set logged, reps reset, workout started or ended) and a change of `setKey` (user,
  *   routine step or exercise, see `setKeyOf`) start a new set at 0. What the board still shows at that moment belongs to the
  *   previous set and is subtracted until the board count drops again, so it is never counted twice.
@@ -294,6 +319,8 @@ export class SetRepTracker {
   private held = 0;
   /** The held reps from before the weight was last turned back on, when the set counts on from them. */
   private carried = 0;
+  /** The held reps by the weight they were counted at, in order. */
+  private parts: WeightPart[] = [];
   /** What this engagement counted on the previous frame: 0 between engagements. */
   private lastCounted = 0;
   private lastWeightOn = false;
@@ -322,16 +349,38 @@ export class SetRepTracker {
     return this.carried;
   }
 
+  /** Which weight the [reps] to log were done at, when it changed during the set (one, if the others were corrected away); else null. */
+  weightParts(reps: number): WeightPart[] | null {
+    if (this.parts.length < 2) return null;
+    const parts = fitWeightParts(this.parts, reps);
+    return parts.length > 0 ? parts : null;
+  }
+
+  private notePart(weightLb: number | undefined): void {
+    const noted = this.parts.reduce((n, p) => n + p.reps, 0);
+    if (this.held < noted) this.parts = fitWeightParts(this.parts, this.held);
+    if (this.held <= noted || weightLb === undefined) return;
+    const last = this.parts[this.parts.length - 1];
+    if (!last || (last.weightLb !== weightLb && this.parts.length < MAX_WEIGHT_PARTS)) {
+      this.parts.push({ weightLb, reps: this.held - noted });
+    } else {
+      last.weightLb = Math.min(last.weightLb, weightLb);
+      last.reps += this.held - noted;
+    }
+  }
+
   /**
    * Feed one telemetry frame; returns the current set's reps after it. `continueBelow` is the routine
-   * step's target, Infinity in Free Lift, null off the Tonal or once the step's set is logged.
+   * step's target, Infinity in Free Lift, null off the Tonal or once the step's set is logged. `anyWeight`: a
+   * set also goes on when only the weight was changed.
    */
   onFrame(
     boardReps: number,
     setKey: string,
     weightOn = true,
     continueBelow: number | null = null,
-    load: SetLoad = NO_LOAD
+    load: SetLoad = NO_LOAD,
+    anyWeight = false
   ): number {
     const reps = Number.isFinite(boardReps) ? Math.max(0, Math.trunc(boardReps)) : 0;
     const previousKey = this.key;
@@ -351,11 +400,13 @@ export class SetRepTracker {
           this.released !== null &&
           continueBelow !== null &&
           this.held < continueBelow &&
-          sameLoad(this.released, load);
+          sameLoad(this.released, load, anyWeight);
         this.carried = continues ? this.held : 0;
+        if (!continues) this.parts = [];
         this.released = null;
       }
       this.held = this.carried + counted;
+      this.notePart(load.target_weight_lb);
     }
     this.lastCounted = Math.max(counted, 0);
     if (!weightOn && this.held > 0 && this.released === null) {
@@ -373,6 +424,7 @@ export class SetRepTracker {
     this.baseline = this.lastBoardReps;
     this.held = 0;
     this.carried = 0;
+    this.parts = [];
     this.lastCounted = 0;
     this.released = null;
     this.gen += 1;
@@ -388,11 +440,12 @@ export function trackSetReps(
   tracker: SetRepTracker,
   frame: { rep_count: number; snapshot?: boolean; weight_enabled?: boolean } & SetLoad,
   setKey: string,
-  continueBelow: number | null = null
+  continueBelow: number | null = null,
+  anyWeight = false
 ): number {
   return frame.snapshot
     ? tracker.setReps
-    : tracker.onFrame(frame.rep_count, setKey, frame.weight_enabled ?? true, continueBelow, frame);
+    : tracker.onFrame(frame.rep_count, setKey, frame.weight_enabled ?? true, continueBelow, frame, anyWeight);
 }
 
 /**

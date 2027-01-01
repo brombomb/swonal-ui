@@ -51,10 +51,27 @@ export function setPlanForStep(
 /**
  * The rest field of a logged set: the current routine step's rest. None in a free lift, so the
  * field is left out and the receiver picks the rest: the kiosk uses the lifter's Default Rest (or
- * none while their rest timer is Off), and server-app's set route its 60 s default.
+ * none while their rest timer is Off), and server-app's set route its 60 s default. Before a [next] step
+ * with setup time that rest is the setup: a kiosk, which has no step of a Companion's routine, shows it as such.
  */
-export function restFieldForStep(step: RoutineStep | null | undefined): { restSeconds?: number } {
-  return step ? { restSeconds: step.restSeconds } : {};
+export function restFieldForStep(
+  step: RoutineStep | null | undefined,
+  next?: RoutineStep | null
+): { restSeconds?: number; restIsSetup?: true } {
+  return step ? { restSeconds: step.restSeconds, ...(next?.setupSeconds ? { restIsSetup: true } : {}) } : {};
+}
+
+/**
+ * The break the routine gave before [step]: its group's setup time, else the rest after the step before ([before]).
+ * None in a free lift or before a first set without setup. Mirrors the kiosk's own log; server-app ignores it.
+ */
+export function plannedBreakForLog(
+  step: RoutineStep | null | undefined,
+  before: RoutineStep | null | undefined
+): { plannedBreakSec?: number; breakKind?: 'setup' | 'rest' } {
+  if (!step) return {};
+  if (step.setupSeconds) return { plannedBreakSec: step.setupSeconds, breakKind: 'setup' };
+  return before ? { plannedBreakSec: before.restSeconds, breakKind: 'rest' } : {};
 }
 
 /** The AUTO routine step a logged set was lifted on, sent with the log for the lifter's AUTO weight memory. */

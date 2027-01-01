@@ -19,9 +19,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
@@ -208,6 +210,35 @@ class AssistedRepsRepositoryTest {
         assertEquals(10, loggedSets.single().int("repsCompleted"))
         assertEquals(5, loggedSets.single().int("assistedReps"))
         assertAutoSaves(saved, target = 8, lastReps = 10, weightLb = 22.0)
+    }
+
+    private fun parts(set: JsonObject) = set["timing"]?.takeIf { it is JsonObject }?.jsonObject?.get("parts")?.takeIf { it is JsonArray }
+        ?.jsonArray?.map { it.jsonObject.double("weightLb") to it.jsonObject.int("reps") }
+
+    @Test
+    fun `lighter reps before a weight change count at neither weight, and the full ones at their own`() {
+        startBench(targetReps = 12)
+        lift(full = 3, lighter = 2)
+        lift(full = 4, lighter = 3, lb = 30.0, lighterLb = 20.0)
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        val set = loggedSets.single()
+        assertEquals(listOf(7, 5), listOf(set.int("repsCompleted"), set.int("assistedReps")))
+        assertEquals(listOf(20.0 to 3, 30.0 to 4), parts(set))
+        assertEquals(20.0, set.double("weightLb"))
+        assertEquals(3 * 20.0 + 4 * 30.0 + 2 * 14.0 + 3 * 20.0, set.double("volumeLb"))
+    }
+
+    @Test
+    fun `a set whose reps after a weight change were all lightened is saved at the weight before it`() {
+        startBench(targetReps = 6)
+        lift(full = 4, lighter = 0)
+        lift(full = 0, lighter = 2, lb = 30.0, lighterLb = 20.0)
+        awaitTrue("set logged") { loggedSets.isNotEmpty() }
+        val set = loggedSets.single()
+        assertEquals(listOf(4, 2), listOf(set.int("repsCompleted"), set.int("assistedReps")))
+        assertEquals(20.0, set.double("weightLb"), "never 4 at 30")
+        assertEquals(4 * 20.0 + 2 * 20.0, set.double("volumeLb"))
+        assertNull(parts(set))
     }
 
     @Test

@@ -79,7 +79,7 @@ import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from 
 import { applyCompletedSession } from '../utils/routineList';
 import { assistAddsToMode, canCombineModes, coachModePick, freeLiftMode, type ModePick, pillModePick } from '../utils/modePicks';
 import { parseRoutineModes } from '../utils/routineModes';
-import { autoStepFieldForLog, nextStepFieldForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
+import { autoStepFieldForLog, nextStepFieldForLog, plannedBreakForLog, restFieldForStep, isTimedOnly, setPlanForStep } from '../utils/setPlan';
 import {
   freeLiftSetSide,
   IsOneSide,
@@ -227,6 +227,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[], isOneSide: IsOneSi
 
   blocks.forEach((block, blockIndex) => {
     if (!block.items || block.items.length === 0) return;
+    const start = steps.length;
     const append = (item: WorkoutBlock['items'][number], setNumber: number) => {
       const target = item.setTargets?.length === item.sets ? item.setTargets[setNumber - 1] : undefined;
       const mode = target?.mode ?? item.mode;
@@ -264,6 +265,13 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[], isOneSide: IsOneSi
       for (const item of block.items) {
         for (let set = 1; set <= item.sets; set += 1) append(item, set);
       }
+    }
+    // 0 is the same as none: the rest after the block before stays
+    const setupSeconds = Math.min(600, Math.max(0, block.setupSeconds ?? 0));
+    if (setupSeconds > 0 && steps.length > start) {
+      steps[start].setupSeconds = setupSeconds;
+      // The block before is over: its last set is followed by this block's setup, not by a rest
+      if (start > 0) steps[start - 1].restSeconds = setupSeconds;
     }
   });
 
@@ -1583,6 +1591,10 @@ export function useSwonalState() {
     } catch { /* memory only */ }
   }
 
+  // Setup time waits for the lifter, and with the weight on the set has begun: nothing counts them in
+  const noCountInRef = useRef(false);
+  noCountInRef.current = (routineSteps[currentStepIdx]?.setupSeconds ?? 0) > 0 || telemetry.weight_enabled;
+
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
     const updateTimer = () => {
@@ -1595,10 +1607,10 @@ export function useSwonalState() {
       setRestSecondsRemaining(rem);
       if (rem > 0 && rem <= 3 && rem !== prevCountdownTickRef.current) {
         prevCountdownTickRef.current = rem;
-        soundEngine.playCountdownTick(false);
+        if (!noCountInRef.current) soundEngine.playCountdownTick(false);
       } else if (rem === 0 && prevCountdownTickRef.current > 0) {
         prevCountdownTickRef.current = 0;
-        soundEngine.playCountdownTick(true);
+        if (!noCountInRef.current) soundEngine.playCountdownTick(true);
         sendWs({ type: 'skip_rest_timer' });
       }
     };
@@ -1750,7 +1762,9 @@ export function useSwonalState() {
               pausedSetRef.current.inRoutine,
               repCueTarget(repCueTargetRef.current, loggedSetMarkRef.current, setKeyRef.current, generationBefore)
             );
-            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current, continueBelow);
+            const setReps = trackSetReps(
+              setRepTrackerRef.current, frame, setKeyRef.current, continueBelow, pausedSetRef.current.inRoutine
+            );
             publishSetReps(setReps);
             intervalFrame.current(frame);
             if (!frame.snapshot) {
@@ -2587,6 +2601,8 @@ export function useSwonalState() {
         if (!asked) showMotorNotice(LOAD_NOT_SENT);
         sendWs({ type: 'reset_reps' });
         resetSetReps();
+        // The first block's setup has no set before it to start its countdown
+        if (firstStep.setupSeconds) sendWs({ type: 'start_rest_timer', seconds: firstStep.setupSeconds, setup: true });
       }
       return 'started';
     },
@@ -2774,6 +2790,7 @@ export function useSwonalState() {
         return 'needs_reps';
       }
       const repsCompleted = decision.reps;
+      const weightParts = isOffTonal(activeExercise) ? null : setRepTrackerRef.current.weightParts(repsCompleted);
       let sessionId = sessionState.activeSessionId;
       // The Free Lift side tag's side for this set (null in a routine, or on a move that isn't one-side).
       const loggedFreeLiftSide = currentStep ? null : freeLiftSetSide(activeExercise, freeLiftSide);
@@ -2805,7 +2822,10 @@ export function useSwonalState() {
 
       // Off the Tonal: the step's own weight (the one picked up); the motor only had its lowest. Worked out once, for
       // the log and the workout summary's PR alike.
-      const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
+      // A set whose weight changed partway counts at its lightest, as it is saved (the server works out the volume).
+      const loggedWeight = weightParts
+        ? Math.min(...weightParts.map((p) => p.weightLb))
+        : loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2817,10 +2837,13 @@ export function useSwonalState() {
           mode: isOffTonal(activeExercise) ? 'standard' : telemetry.profile_mode,
           modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
           weightLb: loggedWeight,
+          ...(weightParts ? { weightParts } : {}),
           repsCompleted,
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
-          ...restFieldForStep(currentStep),
+          ...restFieldForStep(currentStep, routineSteps[currentStepIdx + 1]),
+          // The break planned before this set: a kiosk saves it next to the real one.
+          ...plannedBreakForLog(currentStep, routineSteps[currentStepIdx - 1]),
           // The routine's plan for this set (in a free lift only the side tag, on a one-side move).
           ...setPlanForStep(currentStep, activeExercise.id, loggedFreeLiftSide),
           // The step this set is followed by, for a Work-In partner's load (none on the last step or in a free lift).
@@ -3485,7 +3508,7 @@ export function useSwonalState() {
     pausedRest,
     toggleRestPause: () => {
       if (pausedRest) {
-        if (sendWs({ type: 'start_rest_timer', seconds: pausedRest })) rememberRest(0);
+        if (sendWs({ type: 'start_rest_timer', seconds: pausedRest, ...(currentStep?.setupSeconds ? { restIsSetup: true } : {}) })) rememberRest(0);
       } else if (restSecondsRemaining && sendWs({ type: 'skip_rest_timer' })) rememberRest(restSecondsRemaining);
     },
     /** Free Lift on a one-side move: the side the next set is for (1 or 2); null otherwise. */

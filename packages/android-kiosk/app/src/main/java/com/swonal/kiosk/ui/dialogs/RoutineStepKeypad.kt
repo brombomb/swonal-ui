@@ -9,9 +9,12 @@ import kotlin.math.round
 
 /**
  * The routine-builder value that [RoutineStepKeypadDialog] edits: a step's weight, sets or reps, or
- * [REST], the rest of a whole block (in seconds).
+ * [REST] and [SETUP], the rest and the setup time of a whole block (in seconds).
  */
-enum class RoutineStepField { WEIGHT, SETS, REPS, REST }
+enum class RoutineStepField { WEIGHT, SETS, REPS, REST, SETUP;
+    /** Belongs to a block, not to a step in it. */
+    val ofBlock: Boolean get() = this == REST || this == SETUP
+}
 
 /**
  * Rules and text for the routine builder's step keypad ([RoutineStepKeypadDialog]), which also edits
@@ -59,7 +62,7 @@ object RoutineStepKeypad {
      * The count (or rest seconds) to save for [value] typed or picked on the [field] keypad: null
      * (the keypad stays open) when it isn't finite or is below the field's minimum; the maximum when
      * above it.
-     * [field] must be [RoutineStepField.SETS], [RoutineStepField.REPS] or [RoutineStepField.REST]
+     * [field] must be [RoutineStepField.SETS], [RoutineStepField.REPS], [RoutineStepField.REST] or [RoutineStepField.SETUP]
      * (0 = no rest, up to [RestTimerSettings.MAX_SECONDS]).
      */
     fun chooseCount(field: RoutineStepField, value: Double): Int? {
@@ -116,7 +119,7 @@ object RoutineStepKeypad {
         resultUnit: String,
         draftUnit: String
     ): Boolean = isSameDraft(keypadToken, builderToken) && when (field) {
-        RoutineStepField.REST -> blockExists
+        RoutineStepField.REST, RoutineStepField.SETUP -> blockExists
         RoutineStepField.WEIGHT, RoutineStepField.SETS, RoutineStepField.REPS ->
             stepExerciseId != null && stepExerciseId == resultExerciseId && resultUnit == draftUnit
     }
@@ -137,6 +140,7 @@ object RoutineStepKeypad {
         RoutineStepField.SETS -> "$name: Sets"
         RoutineStepField.REPS -> "$name: Target Reps"
         RoutineStepField.REST -> "$name: Rest"
+        RoutineStepField.SETUP -> "$name: Setup Time"
     }
 
     /** Added to the weight hint: a weight outside the range is saved at its nearest end. */
@@ -153,6 +157,7 @@ object RoutineStepKeypad {
         RoutineStepField.SETS -> "$MIN_SETS – $MAX_SETS sets  •  more is saved as $MAX_SETS"
         RoutineStepField.REPS -> "$MIN_REPS – $MAX_REPS reps  •  more is saved as $MAX_REPS"
         RoutineStepField.REST -> RestTimerSettings.RANGE_HINT
+        RoutineStepField.SETUP -> "Before the first set  •  " + RestTimerSettings.RANGE_HINT
     }
 
     /** Toast when a step or rest button is tapped while weight is engaged (the keypad doesn't open then). */
@@ -161,6 +166,7 @@ object RoutineStepKeypad {
         RoutineStepField.SETS -> "Turn weight off to change the sets"
         RoutineStepField.REPS -> "Turn weight off to change the reps"
         RoutineStepField.REST -> "Turn weight off to change the rest"
+        RoutineStepField.SETUP -> "Turn weight off to change the setup time"
     }
 
     /** A display weight as the builder's weight button and the keypad show it: "137", "42.5". */
@@ -169,7 +175,7 @@ object RoutineStepKeypad {
     private fun countRange(field: RoutineStepField): IntRange = when (field) {
         RoutineStepField.SETS -> MIN_SETS..MAX_SETS
         RoutineStepField.REPS -> MIN_REPS..MAX_REPS
-        RoutineStepField.REST -> 0..RestTimerSettings.MAX_SECONDS
+        RoutineStepField.REST, RoutineStepField.SETUP -> 0..RestTimerSettings.MAX_SECONDS
         RoutineStepField.WEIGHT -> throw IllegalArgumentException("Weight is not a count")
     }
 }

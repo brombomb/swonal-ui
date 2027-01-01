@@ -36,6 +36,10 @@ class AssistedRepTracker {
     var frameAssist: String? = null
         private set
 
+    /** How many of the reps the latest frame counted were lighter. */
+    var lighterThisFrame = 0
+        private set
+
     private var generation = Long.MIN_VALUE
     private var countId = Long.MIN_VALUE
     private var lastCounted = 0
@@ -86,6 +90,7 @@ class AssistedRepTracker {
             pausedLighterReps = lighterReps
             lastCounted = if (continued) carriedReps else 0
         }
+        lighterThisFrame = 0
         val assist = ModeCombos.assistPart(mode)
         frameAssist = assist
         if (targetLb != lastTargetLb || mode != lastMode) {
@@ -128,6 +133,7 @@ class AssistedRepTracker {
             if (repLighter && lighterReps < countedReps) {
                 val n = if (lastCounted == 0 || continued) 1 else min(countedReps - lastCounted, countedReps - lighterReps)
                 lighterReps += n
+                lighterThisFrame = n
                 lighterVolumeLb += n * repLowestLb.coerceIn(0.0, max(targetLb, 0.0))
                 lighterAssist = repAssist
             }

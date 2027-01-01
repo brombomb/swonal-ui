@@ -15,6 +15,7 @@ import os from 'os';
 import path from 'path';
 import { z } from 'zod';
 import { SetPlanSchema, keepsWorkInTurn, loggedSetCount, setPlanColumns } from '../setPlan';
+import { WeightPartsSchema, mixedWeightSet } from '../setTiming';
 import { MAX_SET_REPS, assistedColumns, clampAssistedReps, countedAssistedVolumeLb, setVolumeLb } from '../setVolume';
 import { prisma } from '../db';
 import { isRequestAuthenticated } from '../services/authService';
@@ -194,6 +195,8 @@ const LogSetSchema = z.object({
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
+  // Which weight those reps were done at, when it changed during the set (setTiming.ts).
+  weightParts: WeightPartsSchema.nullish(),
   // Lighter reps an assist gave the set, apart from repsCompleted (full-weight reps), and their
   // volume; omitted or null = not measured. Clamped when saved (setVolume.ts).
   assistedReps: z.number().int().min(0).max(MAX_SET_REPS).optional().nullable(),
@@ -1194,8 +1197,14 @@ const PUBLIC_USER_SELECT = {
         coordinatorUserId = null;
       }
       const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
+      // A set whose weight changed partway is one at its lightest from here on: its records, and a partner's load.
+      const mixed = mixedWeightSet(parsed.weightParts, parsed.repsCompleted);
+      if (mixed) parsed.weightLb = mixed.weightLb;
       const assisted = assistedColumns(parsed.weightLb, parsed.repsCompleted, parsed);
-      const volumeLb = setVolumeLb(parsed.weightLb, parsed.repsCompleted, assisted.assistedReps, assisted.assistedVolumeLb);
+      const aboveLightestLb = mixed ? Math.max(mixed.volumeLb - mixed.weightLb * parsed.repsCompleted, 0) : 0;
+      const volumeLb =
+        setVolumeLb(parsed.weightLb, parsed.repsCompleted, assisted.assistedReps, assisted.assistedVolumeLb) +
+        Math.round(aboveLightestLb * 10) / 10;
 
       // The set and the workout total in one transaction, the total summed from the live sets: a
       // sync push that re-totals the workout can't land between them and count the set twice, and a
@@ -1214,6 +1223,7 @@ const PUBLIC_USER_SELECT = {
             repsCompleted: parsed.repsCompleted,
             volumeLb,
             ...assisted,
+            timingJson: mixed?.parts ? JSON.stringify({ parts: mixed.parts }) : null,
             rpe: parsed.rpe ?? null,
             ...setPlanColumns(parsed),
             userId: effectiveUserId,
