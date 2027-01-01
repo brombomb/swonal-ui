@@ -61,9 +61,12 @@ import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
+import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ArmDemoSwap
 import com.swonal.kiosk.model.ArmsAsk
 import com.swonal.kiosk.model.armsInPlace
+import com.swonal.kiosk.layout.WhenRules
+import com.swonal.kiosk.ui.views.RuleGate
 import com.swonal.kiosk.model.ArmSetupDiagram
 import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.OffTonal
@@ -617,6 +620,7 @@ class MainActivity : AppCompatActivity() {
         }
         releaseFormDemoVideo()
         armDemoSwap.restartWait()
+        screen.gates?.rules?.restartWait()
         // The quiet wait starts over too: a layout must not change just as a lifter comes back.
         rebuildQuietTime.reset()
         screen.armDemo?.show(false)
@@ -1708,7 +1712,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateDeviceMuteTouchTarget() {
         val button = binding.btnDeviceMute
-        val host = binding.deviceVolumeRow.parent as? ViewGroup
+        // Past the gate of a layout's `when`, which is only as large as the row itself.
+        val row = binding.deviceVolumeRow
+        val host = ((row.parent as? RuleGate) ?: row).parent as? ViewGroup
         if (host !== deviceMuteTouchHost) {
             // The row moved (dock to popup or back): no stale delegate left behind pointing at it.
             deviceMuteTouchHost?.let { old ->
@@ -1884,10 +1890,11 @@ class MainActivity : AppCompatActivity() {
 
                 // The arm diagram's space: its one-second wait, readings going stale and the screen going to sleep
                 // happen without a telemetry frame or a state change.
-                if (screen.armDemo != null) {
+                if (screen.armDemo != null || screen.gates != null) {
                     launch {
                         while (true) {
                             updateArmDemo()
+                            updateWhenRules()
                             delay(ARM_DEMO_CHECK_MS)
                         }
                     }
@@ -2414,6 +2421,7 @@ class MainActivity : AppCompatActivity() {
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
         updateArmDemo()
+        updateWhenRules()
         renderAccessoryButtonsIfChanged(frame.accessory)
         renderDynamicModeButtonsIfChanged(
             frame.profileMode,
@@ -3160,13 +3168,7 @@ class MainActivity : AppCompatActivity() {
         val frame = repo.telemetryFlow.value
         val ex = ui.activeExercise
         val live = !frame.snapshot && !frame.linkLost && repo.armReadingsLive()
-        val arms = when {
-            ex == null -> ArmsAsk.NOT_RIGHT
-            OffTonal.isOffTonal(ex) -> ArmsAsk.NOTHING
-            // Both can still be the last exercise's: the screen takes a new one in over more than one call.
-            live && lastArmAlignmentExerciseId == ex.id && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT
-            else -> ArmsAsk.NOT_RIGHT
-        }
+        val arms = armsAsk(ex, live)
         val url = armDemoUrl?.takeIf { it != armDemoFailedUrl && armDemoMediaKey.startsWith("${ex?.id}|") }
         val available = url != null && ui.showDemoPip && !screenSleepController.isBlanked && cell.onScreen
         val showDemo = armDemoSwap.showsDemo(
@@ -3179,6 +3181,34 @@ class MainActivity : AppCompatActivity() {
             releaseFormDemoVideo()
             clearArmDemoPicture()
         }
+    }
+
+    /** What the arms still have to do for [ex]; [live]: the reading is a live one. */
+    private fun armsAsk(ex: Exercise?, live: Boolean): ArmsAsk = when {
+        ex == null -> ArmsAsk.NOT_RIGHT
+        OffTonal.isOffTonal(ex) -> ArmsAsk.NOTHING
+        // Both can still be the last exercise's: the screen takes a new one in over more than one call.
+        live && lastArmAlignmentExerciseId == ex.id && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT
+        else -> ArmsAsk.NOT_RIGHT
+    }
+
+    /**
+     * Hides and shows the widgets a layout gave a `when`, keeping their room. Only what is drawn: nothing here reaches
+     * the motor. Cheap enough for every telemetry frame.
+     */
+    private fun updateWhenRules() {
+        val gates = screen.gates ?: return
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val frame = repo.telemetryFlow.value
+        val ex = ui.activeExercise
+        val live = !frame.snapshot && !frame.linkLost && repo.armReadingsLive()
+        gates.show(
+            gates.rules.shown(
+                ui.activeUser?.id, ex?.id, armsAsk(ex, live), WhenRules.armUnlocked(live, frame.armPositions),
+                WhenRules.isEvenLift(ex), SystemClock.elapsedRealtime()
+            )
+        )
     }
 
     /** Not the last move's picture while the next one loads: also not one still on its way. */

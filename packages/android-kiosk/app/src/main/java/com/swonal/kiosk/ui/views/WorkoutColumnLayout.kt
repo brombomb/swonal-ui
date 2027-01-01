@@ -69,6 +69,12 @@ class WorkoutColumnLayout @JvmOverloads constructor(
         rows.forEach { addView(it, it.layoutParams) }
     }
 
+    /** [row] now sits inside [by], which is the child to fold; nothing else changes. */
+    fun replaceRow(row: View, by: View) {
+        val i = yieldingRows.indexOfFirst { it === row }
+        if (i >= 0) yieldingRows[i] = by
+    }
+
     /** A built screen's rows that may fold, first to fold first; null for today's screen. */
     private var builtRows: List<LayoutRowBox>? = null
     private var builtCollapsed = emptySet<LayoutRowBox>()

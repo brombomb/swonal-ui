@@ -20,6 +20,7 @@ import com.swonal.kiosk.layout.ScreenPlan
 import com.swonal.kiosk.layout.TodayBox
 import com.swonal.kiosk.ui.views.LayoutBox
 import com.swonal.kiosk.ui.views.LayoutRowBox
+import com.swonal.kiosk.ui.views.RuleGate
 
 /**
  * Builds the rows of a [ScreenPlan] out of the views the activity already has: they move, so everything bound to them
@@ -373,7 +374,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 box.setPadding(0, dp(7), 0, dp(7))
                 val row = binding.deviceVolumeRow
                 // The speaker-button popup borrows the row.
-                box.present = { row.parent === box && row.visibility != View.GONE }
+                // A layout's `when` puts a gate around the row.
+                box.present = { ((row.parent as? RuleGate) ?: row).parent === box && row.visibility != View.GONE }
             }
             // Only in the top bar's panel; in the bar itself the buttons stay where they are.
             LayoutWidget.MENU -> {

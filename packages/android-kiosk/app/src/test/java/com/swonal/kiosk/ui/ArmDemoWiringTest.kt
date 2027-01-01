@@ -17,7 +17,11 @@ class ArmDemoWiringTest {
     @Test
     fun `SAFETY the demo needs a live reading, and the swap sends the motor nothing`() {
         assertTrue("val live = !frame.snapshot && !frame.linkLost && repo.armReadingsLive()" in update)
-        assertTrue("live && lastArmAlignmentExerciseId == ex.id && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT" in update)
+        assertTrue("val arms = armsAsk(ex, live)" in update)
+        assertTrue(
+            "live && lastArmAlignmentExerciseId == ex.id && armsInPlace(lastArmAlignment, ex.sides) -> ArmsAsk.RIGHT" in
+                function("private fun armsAsk(")
+        )
         assertTrue("live && frame.weightEnabled" in update)
         val calls = Regex("""repo\.(\w+)""").findAll(update).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("uiStateFlow", "telemetryFlow", "armReadingsLive"), calls)

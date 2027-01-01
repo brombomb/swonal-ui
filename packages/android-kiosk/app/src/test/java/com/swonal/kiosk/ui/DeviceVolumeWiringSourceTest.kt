@@ -209,7 +209,8 @@ class DeviceVolumeWiringSourceTest {
         // The popup holds the row, and its padding gives room for 48dp; a delegate fixed on musicDock
         // leaves the icon at 34dp there.
         assertTrue(
-            Regex("val host = binding\\.deviceVolumeRow\\.parent as\\? ViewGroup").containsMatchIn(body),
+            // Past the gate a layout's `when` puts around the row, which is only as tall as the row.
+            "val row = binding.deviceVolumeRow" in body && "val host = ((row.parent as? RuleGate) ?: row).parent as? ViewGroup" in body,
             "the widened area isn't put on whatever view holds the DEVICE row"
         )
         assertTrue(Regex("host\\.touchDelegate = object").containsMatchIn(body), "the delegate isn't installed on the row's holder")
