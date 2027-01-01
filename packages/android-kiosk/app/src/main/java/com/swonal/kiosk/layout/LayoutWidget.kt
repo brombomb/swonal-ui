@@ -235,6 +235,12 @@ enum class LayoutWidget(
         listOf("velocityColumn"),
         WorkoutCard.VELOCITY
     ),
+    ARM_GRAPHS(
+        "arm-graphs", "How far and how fast each arm pulled in the set, as two graphs",
+        LayoutLevel.Optional,
+        rows("lines", 360, 100),
+        listOf("armGraphs")
+    ),
     UP_NEXT(
         "up-next", "The next exercise",
         LayoutLevel.Optional,

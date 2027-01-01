@@ -99,7 +99,7 @@ class PanelArrangementTest {
             listOf(TodayBox.PROGRAM, TodayBox.EXERCISE, TodayBox.SETUP, TodayBox.PROGRESS, TodayBox.SET_DECK, TodayBox.TELEMETRY_SLOT),
             plan.upper.map { it.today }
         )
-        assertEquals(emptySet<LayoutWidget>(), plan.omitted)
+        assertEquals(setOf(LayoutWidget.ARM_GRAPHS), plan.omitted)
     }
 
     @Test

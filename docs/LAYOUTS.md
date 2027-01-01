@@ -203,6 +203,7 @@ The file check reads all of these names. Everything but `classic`, `middle`, `so
 | `records` | Personal record, and "ready for more weight" | `line` | `upper`, `lower`, `bottom` | 240 x 34 |
 | `symmetry` | Left/right balance | `bar` | `upper`, `lower`, `bottom` | 300 x 65 |
 | `speed` | Lifting speed and fatigue | `card` | `upper`, `lower`, `bottom` | 300 x 65 |
+| `arm-graphs` | How far and how fast each arm pulled in the set, as two graphs | `lines` | `upper`, `lower`, `bottom` | 360 x 100 |
 | `up-next` | The next exercise | `card`, `compact` | `upper`, `lower`, `bottom` | 240 x 50, 240 x 32 |
 | `progress` | Blocks, rounds and sets done and left | `full`, `compact` | `upper`, `lower`, `bottom` | 360 x 150, 360 x 36 |
 | `program` | Where you are in a program | `strip` | `upper`, `lower`, `bottom` | 360 x 56 |

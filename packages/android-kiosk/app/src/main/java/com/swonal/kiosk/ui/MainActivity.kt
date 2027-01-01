@@ -279,6 +279,7 @@ class MainActivity : AppCompatActivity() {
     /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
     private val coachBarGate = WeightOffGate(false)
     private var layoutShowsSymmetry = true
+    private val armTrace = com.swonal.kiosk.model.ArmTrace()
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
@@ -1150,6 +1151,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvTrackTitle.typeface = sansExtraBold
         binding.tvActiveSpeaker.typeface = sansBold
         binding.tvSymmetryHeader.typeface = sansBlack
+        binding.armGraphs.setTypeface(sansBold)
         binding.tvVelocityHeader.typeface = sansBlack
         listOf(
             binding.btnModeStandard,
@@ -1897,6 +1899,7 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
+                        updateArmGraphs(frame)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         onWeightObserved(engagedNow)
                         if (engagedNow) {
@@ -2892,6 +2895,17 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    /** The arm graphs' next frame. Only in a layout that has them: any other screen does no work for them. */
+    private fun updateArmGraphs(frame: TelemetryFrame) {
+        if (binding.armGraphs.visibility != View.VISIBLE) return
+        val repo = app.repository
+        val moved = armTrace.onFrame(
+            frame, frame.weightEnabled && !frame.snapshot && !frame.linkLost, repo.setRepCountFlow.value,
+            repo.uiStateFlow.value.activeExercise, SystemClock.elapsedRealtime(), corrected = repo.setRepAdjustmentFlow.value != 0
+        )
+        if (moved) binding.armGraphs.show(armTrace)
+    }
+
     /**
      * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
      * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
@@ -3509,6 +3523,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
         binding.symmetrySliderView.applyPalette(p)
+        binding.armGraphs.applyPalette(p)
         binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
         binding.routineProgressStrip.applyPalette(p)

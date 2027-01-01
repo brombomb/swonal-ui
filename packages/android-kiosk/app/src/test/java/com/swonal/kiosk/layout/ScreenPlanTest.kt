@@ -60,7 +60,15 @@ class ScreenPlanTest {
         assertEquals(listOf(TodayBox.TELEMETRY_SLOT, TodayBox.SET_DECK, null, null, null, null), plan.below.map { it.today })
         assertEquals(listOf(true, false, false, false, false, false), plan.below.map { it.timer })
         assertEquals(RestRule.AS_TODAY, plan.restRule)
-        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.PROGRESS, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
+        assertEquals(setOf(LayoutWidget.DEMO, LayoutWidget.ARM_GRAPHS, LayoutWidget.PROGRESS, LayoutWidget.PROGRAM, LayoutWidget.MUSIC, LayoutWidget.COACH), plan.omitted)
+    }
+
+    @Test
+    fun `the arm graphs get a row where a layout puts them, and fold like balance and speed`() {
+        val plan = plan(file(listOf(head), classicLower + "\"arm-graphs\"", mapOf("lower" to classicLower.map { if (it == telemetry) "\"rest\"" else it } + "\"arm-graphs\"")))
+        assertFalse(LayoutWidget.ARM_GRAPHS in plan.omitted)
+        assertEquals("arm-graphs", ids(plan.below).last())
+        assertEquals(listOf("heart-rate", "symmetry speed", "arm-graphs", "audio", "up-next"), ids(plan.foldOrder))
     }
 
     @Test

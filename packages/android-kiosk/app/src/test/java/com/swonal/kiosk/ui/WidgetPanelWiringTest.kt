@@ -84,6 +84,13 @@ class WidgetPanelWiringTest {
     }
 
     @Test
+    fun `graphs a layout leaves out stay hidden, so they aren't drawn on every frame`() {
+        val graphs = source("ui/WorkoutScreenBuilder.kt").substringAfter("LayoutWidget.ARM_GRAPHS -> {").substringBefore("LayoutWidget.HEART_RATE ->")
+        assertTrue("binding.armGraphs.visibility = if (widget in plan.omitted) View.GONE else View.VISIBLE" in graphs)
+        assertTrue("if (binding.armGraphs.visibility != View.VISIBLE) return" in function(source("ui/MainActivity.kt"), "private fun updateArmGraphs("))
+    }
+
+    @Test
     fun `a card is placed from the left, as its place is counted, in every language`() {
         assertTrue("FrameLayout.LayoutParams(0, 0, Gravity.TOP or Gravity.LEFT)" in host)
         assertTrue("card.translationX = spot.left.toFloat()" in host)

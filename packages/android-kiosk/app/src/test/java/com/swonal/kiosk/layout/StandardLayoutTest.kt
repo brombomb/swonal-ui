@@ -138,9 +138,9 @@ class StandardLayoutTest {
     }
 
     @Test
-    fun `every widget is on the standard screen`() {
+    fun `every widget is on the standard screen, but the arm graphs, which no built-in layout has`() {
         val placed = LayoutMoment.values().flatMap { standard.guided.at(it).onScreen }.toSet()
-        assertEquals(LayoutWidget.values().toSet(), placed)
+        assertEquals(LayoutWidget.values().toSet() - LayoutWidget.ARM_GRAPHS, placed)
     }
 
     @Test
