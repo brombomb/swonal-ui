@@ -414,7 +414,7 @@ object ScreenLayoutCodec {
                 warnings += "$where: this swonal doesn't know the condition `${shown(it)}` in `when` on `${widget.id}`, " +
                     "so the widget is always shown." + closest(it, known)
             }
-            // All of a list must hold: with one that can't be told, showing is safer than hiding.
+            // Any of a list is enough, and one that can't be told may hold: showing is safer than hiding.
             return if (unknown.isEmpty()) names.mapNotNull { WhenCondition.fromId(it!!) }.toSet() else emptySet()
         }
 

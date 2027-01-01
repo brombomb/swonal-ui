@@ -18,8 +18,8 @@ enum class WhenCondition(val id: String, val shows: String) {
     ARMS_MOVING("arms-moving", "An arm reads unlocked. Not without a live reading"),
     EVEN_LIFT(
         "even-lift",
-        "The move works both arms together: not alternating, not one side at a time, not off the Tonal, " +
-            "and not when there is no exercise"
+        "The move works both arms together: not alternating, not one side at a time, not off the Tonal. " +
+            "Also when no exercise is picked"
     );
 
     val bit: Int get() = 1 shl ordinal
@@ -49,7 +49,7 @@ class WhenRules(rules: Map<LayoutWidget, Set<WhenCondition>>) {
         if (armUnlocked) holds = holds or WhenCondition.ARMS_MOVING.bit
         if (evenLift) holds = holds or WhenCondition.EVEN_LIFT.bit
         var shown = 0
-        for (i in needs.indices) if (holds and needs[i] == needs[i]) shown = shown or (1 shl i)
+        for (i in needs.indices) if (holds and needs[i] != 0) shown = shown or (1 shl i)
         return shown
     }
 
@@ -63,8 +63,8 @@ class WhenRules(rules: Map<LayoutWidget, Set<WhenCondition>>) {
                 arms.rotation.rightUnlocked || arms.angle.leftUnlocked || arms.angle.rightUnlocked
             )
 
-        /** Whether a left/right balance means something on this move. */
-        fun isEvenLift(exercise: Exercise?): Boolean = exercise != null && !OffTonal.isOffTonal(exercise) &&
-            SidesLabel.sidesOf(exercise) == ExerciseFields.SIDES_TOGETHER
+        /** Whether a left/right balance can mean something: with no exercise picked it may. */
+        fun isEvenLift(exercise: Exercise?): Boolean = exercise == null ||
+            (!OffTonal.isOffTonal(exercise) && SidesLabel.sidesOf(exercise) == ExerciseFields.SIDES_TOGETHER)
     }
 }

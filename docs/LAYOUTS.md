@@ -104,17 +104,17 @@ Free Lift can have its own differences too, for example session history where a 
 
 ```text
 "lower": [[{ "widget": "symmetry", "when": "even-lift" }, "speed"]]
-{ "widget": "heart-rate", "when": ["arms-off", "even-lift"] }
+{ "widget": "up-next", "when": ["arms-off", "arms-moving"] }
 ```
 
-With a list, **all** of them must hold.
+With a list, **any** of them is enough.
 
 <!-- GENERATED:conditions -->
 | Condition | Holds when |
 | --- | --- |
 | `arms-off` | The arms aren't known to be in place for this move, as in the `setup` moment. Also with no live reading. Not on a move done off the Tonal |
 | `arms-moving` | An arm reads unlocked. Not without a live reading |
-| `even-lift` | The move works both arms together: not alternating, not one side at a time, not off the Tonal, and not when there is no exercise |
+| `even-lift` | The move works both arms together: not alternating, not one side at a time, not off the Tonal. Also when no exercise is picked |
 <!-- /GENERATED:conditions -->
 
 - A widget that isn't seen can't be tapped or read out. **Its room stays**, so nothing moves or changes size. A row with a card keeps its card.
@@ -124,7 +124,7 @@ With a list, **all** of them must hold.
 - A widget has one rule. If a file gives it different ones in different places or moments, that isn't drawn yet, and it is always shown.
 - An older swonal that passes over unknown keys on a widget opens such a file, and shows the widget all the time.
 
-**Planned:** more conditions, such as a rest that has run out or a button that shows and hides a group, and "not".
+**Planned:** more conditions, such as a rest that has run out or a button that shows and hides a group, "not" and "all of".
 
 ## Areas
 

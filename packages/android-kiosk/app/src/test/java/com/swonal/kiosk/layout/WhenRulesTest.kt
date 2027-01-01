@@ -71,7 +71,7 @@ class WhenRulesTest {
     fun `even-lift is a move with both arms together, on the Tonal`() {
         val move = Exercise(id = "a", name = "A", muscleGroup = "Back")
         assertTrue(WhenRules.isEvenLift(move))
-        assertFalse(WhenRules.isEvenLift(null))
+        assertTrue(WhenRules.isEvenLift(null))
         assertFalse(WhenRules.isEvenLift(move.copy(sides = ExerciseFields.SIDES_ALTERNATING, unilateral = true)))
         assertFalse(WhenRules.isEvenLift(move.copy(sides = ExerciseFields.SIDES_ONE_SIDE, unilateral = true)))
         // A row with no sides stored follows `unilateral`.
@@ -83,7 +83,7 @@ class WhenRulesTest {
     }
 
     @Test
-    fun `a list needs all of it, and each widget has its own bit`() {
+    fun `any of a list is enough, and each widget has its own bit`() {
         val r = WhenRules(
             mapOf(
                 LayoutWidget.SYMMETRY to setOf(WhenCondition.EVEN_LIFT, WhenCondition.ARMS_MOVING),
@@ -91,8 +91,9 @@ class WhenRulesTest {
             )
         )
         assertEquals(listOf(LayoutWidget.SYMMETRY, LayoutWidget.SPEED), r.widgets)
-        assertEquals(0b00, r.shown(null, null, ArmsAsk.NOT_RIGHT, true, false, 0))
-        assertEquals(0b10, r.shown(null, null, ArmsAsk.NOT_RIGHT, false, true, 1))
+        assertEquals(0b00, r.shown(null, null, ArmsAsk.NOT_RIGHT, false, false, 0))
+        assertEquals(0b01, r.shown(null, null, ArmsAsk.NOT_RIGHT, true, false, 1))
+        assertEquals(0b11, r.shown(null, null, ArmsAsk.NOT_RIGHT, false, true, 1))
         assertEquals(0b11, r.shown(null, null, ArmsAsk.NOT_RIGHT, true, true, 2))
     }
 }
