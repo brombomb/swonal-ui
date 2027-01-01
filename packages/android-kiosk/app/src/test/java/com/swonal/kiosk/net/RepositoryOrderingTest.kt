@@ -342,6 +342,70 @@ class RepositoryOrderingTest {
         assertFalse(server.conns.any { "enable_weight" in it.sentTypes() }, "enable sent via the server")
     }
 
+    /**
+     * A home server that can't reach the daemon itself (it listens on loopback only) shows the kiosk's own frames,
+     * sent back a moment later. Their change to the boot default is the restart the kiosk is already restoring from,
+     * not another client's pick.
+     */
+    @Test
+    fun `a daemon restart echoed by the server while the motor board reconnects still gets BAR back`() {
+        val daemonAccessory = AtomicReference("HANDLES")
+        val boardLost = AtomicBoolean(false)
+        val daemon = FakeEndpoint(
+            onOpen = { daemonAccessory.set("HANDLES") },
+            onText = { _, text -> if (typeOf(text) == "set_accessory") daemonAccessory.set(accessoryOf(text)) }
+        )
+        val server = FakeEndpoint(onOpen = { it.ws.send("""{"type":"daemon_status","connected":false}""") })
+        cleanup += { daemon.shutdown() }
+        cleanup += { server.shutdown() }
+        fun live(accessory: String, lost: Boolean, extra: String = "") =
+            """{"type":"telemetry","weight_enabled":false,"target_weight_lb":30,"accessory":"$accessory","link_lost":$lost$extra}"""
+        val ticking = AtomicBoolean(true)
+        val echoes = java.util.ArrayDeque<String>()
+        val ticker = Thread {
+            while (ticking.get()) {
+                daemon.latest()?.takeIf { it.open }?.let {
+                    val accessory = daemonAccessory.get()
+                    val lost = boardLost.get()
+                    runCatching { it.ws.send(live(accessory, lost)) }
+                    echoes += live(accessory, lost, ""","source":"kiosk"""")
+                }
+                // About 200 ms behind the kiosk's own frames.
+                if (echoes.size > 5) server.latest()?.takeIf { it.open }?.let { runCatching { it.ws.send(echoes.poll()!!) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val rig = startRig(daemon, server)
+        val repo = rig.repo
+        describeState = { "daemonAcc=${daemonAccessory.get()} conns=${daemon.conns.map { it.received }}" }
+        assertTrue(waitUntil("both links up") {
+            repo.uiStateFlow.value.wsConnected && rig.localClient.hasReconciledCurrentConnection() &&
+                repo.uiStateFlow.value.exercisesLoaded && !repo.uiStateFlow.value.authRequired
+        }, "timed out waiting for both links up")
+        Thread.sleep(500)
+        repo.setAccessory("BAR")
+        assertTrue(waitUntil("the kiosk seeing BAR") {
+            daemonAccessory.get() == "BAR" && rig.localClient.lastLocalTelemetry.value?.accessory == "BAR"
+        }, "timed out waiting for the kiosk seeing BAR")
+        // Long enough for the echoes to show BAR too, and for the pick to have settled.
+        Thread.sleep(MotorAccessoryGate.SEND_RESOLVE_MS + 500)
+
+        // The daemon restarts and takes a while to reach the motor board: no automatic change may go out yet.
+        val oldConn = daemon.latest()!!
+        boardLost.set(true)
+        oldConn.ws.close(1001, "daemon restart")
+        assertTrue(waitUntil("the new connection reconciled") {
+            daemon.latest() !== oldConn && rig.localClient.hasReconciledCurrentConnection()
+        }, "timed out waiting for the new connection reconciled")
+        Thread.sleep(1_000)
+        assertFalse("set_accessory" in daemon.latest()!!.sentTypes(), "a change sent while the board link was down")
+        assertEquals("BAR", repo.heldAttachmentForTest(), "the bar owed after the restart was dropped")
+        boardLost.set(false)
+        assertTrue(waitUntil("BAR back on the daemon", timeoutMs = 5_000) { daemonAccessory.get() == "BAR" }, "BAR wasn't restored")
+    }
+
     @Test
     fun `a stale session mirror cannot clear a routine's session`() {
         val daemon = FakeEndpoint()
