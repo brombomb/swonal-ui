@@ -197,7 +197,7 @@ class ScreenPrefsSyncRepositoryTest {
         repo.refreshAppState()
         val server = EmbeddedSwonalServer(
             repo = repo,
-            port = 0,
+            hostname = "127.0.0.1", port = 0,
             mediaDir = tempDir.resolve("media").apply { mkdirs() },
             webAssetOpener = { null },
             mediaAssetOpener = { null }

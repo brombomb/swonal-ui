@@ -214,7 +214,7 @@ class CompanionRefusalReasonTest {
         // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
         val clockBefore = IdleActivityTracker.clock
         IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
-        val server = EmbeddedSwonalServer(repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
+        val server = EmbeddedSwonalServer(repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
         val companions = Collections.synchronizedList(mutableListOf<WebSocket>())
         try {
             runBlocking {

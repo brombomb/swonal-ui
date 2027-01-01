@@ -2711,7 +2711,7 @@ class StepChangeWeightOffTest {
         val mediaDir = Files.createTempDirectory("swonal-queue-media-").toFile()
         val server = EmbeddedSwonalServer(
             repo = repo,
-            port = 0,
+            hostname = "127.0.0.1", port = 0,
             mediaDir = mediaDir,
             webAssetOpener = { null },
             mediaAssetOpener = { null }
@@ -2754,7 +2754,7 @@ class StepChangeWeightOffTest {
         // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
         IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
         val mediaDir = Files.createTempDirectory("swonal-remote-set-media-").toFile()
-        val server = EmbeddedSwonalServer(repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
+        val server = EmbeddedSwonalServer(repo = repo, hostname = "127.0.0.1", port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
         server.startServer()
         embeddedServer = server
         try {
