@@ -1,3 +1,5 @@
+import { ConsoleCatalog } from './ConsoleCatalog';
+import { WorkoutPreview } from './ConsoleWorkouts';
 import { readCurrentTemplate } from '../utils/workoutStart';
 import { useProgramShelf } from './useProgramShelf';
 import { CompanionLibrary } from './CompanionLibrary';
@@ -462,7 +464,7 @@ export function useWorkoutSelection(userId?: string, tab?: string) {
   };
 }
 
-async function readPlans(userId: string, signal: AbortSignal): Promise<Plan[]> {
+export async function readPlans(userId: string, signal: AbortSignal): Promise<Plan[]> {
   const response = await fetch(`/api/programs?userId=${encodeURIComponent(userId)}`, { signal, cache: 'no-store' });
   if (!response.ok) throw new Error();
   const data = await response.json();
@@ -471,6 +473,9 @@ async function readPlans(userId: string, signal: AbortSignal): Promise<Plan[]> {
 }
 
 export function TrainingPrograms({
+  initialWorkouts = false,
+  calendar = false,
+  home,
   beginSelection,
   sessions,
   companion,
@@ -490,20 +495,25 @@ export function TrainingPrograms({
   busy: boolean;
   beginSelection: () => () => boolean;
   sessions: readonly unknown[];
+  initialWorkouts?: boolean;
+  calendar?: boolean;
+  home?: () => void;
   companion?: 'available' | 'locked';
   server?: boolean;
   action?: string;
   onStart: (template: WorkoutTemplate) => void;
 }) {
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [browsing, setBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState(!!home && !initialWorkouts && !calendar);
+  const [preview, showPreview] = useState<{template: WorkoutTemplate; plan?: Plan; extra?: string}>();
+
   useEffect(() => {
     if (companion === 'locked') {
       setBrowsing(false);
       setOrder('All');
     }
   }, [companion]);
-  const [workouts, setWorkouts] = useState(false);
+  const [workouts, setWorkouts] = useState(initialWorkouts);
   const [library, setLibrary] = useState<Reference[]>([]);
   const [reference, setReference] = useState<Reference>();
   const [limit, setLimit] = useState(20);
@@ -563,7 +573,11 @@ export function TrainingPrograms({
     return () => controller.abort();
   }, [userId, reload, templates, sessions]);
 
-  async function startCurrent(plan: Plan, template: WorkoutTemplate, extra?: string) {
+  async function startCurrent(plan: Plan | undefined, template: WorkoutTemplate, extra?: string) {
+    if (home && !preview) {
+      showPreview({template, plan, extra});
+      return;
+    }
     if (busy || pending || preparing.current) return;
     const current = beginSelection();
     const controller = new AbortController();
@@ -571,6 +585,11 @@ export function TrainingPrograms({
     setPending(true);
     setError('');
     try {
+      if (!plan) {
+        const verified = await readCurrentTemplate(userId, template.id, controller.signal, template);
+        if (current() && !controller.signal.aborted) onStart(verified);
+        return;
+      }
       const latest = await readPlans(userId, controller.signal);
       if (controller.signal.aborted || !current()) return;
       setPlans(latest);
@@ -605,7 +624,7 @@ export function TrainingPrograms({
     return () => c.abort();
   }, [reload]);
 
-  const [order, setOrder] = useState('All');
+  const [order, setOrder] = useState(home && !initialWorkouts ? 'Recommended' : 'All');
   const [highLoad, setHighLoad] = useState<string[]>([]);
   useEffect(() => {
     if (order !== 'Recommended') return;
@@ -720,7 +739,7 @@ export function TrainingPrograms({
 
   function renderReference(p: Reference) {
     return (
-      <div className="p-3">
+      <div className={home ? "program-reference" : "p-3"}>
         <button type="button" className={control} onClick={() => shelf('stars', p.id)}>
           {saved.stars.includes(p.id) ? '★ Favorite' : '☆ Favorite'}
         </button>
@@ -737,7 +756,12 @@ export function TrainingPrograms({
             refresh((n) => n + 1);
           }}
           action={action}
-          onStart={(tpl) => {
+          onStart={(tpl, plan) => {
+            if (home) {
+              showPreview({template:tpl,plan});
+              refresh(n=>n+1);
+              return;
+            }
             setBrowsing(false);
             clearFilters();
             refresh((n) => n + 1);
@@ -755,6 +779,39 @@ export function TrainingPrograms({
         />
       </div>
     );
+  }
+
+  if (home && !editing && companion !== 'locked' && (preview || workouts || browsing)) {
+    const back = () => { beginSelection(); setError(''); home(); };
+    return <div className="training-browser">
+      {preview ? <WorkoutPreview template={preview.template} exercises={exercises}
+        origin={workouts ? 'Workouts' : 'Programs'} queue={action === 'Queue next'}
+        busy={busy || pending} error={error} back={() => {
+          if (preparing.current) {
+            preparing.current.abort();
+            setPending(false);
+          }
+          beginSelection();
+          setError('');
+          showPreview(undefined);
+        }} start={() => void startCurrent(preview.plan,preview.template,preview.extra)}/> : null}
+      {workouts ? <div hidden={!!preview}><CatalogWorkouts key={userId} userId={userId} disabled={busy || pending}
+          queue={action === 'Queue next'} beginSelection={beginSelection} onStart={template=>showPreview({template})}
+          navigation={{saved:routines,origin:initialWorkouts?'Home':'Program library',back:initialWorkouts?back:()=>{
+            beginSelection();setWorkouts(false);setBrowsing(true);
+          }}}/></div> : !preview && browsing &&
+        <ConsoleCatalog library={library} programs={visibleLibrary} filtersValue={saved.filters}
+          update={update} stars={saved.stars} shelf={shelf} order={order} setOrder={setOrder}
+          notice={offline || error} detail={renderReference} backHome={back} exit={to=>{
+            if (to==='close') return back();
+            beginSelection();
+            setBrowsing(false);
+            clearFilters();
+            setWorkouts(to==='workouts');
+            if(to==='create'){setEditing(true);setWeeks([[]]);setReference(undefined);setPreferred([]);setError('');}
+          }}/>}
+      {!library.length && browsing && !preview && <CatalogImport server={server} disabled={pending || busy} onImported={()=>refresh(n=>n+1)}/>}
+    </div>;
   }
 
   return (
@@ -779,6 +836,8 @@ export function TrainingPrograms({
           {editing ? 'Cancel' : '+ New program'}
         </button>
       </div>
+      {home && !editing && <button data-program-back className={control} onClick={home}>‹ Home</button>}
+      {home && !editing && <button className={control} onClick={()=>{clearFilters();setBrowsing(true)}}>Program library</button>}
       {error && <p role="alert">{error}</p>}
       {!editing && <>
         <CatalogImport server={server} disabled={pending || busy} onImported={() => {
@@ -787,7 +846,7 @@ export function TrainingPrograms({
           refresh((n) => n + 1);
         }} />
         {!!library.length && <div className="grid grid-cols-2 gap-2">
-          {companion && (
+          {companion && !home && (
             <button type="button" className={control + ' col-span-full'} style={accent}
               disabled={companion === 'locked'} onClick={() => { clearFilters(); setBrowsing(true); }}>
               Program library
@@ -957,7 +1016,7 @@ export function TrainingPrograms({
             </>}
             <button type="button" className={control} disabled={pending} onClick={() => refresh(n => n + 1)}>Refresh</button>
           </div>}
-          {!companion && <>
+          {!companion && !home && <>
           <div className="flex flex-wrap gap-1">
             {['All', 'Recommended', 'Favorites', 'Recent'].map((v) => (
               <button
@@ -1193,7 +1252,7 @@ export function TrainingPrograms({
               </details>
             );
           })}
-          {!companion && <>
+          {!companion && !home && <>
           {!!visibleLibrary.length && (
             <h3 className="font-bold">Program library · {visibleLibrary.length}</h3>
           )}
@@ -1273,7 +1332,7 @@ function ReferenceSchedule({
   busy,
 }: {
   onEnroll: () => void;
-  onStart: (template: WorkoutTemplate) => void;
+  onStart: (template: WorkoutTemplate, plan: Plan) => void;
   userId: string;
   action: string;
   busy: boolean;
@@ -1333,7 +1392,7 @@ function ReferenceSchedule({
             latest.completed !== program.completed || latest.weeks.flat()[latest.completed] !== id) onEnroll();
         else {
           const next = await readCurrentTemplate(userId, id, controller.signal);
-          if (!controller.signal.aborted && current()) onStart(next);
+          if (!controller.signal.aborted && current()) onStart(next,latest);
         }
       }
     } catch {

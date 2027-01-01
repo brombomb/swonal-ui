@@ -2191,14 +2191,15 @@ export function useSwonalState() {
   }, [sendWs, showMotorNotice, activeExercise, telemetry.weight_enabled]);
 
   const setWeightEnabled = useCallback(
-    (enabled: boolean): boolean => {
+    (enabled: boolean, notice: 'clear' | 'preserve' = 'clear'): boolean => {
       if (enabled && isOffTonal(activeExercise)) {
         showMotorNotice(OFF_TONAL_WEIGHT_ON_REFUSED);
         return false;
       }
       const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
-      if (sent) setSafetyEvent(null);
-      else showMotorNotice(NOT_CONNECTED);
+      // A successful stop send is neither an off reading nor a cutout acknowledgment.
+      if (!sent) showMotorNotice(NOT_CONNECTED);
+      else if (notice === 'clear') setSafetyEvent(null);
       return sent;
     },
     [sendWs, showMotorNotice, activeExercise]
@@ -3463,7 +3464,7 @@ export function useSwonalState() {
     programsAvailable,
     interval,
     safetyEvent,
-    clearSafetyEvent: () => setSafetyEvent(null),
+    clearSafetyEvent: () => setSafetyEvent(current => current === safetyEvent ? null : current),
     lastPrBanner,
     soundMuted,
     toggleSoundMuted,

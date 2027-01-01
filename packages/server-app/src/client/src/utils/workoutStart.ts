@@ -27,7 +27,10 @@ export async function readCurrentTemplate(userId: string, id: string, signal: Ab
   const templates: WorkoutTemplate[] = await response.json();
   const latest = templates.find(t => t.id === id && t.userId === userId);
   if (before !== revision || signal.aborted || !latest || (displayed && (displayed.userId !== userId ||
-      displayed.id !== id || JSON.stringify(latest.blocks) !== JSON.stringify(displayed.blocks)))) {
+      displayed.id !== id ||
+      // Standalone catalog templates are already archived to keep them out of Saved routines.
+      (latest.archivedAt ?? null) !== (displayed.archivedAt ?? null) ||
+      JSON.stringify(latest.blocks) !== JSON.stringify(displayed.blocks)))) {
     throw new Error('Workout changed. Refresh before starting.');
   }
   return latest;

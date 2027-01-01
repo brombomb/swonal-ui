@@ -1,3 +1,4 @@
+import { ConsoleWorkouts } from './ConsoleWorkouts';
 import { readCurrentTemplate } from '../utils/workoutStart';
 import { useEffect, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
@@ -77,9 +78,10 @@ export function CatalogImport({ disabled, server, onImported }: {
   );
 }
 
-export function CatalogWorkouts({ userId, disabled, queue, beginSelection, onStart }: {
+export function CatalogWorkouts({ navigation, userId, disabled, queue, beginSelection, onStart }: {
   userId: string;
   disabled: boolean;
+  navigation?: {origin:string; back:()=>void; saved:WorkoutTemplate[]};
   queue: boolean;
   beginSelection: () => () => boolean;
   onStart: (template: WorkoutTemplate) => void;
@@ -87,6 +89,7 @@ export function CatalogWorkouts({ userId, disabled, queue, beginSelection, onSta
   const [workouts, setWorkouts] = useState<Workout[]>();
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(20);
+  const [attempt,retry] = useState(0);
   const [starting, setStarting] = useState('');
   const [error, setError] = useState('');
   const request = useRef<AbortController | null>(null);
@@ -101,7 +104,7 @@ export function CatalogWorkouts({ userId, disabled, queue, beginSelection, onSta
       })
       .catch(() => { if (!controller.signal.aborted) setError('Could not load catalog workouts.'); });
     return () => controller.abort();
-  }, []);
+  }, [attempt]);
 
   async function start(workoutId: string) {
     const current = beginSelection();
@@ -125,6 +128,10 @@ export function CatalogWorkouts({ userId, disabled, queue, beginSelection, onSta
       if (!signal?.aborted) setStarting('');
     }
   }
+
+  if (navigation) return <ConsoleWorkouts {...navigation} catalog={workouts}
+    busy={disabled || !!starting} choose={start} preview={onStart} error={error}
+    retry={()=>{setError('');setWorkouts(undefined);retry(n=>n+1);}}/>;
 
   const search = query.trim().toLowerCase();
   const matches = workouts?.filter((w) =>

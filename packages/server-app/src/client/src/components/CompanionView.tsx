@@ -1,3 +1,7 @@
+import { TrainingProfiles } from './TrainingProfiles';
+import { createPortal } from 'react-dom';
+import { createEngageHold } from '../utils/companionEngageHold';
+import { CompanionHome, type HomeDestination } from './CompanionHome';
 import { isTimedOnly } from '../utils/setPlan';
 import { shouldQueueAfterStart } from '../utils/workoutStart';
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
@@ -150,7 +154,7 @@ const MuscleRecoveryMap = lazy(() =>
 );
 
 type SwonalHookReturn = ReturnType<typeof useSwonalState>;
-type CompanionTab = 'remote' | 'builder' | 'history' | 'friends';
+type CompanionTab = 'profiles' | 'home' | 'remote' | 'builder' | 'history' | 'friends';
 
 const BLOCK_TYPES: BlockType[] = ['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT'];
 /** The Voice reply line before anything is heard, and again once another lifter is active. */
@@ -240,7 +244,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     setWeight,
     setCoachWeight,
     toggleWeight,
-    setWeightEnabled,
+    setWeightEnabled: sendWeightEnabled,
     setWeightMode,
     tapModePill,
     applyDaemonHealth,
@@ -282,7 +286,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   const [tab, setTab] = useState<CompanionTab>(() => {
     const requestedTab = new URLSearchParams(window.location.search).get('tab');
-    return isSyncHub || requestedTab === 'history' ? 'history' : 'remote';
+    return isSyncHub || requestedTab === 'history' ? 'history' : 'profiles';
   });
   const [showSyncHubMenu, setShowSyncHubMenu] = useState(false);
   const syncHubMenuRef = useRef<HTMLDivElement>(null);
@@ -306,7 +310,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   }, [showSyncHubMenu]);
 
   useEffect(() => {
-    if (isSyncHub && tab === 'remote') {
+    if (isSyncHub && (tab === 'remote' || tab === 'profiles')) {
       setTab('history');
     }
   }, [isSyncHub, tab]);
@@ -331,19 +335,68 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     () => visibleRoutines(lifterTemplates, { archivedView: showArchivedRoutines, sort: routineSort }),
     [lifterTemplates, showArchivedRoutines, routineSort]
   );
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { begin, cancel: cancelHoldEngage } = useMemo(() => createEngageHold(setHoldingEngage), []);
+  const setWeightEnabled = useCallback((enabled: boolean) => {
+    cancelHoldEngage();
+    if (enabled && swonal.safetyEvent) return false;
+    return sendWeightEnabled(enabled, 'preserve');
+  }, [cancelHoldEngage, sendWeightEnabled, swonal.safetyEvent]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
 
-  const beginSelection = useWorkoutSelection(activeUser?.id, tab);
+  const [homeRoute, setHomeRoute] = useState<{ owner: string; destination: HomeDestination }>();
+  const destination = homeRoute?.owner === activeUser?.id ? homeRoute?.destination : undefined;
+  const beginSelection = useWorkoutSelection(activeUser?.id, destination ?? tab);
   const selectTab = useCallback((nextTab: CompanionTab) => {
+    cancelHoldEngage();
+    setHomeRoute(undefined);
     setTab(nextTab);
     if (nextTab !== 'remote') setCameraOwner(null);
     scrollContainerRef.current?.scrollTo({ top: 0 });
-  }, []);
+  }, [cancelHoldEngage]);
+
+  function openHomeDestination(target: HomeDestination) {
+    if (!activeUser || (!isSyncHub && telemetry.weight_enabled)) return;
+    if (target === 'remote') { if (!isSyncHub) selectTab('remote'); return; }
+    selectTab(target === 'history' ? 'history' : 'builder');
+    setHomeRoute({ owner: activeUser.id, destination: target });
+  }
+
+  const engaged = useRef(telemetry.weight_enabled);
+  function openPicker(dialog: HTMLDialogElement | null) {
+    if (engaged.current || telemetry.weight_enabled || swonal.safetyEvent) return;
+    cancelHoldEngage();
+    dialog?.showModal();
+  }
+
+  useLayoutEffect(() => {
+    if (homeRoute && !destination) selectTab(isSyncHub ? 'history' : 'remote');
+    if (isSyncHub) return;
+    const update = (enabled: boolean) => {
+      engaged.current = enabled;
+      if (!enabled && !swonal.safetyEvent) return;
+      let returnToRemote = tab === 'profiles' || tab === 'home' || !!destination;
+      for (const dialog of [musicDialogRef.current, workoutPickerDialogRef.current]) {
+        if (dialog?.hasAttribute('open')) {
+          dialog.close();
+          returnToRemote = true;
+        }
+      }
+      if (returnToRemote) selectTab('remote');
+    };
+    update(telemetry.weight_enabled);
+    return subscribeLiveTelemetry(frame => update(frame.weight_enabled));
+  }, [homeRoute, destination, tab, isSyncHub, telemetry.weight_enabled, swonal.safetyEvent, subscribeLiveTelemetry, selectTab]);
 
   const showInitialBootstrapState = shouldShowBootstrapScreen(bootstrapState);
+  const training = !!sessionState.activeSessionId || !!swonal.routineSteps.length ||
+    sessionState.partnerModeEnabled || !!sessionState.queuedWorkout;
+  useLayoutEffect(() => {
+    if (tab === 'profiles' && !showInitialBootstrapState && (training || !activeUser || !users.length || isSyncHub)) {
+      selectTab(isSyncHub ? 'history' : 'remote');
+    }
+  }, [tab, showInitialBootstrapState, training, activeUser, users.length, isSyncHub, selectTab]);
   const cameraProfile = activeUser?.id ?? '';
   const cameraEnabled = cameraOwner === cameraProfile && tab === 'remote' && !isSyncHub && !showInitialBootstrapState;
   const cameraUsesTonalReps = !!activeExercise && activeExercise.place !== 'off-tonal' &&
@@ -575,21 +628,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     return () => clearInterval(interval);
   }, [applyDaemonHealth]);
 
-  const beginHoldEngage = () => {
-    if (telemetry.weight_enabled) return;
-    setHoldingEngage(true);
-    holdTimerRef.current = setTimeout(() => {
-      setHoldingEngage(false);
-      toggleWeight();
-    }, 450);
-  };
+  useLayoutEffect(() => cancelHoldEngage, [
+    cancelHoldEngage, tab, activeUser?.id, activeExercise?.id, isSyncHub,
+    showInitialBootstrapState, telemetry.weight_enabled, swonal.safetyEvent,
+  ]);
 
-  const cancelHoldEngage = () => {
-    setHoldingEngage(false);
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
+  const canEngage = !telemetry.weight_enabled && !swonal.safetyEvent;
+  const beginHoldEngage = () => {
+    if (canEngage) begin(toggleWeight);
   };
 
   // Workout Builder state
@@ -1232,17 +1278,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   // Called whenever blocks or steps shift position or a different routine loads, so search text and
   // uncommitted weight drafts never end up attached to the wrong block or step. (A field removed while
   // focused, e.g. its routine deleted, gets no blur, so its draft would otherwise carry over.)
-  const clearBlockSearch = () => {
+  const clearBlockSearch = useCallback(() => {
     setExerciseSearch('');
     setSearchBlockIdx(null);
     setWeightDraft({});
-  };
+  }, []);
+
+  // A save belongs to one editor instance, even when the same routine is reopened.
+  const editor = useRef({ saving: false });
+  const [savingRoutine, setSavingRoutine] = useState(false);
 
   const loadTemplateIntoBuilder = (tpl: WorkoutTemplate) => {
     if (requiresProgramTargets(tpl.blocks)) {
       showToast(PROGRAM_TARGETS_TRAINER_NOTICE);
       return;
     }
+    editor.current = { saving: false };
+    setSavingRoutine(false);
     setEditingTemplateId(tpl.id);
     setRoutineName(tpl.name);
     setRoutineDesc(tpl.description ?? '');
@@ -1256,13 +1308,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     showToast(`Editing "${tpl.name}"`);
   };
 
-  const resetBuilder = () => {
+  const resetBuilder = useCallback(() => {
+    editor.current = { saving: false };
+    setSavingRoutine(false);
     setEditingTemplateId(null);
     setRoutineName('');
     setRoutineDesc('');
     setBlocks([{ blockType: 'STRAIGHT_SET', restSeconds: 60, items: [] }]);
     clearBlockSearch();
-  };
+  }, [clearBlockSearch]);
+
+  useLayoutEffect(() => {
+    resetBuilder();
+    return () => { editor.current = { saving: false }; };
+  }, [activeUser?.id, resetBuilder]);
 
   const addBlock = () => {
     setBlocks((prev) => [
@@ -1381,6 +1440,21 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   };
 
   const saveRoutine = async (andQueue: boolean) => {
+    const source = editor.current;
+    if (source.saving) return;
+    source.saving = true;
+    setSavingRoutine(true);
+    try {
+      await persistRoutine(andQueue, () => editor.current === source);
+    } catch {
+      if (editor.current === source) showToast('Could not confirm the request. Check saved routines before retrying.');
+    } finally {
+      source.saving = false;
+      if (editor.current === source) setSavingRoutine(false);
+    }
+  };
+
+  const persistRoutine = async (andQueue: boolean, sameEditor: () => boolean) => {
     if (!activeUser) return;
     const currentTemplate = templates.find(template => template.id === editingTemplateId);
     if (requiresProgramTargets(currentTemplate?.blocks) || requiresProgramTargets(blocks)) {
@@ -1410,7 +1484,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         body: JSON.stringify(payload),
       });
       if (!resp.ok) {
-        showToast('Failed to update routine');
+        if (sameEditor()) showToast('Failed to update routine');
         return;
       }
       const updated = (await resp.json()) as { id: string };
@@ -1422,16 +1496,17 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         body: JSON.stringify(payload),
       });
       if (!resp.ok) {
-        showToast('Failed to save routine');
+        if (sameEditor()) showToast('Failed to save routine');
         return;
       }
       const created = (await resp.json()) as { id: string };
       savedId = created.id;
-      setEditingTemplateId(created.id);
+      if (sameEditor()) setEditingTemplateId(created.id);
     }
 
     await refreshBootstrap();
 
+    if (!sameEditor()) return;
     if (current?.() && savedId) {
       await queueTemplateToTonal(savedId, routineName.trim());
     } else {
@@ -1459,12 +1534,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   };
 
   const deleteTemplate = async (templateId: string) => {
+    const source = editor.current;
     const resp = await fetch(`/api/templates/${encodeURIComponent(templateId)}`, {
       method: 'DELETE',
     });
     if (resp.ok) {
       await refreshBootstrap();
-      if (editingTemplateId === templateId) resetBuilder();
+      if (editor.current === source && editingTemplateId === templateId) resetBuilder();
       showToast('Deleted routine');
     }
   };
@@ -1488,12 +1564,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     showToast(`Triggered BLE ${action}`);
   };
 
+  const pickerExit = !isSyncHub && (
+    <button type="button" onClick={() => setWeightEnabled(false)}
+      className="sticky top-0 z-10 mb-3 w-full py-3 rounded-xl bg-rose-600 text-white font-black">
+      WEIGHT OFF
+    </button>
+  );
+
   const workoutControls = tab === 'remote' && !showInitialBootstrapState && !isSyncHub && (
     <div className="flex items-center justify-between gap-2 flex-wrap">
       <div className="flex items-center gap-2 min-w-0">
         <button
           type="button"
-          onClick={() => workoutPickerDialogRef.current?.showModal()}
+          onClick={() => openPicker(workoutPickerDialogRef.current)}
           className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-1.5 text-xs font-sans font-bold hover:opacity-90 shrink-0"
         >
           <Dumbbell size={13} style={{ color: 'var(--accent-ink)' }} />
@@ -1650,7 +1733,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           )}
 
           {activeUser && swonal.programsAvailable && <button type="button" aria-label="Training calendar" title="Training calendar"
-            className="elevated-pill shrink-0 rounded-full p-2" onClick={() => selectTab('builder')}>
+            className="elevated-pill shrink-0 rounded-full p-2" onClick={() => openHomeDestination('calendar')}>
             <CalendarDays size={16}/>
           </button>}
           {/* Desktop Navigation Tabs (replaces bottom bar on >= 1024px screens) */}
@@ -1731,7 +1814,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   type="button"
                   onClick={() => {
                     void refreshMusicNow();
-                    musicDialogRef.current?.showModal();
+                    openPicker(musicDialogRef.current);
                   }}
                   title="Spotify Playlists & Tonal Speakers"
                   aria-label="Open Music & Speakers"
@@ -2092,6 +2175,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </section>
           ) : null}
 
+          {!showInitialBootstrapState && activeUser && (isSyncHub || (!telemetry.weight_enabled && !swonal.safetyEvent)) && (
+            <div className="space-y-3">
+              {swonal.programsAvailable && (destination === 'programs' || destination === 'workouts' || destination === 'calendar') ? null :
+                tab === 'profiles' ? <TrainingProfiles users={users} active={activeUser.id} connected={wsConnected}
+                  choose={id => { if (!engaged.current && !training) void switchUser(id); }} home={() => selectTab('home')}/> :
+                tab === 'home' ? <CompanionHome name={activeUser.name} syncHub={isSyncHub} programs={swonal.programsAvailable}
+                ongoing={!!training}
+                open={openHomeDestination}/> :
+                <button type="button" className="elevated-pill px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                  onClick={() => selectTab('home')}>{destination ? '‹ Home' : 'Home'}</button>}
+
+            </div>
+          )}
+
           {!showInitialBootstrapState && !isSyncHub && tab === 'remote' && (
           <>
             <section className={`surface-card rounded-3xl ${cameraEnabled ? 'p-3 space-y-3' : 'p-5 space-y-5'}`}>
@@ -2193,8 +2290,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       setWeightEnabled(false);
                     }
                   }}
+                  disabled={!telemetry.weight_enabled && !!swonal.safetyEvent}
                   onDoubleClick={() => {
-                    if (!telemetry.weight_enabled) {
+                    if (canEngage) {
                       cancelHoldEngage();
                       toggleWeight();
                     }
@@ -2229,12 +2327,26 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <span className={`text-xs uppercase tracking-widest font-extrabold ${cameraEnabled ? 'text-right' : 'mt-2'}`}>
                     {telemetry.weight_enabled
                       ? cameraEnabled ? 'Weight off' : 'WEIGHT ON • TAP TO STOP'
+                      : swonal.safetyEvent ? 'Safety cutout • Acknowledge below'
                       : holdingEngage
                         ? 'HOLDING TO ENGAGE...'
                         : cameraEnabled ? 'Hold or double-tap to start' : 'WEIGHT OFF • HOLD OR DOUBLE-TAP TO ENGAGE'}
                   </span>
                 </button>
               </div>
+
+              {swonal.safetyEvent && (
+                <div role="alert" className="rounded-2xl border border-red-400 p-4 space-y-3">
+                  <p className="font-bold break-words">Safety cutout · {swonal.safetyEvent.reason}</p>
+                  {telemetry.weight_enabled ? <p>Turn the weight off.</p> : (
+                    <>
+                      <p>Check your setup before engaging again. Acknowledging leaves the weight off.</p>
+                      <button type="button" className="elevated-pill rounded-full px-5 py-3 font-bold"
+                        onClick={swonal.clearSafetyEvent}>Acknowledge</button>
+                    </>
+                  )}
+                </div>
+              )}
 
               <LiveRepAnalysis
                 key={activeUser?.id}
@@ -2622,12 +2734,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
 
 
-            <dialog
+            {createPortal(<dialog
               ref={workoutPickerDialogRef}
               closedby="any"
               aria-labelledby="companion-workout-picker-title"
               className="rounded-3xl p-6 max-w-lg w-full max-h-[82vh] overflow-y-auto"
             >
+              {pickerExit}
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center gap-2">
                   <Dumbbell size={20} style={{ color: 'var(--accent-ink)' }} />
@@ -2731,7 +2844,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   Close
                 </button>
               </div>
-            </dialog>
+            </dialog>, document.body)}
 
             {/* Collapsible Mock Hardware Handle Shortcuts (shown only in --mock mode) */}
             {isMockMode && (
@@ -2769,7 +2882,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
         {!showInitialBootstrapState && tab === 'builder' && (
           <div className="space-y-4">
-            {activeUser && swonal.programsAvailable && <TrainingPrograms beginSelection={beginSelection} sessions={swonal.sessions} companion={!isSyncHub && telemetry.weight_enabled ? 'locked' : 'available'} server={isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id} userId={activeUser.id} templates={templates}
+            {activeUser && destination !== 'routines' && swonal.programsAvailable && <TrainingPrograms calendar={destination === 'calendar'} action={isSyncHub ? 'Queue next' : 'Start next'} home={destination === 'programs' || destination === 'workouts' || destination === 'calendar' ? ()=>selectTab('home') : undefined} initialWorkouts={destination === 'workouts'} beginSelection={beginSelection} sessions={swonal.sessions} companion={!isSyncHub && telemetry.weight_enabled ? 'locked' : 'available'} server={isSyncHub} userName={activeUser.name} exercises={exercises} key={activeUser.id+(destination ?? '')} userId={activeUser.id} templates={templates}
               busy={swonal.busy !== null} onStart={tpl => {
                 const current = beginSelection();
                 void startWorkoutTemplate(tpl, isSyncHub).then(result => {
@@ -2778,6 +2891,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   return queueTemplateToTonal(tpl.id, tpl.name);
                 });
               }}/>}
+            {(!destination || destination === 'routines' || !swonal.programsAvailable) && <>
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2915,7 +3029,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </section>
 
             {/* Workout Builder Composer */}
-            <section className="surface-card rounded-3xl p-3.5 sm:p-5 space-y-4">
+            <fieldset disabled={savingRoutine} className="surface-card min-w-0 rounded-3xl p-3.5 sm:p-5 space-y-4">
               <h2 className="text-lg font-black">
                 {editingTemplateId ? 'Edit Routine' : 'Workout Builder'}
               </h2>
@@ -3315,7 +3429,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   onClick={() => void saveRoutine(false)}
                   className="elevated-pill py-3 rounded-2xl font-extrabold text-sm"
                 >
-                  Save Routine
+                  {savingRoutine ? <span role="status">Saving…</span> : 'Save Routine'}
                 </button>
                 <button
                   type="button"
@@ -3327,7 +3441,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <span>{isSyncHub ? 'Save & Queue for Kiosk' : 'Save & Send to Tonal'}</span>
                 </button>
               </div>
-            </section>
+            </fieldset>
+            </>}
           </div>
         )}
 
@@ -3765,6 +3880,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         </main>
       </div>
 
+      {!showInitialBootstrapState && activeUser && !isSyncHub && (tab === 'profiles' || tab === 'home' || destination) && (
+        <footer className="relative shrink-0 z-10 px-4 py-2 border-t border-[var(--border-subtle)]">
+          <div className="max-w-lg lg:max-w-6xl mx-auto flex justify-end">
+            <button type="button" className="min-h-12 px-6 rounded-xl border border-rose-500 bg-rose-600/15 text-[var(--text-primary)] font-bold"
+              onClick={() => setWeightEnabled(false)}>WEIGHT OFF</button>
+          </div>
+        </footer>
+      )}
+
       {/* Bottom Mobile Navigation Bar (hidden on desktop >= 1024px where top header nav is used) */}
       <nav
         aria-label="Companion navigation"
@@ -3832,6 +3956,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
       <MusicPickerDialog
         dialogRef={musicDialogRef}
+        emergencyAction={pickerExit}
         activeUser={activeUser}
         activeProviderId={activeProviderId}
         musicProviders={musicProviders}

@@ -40,6 +40,15 @@ it('refuses same-ID load edits and returns only the current prescription on retr
   await expect(readCurrentTemplate('other', 'routine', signal)).rejects.toThrow('changed');
 });
 
+it('accepts an archived catalog preview but rejects a routine archived after preview', async () => {
+  const template = { id: 'catalog', userId: 'owner', blocks: [] } as unknown as WorkoutTemplate;
+  const catalog = { ...template, archivedAt: '2026-12-28T01:00:00Z' };
+  const signal = new AbortController().signal;
+  vi.stubGlobal('fetch', async () => Response.json([catalog]));
+  await expect(readCurrentTemplate('owner', 'catalog', signal, catalog)).resolves.toEqual(catalog);
+  await expect(readCurrentTemplate('owner', 'catalog', signal, template)).rejects.toThrow('changed');
+});
+
 it('rejects a delayed calendar read invalidated before its response', async () => {
   vi.stubGlobal('fetch', async () => {
     invalidateWorkoutData();

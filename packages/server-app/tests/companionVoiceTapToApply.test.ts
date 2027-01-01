@@ -741,7 +741,11 @@ describe('Companion Voice: tap to apply', () => {
     expect(hook).toContain("const sent = sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
     expect(hook).toContain("const sent = sendWs({ type: 'toggle_weight' });");
     // A safety notice is cleared only once its request went out; one that couldn't go says the connection is down.
-    expect(hook.match(/if \(sent\) setSafetyEvent\(null\);\n\s*else showMotorNotice\(NOT_CONNECTED\);\n\s*return sent;/g)?.length).toBe(2);
+    expect(hook).toMatch(/if \(sent\) setSafetyEvent\(null\);\s*else showMotorNotice\(NOT_CONNECTED\);\s*return sent;/);
+    const explicitWeight = hook.split('const setWeightEnabled = useCallback(')[1].split('return sent;')[0];
+    expect(explicitWeight).toContain("notice: 'clear' | 'preserve' = 'clear'");
+    expect(explicitWeight).toMatch(/if \(!sent\) showMotorNotice\(NOT_CONNECTED\);\s*else if \(notice === 'clear'\) setSafetyEvent\(null\);/);
+    expect(explicitWeight.match(/setSafetyEvent\(/g)).toHaveLength(1);
     // No "done" chime for a command that sent nothing, in either view.
     expect(voiceReplySentNothing(VOICE_NOT_SENT_REPLY)).toBe(true);
     expect(voiceReplySentNothing(VOICE_WEIGHT_OFF_NOT_SENT_REPLY)).toBe(true);

@@ -35,6 +35,7 @@ interface SpeakerDaemonStatus {
 }
 
 interface MusicPickerDialogProps {
+  emergencyAction?: React.ReactNode;
   dialogRef: React.RefObject<HTMLDialogElement>;
   activeUser: UserProfile | null;
   activeProviderId: string;
@@ -65,6 +66,7 @@ interface MusicPickerDialogProps {
 
 export const MusicPickerDialog: React.FC<MusicPickerDialogProps> = ({
   dialogRef,
+  emergencyAction,
   activeUser,
   activeProviderId,
   musicProviders,
@@ -196,6 +198,7 @@ export const MusicPickerDialog: React.FC<MusicPickerDialogProps> = ({
       aria-labelledby="music-dialog-title"
       className="rounded-3xl p-6 sm:p-8 max-w-2xl w-full max-h-[82vh] overflow-y-auto"
     >
+      {emergencyAction}
       <div className="flex items-center justify-between mb-5">
         <div className="flex items-center gap-2.5">
           <Sliders size={22} style={{ color: 'var(--accent-primary)' }} />

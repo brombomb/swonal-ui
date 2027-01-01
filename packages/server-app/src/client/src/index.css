@@ -104,6 +104,39 @@ body {
   overscroll-behavior: none;
 }
 
+@media (max-width: 700px) {
+  .companion-shell .training-browser .workout-browser h1 {
+    letter-spacing: -0.02em;
+  }
+  .companion-shell .training-browser .workout-preview h1 {
+    font-size: 22px;
+  }
+  .companion-shell .training-browser .preview-start {
+    min-height: 44px;
+  }
+  .companion-shell .training-browser .catalog-head {
+    font-size: 12px;
+  }
+  .companion-shell .training-browser .console-catalog .catalog-summary select,
+  .companion-shell .training-browser .console-catalog .catalog-filters select {
+    padding-inline: 1px;
+    font-size: 12px;
+  }
+  .companion-shell .training-browser .catalog-summary {
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .companion-shell .training-browser .catalog-summary select {
+    width: auto;
+    flex: 1 0 92px;
+    min-height: 36px;
+  }
+  .companion-shell .training-browser .catalog-summary h2 {
+    flex: 1 0 100%;
+    font-size: 17px;
+  }
+}
+
 .companion-scroll-area {
   flex: 1 1 0%;
   min-height: 0;
