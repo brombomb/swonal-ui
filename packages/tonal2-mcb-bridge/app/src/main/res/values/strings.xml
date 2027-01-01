@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sleep_admin_label">Swonal MCB Bridge Sleep</string>
+    <string name="sleep_admin_description">Allows Swonal to turn off the Tonal 2 display so MCBServiceElite spins down the fans during sleep.</string>
+</resources>

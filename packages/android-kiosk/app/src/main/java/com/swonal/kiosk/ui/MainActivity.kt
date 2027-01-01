@@ -719,6 +719,15 @@ class MainActivity : AppCompatActivity() {
      * records the outcome and relaunches this activity, so onNewIntent/onResume refresh it.
      */
     private fun renderBootMotorNotice() {
+        val ui = app.repository.uiStateFlow.value
+        if (com.swonal.kiosk.receiver.BootPlanner.shouldSuppressNoticeForBridge(
+                ui.machineModel,
+                ui.localFailSafeConnected
+            )
+        ) {
+            binding.bootMotorNoticeBanner.visibility = View.GONE
+            return
+        }
         val prefs = app.prefs
         val outcome = prefs.lastBootMotorOutcome
         val notice = outcome?.let {
@@ -1836,6 +1845,14 @@ class MainActivity : AppCompatActivity() {
                 // 0a. DEVICE volume bar and speaker icon (own flow: never rendered from telemetry frames)
                 launch {
                     app.deviceVolume.state.collect { renderDeviceVolume(it) }
+                }
+
+                // 0a'. Hide Tonal 1 boot-hook motor notice automatically once connected to a Tonal 2 bridge
+                launch {
+                    repo.uiStateFlow
+                        .map { it.localFailSafeConnected to it.machineModel }
+                        .distinctUntilChanged()
+                        .collect { renderBootMotorNotice() }
                 }
 
                 // 0b. One-time Smart Bar note: once per lifter with bar sets from before, on a bar move. Read on IO;

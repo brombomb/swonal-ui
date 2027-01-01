@@ -201,4 +201,12 @@ class BootPlannerTest {
         assertNull(MotorBootOutcome.fromWire(null))
         assertNull(DaemonPresence.fromWire("bogus"))
     }
+
+    @Test
+    fun `boot notice is suppressed only when connected to a live Tonal 2 bridge`() {
+        assertTrue(BootPlanner.shouldSuppressNoticeForBridge("tonal2", localFailSafeConnected = true))
+        assertFalse(BootPlanner.shouldSuppressNoticeForBridge("tonal2", localFailSafeConnected = false))
+        assertFalse(BootPlanner.shouldSuppressNoticeForBridge("tonal1", localFailSafeConnected = true))
+        assertFalse(BootPlanner.shouldSuppressNoticeForBridge(null, localFailSafeConnected = true))
+    }
 }

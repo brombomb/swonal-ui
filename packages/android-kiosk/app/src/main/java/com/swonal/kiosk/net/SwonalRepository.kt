@@ -110,6 +110,8 @@ data class KioskUiState(
     val weightLimits: WeightLimits = WeightLimits.MACHINE_DEFAULT,
     /** The daemon's `/health` machine_model ("tonal1" / "tonal2"); null until it reports one. */
     val machineModel: String? = null,
+    /** True when the connected local bridge advertises native Android `SCREEN_OFF` sleep (`POST /api/power/sleep`). */
+    val supportsNativeSleep: Boolean = false,
     val authRequired: Boolean = false,
     val authChecking: Boolean = false,
     val authError: String? = null,
@@ -2784,6 +2786,7 @@ class SwonalRepository(
                 isMockMode = health.mockMode,
                 weightLimits = limits,
                 machineModel = health.machineModel,
+                supportsNativeSleep = health.supportsNativeSleep == true,
                 compositeModesSupported = health.compositeModes == true
             )
         }
@@ -2794,6 +2797,23 @@ class SwonalRepository(
             val exerciseId = ui.activeExercise?.id
             if (userId != null && exerciseId != null) scope.launch { refreshOverload(userId, exerciseId) }
         }
+    }
+
+    /**
+     * True when connected to a Tonal 2 local bridge advertising native Android `SCREEN_OFF` sleep
+     * (`POST /api/power/sleep`). Always false on Tonal 1 (where real `SCREEN_OFF` cuts USB hub power).
+     */
+    fun canUseNativeSleep(): Boolean {
+        val ui = _uiStateFlow.value
+        return ui.localFailSafeConnected &&
+            ui.machineModel == "tonal2" &&
+            ui.supportsNativeSleep
+    }
+
+    /** Asks the local Tonal 2 bridge to enter real Android `SCREEN_OFF` sleep; returns true on HTTP 2xx. */
+    suspend fun requestNativeSleep(): Boolean {
+        if (!canUseNativeSleep()) return false
+        return localDaemon.requestNativeSleepDirect()
     }
 
     private fun hasRemoteSync(): Boolean =

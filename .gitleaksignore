@@ -1,2 +1,4 @@
 # Public exercise catalog key "180-jump-squat". Only this commit and line.
 ab2ef10ada789c26aad1345539f7a62623ba3808:packages/catalog/exercises.json:generic-api-key:5995
+# RFC 6455 Section 1.3 canonical WebSocket test vector ("the sample nonce"). Only this commit and line.
+877acbf4e598e094c8124454d0064d6a51e87ecc:packages/tonal2-mcb-bridge/app/src/test/java/com/swonal/mcbbridge/LocalWsServerTest.java:generic-api-key:163

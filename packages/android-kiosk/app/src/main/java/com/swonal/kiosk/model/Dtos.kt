@@ -670,7 +670,9 @@ data class DaemonHealth(
     // daemons without the command, which ignore it.
     @SerialName("step_load_hold") val stepLoadHold: Boolean? = null,
     // Whether the daemon runs a combined mode ("chains+burnout"); null from daemons older than combined modes.
-    @SerialName("composite_modes") val compositeModes: Boolean? = null
+    @SerialName("composite_modes") val compositeModes: Boolean? = null,
+    // Whether the local bridge supports native Android SCREEN_OFF sleep (`POST /api/power/sleep`, e.g. Tonal 2).
+    @SerialName("supports_native_sleep") val supportsNativeSleep: Boolean? = null
 )
 
 @Serializable

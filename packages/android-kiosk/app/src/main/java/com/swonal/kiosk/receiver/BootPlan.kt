@@ -259,6 +259,16 @@ object BootPlanner {
         return BootPlan(commands, outcome)
     }
 
+    /**
+     * Tonal 2 drives its Tahoe SPI motor board through `com.swonal.mcbbridge` bound to
+     * `com.riptlabs.mcb.service` rather than the Tonal 1 `/dev/ttyACM0` Python daemon. Once
+     * connected to a live Tonal 2 bridge, Tonal 1 boot-hook motor notices do not apply.
+     */
+    fun shouldSuppressNoticeForBridge(
+        machineModel: String?,
+        localFailSafeConnected: Boolean
+    ): Boolean = localFailSafeConnected && machineModel == "tonal2"
+
     /** Kiosk banner text for a boot that did not hand the motor to the daemon; null when it did. */
     fun notice(outcome: MotorBootOutcome, daemon: DaemonPresence?): BootNotice? = when (outcome) {
         MotorBootOutcome.TAKEN_OVER -> null

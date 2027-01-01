@@ -95,10 +95,17 @@ echo "=== 3/4 Android Kiosk (Unit Tests, API 23 Lint & Debug Build) ==="
 )
 
 echo ""
-echo "=== 4/4 Wear OS & Health Connect Companion (Unit Tests & Debug/Release APKs) ==="
+echo "=== 4/5 Wear OS & Health Connect Companion (Unit Tests & Debug/Release APKs) ==="
 (
   cd "$ROOT_DIR/packages/wear-companion"
   ./gradlew :shared:test :wear:testDebugUnitTest :mobile:testDebugUnitTest :wear:assembleDebug :mobile:assembleDebug :wear:assembleRelease :mobile:assembleRelease --console=plain
+)
+
+echo ""
+echo "=== 5/5 Tonal 2 MCB Bridge (Unit Tests & Debug/Release R8 APK) ==="
+(
+  cd "$ROOT_DIR/packages/tonal2-mcb-bridge"
+  ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --console=plain
 )
 
 echo ""

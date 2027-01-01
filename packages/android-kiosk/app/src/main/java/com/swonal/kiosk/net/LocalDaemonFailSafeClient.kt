@@ -830,6 +830,27 @@ class LocalDaemonFailSafeClient(
         switchToCustomModeDetailed() == CustomSwitchResult.SUCCESS
 
     /**
+     * Asks a capable local bridge (e.g. Tonal 2 `com.swonal.mcbbridge`) to put the display into
+     * real Android `SCREEN_OFF` via `POST /api/power/sleep` (which independently confirms
+     * WEIGHT OFF via fresh board telemetry before calling `DevicePolicyManager.lockNow()`).
+     * Returns true only on HTTP 2xx; callers fall back to the blank overlay otherwise.
+     */
+    suspend fun requestNativeSleepDirect(): Boolean = withContext(Dispatchers.IO) {
+        val url = "${safeLoopbackBaseUrl()}/api/power/sleep"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            recoveryHttpClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Requests safe recovery from a motor FAULT state via `/api/motor/clear-fault` (falling back
      * to `/api/mode/custom` on older daemons that predate the endpoint). The daemon disengages
      * and requires fresh board telemetry confirming resistance is off before clearing FAULT.
