@@ -127,11 +127,11 @@ data class ScreenLayout(
 ) {
     val freeLift: LayoutScreens = guided.with(freeLiftChanges)
 
-    /** The different `when`s each widget has across all places and moments; none counts as an empty one. */
+    /** The different `when`s each widget has across all places and moments; none, as in a panel, counts as an empty one. */
     private fun ruleSets(): Map<LayoutWidget, List<Set<WhenCondition>>> =
         listOf(guided, freeLift)
             .flatMap { screens -> LayoutMoment.values().flatMap { screens.at(it).items } }
-            .filterIsInstance<LayoutItem.Widget>()
+            .flatMap { it.reached }
             .groupBy({ it.widget }, { it.whenAll })
             .mapValues { it.value.distinct() }
 

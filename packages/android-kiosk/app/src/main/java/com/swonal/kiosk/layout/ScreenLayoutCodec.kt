@@ -396,16 +396,17 @@ object ScreenLayoutCodec {
             }
             val parts = (element as? JsonArray) ?: listOf(element)
             // A later swonal may write more than names here, such as `{ "not": "arms-off" }`: shown, like an unknown name.
-            if (parts.any { it is JsonObject || it is JsonArray }) {
-                warnings += "$where: `when` on `${widget.id}` has a condition in a form this swonal doesn't know, so the widget is always shown."
-                return emptySet()
-            }
-            val names = parts.map { it.text() }
-            if (names.isEmpty() || names.any { it == null }) {
+            val (newer, plain) = parts.partition { it is JsonObject || it is JsonArray }
+            val names = plain.map { it.text() }
+            if (parts.isEmpty() || names.any { it == null }) {
                 return problem(
                     "$where: `when` on `${widget.id}` must be a condition's name, such as \"even-lift\", or a list of names. " +
                         "Fix it, or remove `when`.", emptySet()
                 )
+            }
+            if (newer.isNotEmpty()) {
+                warnings += "$where: `when` on `${widget.id}` has a condition in a form this swonal doesn't know, so the widget is always shown."
+                return emptySet()
             }
             val known = WhenCondition.values().map { it.id }
             val unknown = names.filterNotNull().filter { WhenCondition.fromId(it) == null }

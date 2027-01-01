@@ -75,7 +75,9 @@ class WhenLayoutTest {
 
     @Test
     fun `an empty list or anything but names is a problem`() {
-        listOf("[]", "7", "true", "[1]", """["even-lift", 2]""").forEach {
+        listOf(
+            "[]", "7", "true", "[1]", """["even-lift", 2]""", """[1, { "not": "arms-off" }]""", """[true, []]"""
+        ).forEach {
             val r = ScreenLayoutCodec.parse(file(lower = """[$rows, { "widget": "heart-rate", "when": $it }]"""))
             assertEquals(
                 listOf(
@@ -136,6 +138,18 @@ class WhenLayoutTest {
         )
         assertEquals(emptyMap<Any, Any>(), r.layout.rules)
         assertTrue(r.warnings.any { it.startsWith("`heart-rate` has a different `when`") })
+    }
+
+    @Test
+    fun `a widget with a rule in a row and none in a panel is shown, with a warning`() {
+        val r = ok(
+            file(
+                lower = """[$rows, { "widget": "heart-rate", "when": "even-lift" }]""",
+                moments = """, "moments": { "ready": { "lower": [$rows, { "panel": "More", "opens": ["heart-rate"] }] } }"""
+            )
+        )
+        assertEquals(emptyMap<Any, Any>(), r.layout.rules)
+        assertTrue(r.warnings.any { it.startsWith("`heart-rate` has a different `when`") }, r.warnings.toString())
     }
 
     @Test
