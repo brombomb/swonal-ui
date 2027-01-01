@@ -442,6 +442,9 @@ class LocalWorkoutEngine(
         return result
     }
 
+    suspend fun peekPausedSession(sessionId: String): SwonalDatabase.ResumedSessionData? =
+        db.peekPausedSession(sessionId)
+
     suspend fun resumeSession(sessionId: String): SwonalDatabase.ResumedSessionData? {
         val resumed = db.resumeSession(sessionId) ?: return null
         val uid = getSessionState().activeUserId.ifBlank { resumed.session.userId }

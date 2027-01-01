@@ -8,8 +8,8 @@ vi.mock('../src/server/services/nostrFriendsService', async (importOriginal) => 
 });
 
 import { DEFAULT_USERS } from '../prisma/seed';
-import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
-import { oneSideLookup } from '../src/client/src/utils/perSide';
+import { resolveResumedWorkoutPlan } from '../src/client/src/hooks/useSwonalState';
+import type { Exercise } from '../src/client/src/types';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
@@ -231,6 +231,7 @@ describe('Finish workout interstitial (Save / Resume Later / Discard)', () => {
     });
     expect(dbSession?.completedAt).not.toBeNull();
     expect(dbSession?.deletedAtMs).toBeNull();
+    expect(dbSession?.setLogs).toHaveLength(1);
     expect(dbSession?.setLogs.every((l) => l.deletedAtMs === null)).toBe(true);
   });
 
@@ -285,23 +286,25 @@ describe('Finish workout interstitial (Save / Resume Later / Discard)', () => {
 
   it('one-side lookup preserves Side 1 and Side 2 step index on resume', () => {
     const exercises = [
-      { id: 'ex-uni', unilateral: true, sides: 'ONE_SIDE' as const },
-      { id: 'ex-bi', unilateral: false, sides: 'BOTH_SIDES' as const },
-    ];
-    const blocks = [
-      {
-        blockType: 'STRAIGHT_SET' as const,
-        restSeconds: 60,
-        items: [{ exerciseId: 'ex-uni', sets: 2, targetReps: 10, mode: 'standard' as const, modifierPct: 0, targetWeightLb: 25 }],
-      },
-    ];
-    const steps = flattenTemplateBlocks(blocks, oneSideLookup(exercises));
-    expect(steps).toHaveLength(4);
-    expect(steps.map((s) => s.side)).toEqual([1, 2, 1, 2]);
+      { id: 'ex-uni', name: 'One-Arm Row', muscleGroup: 'Back', accessory: 'HANDLES', unilateral: true, sides: 'one-side' },
+      { id: 'ex-bi', name: 'Bench Press', muscleGroup: 'Chest', accessory: 'BAR', unilateral: false, sides: 'together' },
+    ] as Exercise[];
+    const template = {
+      name: 'Unilateral Day',
+      blocks: [
+        {
+          blockType: 'STRAIGHT_SET' as const,
+          restSeconds: 60,
+          items: [{ exerciseId: 'ex-uni', sets: 2, targetReps: 10, mode: 'standard' as const, modifierPct: 0, targetWeightLb: 25 }],
+        },
+      ],
+    };
     // Resuming at stepIndex 3 (Set 2, Side 2) stays on step 3 instead of clamping to 1
-    const clampedIdx = Math.max(0, Math.min(3, steps.length - 1));
-    expect(clampedIdx).toBe(3);
-    expect(steps[clampedIdx].side).toBe(2);
-    expect(steps[clampedIdx].exerciseId).toBe('ex-uni');
+    const plan = resolveResumedWorkoutPlan(template, 3, 'ex-uni', exercises);
+    expect(plan.steps).toHaveLength(4);
+    expect(plan.steps.map((s) => s.side)).toEqual([1, 2, 1, 2]);
+    expect(plan.clampedIdx).toBe(3);
+    expect(plan.step?.side).toBe(2);
+    expect(plan.resumeExerciseId).toBe('ex-uni');
   });
 });

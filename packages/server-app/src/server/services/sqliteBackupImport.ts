@@ -432,6 +432,9 @@ async function readAndroidKioskDb(
         programClocks: JSON.parse(toStr(r.program_clocks, 'null')),
         startedAt: toIsoString(r.started_at),
         completedAt: toNullableIsoString(r.completed_at),
+        ...(cols.has('paused_at') ? { pausedAt: toNullableIsoString(r.paused_at) } : {}),
+        ...(cols.has('paused_step_index') ? { pausedStepIndex: toNullableInt(r.paused_step_index) } : {}),
+        ...(cols.has('paused_exercise_id') ? { pausedExerciseId: toNullableStr(r.paused_exercise_id) } : {}),
         totalVolume: toNum(r.total_volume, 0),
         updatedAtMs,
         ...(hasEditMarks
@@ -662,6 +665,9 @@ async function readServerPrismaDb(
         programClocks: JSON.parse(toStr(r.programClocks, 'null')),
         startedAt: toIsoString(r.startedAt),
         completedAt: toNullableIsoString(r.completedAt),
+        ...(cols.has('pausedAt') ? { pausedAt: toNullableIsoString(r.pausedAt) } : {}),
+        ...(cols.has('pausedStepIndex') ? { pausedStepIndex: toNullableInt(r.pausedStepIndex) } : {}),
+        ...(cols.has('pausedExerciseId') ? { pausedExerciseId: toNullableStr(r.pausedExerciseId) } : {}),
         totalVolume: toNum(r.totalVolume, 0),
         updatedAtMs,
         ...(cols.has('deletedAtMs')

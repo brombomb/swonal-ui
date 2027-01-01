@@ -88,6 +88,11 @@ export interface DaemonCommandSender {
   notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isDaemonConnected: () => boolean;
   isTonalSyncConnected?: () => boolean;
+  /**
+   * Returns a refusal if connected hardware has weight engaged or stale/unconfirmed telemetry,
+   * or null when hardware is disconnected or freshly confirmed disengaged.
+   */
+  getHardwareDisengageRefusal?: () => { code: string; reason: string } | null;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
   disableResistance: () => Promise<boolean>;
   updateExperimentalModes?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
@@ -389,17 +394,51 @@ const PUBLIC_USER_SELECT = {
   updatedAt: true,
 } as const;
 
-  const countTemplateSteps = (blocksJson?: string | null): number | null => {
+  const countTemplateSteps = async (blocksJson?: string | null): Promise<number | null> => {
     if (!blocksJson) return null;
     try {
       const blocks = JSON.parse(blocksJson);
       if (!Array.isArray(blocks)) return null;
+      const exerciseIds = new Set<string>();
+      for (const b of blocks) {
+        const items = Array.isArray(b?.items) ? b.items : [];
+        for (const item of items) {
+          if (typeof item?.exerciseId === 'string' && item.exerciseId) {
+            exerciseIds.add(item.exerciseId);
+          }
+        }
+      }
+      const oneSideIds = new Set<string>();
+      if (exerciseIds.size > 0) {
+        const exRows = await prisma.exercise.findMany({
+          where: { id: { in: Array.from(exerciseIds) } },
+          select: { id: true, sides: true, unilateral: true },
+        });
+        for (const ex of exRows) {
+          const eff =
+            ex.sides === 'together' || ex.sides === 'alternating' || ex.sides === 'one-side'
+              ? ex.sides
+              : ex.unilateral
+                ? 'one-side'
+                : 'together';
+          if (eff === 'one-side') oneSideIds.add(ex.id);
+        }
+      }
       let total = 0;
       for (const b of blocks) {
         const items = Array.isArray(b?.items) ? b.items : [];
         for (const item of items) {
           const sets = typeof item?.sets === 'number' && Number.isFinite(item.sets) ? Math.max(0, Math.trunc(item.sets)) : 0;
-          total += sets;
+          const isPrescription =
+            item?.sourceSet != null ||
+            item?.programLoadPct != null ||
+            item?.setTargets != null ||
+            item?.targetSeconds != null;
+          const perSide =
+            typeof item?.perSide === 'boolean'
+              ? item.perSide
+              : Boolean(typeof item?.exerciseId === 'string' && oneSideIds.has(item.exerciseId) && !isPrescription);
+          total += sets * (perSide ? 2 : 1);
         }
       }
       return total > 0 ? total : null;
@@ -438,7 +477,7 @@ const PUBLIC_USER_SELECT = {
       templateName: paused.template?.name ?? null,
       pausedAt: paused.pausedAt.toISOString(),
       stepIndex: paused.pausedStepIndex ?? null,
-      totalSteps: countTemplateSteps(paused.template?.blocksJson),
+      totalSteps: await countTemplateSteps(paused.template?.blocksJson),
       exerciseId,
       exerciseName: exercise?.name ?? null,
       setsLogged: paused.setLogs.length,
@@ -1647,8 +1686,12 @@ const PUBLIC_USER_SELECT = {
         sessionCoordinator.setRestTimer(null);
       }
       if (sessionCoordinator.getState().pausedWorkout?.sessionId === req.params.id) {
-        const nextPaused = await loadPausedWorkoutForUser(sessionCoordinator.getState().activeUserId || completed.userId);
-        sessionCoordinator.setPausedWorkout(nextPaused);
+        try {
+          const nextPaused = await loadPausedWorkoutForUser(sessionCoordinator.getState().activeUserId || completed.userId);
+          sessionCoordinator.setPausedWorkout(nextPaused);
+        } catch (refreshErr) {
+          console.warn('[Sessions] Failed to refresh paused workout summary after completion:', refreshErr);
+        }
       }
       if (marked.count === 0) {
         res.json(completed);
@@ -1692,11 +1735,26 @@ const PUBLIC_USER_SELECT = {
         exerciseId: z.string().trim().max(120).nullable().optional(),
       });
       const parsed = schema.parse(req.body ?? {});
+      const isActivePause = sessionCoordinator.getState().activeSessionId === req.params.id;
+      if (isActivePause) {
+        const refusal =
+          bridge.getHardwareDisengageRefusal?.() ??
+          (bridge.isDaemonConnected() ? { code: 'ENGAGED', reason: 'unknown' } : null);
+        if (refusal) {
+          res.status(409).json({
+            error:
+              refusal.reason === 'engaged'
+                ? 'Turn weight off before pausing workout'
+                : 'Waiting for trainer telemetry to confirm weight is off before pausing',
+            code: refusal.code,
+          });
+          return;
+        }
+      }
       const pausedAt = new Date();
-      const fallbackExerciseId =
-        sessionCoordinator.getState().activeSessionId === req.params.id
-          ? sessionCoordinator.getState().activeExerciseId
-          : null;
+      const fallbackExerciseId = isActivePause
+        ? sessionCoordinator.getState().activeExerciseId
+        : null;
       const pauseResult = await prisma.$transaction(async (tx) => {
         const current = await tx.workoutSession.findFirst({
           where: { id: req.params.id, ...LIVE_SESSION },
@@ -1749,13 +1807,16 @@ const PUBLIC_USER_SELECT = {
         return;
       }
       const updated = pauseResult.session;
-      if (sessionCoordinator.getState().activeSessionId === updated.id) {
+      if (isActivePause && sessionCoordinator.getState().activeSessionId === updated.id) {
         sessionCoordinator.setActiveSession(null, null);
         sessionCoordinator.setRestTimer(null);
       }
       const pausedWorkout = await loadPausedWorkoutForUser(updated.userId);
-      const activeUid = sessionCoordinator.getState().activeUserId;
-      if (!activeUid || activeUid === updated.userId) {
+      const latestState = sessionCoordinator.getState();
+      if (
+        (!latestState.activeUserId || latestState.activeUserId === updated.userId) &&
+        latestState.activeSessionId !== updated.id
+      ) {
         sessionCoordinator.setPausedWorkout(pausedWorkout);
       }
       res.json({ session: updated, pausedWorkout });

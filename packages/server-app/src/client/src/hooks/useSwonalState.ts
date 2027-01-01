@@ -270,6 +270,32 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[], isOneSide: IsOneSi
   return steps;
 }
 
+export function resolveResumedWorkoutPlan(
+  template: Pick<WorkoutTemplate, 'name' | 'blocks'> | null,
+  stepIndex: number | null | undefined,
+  exerciseId: string | null | undefined,
+  exercises: ReadonlyArray<Exercise>
+): {
+  templateName: string | null;
+  steps: RoutineStep[];
+  clampedIdx: number;
+  step: RoutineStep | null;
+  resumeExerciseId: string | null;
+} {
+  const steps = template ? flattenTemplateBlocks(template.blocks ?? [], oneSideLookup(exercises)) : [];
+  const clampedIdx =
+    steps.length > 0 ? Math.max(0, Math.min(stepIndex ?? 0, steps.length - 1)) : 0;
+  const step = steps.length > 0 ? steps[clampedIdx] : null;
+  const resumeExerciseId = step?.exerciseId ?? exerciseId ?? null;
+  return {
+    templateName: steps.length > 0 ? template?.name ?? null : null,
+    steps,
+    clampedIdx,
+    step,
+    resumeExerciseId,
+  };
+}
+
 function buildWorkoutSummary(
   session: WorkoutSession,
   prsHit: SessionPrHit[]
@@ -502,6 +528,7 @@ export function useSwonalState() {
 
   // Active routine & exercise state
   const [selectedExerciseId, setSelectedExerciseId] = useState<string>('');
+  const freeLiftExerciseOwnedRef = useRef<boolean>(false);
   const [installedName, setActiveTemplateName] = useState<string | null>(null);
   const [installedSteps, setRoutineSteps] = useState<RoutineStep[]>([]);
   const [installedIndex, setCurrentStepIdx] = useState<number>(0);
@@ -1020,7 +1047,10 @@ export function useSwonalState() {
    */
   const applySharedSessionId = useCallback(
     (nextSessionId: string | null | undefined) => {
-      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) sharedSessionChangesRef.current += 1;
+      if ((nextSessionId ?? null) !== sharedSessionIdRef.current) {
+        sharedSessionChangesRef.current += 1;
+        freeLiftExerciseOwnedRef.current = false;
+      }
       if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
         resetSetReps();
         setRepConfirm(null);
@@ -2431,6 +2461,7 @@ export function useSwonalState() {
       setRoutineSteps([]);
       setCurrentStepIdx(0);
       setSelectedExerciseId(exercise.id);
+      freeLiftExerciseOwnedRef.current = true;
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       const suggested = pr
         ? Math.max(MIN_WEIGHT_LB, Math.min(currentMachineMaxLb(), Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
@@ -2570,6 +2601,7 @@ export function useSwonalState() {
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
       setCurrentStepIdx(0);
+      freeLiftExerciseOwnedRef.current = false;
       if (session?.id) setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
       if (steps[0]) {
         const firstStep = steps[0];
@@ -3019,6 +3051,7 @@ export function useSwonalState() {
       return false;
     }
     setBusy('finish');
+    const opSeq = workoutStartSeqRef.current;
     type PauseResponse = { error?: string; pausedWorkout?: SharedSessionState['pausedWorkout'] };
     let resp: Response | null = null;
     let body: PauseResponse | null = null;
@@ -3029,7 +3062,7 @@ export function useSwonalState() {
               stepIndex: currentStepIdx,
               exerciseId: activeExercise?.id ?? null,
             }
-          : activeExercise?.id && !sessionState.activeExerciseId
+          : freeLiftExerciseOwnedRef.current && activeExercise?.id
             ? { exerciseId: activeExercise.id }
             : {};
       resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/pause`, {
@@ -3048,26 +3081,33 @@ export function useSwonalState() {
       showMotorNotice(pauseData?.error || 'Could not pause workout. Try again once the trainer is ready.');
       return false;
     }
-    workoutStartSeqRef.current += 1;
-    sendDeclaration(accessoryDeclaration.workoutEnded());
-    owedStepLoad.clear();
-    unverifiedSession.current = null;
-    installedSession.current = null;
-    setRoutineSessionId(null);
-    setActiveTemplateName(null);
-    setRoutineSteps([]);
-    setCurrentStepIdx(0);
-    resetSetReps();
+    const stillOwnsActive =
+      opSeq === workoutStartSeqRef.current &&
+      (sharedSessionIdRef.current === null || sharedSessionIdRef.current === sessionId);
+    if (stillOwnsActive) {
+      workoutStartSeqRef.current += 1;
+      freeLiftExerciseOwnedRef.current = false;
+      sendDeclaration(accessoryDeclaration.workoutEnded());
+      owedStepLoad.clear();
+      unverifiedSession.current = null;
+      installedSession.current = null;
+      setRoutineSessionId(null);
+      setActiveTemplateName(null);
+      setRoutineSteps([]);
+      setCurrentStepIdx(0);
+      resetSetReps();
+      sessionStateWsSeqRef.current += 1;
+      applySharedSessionId(null);
+    }
     setSessionState((prev) => ({
       ...prev,
-      activeSessionId: prev.activeSessionId === sessionId ? null : prev.activeSessionId,
-      restTimerEndsAt: null,
+      activeSessionId: stillOwnsActive && prev.activeSessionId === sessionId ? null : prev.activeSessionId,
+      restTimerEndsAt: stillOwnsActive && prev.activeSessionId === sessionId ? null : prev.restTimerEndsAt,
       pausedWorkout: pauseData?.pausedWorkout ?? prev.pausedWorkout ?? null,
     }));
     return true;
   }, [
     sessionState.activeSessionId,
-    sessionState.activeExerciseId,
     telemetry.weight_enabled,
     routineSteps.length,
     currentStepIdx,
@@ -3077,6 +3117,7 @@ export function useSwonalState() {
     accessoryDeclaration,
     owedStepLoad,
     resetSetReps,
+    applySharedSessionId,
   ]);
 
   const resumePausedWorkout = useCallback(
@@ -3088,6 +3129,8 @@ export function useSwonalState() {
         return false;
       }
       setBusy('start');
+      const opSeq = ++workoutStartSeqRef.current;
+      const sessionChangesAtResume = sharedSessionChangesRef.current;
       type ResumeResponse = {
         error?: string;
         session?: WorkoutSession;
@@ -3113,27 +3156,34 @@ export function useSwonalState() {
         return false;
       }
       const resumed = resumeData.session;
+      if (sharedSessionChangesRef.current === sessionChangesAtResume) {
+        sessionStateWsSeqRef.current += 1;
+        applySharedSessionId(resumed.id);
+      }
+      if (opSeq !== workoutStartSeqRef.current) return false;
+      if (!sessionMatchesStart(resumed.id, sharedSessionIdRef.current)) return false;
+
       const tpl =
         resumeData.template ??
         (resumed.templateId ? templates.find((t) => t.id === resumed.templateId) ?? null : null);
-      const steps = tpl ? flattenTemplateBlocks(tpl.blocks ?? [], oneSideLookup(exercises)) : [];
-      const clampedIdx =
-        steps.length > 0
-          ? Math.max(0, Math.min(resumeData.stepIndex ?? 0, steps.length - 1))
-          : 0;
-      const step = steps.length > 0 ? steps[clampedIdx] : null;
-      const resumeExerciseId = step?.exerciseId ?? resumeData.exerciseId ?? null;
+      const { templateName, steps, clampedIdx, step, resumeExerciseId } = resolveResumedWorkoutPlan(
+        tpl,
+        resumeData.stepIndex,
+        resumeData.exerciseId,
+        exercises
+      );
 
       workoutStartSeqRef.current += 1;
       unverifiedSession.current = null;
       installedSession.current = steps.length > 0 ? resumed.id : null;
       setRoutineSessionId(steps.length > 0 ? resumed.id : null);
-      setActiveTemplateName(steps.length > 0 ? tpl?.name ?? null : null);
+      setActiveTemplateName(templateName);
       setRoutineSteps(steps);
       setCurrentStepIdx(clampedIdx);
       if (resumeExerciseId) {
         setSelectedExerciseId(resumeExerciseId);
       }
+      freeLiftExerciseOwnedRef.current = steps.length === 0 && Boolean(resumeExerciseId);
       resetSetReps();
       setSessionState((prev) => ({
         ...prev,
@@ -3145,13 +3195,31 @@ export function useSwonalState() {
       if (step && resumeExerciseId) {
         const ex = exercises.find((e) => e.id === resumeExerciseId);
         if (ex && canLoadExercise(ex, step.accessory)) {
-          sendStepIntent(
+          const asked = sendStepIntent(
             resolveAccessory(ex.accessory, step.accessory),
             loadForExercise(ex, routineStepLoad(step, steps.length)),
             activeUser?.id,
             undefined,
             resumed.id
           );
+          if (!asked) showMotorNotice(LOAD_NOT_SENT);
+        }
+      } else if (!step && resumeExerciseId) {
+        const ex = exercises.find((e) => e.id === resumeExerciseId);
+        if (ex && canLoadExercise(ex, null)) {
+          const pr = personalRecords.find((p) => p.exerciseId === ex.id);
+          const suggested = pr
+            ? Math.max(MIN_WEIGHT_LB, Math.min(currentMachineMaxLb(), Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
+            : null;
+          const mode = freeLiftMode(telemetry.profile_mode);
+          const asked = sendStepIntent(
+            ex.accessory,
+            loadForExercise(ex, suggested !== null ? { weightLb: suggested, mode, modifierPct: 0 } : null),
+            activeUser?.id,
+            undefined,
+            resumed.id
+          );
+          if (!asked) showMotorNotice(LOAD_NOT_SENT);
         }
       }
       return true;
@@ -3159,12 +3227,15 @@ export function useSwonalState() {
     [
       sessionState.pausedWorkout?.sessionId,
       telemetry.weight_enabled,
+      telemetry.profile_mode,
       showMotorNotice,
       templates,
       exercises,
+      personalRecords,
       activeUser?.id,
       resetSetReps,
       sendStepIntent,
+      applySharedSessionId,
     ]
   );
 
@@ -3172,11 +3243,13 @@ export function useSwonalState() {
     async (explicitSessionId?: string | null): Promise<boolean> => {
       const targetId = explicitSessionId ?? sessionState.activeSessionId ?? null;
       if (!targetId) return false;
-      if (targetId === sessionState.activeSessionId && telemetry.weight_enabled) {
+      const wasActiveTarget = targetId === sessionState.activeSessionId;
+      if (wasActiveTarget && telemetry.weight_enabled) {
         showMotorNotice('Turn weight off before discarding workout.');
         return false;
       }
       setBusy('finish');
+      const opSeq = workoutStartSeqRef.current;
       type DiscardResponse = { error?: string };
       let resp: Response | null = null;
       let body: DiscardResponse | null = null;
@@ -3197,8 +3270,13 @@ export function useSwonalState() {
       }
       const { rest: otherSessionsPrs } = takeSessionPrs(sessionPrsRef.current, targetId);
       sessionPrsRef.current = otherSessionsPrs;
-      if (targetId === sessionState.activeSessionId) {
+      const stillOwnsActive =
+        wasActiveTarget &&
+        opSeq === workoutStartSeqRef.current &&
+        (sharedSessionIdRef.current === null || sharedSessionIdRef.current === targetId);
+      if (stillOwnsActive) {
         workoutStartSeqRef.current += 1;
+        freeLiftExerciseOwnedRef.current = false;
         sendDeclaration(accessoryDeclaration.workoutEnded());
         owedStepLoad.clear();
         unverifiedSession.current = null;
@@ -3208,12 +3286,14 @@ export function useSwonalState() {
         setRoutineSteps([]);
         setCurrentStepIdx(0);
         resetSetReps();
+        sessionStateWsSeqRef.current += 1;
+        applySharedSessionId(null);
       }
       setSessionState((prev) => ({
         ...prev,
-        activeSessionId: prev.activeSessionId === targetId ? null : prev.activeSessionId,
+        activeSessionId: stillOwnsActive && prev.activeSessionId === targetId ? null : prev.activeSessionId,
         pausedWorkout: prev.pausedWorkout?.sessionId === targetId ? null : prev.pausedWorkout ?? null,
-        restTimerEndsAt: prev.activeSessionId === targetId ? null : prev.restTimerEndsAt,
+        restTimerEndsAt: stillOwnsActive && prev.activeSessionId === targetId ? null : prev.restTimerEndsAt,
       }));
       if (activeUser) {
         await refreshUserHistory(activeUser.id);
@@ -3228,6 +3308,7 @@ export function useSwonalState() {
       accessoryDeclaration,
       owedStepLoad,
       resetSetReps,
+      applySharedSessionId,
       activeUser,
       refreshUserHistory,
     ]
@@ -3437,6 +3518,7 @@ export function useSwonalState() {
       }
       workoutStartSeqRef.current += 1;
       setSelectedExerciseId(nextEx.id);
+      freeLiftExerciseOwnedRef.current = true;
       sendStepIntent(nextEx.accessory, loadForExercise(nextEx, null), activeUser?.id);
       return 'moved';
     },

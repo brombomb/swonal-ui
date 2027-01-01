@@ -2328,10 +2328,24 @@ class SwonalDatabase(
         val template: WorkoutTemplate?
     )
 
-    private fun countBlocksSteps(blocksJson: String?): Int? {
+    private fun countBlocksSteps(c: SQLiteConnection, blocksJson: String?): Int? {
         if (blocksJson.isNullOrBlank()) return null
         val blocks = runCatching { SwonalJson.decodeFromString<List<WorkoutBlock>>(blocksJson) }.getOrNull() ?: return null
-        val total = Units.flattenTemplateBlocks(blocks).size
+        val exerciseIds = blocks.flatMap { it.items }.map { it.exerciseId }.distinct()
+        val exercises = if (exerciseIds.isEmpty()) {
+            emptyList()
+        } else {
+            val placeholders = exerciseIds.joinToString(",") { "?" }
+            val out = mutableListOf<Exercise>()
+            c.prepare("SELECT $EXERCISE_DISPLAY_COLUMNS FROM exercises WHERE id IN ($placeholders)").useStmt { es ->
+                exerciseIds.forEachIndexed { idx, id -> es.bindText(idx + 1, id) }
+                while (es.step()) {
+                    out += readExerciseFromRow(es)
+                }
+            }
+            out
+        }
+        val total = Units.flattenTemplateBlocks(blocks, Units.oneSideLookup(exercises)).size
         return if (total > 0) total else null
     }
 
@@ -2381,7 +2395,7 @@ class SwonalDatabase(
                 templateName = tplName,
                 pausedAt = pausedAt,
                 stepIndex = stepIdx,
-                totalSteps = countBlocksSteps(blocksJson),
+                totalSteps = countBlocksSteps(c, blocksJson),
                 exerciseId = exId,
                 exerciseName = exName,
                 setsLogged = setsLogged
@@ -2421,6 +2435,36 @@ class SwonalDatabase(
         val session = readSessionRowUnlocked(c, sessionId) ?: return@withTx null
         val pausedSummary = latestPausedWorkoutUnlocked(c, existsOpen)
         session to pausedSummary
+    }
+
+    /**
+     * Reads a paused/unfinished live workout's checkpoint without clearing its paused columns.
+     */
+    suspend fun peekPausedSession(sessionId: String): ResumedSessionData? = withDb { c ->
+        val meta = c.prepare(
+            "SELECT template_id, paused_step_index, paused_exercise_id FROM workout_sessions " +
+                "WHERE id = ? AND completed_at IS NULL AND deleted_at_ms IS NULL"
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) {
+                Triple(
+                    getNullableText(s, 0),
+                    if (s.isNull(1)) null else s.getInt(1),
+                    getNullableText(s, 2)
+                )
+            } else {
+                null
+            }
+        } ?: return@withDb null
+        val session = readSessionRowUnlocked(c, sessionId) ?: return@withDb null
+        val template = meta.first?.let { tplId -> getTemplateByIdUnlocked(c, tplId) }
+        val fallbackExercise = meta.third ?: session.setLogs.lastOrNull()?.exerciseId
+        ResumedSessionData(
+            session = session,
+            stepIndex = meta.second,
+            exerciseId = fallbackExercise,
+            template = template
+        )
     }
 
     /**
