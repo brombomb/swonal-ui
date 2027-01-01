@@ -3636,6 +3636,7 @@ class SwonalRepository(
                     setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock(),
                     setRepTracker.carriedReps
                 )
+                if (assistedRepTracker.lighterThisFrame > 0) setTimingTracker.onLighterReps(assistedRepTracker.lighterThisFrame)
             }
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
@@ -13024,7 +13025,7 @@ class SwonalRepository(
                     releasedLiftForLogLocked(counted, user.id, exercise.id)
                 }
             val loadShown = if (countSinceSnapshot) frameAtRead else telemetry
-            val timing = synchronized(telemetryLock) {
+            val measured = synchronized(telemetryLock) {
                 if (offTonalLogWeightLb != null) {
                     setTimingTracker.setDoneOffTonal(monotonicNowMs())
                     null
@@ -13034,17 +13035,18 @@ class SwonalRepository(
                 } else {
                     setTimingTracker.take(genAtLog, if (countSinceSnapshot) current.countId else liftAtLog.countId, monotonicNowMs())
                 }
-            }?.let { t ->
+            }
+            val mixed = MixedWeightSet.of(measured?.parts, split.fullReps)
+            val timing = measured?.let { t ->
                 val before = step?.let { loggedSteps.getOrNull(loggedIdx - 1) }
                 val setup = step?.setupSeconds ?: 0
                 t.copy(
                     plannedBreakSec = if (setup > 0) setup else before?.restSeconds,
                     breakKind = if (setup > 0) SetTiming.SETUP else before?.let { SetTiming.REST },
                     // Of the reps as logged
-                    parts = MixedWeightSet.of(t.parts, split.fullReps)?.parts
+                    parts = mixed?.storedParts
                 )
             }
-            val mixed = MixedWeightSet.of(timing?.parts, split.fullReps)
             // Done off the Tonal: the weight the lifter entered, in standard at 0%.
             val loggedWeightLb = offTonalLogWeightLb ?: mixed?.weightLb ?: lifted?.weightLb ?: loadShown.targetWeightLb
             val loggedMode = if (offTonalLogWeightLb != null) STANDARD_PROFILE else lifted?.mode ?: loadShown.profileMode

@@ -212,6 +212,16 @@ class CompanionAutoRememberTest {
     }
 
     @Test
+    fun `a Companion's set corrected back to the reps before its weight changed is saved at their weight`() {
+        val sessionId = companionRowLifted(reps = 5)
+        val parts = ""","weightParts":[{"weightLb":45,"reps":4},{"weightLb":50,"reps":1}]"""
+        assertEquals(201, postSet(sessionId, reps = 4, autoStep = null, assisted = parts))
+        val set = runBlocking { repo.localEngine.listSessions("u-alex") }.flatMap { it.setLogs }.single()
+        assertEquals(listOf(45.0, 180.0), listOf(set.weightLb, set.volumeLb))
+        assertNull(set.timing?.parts)
+    }
+
+    @Test
     fun `a Companion's malformed weight parts are ignored, and the set still logged as sent`() {
         val sessionId = companionRowLifted(reps = 8)
         assertEquals(201, postSet(sessionId, reps = 8, autoStep = null, assisted = ""","weightParts":[{"weightLb":"45","reps":4},{"weightLb":50,"reps":4}]"""))

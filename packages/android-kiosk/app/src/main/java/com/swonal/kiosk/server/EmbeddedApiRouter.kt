@@ -1077,8 +1077,8 @@ class EmbeddedApiRouter(
             side = plan.side,
             companionRoutine = inRoutine,
             onTiming = {
-                timing = it?.copy(plannedBreakSec = plannedBreakSec, breakKind = breakKind, parts = mixed?.parts)
-                    ?: mixed?.let { m -> SetTiming(parts = m.parts) }
+                timing = (it ?: mixed?.storedParts?.let { SetTiming() })
+                    ?.copy(plannedBreakSec = plannedBreakSec, breakKind = breakKind, parts = mixed?.storedParts)
             }
         ) { lifterId ->
             val logged = engine.logSet(

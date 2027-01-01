@@ -86,7 +86,9 @@ describe('set timing', () => {
     expect(mixedWeightSet(parts, 12)).toMatchObject({ weightLb: 30, volumeLb: 400 });
     expect(mixedWeightSet(parts, 11)?.volumeLb).toBe(365);
     expect(mixedWeightSet(parts, 13)?.volumeLb).toBe(435);
-    for (const [p, reps] of [[parts, 4], [parts, 0], [null, 12], [[parts[0], parts[0]], 8]] as const) {
+    // Corrected back to the 4 before the change: 4 at 30, never 4 at 35
+    expect(mixedWeightSet(parts, 4)).toEqual({ weightLb: 30, volumeLb: 120, parts: null });
+    for (const [p, reps] of [[parts, 0], [null, 12], [[parts[0]], 4]] as const) {
       expect(mixedWeightSet(p, reps)).toBeNull();
     }
     expect(parseSetTiming(storedSetTiming(JSON.stringify({ parts })))).toMatchObject({ parts });

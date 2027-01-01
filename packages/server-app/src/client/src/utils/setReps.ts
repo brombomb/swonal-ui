@@ -349,10 +349,11 @@ export class SetRepTracker {
     return this.carried;
   }
 
-  /** Which weight the [reps] to log were done at, when it changed during the set; else null. */
+  /** Which weight the [reps] to log were done at, when it changed during the set (one, if the others were corrected away); else null. */
   weightParts(reps: number): WeightPart[] | null {
+    if (this.parts.length < 2) return null;
     const parts = fitWeightParts(this.parts, reps);
-    return new Set(parts.map((p) => p.weightLb)).size > 1 ? parts : null;
+    return parts.length > 0 ? parts : null;
   }
 
   private notePart(weightLb: number | undefined): void {

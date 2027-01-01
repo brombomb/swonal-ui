@@ -70,8 +70,11 @@ class SetTimingTracker {
     private var resumedOn = NONE
     private var resumedRep = NONE
     private var resumedAfterReps = 0
-    /** The reps held by the weight they were counted at, in order. */
+    private var resumedAfterLighter = 0
+    /** The full-weight reps held by the weight they were counted at, in order; one of no reps if an assist lightened all at it. */
     private val parts = ArrayList<SetTiming.Part>()
+    /** The reps held that an assist lightened: in no part ([onLighterReps]). */
+    private var lighterHeld = 0
     /** When the weight went off after the last set. */
     private var previousEnd = NONE
     /** The last set was logged with the weight still on: its end moves to when that goes off. */
@@ -104,6 +107,7 @@ class SetTimingTracker {
                 resumedOn = if (weightOn && !weightWasOn) nowMs else engagedAt
                 resumedRep = nowMs
                 resumedAfterReps = carriedReps
+                resumedAfterLighter = lighterHeld
             } else {
                 clear(0)
                 // Started over with the weight still on: the new count's work starts here
@@ -124,7 +128,7 @@ class SetTimingTracker {
             lastRep = nowMs
             countAt(weightLb, countedReps - lastCounted)
         } else if (countedReps < lastCounted && parts.isNotEmpty()) {
-            val kept = MixedWeightSet.fit(parts, countedReps)
+            val kept = MixedWeightSet.fit(parts, countedReps - lighterHeld)
             parts.clear()
             parts += kept
         }
@@ -134,6 +138,15 @@ class SetTimingTracker {
             endsAtRelease = false
         }
         weightWasOn = weightOn
+    }
+
+    /** An assist lightened the last [reps] counted ([AssistedRepTracker.lighterThisFrame]): logged apart, so in no part. */
+    fun onLighterReps(reps: Int) {
+        val last = parts.lastOrNull() ?: return
+        val lighter = minOf(reps, last.reps)
+        if (lighter <= 0) return
+        parts[parts.lastIndex] = last.copy(reps = last.reps - lighter)
+        lighterHeld += lighter
     }
 
     private fun countAt(weightLb: Double, reps: Int) {
@@ -166,7 +179,8 @@ class SetTimingTracker {
                 firstRep = resumedRep
                 pausedMs = 0L
                 resumedOn = NONE
-                dropFirst(resumedAfterReps)
+                dropFirst(resumedAfterReps - resumedAfterLighter)
+                lighterHeld -= resumedAfterLighter
             }
             return
         }
@@ -242,6 +256,7 @@ class SetTimingTracker {
         repsThisEngagement = false
         lastCounted = counted
         parts.clear()
+        lighterHeld = 0
     }
 
     private fun seconds(ms: Long) = Math.round(ms.coerceAtLeast(0L) / 100.0) / 10.0
@@ -260,13 +275,19 @@ object MixedWeightSet {
     data class Saved(val weightLb: Double, val volumeLb: Double, val parts: List<SetTiming.Part>) {
         /** The reps before those at the weight the set ended at. */
         val earlierReps: Int get() = parts.dropLast(1).sumOf { it.reps }
+
+        /** What is stored with the set: null when all its reps are at [weightLb] after all. */
+        val storedParts: List<SetTiming.Part>? get() = parts.takeIf { p -> p.any { it.weightLb != weightLb } }
     }
 
-    /** Null unless the [reps] full-weight reps logged were done at more than one weight. */
+    /**
+     * Null unless the weight changed during the set. The [reps] full-weight reps logged can still be at one weight (the
+     * others corrected away, or lightened by an assist): that one is the set's, not the one it ended at.
+     */
     fun of(parts: List<SetTiming.Part>?, reps: Int): Saved? {
         if (parts == null || parts.size < 2) return null
         val fitted = fit(parts, reps)
-        if (fitted.distinctBy { it.weightLb }.size < 2) return null
+        if (fitted.isEmpty()) return null
         return Saved(fitted.minOf { it.weightLb }, fitted.sumOf { it.weightLb * it.reps }, fitted)
     }
 

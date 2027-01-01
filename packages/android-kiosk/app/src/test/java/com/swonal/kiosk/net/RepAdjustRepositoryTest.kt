@@ -641,6 +641,7 @@ class RepAdjustRepositoryTest {
             assertEquals(20.0, it.weightLb)
             assertEquals(110.0, it.volumeLb)
         }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 0) delay(20) } // the log is done with the count
         lift(listOf(1, 2, 3), lb = 25.0)
         repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0, targetWeightLb = 25.0))
         repo.logCompletedSet()

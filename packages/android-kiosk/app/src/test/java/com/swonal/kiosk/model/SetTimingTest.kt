@@ -186,10 +186,14 @@ class SetTimingTest {
         // A rep taken away or added by hand: at the weight the set ended at
         assertEquals(365.0, MixedWeightSet.of(parts, 11)!!.volumeLb)
         assertEquals(435.0, MixedWeightSet.of(parts, 13)!!.volumeLb)
-        assertNull(MixedWeightSet.of(parts, 4), "all of what is left was at one weight")
+        MixedWeightSet.of(parts, 4)!!.let {
+            assertEquals(listOf(30.0, 120.0), listOf(it.weightLb, it.volumeLb), "4 at 30, never 4 at 35")
+            assertNull(it.storedParts)
+        }
+        assertEquals(parts, MixedWeightSet.of(parts, 12)!!.storedParts)
         assertNull(MixedWeightSet.of(parts, 0))
         assertNull(MixedWeightSet.of(null, 12))
-        assertNull(MixedWeightSet.of(listOf(SetTiming.Part(30.0, 4), SetTiming.Part(30.0, 4)), 8))
+        assertNull(MixedWeightSet.of(listOf(SetTiming.Part(30.0, 4)), 4))
         assertEquals(30.0, MixedWeightSet.of(listOf(SetTiming.Part(35.0, 8), SetTiming.Part(30.0, 4)), 12)!!.weightLb)
     }
 

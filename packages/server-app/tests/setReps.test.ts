@@ -499,7 +499,8 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
       expect(lift(6, 35)).toBe(12);
       expect(t.weightParts(12)).toEqual([{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 8 }]);
       expect(t.weightParts(11)).toEqual([{ weightLb: 30, reps: 4 }, { weightLb: 35, reps: 7 }]);
-      expect(t.weightParts(4)).toBeNull();
+      // Corrected back to the reps before the change: at their weight, not the one the set ended at
+      expect(t.weightParts(4)).toEqual([{ weightLb: 30, reps: 4 }]);
       t.reset();
       expect(lift(3, 35)).toBe(3);
       expect(t.weightParts(3)).toBeNull();

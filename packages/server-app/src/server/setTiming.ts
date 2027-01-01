@@ -51,12 +51,13 @@ export const WeightPartsSchema = z
 /**
  * How a set whose weight changed partway is saved: at its lightest weight, which every rep was done at or above, with
  * the volume really lifted. So a record, or a reader that doesn't know the parts, never sees reps at a weight they
- * weren't done at. Null when all `reps` were at one weight. Mirrors the kiosk's `MixedWeightSet`.
+ * weren't done at. Null unless the weight changed. `parts` is null when all `reps` logged are at one weight after all
+ * (the others corrected away): that one is the set's, not the one it ended at. Mirrors the kiosk's `MixedWeightSet`.
  */
 export function mixedWeightSet(
   parts: readonly WeightPart[] | null | undefined,
   reps: number
-): { weightLb: number; volumeLb: number; parts: WeightPart[] } | null {
+): { weightLb: number; volumeLb: number; parts: WeightPart[] | null } | null {
   if (!parts || parts.length < 2) return null;
   // A correction made by hand is taken from, or added to, the end
   const fitted = parts.filter((p) => p.reps > 0).map((p) => ({ ...p }));
@@ -69,11 +70,11 @@ export function mixedWeightSet(
     if (last.reps === 0) fitted.pop();
   }
   if (over < 0 && fitted.length > 0) fitted[fitted.length - 1].reps -= over;
-  if (new Set(fitted.map((p) => p.weightLb)).size < 2) return null;
+  if (fitted.length === 0) return null;
   return {
     weightLb: Math.min(...fitted.map((p) => p.weightLb)),
     volumeLb: fitted.reduce((n, p) => n + p.weightLb * p.reps, 0),
-    parts: fitted,
+    parts: new Set(fitted.map((p) => p.weightLb)).size > 1 ? fitted : null,
   };
 }
 

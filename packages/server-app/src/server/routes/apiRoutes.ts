@@ -1223,7 +1223,7 @@ const PUBLIC_USER_SELECT = {
             repsCompleted: parsed.repsCompleted,
             volumeLb,
             ...assisted,
-            timingJson: mixed ? JSON.stringify({ parts: mixed.parts }) : null,
+            timingJson: mixed?.parts ? JSON.stringify({ parts: mixed.parts }) : null,
             rpe: parsed.rpe ?? null,
             ...setPlanColumns(parsed),
             userId: effectiveUserId,
