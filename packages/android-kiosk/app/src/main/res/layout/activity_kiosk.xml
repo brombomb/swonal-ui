@@ -391,16 +391,30 @@
                             android:textSize="13sp"
                             android:textStyle="bold" />
 
-                        <!-- "Last time" line: this lifter's sets from their last workout with this exercise -->
-                        <TextView
-                            android:id="@+id/tvLastTime"
+                        <!-- Lower row: Last time / Up Next / Nav on the left, compact muscle focus map on the lower-right -->
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:textSize="13sp"
-                            android:visibility="invisible" />
+                            android:gravity="bottom"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <!-- "Last time" line: this lifter's sets from their last workout with this exercise -->
+                                <TextView
+                                    android:id="@+id/tvLastTime"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:textSize="13sp"
+                                    android:visibility="invisible" />
 
                         <!-- Up Next + 1-Click Today's Scheduled Routine -->
                         <LinearLayout
@@ -592,6 +606,16 @@
                                     android:layout_height="16dp"
                                     android:src="@drawable/ic_chevron_right" />
                             </LinearLayout>
+                        </LinearLayout>
+                            </LinearLayout>
+
+                            <!-- Live muscle focus & fatigue vector map (front & back), tucked in the lower-right -->
+                            <com.swonal.kiosk.ui.views.MuscleMapView
+                                android:id="@+id/muscleFocusMap"
+                                android:layout_width="@dimen/kiosk_muscle_map_width"
+                                android:layout_height="@dimen/kiosk_muscle_map_height"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="6dp" />
                         </LinearLayout>
                     </LinearLayout>
 

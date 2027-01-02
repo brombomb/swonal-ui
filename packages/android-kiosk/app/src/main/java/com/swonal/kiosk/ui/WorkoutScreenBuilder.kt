@@ -167,6 +167,21 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             }
             card.addView(column, LayoutParams(0, wrap, shares[i]))
         }
+        // In multi-column exercise rows (e.g. Flow's [exercise, last-time, navigate] | [arm-setup, attachment]),
+        // tuck the compact muscle focus map under the right-hand column so the exercise title keeps full width.
+        if (columns.size > 1 && columns.first().any { (it as? LayoutItem.Widget)?.widget == LayoutWidget.EXERCISE }) {
+            val rightColumn = card.getChildAt(columns.lastIndex) as LayoutBox
+            detach(binding.muscleFocusMap)
+            val slot = LayoutBox(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                addView(
+                    binding.muscleFocusMap,
+                    LayoutParams(dimen(R.dimen.kiosk_muscle_map_width), dimen(R.dimen.kiosk_muscle_map_height))
+                )
+            }
+            rightColumn.addView(slot, LayoutParams(match, wrap))
+        }
         // A narrow navigate keeps room under its buttons: centred on that, its neighbor would sit low.
         if (columns.size > 1 && LayoutWidget.NAVIGATE in row.widgets) card.gravity = Gravity.TOP
         card.shares = shares
@@ -266,9 +281,18 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
         fun noMargins(): LayoutParams.() -> Unit = { setMargins(0, 0, 0, 0); marginStart = 0; marginEnd = 0 }
         when (widget) {
             LayoutWidget.EXERCISE -> {
-                take(exerciseHead, width = wrap)
-                take(binding.tvExerciseTitle)
-                take(binding.tvExerciseSubtitle)
+                detach(exerciseHead)
+                box.addView(exerciseHead, LayoutParams(wrap, wrap))
+                detach(binding.tvExerciseTitle)
+                box.addView(binding.tvExerciseTitle, LayoutParams(match, wrap))
+                detach(binding.tvExerciseSubtitle)
+                box.addView(binding.tvExerciseSubtitle, LayoutParams(match, wrap))
+                take(binding.muscleFocusMap, width = binding.muscleFocusMap.layoutParams.width, height = dimen(R.dimen.kiosk_muscle_map_height)) {
+                    topMargin = dp(8)
+                    marginStart = 0
+                    marginEnd = 0
+                    gravity = Gravity.END
+                }
             }
             LayoutWidget.LAST_TIME -> take(binding.tvLastTime)
             LayoutWidget.UP_NEXT -> take(binding.upNextCard)

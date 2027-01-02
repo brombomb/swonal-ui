@@ -84,6 +84,8 @@ export interface Exercise {
   /** Built-in catalog key (packages/catalog); null = the user's own exercise. */
   catalogKey?: string | null;
   catalogRev?: number | null;
+  /** Anatomical primary/secondary muscles from the built-in catalog when available. */
+  muscleProfile?: { primary: string[]; secondary: string[] } | null;
 }
 
 export interface SetTarget {

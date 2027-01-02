@@ -7,8 +7,13 @@ const MODEL_VERSION = 3;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const DECAY_MS = 72 * 60 * 60 * 1000;
 
-interface MuscleProfile { primary: string[]; secondary: string[] }
+export interface MuscleProfile { primary: string[]; secondary: string[] }
 const profiles = new Map(CATALOG_EXERCISES.map(exercise => [exercise.key, exercise.muscleProfile]));
+
+export function catalogMuscleProfile(catalogKey: string | null | undefined): MuscleProfile | null {
+  if (!catalogKey) return null;
+  return profiles.get(catalogKey) ?? null;
+}
 
 export function readinessMuscleProfile(catalogKey: string | null, groups: string[]): MuscleProfile {
   return (catalogKey ? profiles.get(catalogKey) : undefined)

@@ -114,7 +114,7 @@ enum class LayoutWidget(
         "exercise", "Exercise name, set number, target",
         LayoutLevel.OnScreen(setOf(LayoutMoment.SETUP, LayoutMoment.READY, LayoutMoment.LIFTING, LayoutMoment.SET)),
         rows("full", 300, 110),
-        listOf("tvExerciseTitle", "tvRoutinePill", "tvMuscleGroup", "tvSidesTag", "tvExerciseSubtitle")
+        listOf("tvExerciseTitle", "tvRoutinePill", "tvMuscleGroup", "tvSidesTag", "tvExerciseSubtitle", "muscleFocusMap")
     ),
     REPS(
         "reps", "Reps done, and −1/+1 to correct them after the set",
@@ -192,7 +192,7 @@ enum class LayoutWidget(
     DEMO(
         "demo", "Exercise video or picture",
         LayoutLevel.Optional,
-        rows("card", 330, 200),
+        rows("card", 272, 200),
         listOf("formDemoCard", "btnCloseFormDemo", "tvCenteredStepStatus", "btnRestoreFormDemo")
     ),
     CABLE_BARS(

@@ -56,6 +56,7 @@ import com.swonal.kiosk.model.ArmAlignmentState
 import com.swonal.kiosk.model.BarTotalNotice
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.db.history.BarHistoryQueries
+import com.swonal.kiosk.db.history.muscleReadiness
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
@@ -214,6 +215,10 @@ class MainActivity : AppCompatActivity() {
     private var inlineVoiceLoading: Boolean = false
     private var offlineVoiceRecognizer: com.swonal.kiosk.audio.OfflineVoiceRecognizer? = null
     private var inlineVoiceJob: kotlinx.coroutines.Job? = null
+    private var muscleReadinessEstimate: com.swonal.kiosk.history.MuscleReadiness.Estimate? = null
+    private var muscleReadinessUserId: String? = null
+    private var lastReadinessKey: String? = null
+    private var muscleReadinessJob: kotlinx.coroutines.Job? = null
     private val inlineMicPermissionLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -2173,6 +2178,13 @@ class MainActivity : AppCompatActivity() {
                         .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
                 }
 
+                // 6b. Muscle focus map readiness: refresh when a set is logged even if activeSessionId/step/PRs are unchanged.
+                launch {
+                    repo.setsLoggedFlow.collect {
+                        maybeRefreshMuscleReadiness(repo.uiStateFlow.value)
+                    }
+                }
+
                 // 7. Motor software not answering (no live telemetry): the banner pointing at the
                 // power switch, and the dial's no-status look. Changes only (a StateFlow).
                 launch {
@@ -2582,6 +2594,53 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun maybeRefreshMuscleReadiness(ui: KioskUiState) {
+        val userId = ui.activeUser?.id
+        if (ui.authRequired || userId.isNullOrBlank()) {
+            if (muscleReadinessEstimate != null || muscleReadinessUserId != null || lastReadinessKey != null) {
+                muscleReadinessJob?.cancel()
+                muscleReadinessJob = null
+                muscleReadinessEstimate = null
+                muscleReadinessUserId = null
+                lastReadinessKey = null
+            }
+            return
+        }
+        if (muscleReadinessUserId != userId) {
+            muscleReadinessEstimate = null
+            muscleReadinessUserId = null
+        }
+        val setsLogged = app.repository.setsLoggedFlow.value
+        val key = "$userId|${ui.sessionState.activeSessionId}|${ui.currentStepIdx}|${ui.prs.size}|${ui.syncEpoch}|$setsLogged"
+        if (key == lastReadinessKey) return
+        lastReadinessKey = key
+        muscleReadinessJob?.cancel()
+        muscleReadinessJob = lifecycleScope.launch {
+            val permit = app.repository.readinessReadMutex
+            if (!permit.tryLock()) {
+                lastReadinessKey = null
+                return@launch
+            }
+            val estimate = try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.repository.localDb.muscleReadiness(userId, System.currentTimeMillis())
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } finally {
+                permit.unlock()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val currentUi = app.repository.uiStateFlow.value
+            if (currentUi.authRequired || currentUi.activeUser?.id != userId) return@launch
+            muscleReadinessEstimate = estimate
+            muscleReadinessUserId = userId
+            binding.muscleFocusMap.setFocusAndFatigue(currentUi.activeExercise, estimate)
+        }
+    }
+
     private fun findTodayScheduledRoutine(ui: KioskUiState): com.swonal.kiosk.model.WorkoutTemplate? {
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
         val activeUserId = ui.activeUser?.id
@@ -2714,7 +2773,9 @@ class MainActivity : AppCompatActivity() {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
         }
 
-        // 8. Prev / Next & Form Demo (fixed-size slot = zero layout jump)
+        // 8. Prev / Next, Live Muscle Map & Form Demo (fixed-size slot = zero layout jump)
+        maybeRefreshMuscleReadiness(ui)
+        binding.muscleFocusMap.setFocusAndFatigue(ex, muscleReadinessEstimate)
         val inRoutine = ui.routineSteps.isNotEmpty()
         binding.btnPrevExercise.contentDescription = if (inRoutine) "Previous step" else "Previous exercise"
         binding.btnNextExercise.contentDescription = if (inRoutine) "Next step" else "Next exercise"
@@ -3512,6 +3573,8 @@ class MainActivity : AppCompatActivity() {
         binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
         binding.routineProgressStrip.applyPalette(p)
+        binding.muscleFocusMap.applyTheme(p)
+        binding.muscleFocusMap.background = p.elevatedPillDrawable(d, 14f, interactive = false)
 
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)
         // Zero elevation on translucent cards prevents Android 6.0 (API 23) Mali-T860 sharp rectangular
