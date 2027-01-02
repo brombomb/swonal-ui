@@ -6,6 +6,7 @@
     <dimen name="kiosk_pill_radius">12dp</dimen>
     <!-- Form demo & live muscle map slots in the exercise card: fixed, so showing or closing the demo moves nothing -->
     <dimen name="kiosk_muscle_map_width">118dp</dimen>
+    <dimen name="kiosk_muscle_map_height">108dp</dimen>
     <dimen name="kiosk_form_demo_width">272dp</dimen>
     <dimen name="kiosk_form_demo_height">200dp</dimen>
     <!-- Setup card body: two headings and three rows of 48dp mode buttons -->

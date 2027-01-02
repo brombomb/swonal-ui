@@ -1686,63 +1686,68 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   </div>
             </div>
 
-            {/* Up Next Scheduled Movement Preview: one line, so it leaves the room to the exercise above */}
-            <div className="elevated-pill rounded-2xl px-4 py-2.5 shrink-0 flex items-baseline gap-3 min-w-0">
-              <span className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 shrink-0">
-                {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
-              </span>
-              {nextExercise && nextStep ? (
-                <>
-                  <span className="font-black text-base truncate">{nextExercise.name}</span>
-                  <span className="text-xs font-mono font-bold opacity-80 ml-auto truncate">
-                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}{upNextSideSuffix(nextStep)}
+            {/* Lower row: Up Next + Nav buttons on the left, compact muscle focus map on the lower-right */}
+            <div className="shrink-0 flex items-end gap-3 min-w-0">
+              <div className="min-w-0 flex-1 flex flex-col gap-2.5">
+                {/* Up Next Scheduled Movement Preview: one line, so it leaves the room to the exercise above */}
+                <div className="elevated-pill rounded-2xl px-4 py-2.5 shrink-0 flex items-baseline gap-3 min-w-0">
+                  <span className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 shrink-0">
+                    {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
                   </span>
-                </>
-              ) : (
-                <span className="font-bold text-sm opacity-75 truncate">
-                  {activeTemplateName ? 'Final Step in Routine' : 'Free Lift — Tap Routines to Load'}
-                </span>
-              )}
-            </div>
+                  {nextExercise && nextStep ? (
+                    <>
+                      <span className="font-black text-base truncate">{nextExercise.name}</span>
+                      <span className="text-xs font-mono font-bold opacity-80 ml-auto truncate">
+                        {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
+                        {nextStep.targetSeconds ? nextStep.targetSeconds + ' sec' : nextStep.targetReps + ' reps'}{upNextSideSuffix(nextStep)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-bold text-sm opacity-75 truncate">
+                      {activeTemplateName ? 'Final Step in Routine' : 'Free Lift — Tap Routines to Load'}
+                    </span>
+                  )}
+                </div>
 
-            <div className="flex items-stretch gap-2 shrink-0 min-w-0">
-              <button
-                type="button"
-                onClick={() => stepRoutine(-1)}
-                disabled={swonal.busy !== null}
-                className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
-              >
-                <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
-                <span>Prev</span>
-              </button>
-              <button
-                type="button"
-                disabled={telemetry.weight_enabled}
-                onClick={() => openLibrary('routines')}
-                className="flex-1 min-w-0 min-h-14 elevated-pill px-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90"
-              >
-                <Dumbbell size={17} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
-                <span className="truncate">Routines &amp; Exercises</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => stepRoutine(1)}
-                disabled={swonal.busy !== null}
-                className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
-              >
-                <span>Next</span>
-                <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
-              </button>
+                <div className="flex items-stretch gap-2 shrink-0 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => stepRoutine(-1)}
+                    disabled={swonal.busy !== null}
+                    className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
+                  >
+                    <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
+                    <span>Prev</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={telemetry.weight_enabled}
+                    onClick={() => openLibrary('routines')}
+                    className="flex-1 min-w-0 min-h-14 elevated-pill px-3 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 hover:opacity-90"
+                  >
+                    <Dumbbell size={17} className="shrink-0" style={{ color: 'var(--accent-ink)' }} />
+                    <span className="truncate">Routines &amp; Exercises</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepRoutine(1)}
+                    disabled={swonal.busy !== null}
+                    className="elevated-pill min-h-14 px-3.5 rounded-2xl font-bold text-sm flex items-center gap-1 hover:opacity-90 shrink-0 disabled:opacity-40"
+                  >
+                    <span>Next</span>
+                    <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
+                  </button>
+                </div>
+              </div>
+
+              <ExerciseMuscleFocusMap
+                exercise={activeExercise}
+                userId={activeUser?.id}
+                refreshKey={`${sessions.length}|${sessions.reduce((sum, s) => sum + (s.setLogs?.length ?? 0), 0)}|${sessions[0]?.totalVolume ?? 0}|${sessions[0]?.setLogs?.[sessions[0].setLogs.length - 1]?.id ?? ''}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
+                variant="kiosk"
+              />
             </div>
           </div>
-
-          <ExerciseMuscleFocusMap
-            exercise={activeExercise}
-            userId={activeUser?.id}
-            refreshKey={`${sessions.length}|${sessions.reduce((sum, s) => sum + (s.setLogs?.length ?? 0), 0)}|${sessions[0]?.totalVolume ?? 0}|${sessions[0]?.setLogs?.[sessions[0].setLogs.length - 1]?.id ?? ''}|${sessionState.activeSessionId ?? ''}|${currentStepIdx}`}
-            variant="kiosk"
-          />
 
           {activeExercise?.mediaUrl && showDemoPip && (
             <div className="relative w-[320px] shrink-0 flex flex-col gap-2">

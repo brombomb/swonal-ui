@@ -203,26 +203,26 @@ export const ExerciseMuscleFocusMap: React.FC<ExerciseMuscleFocusMapProps> = ({
   if (variant === 'kiosk') {
     return (
       <div
-        className="elevated-pill rounded-2xl w-[152px] h-full shrink-0 px-2.5 py-2 flex flex-col justify-between"
+        className="elevated-pill rounded-2xl w-[144px] h-[116px] shrink-0 px-2 py-1.5 flex flex-col justify-between"
         role="img"
         aria-label={ariaLabel}
       >
-        <div className="flex-1 min-h-0 grid grid-cols-2 gap-1.5 items-center">
+        <div className="flex-1 min-h-0 grid grid-cols-2 gap-1 items-center">
           {(['Front', 'Back'] as const).map((side) => (
             <div key={side} className="h-full min-h-0 flex flex-col items-center justify-center">
               <MuscleFigureSvg
                 side={side}
                 states={states}
                 idPrefix={idPrefix}
-                className="w-full h-full max-h-[198px]"
+                className="w-full h-full max-h-[76px]"
               />
-              <span className="text-[9px] font-extrabold uppercase tracking-wider opacity-65 mt-0.5">
+              <span className="text-[8.5px] font-extrabold uppercase tracking-wider opacity-65 leading-none mt-0.5">
                 {side}
               </span>
             </div>
           ))}
         </div>
-        <div className="flex items-center justify-center gap-2 pt-1 text-[9.5px] font-bold opacity-80">
+        <div className="flex items-center justify-center gap-2 pt-0.5 text-[9px] font-bold opacity-80 leading-none">
           <span className="inline-flex items-center gap-1">
             <i
               className="inline-block w-2 h-2 rounded-full"
