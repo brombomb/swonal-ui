@@ -223,6 +223,23 @@ class ActiveWorkoutSessionStateTest {
     }
 
     @Test
+    fun `setInitialActiveExerciseIfUnset seeds default exercise without overwriting active workout`() = runBlocking {
+        engine.initialize(loadSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val initial = engine.getAppState(daemonConnected = true)
+        val ex1 = initial.exercises[0]
+        val ex2 = initial.exercises[1]
+
+        assertNull(engine.getSessionState().activeExerciseId)
+        engine.setInitialActiveExerciseIfUnset(ex1.id)
+        assertEquals(ex1.id, engine.getSessionState().activeExerciseId)
+        assertNull(engine.getSessionState().activeTemplateId)
+
+        // Calling again with a different exercise must not overwrite the already-published exercise.
+        engine.setInitialActiveExerciseIfUnset(ex2.id)
+        assertEquals(ex1.id, engine.getSessionState().activeExerciseId)
+    }
+
+    @Test
     fun `SharedSessionState decodes legacy payloads without routine metadata`() {
         val legacyJson = """{"activeUserId":"u1","activeSessionId":"s1","activeExerciseId":"ex1"}"""
         val decoded = SwonalJson.decodeFromString(SharedSessionState.serializer(), legacyJson)

@@ -6,6 +6,7 @@ import {
   INITIAL_REMOTE_WORKOUT_SYNC,
 } from '../src/client/src/utils/activeWorkoutSync';
 import { flattenTemplateBlocks } from '../src/client/src/hooks/useSwonalState';
+import { oneSideLookup } from '../src/client/src/utils/perSide';
 import type { Exercise, SharedSessionState, WorkoutTemplate } from '../src/client/src/types';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
@@ -404,6 +405,157 @@ describe('computeActiveWorkoutSync', () => {
     });
     expect(repeated.type).toBe('noop');
   });
+
+  it('expands unilateral steps with oneSideLookup so activeStepIndex resolves to the right move and arm config', () => {
+    const oneSideTemplate: WorkoutTemplate = {
+      id: 'tpl-unilateral',
+      userId: 'u1',
+      name: 'Unilateral Mix',
+      description: null,
+      blocks: [
+        {
+          blockType: 'STRAIGHT_SET',
+          restSeconds: 60,
+          items: [
+            { exerciseId: 'ex-plank', sets: 2, targetReps: 10, targetWeightLb: 25, mode: 'standard', modifierPct: 0 },
+            { exerciseId: 'ex-bench', sets: 1, targetReps: 8, targetWeightLb: 100, mode: 'standard', modifierPct: 0 },
+          ],
+        },
+      ],
+    };
+    const flattenWithSides = (blocks: WorkoutTemplate['blocks']) =>
+      flattenTemplateBlocks(blocks, oneSideLookup(EXERCISES));
+
+    // With oneSideLookup, ex-plank (2 sets, unilateral) expands to 4 steps (0..3), and ex-bench is at step 4.
+    const action = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-uni',
+        activeTemplateId: 'tpl-unilateral',
+        activeTemplateName: 'Unilateral Mix',
+        activeStepIndex: 4,
+        activeExerciseId: 'ex-bench',
+      }),
+      templates: [oneSideTemplate],
+      exercises: EXERCISES,
+      flatten: flattenWithSides,
+      last: INITIAL_REMOTE_WORKOUT_SYNC,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+
+    expect(action.type).toBe('install_routine');
+    if (action.type !== 'install_routine') return;
+    expect(action.steps).toHaveLength(5);
+    expect(action.stepIndex).toBe(4);
+    expect(action.exerciseId).toBe('ex-bench');
+    const resolvedEx = EXERCISES.find((e) => e.id === action.exerciseId);
+    expect(resolvedEx?.recommendedHeight).toBe(2);
+    expect(resolvedEx?.recommendedRotation).toBe(2);
+    expect(resolvedEx?.recommendedAngle).toBe(1);
+  });
+
+  it('waits until exercises are loaded before hydrating a routine so oneSideLookup is complete', () => {
+    const waiting = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-1',
+        activeTemplateId: TEMPLATE.id,
+        activeTemplateName: TEMPLATE.name,
+        activeStepIndex: 2,
+        activeExerciseId: 'ex-plank',
+      }),
+      templates: [TEMPLATE],
+      exercises: [],
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSideLookup([])),
+      last: INITIAL_REMOTE_WORKOUT_SYNC,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(waiting.type).toBe('noop');
+    expect(waiting.next.routineHydrated).toBe(false);
+
+    const hydrated = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-1',
+        activeTemplateId: TEMPLATE.id,
+        activeTemplateName: TEMPLATE.name,
+        activeStepIndex: 2,
+        activeExerciseId: 'ex-plank',
+      }),
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSideLookup(EXERCISES)),
+      last: waiting.next,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(hydrated.type).toBe('install_routine');
+    if (hydrated.type !== 'install_routine') return;
+    expect(hydrated.exerciseId).toBe('ex-plank');
+  });
+
+  it('clears a stale prior routine and hydrates move + arm config via activeExerciseId for unlisted program workouts', () => {
+    const oldSteps = flattenTemplateBlocks(TEMPLATE.blocks, oneSideLookup(EXERCISES));
+    const installed = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-old',
+        activeTemplateId: TEMPLATE.id,
+        activeTemplateName: TEMPLATE.name,
+        activeStepIndex: 0,
+        activeExerciseId: 'ex-rdl',
+      }),
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSideLookup(EXERCISES)),
+      last: INITIAL_REMOTE_WORKOUT_SYNC,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(installed.type).toBe('install_routine');
+
+    // Kiosk starts a program workout whose templateId is not in the saved templates list.
+    const programStart = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-prog',
+        activeTemplateId: 'prog-tpl-unlisted',
+        activeTemplateName: 'Program Day 1',
+        activeStepIndex: 0,
+        activeExerciseId: 'ex-plank',
+      }),
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSideLookup(EXERCISES)),
+      last: installed.next,
+      currentRoutineSessionId: 'sess-old',
+      currentRoutineSteps: oldSteps,
+    });
+    expect(programStart.type).toBe('select_free_exercise');
+    if (programStart.type !== 'select_free_exercise') return;
+    expect(programStart.clearRoutine).toBe(true);
+    expect(programStart.exerciseId).toBe('ex-plank');
+    expect(EXERCISES.find((e) => e.id === programStart.exerciseId)?.recommendedHeight).toBe(5);
+
+    // Kiosk advances to step 1 in the program workout -> Companion follows move + arm config.
+    const programStep1 = computeActiveWorkoutSync({
+      sessionState: makeState({
+        activeSessionId: 'sess-prog',
+        activeTemplateId: 'prog-tpl-unlisted',
+        activeTemplateName: 'Program Day 1',
+        activeStepIndex: 1,
+        activeExerciseId: 'ex-bench',
+      }),
+      templates: [TEMPLATE],
+      exercises: EXERCISES,
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSideLookup(EXERCISES)),
+      last: programStart.next,
+      currentRoutineSessionId: null,
+      currentRoutineSteps: [],
+    });
+    expect(programStep1.type).toBe('select_free_exercise');
+    if (programStep1.type !== 'select_free_exercise') return;
+    expect(programStep1.clearRoutine).toBe(false);
+    expect(programStep1.exerciseId).toBe('ex-bench');
+    expect(EXERCISES.find((e) => e.id === programStep1.exerciseId)?.recommendedHeight).toBe(2);
+  });
 });
 
 describe('useSwonalState active workout sync wiring', () => {
@@ -415,7 +567,13 @@ describe('useSwonalState active workout sync wiring', () => {
   it('keeps weight-off auto-logging disabled for hydrated native kiosk routines while recovering it on Node server reload', () => {
     expect(hookSource).toContain('if (!routineOwnedLocallyRef.current && stepLoadsSupportedRef.current) return;');
     expect(hookSource).toMatch(/if \(action\.type === 'install_routine'\) \{\s*routineOwnedLocallyRef\.current = false;/);
-    expect(hookSource).toMatch(/const steps = flattenTemplateBlocks\(template\.blocks\);\s*routineOwnedLocallyRef\.current = true;/);
+    expect(hookSource).toMatch(/const steps = flattenTemplateBlocks\(template\.blocks, oneSideLookup\(exercises\)\);\s*routineOwnedLocallyRef\.current = true;/);
+  });
+
+  it('flattens hydrated routines with oneSideLookup(exercises) so step indices match the Kiosk', () => {
+    expect(hookSource).toMatch(
+      /const oneSide = oneSideLookup\(exercises\);\s*const action = computeActiveWorkoutSync\(\{[\s\S]*?flatten: \(blocks\) => flattenTemplateBlocks\(blocks, oneSide\),/
+    );
   });
 
   it('retires pending step/lifter loads via workoutStartSeqRef on remote transitions without superseding own start/finish echoes', () => {

@@ -857,6 +857,18 @@ class LocalWorkoutEngine(
     }
 
     /**
+     * Seeds the initial default exercise on startup when no session, routine, or exercise has
+     * been published yet, so Companion clients see the same initial move and arm guide as the kiosk.
+     */
+    fun setInitialActiveExerciseIfUnset(exerciseId: String): SharedSessionState = updateSessionState {
+        if (activeSessionId != null || activeTemplateId != null || activeExerciseId != null) {
+            this
+        } else {
+            copy(activeExerciseId = exerciseId)
+        }
+    }
+
+    /**
      * After [prepared] was activated: marks its session for sync and clears its prepared state
      * ([prepareSession] saved it prepared and not needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
      * Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a newer

@@ -1017,11 +1017,12 @@ export function useSwonalState() {
   // Hydrate or follow the active routine/exercise when started or stepped on another device
   // (e.g. directly on the Android Kiosk) via /api/state or WebSocket session_state broadcasts.
   useEffect(() => {
+    const oneSide = oneSideLookup(exercises);
     const action = computeActiveWorkoutSync({
       sessionState,
       templates,
       exercises,
-      flatten: flattenTemplateBlocks,
+      flatten: (blocks) => flattenTemplateBlocks(blocks, oneSide),
       last: lastRemoteWorkoutSyncRef.current,
       currentRoutineSessionId: installedSession.current,
       currentRoutineSteps: installedSteps,
@@ -1038,7 +1039,8 @@ export function useSwonalState() {
       pendingLocalStartRef.current.templateId === sessionState.activeTemplateId &&
       pendingLocalStartRef.current.userId === sessionState.activeUserId;
     const isOwnFinishEcho =
-      action.type === 'clear_routine' &&
+      (action.type === 'clear_routine' ||
+        (action.type === 'select_free_exercise' && action.clearRoutine)) &&
       finishesInFlightRef.current > 0 &&
       finishedHereRef.current !== null &&
       sessionState.activeSessionId === null;

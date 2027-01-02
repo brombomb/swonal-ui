@@ -140,19 +140,42 @@ export function computeActiveWorkoutSync(params: {
     }
 
     const template = templates.find((t) => t.id === templateId);
-    if (!template) {
-      // Templates may still be loading; adopt activeExerciseId in the meantime if known,
-      // and keep routineHydrated=false so we hydrate as soon as templates arrive.
-      if (exerciseKnown && exerciseId !== last.exerciseId) {
+    if (!template || exercises.length === 0) {
+      // Templates or exercises may still be loading, or this may be a program/archived workout
+      // whose template isn't in the user's saved templates list. Clear any stale prior routine
+      // and adopt activeExerciseId in the meantime if known, keeping routineHydrated=false so
+      // we hydrate as soon as both templates and exercises are available.
+      const clearRoutine =
+        currentRoutineSessionId !== null && currentRoutineSessionId !== sessionId;
+      if (
+        exerciseKnown &&
+        (exerciseId !== last.exerciseId ||
+          clearRoutine ||
+          sessionId !== last.sessionId ||
+          remoteStepChanged)
+      ) {
         return {
           type: 'select_free_exercise',
           exerciseId,
-          clearRoutine: false,
+          clearRoutine,
           next: {
             sessionId,
             templateId,
             stepIndex,
             exerciseId,
+            routineHydrated: false,
+            localFreeLiftOverride: false,
+          },
+        };
+      }
+      if (clearRoutine) {
+        return {
+          type: 'clear_routine',
+          next: {
+            sessionId,
+            templateId,
+            stepIndex,
+            exerciseId: exerciseKnown ? exerciseId : null,
             routineHydrated: false,
             localFreeLiftOverride: false,
           },

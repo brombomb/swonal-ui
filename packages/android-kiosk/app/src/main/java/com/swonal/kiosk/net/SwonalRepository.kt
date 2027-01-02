@@ -2679,6 +2679,9 @@ class SwonalRepository(
                     pendingSyncCount = dirty
                 )
             }
+            _uiStateFlow.value.activeExerciseId?.let { defaultExId ->
+                localEngine.setInitialActiveExerciseIfUnset(defaultExId)
+            }
             // A refresh follows sync pulls, restores and imports, which can bring in sets.
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
@@ -12918,7 +12921,7 @@ class SwonalRepository(
             var createdSessionId: String? = null
             if (sessionId == null) {
                 val runningTemplateId = if (ui.routineSteps.isNotEmpty()) {
-                    localEngine.getSessionState().activeTemplateId
+                    ui.activeTemplateId ?: localEngine.getSessionState().activeTemplateId
                 } else null
                 val prepared = try {
                     localEngine.prepareSession(user.id, runningTemplateId)
@@ -14079,7 +14082,9 @@ class SwonalRepository(
             val tpl = tplId?.let { id -> ui.templates.firstOrNull { it.id == id } }
             templateName = tpl?.name ?: prepared.session.template?.name
             stepIndex = if (tplId != null) 0 else null
-            exerciseId = tpl?.let { Units.flattenTemplateBlocks(it.blocks).firstOrNull()?.exerciseId }
+            exerciseId = tpl?.let {
+                Units.flattenTemplateBlocks(it.blocks, Units.oneSideLookup(ui.exercises)).firstOrNull()?.exerciseId
+            }
         }
         // An engage can carry a weight without telemetryLock. Serialize that send with
         // activation, including a first Free Lift log that preserves ordinary owed loads.
