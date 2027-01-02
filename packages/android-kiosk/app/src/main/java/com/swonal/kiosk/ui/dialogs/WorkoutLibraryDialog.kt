@@ -23,6 +23,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.R
 import com.swonal.kiosk.ui.ProgramWeekView
+import com.swonal.kiosk.ui.programSlotDateLabel
 import com.swonal.kiosk.db.ProgramRun
 import com.swonal.kiosk.db.ShelfEdit
 import com.swonal.kiosk.db.ProgramShelf
@@ -721,6 +722,8 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             })
         } else details.addView(makeSectionLabel(if (plan.completed == days.size) "Program complete" else plan.state.status))
         if (plan.description.isNotEmpty()) details.addView(makeCardHeading("About", plan.description))
+        val today = localDay(System.currentTimeMillis())
+        val scheduledDates = plan.calendarDays(today)
         var day = 0
         plan.weeks.forEachIndexed { i, week ->
             val lines = week.mapIndexed { j, id ->
@@ -730,8 +733,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                     day == plan.completed -> " · Next"
                     else -> ""
                 }
+                val dateLabel = scheduledDates.getOrNull(day)?.let { programSlotDateLabel(it, today) } ?: "Day ${j + 1}"
                 day++
-                "D${j + 1}   ${templates[id]?.name ?: "Unavailable"}$status"
+                "$dateLabel · ${templates[id]?.name ?: "Unavailable"}$status"
             }
             details.addView(makeCardHeading("Week ${i + 1}", lines.joinToString("\n")))
         }

@@ -39,9 +39,12 @@ internal class ProgramWeekView(
 ) : LinearLayout(context) {
     private val scale = resources.displayMetrics.density
     private fun dp(n: Int) = (n * scale).toInt()
-    private val calendar = ProgramWeek(plan, dates)
+    private val calendar = ProgramWeek(plan, dates, today)
     private val ids = plan.weeks.flatten()
     private val format = SimpleDateFormat("EEE, MMM d", Locale.getDefault()).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    private val weekdayDateFormat = SimpleDateFormat("EEE d", Locale.getDefault()).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }
     private val title = label(plan.name, 26, p.textPrimary)
@@ -148,10 +151,8 @@ internal class ProgramWeekView(
     }
 
     private fun addDays() {
-        val days = row(if (large) 104 else 110, 8)
-        val first = calendar.start + page * 7
-        for (i in 0..6) {
-            val day = first + i
+        val days = row(if (large) 114 else 118, 8)
+        for ((i, day) in calendar.days(page).withIndex()) {
             val slots = calendar.slots[day].orEmpty()
             val extras = calendar.extras[day].orEmpty()
             val slot = slots.firstOrNull { it == plan.completed } ?: slots.firstOrNull()
@@ -168,10 +169,16 @@ internal class ProgramWeekView(
                 else -> routine.name
             }
             val active = day == selected
+            val isToday = calendar.isToday(day)
             val color = when {
                 active -> p.accentTextColor
                 rest -> p.textMuted
                 else -> p.textPrimary
+            }
+            val headerColor = when {
+                active -> p.accentTextColor
+                isToday -> p.accentPrimary
+                else -> color
             }
             val status = when {
                 rest -> null
@@ -182,22 +189,34 @@ internal class ProgramWeekView(
                 else -> "Planned"
             }
             val stamp = format.format(Date(day * DAY_MS))
+            val tileHeader = weekdayDateFormat.format(Date(day * DAY_MS))
             val card = LinearLayout(context).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
                 isSelected = active
                 background = when {
                     active -> p.accentPillDrawable(scale)
+                    isToday -> p.elevatedPillDrawable(scale, 12f, p.accentPrimary)
                     done?.skipped == false -> p.elevatedPillDrawable(scale, 12f, p.successText)
                     else -> p.elevatedPillDrawable(scale)
                 }
-                contentDescription = listOfNotNull("Day ${i + 1}", stamp, name, status).joinToString(", ")
-                addView(label("Day ${i + 1}", if (large) 21 else 18, color).apply { gravity = Gravity.CENTER })
+                contentDescription = listOfNotNull(
+                    if (isToday) "Today" else null,
+                    stamp,
+                    name,
+                    status
+                ).joinToString(", ")
+                addView(label(tileHeader, if (large) 19 else 16, headerColor).apply { gravity = Gravity.CENTER })
+                if (isToday) {
+                    addView(label("TODAY", if (large) 11 else 10, headerColor).apply {
+                        gravity = Gravity.CENTER
+                    }, LayoutParams(-2, -2).apply { topMargin = dp(2) })
+                }
                 val symbol = if (rest) label("—", 24, color).apply { gravity = Gravity.CENTER } else
                     icon(R.drawable.ic_program_dumbbell, if (active) color else p.accentPrimary)
-                addView(symbol, LayoutParams(dp(32), dp(26)).apply {
-                    topMargin = dp(6)
-                    bottomMargin = dp(6)
+                addView(symbol, LayoutParams(dp(32), dp(24)).apply {
+                    topMargin = dp(if (isToday) 4 else 6)
+                    bottomMargin = dp(if (isToday) 4 else 6)
                 })
                 val short = programDayLabel(name)
                 val size = if (short.length > 8) 13 else 16
@@ -208,19 +227,19 @@ internal class ProgramWeekView(
                 setOnClickListener { show(day) }
             }
             days.addView(card, LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(7) })
-            if (active) addSummary(day, i, stamp, name, status, routine, slot == plan.completed, slots.size + extras.size)
+            if (active) addSummary(day, stamp, name, status, routine, slot == plan.completed, slots.size + extras.size)
         }
     }
 
     private fun addSummary(
-        day: Long, index: Int, stamp: String, name: String, status: String?,
+        day: Long, stamp: String, name: String, status: String?,
         routine: WorkoutTemplate?, next: Boolean, count: Int
     ) {
         val rest = count == 0
         val whenDue = when {
-            day == today && plan.state.remind && next -> "Due today"
-            day == today -> "Today"
-            day == today + 1 -> "Tomorrow"
+            day == today && plan.state.remind && next -> "Due today · $stamp"
+            day == today -> "Today · $stamp"
+            day == today + 1 -> "Tomorrow · $stamp"
             else -> stamp
         }
         val detail = row(72, 8)
@@ -228,7 +247,7 @@ internal class ProgramWeekView(
         detail.background = p.elevatedPillDrawable(scale, 12f, p.borderTopHighlight)
         val text = LinearLayout(context).apply { orientation = VERTICAL }
         detail.addView(text, LayoutParams(0, -2, 1f))
-        val info = listOfNotNull("Week ${page + 1}", "Day ${index + 1}", whenDue, status)
+        val info = listOfNotNull("Week ${page + 1}", whenDue, status)
         text.addView(label(info.joinToString(" · "), 14, p.textMuted))
         text.addView(label(if (count > 1) "$name +${count - 1}" else name, if (large) 24 else 21, p.textPrimary))
         if (large && routine != null) {

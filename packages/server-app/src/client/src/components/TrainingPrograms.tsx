@@ -4,7 +4,21 @@ import { CompanionLibrary } from './CompanionLibrary';
 import { CatalogImport, CatalogWorkouts } from './CatalogImport';
 import { ChevronRight } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { calendarDays, dayMs, localDay, type ProgramHistory } from '../utils/programCalendar';
+import {
+  calendarDays,
+  civilDayOfMonth,
+  dayMs,
+  localDay,
+  programDayTabAriaLabel,
+  programFullDateLabel,
+  programSlotDateLabel,
+  programUpcomingOptionLabel,
+  programWeekCount,
+  programWeekDays,
+  programWeekPageForDay,
+  weekdayShortName,
+  type ProgramHistory,
+} from '../utils/programCalendar';
 import type { Exercise, WorkoutTemplate } from '../types';
 
 type Plan = {
@@ -103,6 +117,7 @@ function RunControls({
   const [preferred, setPreferred] = useState(run?.weekdays ?? []);
   const [slot, setSlot] = useState(plan.completed);
   const today = localDay(Date.now());
+  const scheduledDates = calendarDays(plan, today);
   const [date, setDate] = useState(today);
   const [extra, setExtra] = useState('');
   const [from, setFrom] = useState('');
@@ -226,7 +241,7 @@ function RunControls({
               (id, i) =>
                 i >= plan.completed && (
                   <option key={i} value={i}>
-                    {i + 1} · {templates.get(id)?.name}
+                    {programUpcomingOptionLabel(i, scheduledDates[i], templates.get(id)?.name)}
                   </option>
                 ),
             )}
@@ -359,51 +374,131 @@ function WeeklyCalendar({
   const today = localDay(Date.now());
   const dates = calendarDays(plan, today);
   const start = localDay(plan.createdAtMs);
-  const end = Math.max(
-    0,
-    Math.floor((Math.max(...dates, ...Object.values(plan.run?.extras ?? {})) - start) / 7),
-  );
-  const current = Math.max(0, Math.min(end, Math.floor((today - start) / 7)));
+  const totalPages = programWeekCount(start, dates, Object.values(plan.run?.extras ?? {}), plan.weeks.length);
+  const end = totalPages - 1;
+  const current = programWeekPageForDay(start, today, totalPages);
   const [page, setPage] = useState<number | undefined>();
   const week = Math.min(page ?? current, end);
-  const first = start + week * 7;
+  const weekDays = programWeekDays(start, week);
+  const first = weekDays[0];
+  const [selectedDay, setSelectedDay] = useState<number | undefined>();
+  const activeDay = selectedDay != null && weekDays.includes(selectedDay)
+    ? selectedDay
+    : weekDays.includes(today)
+      ? today
+      : weekDays.find((d) => dates.includes(d) || Object.values(plan.run?.extras ?? {}).includes(d)) ?? first;
   const days = plan.weeks.flat();
-  const label = (day: number) =>
-    new Date(day * dayMs).toLocaleDateString(undefined, {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      timeZone: 'UTC',
-    });
+  const label = (day: number) => programFullDateLabel(day);
   return (
     <section aria-label="Training calendar" className="space-y-2">
-      <div className="text-sm font-semibold">
-        Started {label(start)} · Week of {label(first)}
+      <div className="flex items-center justify-between gap-2 text-sm font-semibold">
+        <span>Week {week + 1} of {totalPages} · {label(first)}</span>
+        <span className="text-xs opacity-75">Started {label(start)}</span>
       </div>
       <div className="grid grid-cols-3 gap-1">
-        <button type="button" className={control} disabled={!week} onClick={() => setPage(week - 1)}>
+        <button
+          type="button"
+          className={control}
+          disabled={!week}
+          onClick={() => {
+            setPage(week - 1);
+            setSelectedDay(undefined);
+          }}
+        >
           ‹ Prev
         </button>
-        <button type="button" className={control} onClick={() => setPage(undefined)}>
+        <button
+          type="button"
+          className={control}
+          onClick={() => {
+            setPage(undefined);
+            setSelectedDay(today);
+          }}
+        >
           Today
         </button>
-        <button type="button" className={control} disabled={week === end} onClick={() => setPage(week + 1)}>
+        <button
+          type="button"
+          className={control}
+          disabled={week === end}
+          onClick={() => {
+            setPage(week + 1);
+            setSelectedDay(undefined);
+          }}
+        >
           Next ›
         </button>
       </div>
-      {Array.from({ length: 7 }, (_, i) => {
-        const date = first + i;
+      <div role="tablist" aria-label="Week days" className="grid grid-cols-7 gap-1">
+        {weekDays.map((date) => {
+          const slots = dates.flatMap((d, index) => (d === date ? [index] : []));
+          const extras = Object.entries(plan.run?.extras ?? {}).filter(([, day]) => date === day);
+          const hasWorkout = slots.length > 0 || extras.length > 0;
+          const allDone =
+            slots.length > 0 &&
+            extras.length === 0 &&
+            slots.every((idx) => plan.history?.[idx] && !plan.history[idx].skipped);
+          const isToday = date === today;
+          const isSelected = date === activeDay;
+          return (
+            <button
+              key={date}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              aria-label={programDayTabAriaLabel(date, { isToday, hasWorkout, allDone })}
+              onClick={() => setSelectedDay(date)}
+              className="elevated-pill rounded-xl px-1 py-2 min-h-14 flex flex-col items-center justify-center text-center border transition-colors"
+              style={
+                isSelected
+                  ? { ...accent, borderColor: 'var(--accent-primary)' }
+                  : isToday
+                    ? { borderColor: 'var(--accent-primary)' }
+                    : undefined
+              }
+            >
+              <span className="text-[11px] font-bold uppercase leading-tight opacity-85">
+                {weekdayShortName(date)}
+              </span>
+              <span className="text-sm font-black leading-tight">{civilDayOfMonth(date)}</span>
+              {isToday ? (
+                <span className="text-[9px] font-black uppercase tracking-wide leading-none mt-0.5">
+                  Today
+                </span>
+              ) : (
+                <span className="text-[10px] leading-none mt-0.5 opacity-80" aria-hidden>
+                  {allDone ? '✓' : hasWorkout ? '●' : '—'}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      {weekDays.map((date) => {
         const slots = dates.flatMap((d, index) => (d === date ? [index] : []));
         const extras = Object.entries(plan.run?.extras ?? {}).filter(([, day]) => date === day);
+        const isToday = date === today;
+        const isSelected = date === activeDay;
         return (
           <div
             key={date}
             className="p-2 text-sm rounded-xl border border-current/10"
-            style={date === today ? { borderColor: 'var(--accent-primary)' } : undefined}
+            style={
+              isToday || isSelected
+                ? { borderColor: 'var(--accent-primary)' }
+                : undefined
+            }
           >
-            <strong>
-              {date === today && 'Today · '}
-              {label(date)}
+            <strong className="inline-flex items-center gap-1.5 flex-wrap">
+              <span>{programSlotDateLabel(date, today)}</span>
+              {isToday && (
+                <span
+                  className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded-md"
+                  style={accent}
+                >
+                  Today
+                </span>
+              )}
             </strong>
             {extras.map(([n]) => (
               <p key={n}>Extra · {templates.get(plan.run!.extraTemplates[n])?.name ?? 'Unavailable'}</p>
@@ -874,55 +969,69 @@ export function TrainingPrograms({
           </select>
           <Weekdays value={preferred} onChange={setPreferred} />
           {!routines.length && <p>Save a routine for this lifter first.</p>}
-          {weeks.map((week, i) => (
-            <div key={i} className="space-y-2">
-              <div className="flex items-center justify-between">
-                <b>Week {i + 1}</b>
-                {weeks.length > 1 && (
-                  <button
-                    type="button"
-                    className={control}
-                    onClick={() => setWeeks(weeks.filter((_, j) => i !== j))}
+          {(() => {
+            const builderNow = Date.now();
+            const builderToday = localDay(builderNow);
+            const builderDates = calendarDays(
+              { createdAtMs: builderNow, weeks, run: { weekdays: preferred } },
+              builderToday,
+            );
+            let builderSlot = 0;
+            return weeks.map((week, i) => (
+              <div key={i} className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <b>Week {i + 1}</b>
+                  {weeks.length > 1 && (
+                    <button
+                      type="button"
+                      className={control}
+                      onClick={() => setWeeks(weeks.filter((_, j) => i !== j))}
+                    >
+                      Remove week
+                    </button>
+                  )}
+                </div>
+                {week.map((id, j) => {
+                  const slotDate = builderDates[builderSlot++];
+                  const slotLabel =
+                    slotDate != null ? programSlotDateLabel(slotDate, builderToday) : `Workout ${j + 1}`;
+                  return (
+                    <div key={j} className="flex items-center gap-2">
+                      <span className="flex-1">
+                        {slotLabel} · {byId.get(id)?.name ?? 'Unavailable'}
+                      </span>
+                      <button
+                        type="button"
+                        className={control}
+                        aria-label={`Remove week ${i + 1} ${slotLabel}`}
+                        onClick={() => setWeeks(weeks.map((w, k) => (k === i ? w.filter((_, d) => d !== j) : w)))}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })}
+                {week.length < 7 && (
+                  <select
+                    className={control + ' w-full'}
+                    aria-label={`Add workout to week ${i + 1}`}
+                    value=""
+                    onChange={(e) => setWeeks(weeks.map((w, k) => (k === i ? [...w, e.target.value] : w)))}
                   >
-                    Remove week
-                  </button>
+                    <option disabled value="">
+                      + Add workout
+                    </option>
+                    {routines.map((t) => (
+                      <option value={t.id} key={t.id}>
+                        {t.name}
+                        {t.archivedAt ? ' (archived)' : ''}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </div>
-              {week.map((id, j) => (
-                <div key={j} className="flex items-center gap-2">
-                  <span className="flex-1">
-                    D{j + 1} · {byId.get(id)?.name ?? 'Unavailable'}
-                  </span>
-                  <button
-                    type="button"
-                    className={control}
-                    aria-label={`Remove week ${i + 1} day ${j + 1}`}
-                    onClick={() => setWeeks(weeks.map((w, k) => (k === i ? w.filter((_, d) => d !== j) : w)))}
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-              {week.length < 7 && (
-                <select
-                  className={control + ' w-full'}
-                  aria-label={`Add workout to week ${i + 1}`}
-                  value=""
-                  onChange={(e) => setWeeks(weeks.map((w, k) => (k === i ? [...w, e.target.value] : w)))}
-                >
-                  <option disabled value="">
-                    + Add workout
-                  </option>
-                  {routines.map((t) => (
-                    <option value={t.id} key={t.id}>
-                      {t.name}
-                      {t.archivedAt ? ' (archived)' : ''}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          ))}
+            ));
+          })()}
           <div className="flex flex-wrap gap-2">
             <button
               className={control}
@@ -1093,6 +1202,8 @@ export function TrainingPrograms({
           {visible.map((p) => {
             const days = p.weeks.flat();
             const next = byId.get(days[p.completed]);
+            const planToday = localDay(Date.now());
+            const planDates = calendarDays(p, planToday);
             let index = 0;
             return (
               <details
@@ -1171,13 +1282,15 @@ export function TrainingPrograms({
                     <h3 className="font-extrabold mb-1">Week {i + 1}</h3>
                     {week.map((id, j) => {
                       const n = index++;
+                      const dateLabel =
+                        planDates[n] != null ? programSlotDateLabel(planDates[n], planToday) : `Workout ${j + 1}`;
                       return (
                         <p
                           key={j}
                           className="text-sm py-1"
                           style={n === p.completed ? { color: 'var(--accent-ink)' } : undefined}
                         >
-                          D{j + 1} · {byId.get(id)?.name ?? 'Unavailable'}{' '}
+                          {dateLabel} · {byId.get(id)?.name ?? 'Unavailable'}{' '}
                           {p.history?.[n]?.skipped
                             ? 'Skipped'
                             : n < p.completed

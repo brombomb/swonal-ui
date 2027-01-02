@@ -243,7 +243,7 @@ object ScreenArrangement {
         // RoutineProgressStripView's own height: its header, bar and chips, or the compact line.
         LayoutWidget.PROGRESS -> if (item.version.id == "compact") 36 else 150
         // ProgramWeekView: its heading, week tabs, days and the day's summary.
-        LayoutWidget.PROGRAM -> 40 + 4 + 48 + 8 + 104 + 8 + 72
+        LayoutWidget.PROGRAM -> 40 + 4 + 48 + 8 + 114 + 8 + 72
         LayoutWidget.HEART_RATE -> 54
         // The error row with its 8 dp under it, and the player.
         LayoutWidget.MUSIC -> 40 + 48
