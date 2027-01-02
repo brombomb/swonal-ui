@@ -25,6 +25,8 @@ class BuiltScreen(
     /** The space the arm diagram and the demo share, when the layout has one. */
     val armDemo: ArmDemoCell? = null,
     val panels: List<WidgetPanel> = emptyList(),
+    /** The expanded mode controls container in a built layout (row or grid); null on today's screen. */
+    val modeExpandedView: View? = null,
     /** Building it failed part way, so the views may be half moved: inflate the screen again. */
     val broken: Boolean = false
 ) {

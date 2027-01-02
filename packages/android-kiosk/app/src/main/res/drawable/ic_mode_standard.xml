@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monotone barbell / standard weight icon -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M2,12h20"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.5,7.5h2.2c0.6,0 1,0.4 1,1v7c0,0.6 -0.4,1 -1,1H4.5c-0.6,0 -1,-0.4 -1,-1v-7c0,-0.6 0.4,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.3,7.5h2.2c0.6,0 1,0.4 1,1v7c0,0.6 -0.4,1 -1,1h-2.2c-0.6,0 -1,-0.4 -1,-1v-7c0,-0.6 0.4,-1 1,-1z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.5,9.5h1.5c0.4,0 0.8,0.3 0.8,0.8v3.4c0,0.4 -0.3,0.8 -0.8,0.8H8.5c-0.4,0 -0.8,-0.3 -0.8,-0.8v-3.4c0,-0.4 0.3,-0.8 0.8,-0.8z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14,9.5h1.5c0.4,0 0.8,0.3 0.8,0.8v3.4c0,0.4 -0.3,0.8 -0.8,0.8H14c-0.4,0 -0.8,-0.3 -0.8,-0.8v-3.4c0,-0.4 0.3,-0.8 0.8,-0.8z" />
+</vector>

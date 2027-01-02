@@ -55,7 +55,7 @@ class WidgetPanelWiringTest {
         assertTrue("panelHost?.close()" in function(activity, "private fun showDialogOnce("))
         assertTrue("panelHost?.close()" in function(activity, "override fun onStop()"))
         assertTrue("panelHost?.close()" in activity.substringAfter("if (ui.authRequired) {\n            profileMenu?.dismiss()").substringBefore("} else {"))
-        assertTrue("beforeOpen = { audioPopup?.dismiss() }" in activity)
+        assertTrue("beforeOpen = { audioPopup?.dismiss(); modeFanoutPopup?.dismiss() }" in activity)
         assertTrue("panelHost?.isOpen == true" in function(activity, "private fun rebuildForScreenLayout()"))
     }
 

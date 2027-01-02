@@ -148,7 +148,8 @@ enum class LayoutWidget(
         rows("buttons", 300, 218) + rows("row", 490, 114),
         listOf(
             "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout",
-            "tvModeDescription", "tvModeHeader", "tvAssistHeader", "modifierControlRow", "experimentalModesRow"
+            "tvModeDescription", "tvModeHeader", "tvAssistHeader", "modifierControlRow", "experimentalModesRow",
+            "modeCompactContainer"
         )
     ),
     ATTACHMENT(
