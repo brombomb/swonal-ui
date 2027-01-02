@@ -61,6 +61,9 @@ object TimedSetFormat {
         }
         return null
     }
+
+    /** Auto-log reps when a timed set completes: preserve entered/counted reps, otherwise default to 1. */
+    fun resolveAutoLogReps(completedReps: Int): Int = if (completedReps > 0) completedReps else 1
 }
 
 data class TimedSetState(
@@ -68,7 +71,8 @@ data class TimedSetState(
     val displaySeconds: Int? = null,
     val targetSeconds: Int? = null,
     val isOffTonal: Boolean = false,
-    val progress: Float = 1f
+    val progress: Float = 1f,
+    val completedRunId: Long = 0L
 ) {
     val isActiveTimedSet: Boolean
         get() = targetSeconds != null && targetSeconds > 0
@@ -113,11 +117,13 @@ class TimedSetController(
     private var lastCuedSecond: Int? = null
     private var manualStartedOnTonal: Boolean = false
     private var manualPaused: Boolean = false
+    private var autoStartSuppressed: Boolean = false
+    private var completedRunId: Long = 0L
 
     fun currentPhase(): TimedSetPhase = phase
     fun completedTimestampMs(): Long? = completedAtMs
 
-    fun reset() {
+    fun reset(suppressAutoStart: Boolean = false) {
         phase = TimedSetPhase.IDLE
         countInDeadlineMs = 0L
         workDeadlineMs = 0L
@@ -127,6 +133,7 @@ class TimedSetController(
         lastCuedSecond = null
         manualStartedOnTonal = false
         manualPaused = false
+        autoStartSuppressed = suppressAutoStart
     }
 
     fun syncContext(ownerKey: Any?, targetSeconds: Int?, isOffTonal: Boolean, blocked: Boolean) {
@@ -135,7 +142,7 @@ class TimedSetController(
             this.ownerKey = ownerKey
             this.targetSeconds = validDuration
             this.isOffTonal = isOffTonal
-            reset()
+            reset(suppressAutoStart = false)
         }
     }
 
@@ -147,6 +154,7 @@ class TimedSetController(
                 pausedRemainingMs = 0L
                 lastCuedPhase = null
                 lastCuedSecond = null
+                autoStartSuppressed = false
                 if (isOffTonal && useCountInForOffTonal && defaultCountInSeconds > 0) {
                     phase = TimedSetPhase.COUNT_IN
                     countInDeadlineMs = nowMs + defaultCountInSeconds * 1000L
@@ -171,6 +179,7 @@ class TimedSetController(
                     workDeadlineMs = 0L
                     pausedRemainingMs = 0L
                     completedAtMs = finishedAtMs
+                    completedRunId += 1L
                     manualStartedOnTonal = false
                     manualPaused = false
                     lastCuedPhase = TimedSetPhase.WORK
@@ -194,6 +203,7 @@ class TimedSetController(
                 phase = TimedSetPhase.WORK
                 manualStartedOnTonal = !isOffTonal
                 manualPaused = false
+                autoStartSuppressed = false
             }
         }
         return TimedSetTickResult(snapshot(nowMs))
@@ -209,6 +219,7 @@ class TimedSetController(
         lastCuedSecond = null
         manualStartedOnTonal = false
         manualPaused = false
+        autoStartSuppressed = false
         return TimedSetTickResult(snapshot(nowMs), cue = TimedSetCue.FINAL)
     }
 
@@ -217,15 +228,43 @@ class TimedSetController(
         weightEnabled: Boolean,
         hardwareConnected: Boolean,
         resting: Boolean,
-        blocked: Boolean
+        blocked: Boolean,
+        autoStartOffTonal: Boolean = false
     ): TimedSetTickResult {
         val duration = targetSeconds
         if (blocked || duration == null) {
             return TimedSetTickResult(snapshot(nowMs))
         }
 
-        // On-Tonal automatic start on weight engage, and safe pause on early weight disengage.
-        if (!isOffTonal) {
+        if (isOffTonal) {
+            if (resting) {
+                if (phase == TimedSetPhase.COUNT_IN) {
+                    phase = TimedSetPhase.IDLE
+                    countInDeadlineMs = 0L
+                    lastCuedPhase = null
+                    lastCuedSecond = null
+                }
+            } else if (
+                autoStartOffTonal &&
+                phase == TimedSetPhase.IDLE &&
+                !weightEnabled &&
+                !manualPaused &&
+                !autoStartSuppressed
+            ) {
+                completedAtMs = null
+                pausedRemainingMs = 0L
+                lastCuedPhase = null
+                lastCuedSecond = null
+                if (defaultCountInSeconds > 0) {
+                    phase = TimedSetPhase.COUNT_IN
+                    countInDeadlineMs = nowMs + defaultCountInSeconds * 1000L
+                } else {
+                    phase = TimedSetPhase.WORK
+                    workDeadlineMs = nowMs + duration * 1000L
+                }
+            }
+        } else {
+            // On-Tonal automatic start on weight engage, and safe pause on early weight disengage.
             if (weightEnabled && hardwareConnected && !resting) {
                 if (phase == TimedSetPhase.IDLE) {
                     phase = TimedSetPhase.WORK
@@ -280,6 +319,7 @@ class TimedSetController(
                 workDeadlineMs = 0L
                 pausedRemainingMs = 0L
                 completedAtMs = finishedAtMs
+                completedRunId += 1L
                 manualStartedOnTonal = false
                 manualPaused = false
                 lastCuedPhase = TimedSetPhase.WORK
@@ -349,7 +389,8 @@ class TimedSetController(
                 displaySeconds = 0,
                 targetSeconds = duration,
                 isOffTonal = isOffTonal,
-                progress = 0f
+                progress = 0f,
+                completedRunId = completedRunId
             )
         }
     }

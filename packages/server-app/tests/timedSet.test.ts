@@ -1,9 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   formatTimedSeconds,
   isOffTonalTimedExercise,
   nextFreeLiftTimedDuration,
   resolveEffectiveTimedSeconds,
+  resolveTimedAutoLogReps,
   timedPhaseLabel,
   TimedSetMachine,
 } from '../src/client/src/utils/timedSet';
@@ -216,5 +219,121 @@ describe('TimedSetMachine', () => {
     const nextTick = m.tick(32000, { weightEnabled: true, hardwareConnected: true, resting: false });
     expect(nextTick.state.phase).toBe('completed');
     expect(nextTick.state.displaySeconds).toBe(0);
+  });
+
+  it('auto-starts off-Tonal count-in on step activation and immediately after rest completes/skips', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('step-1', 20, true, false);
+
+    // Waiting while rest timer is running
+    const resting = m.tick(1000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: true,
+      autoStartOffTonal: true,
+    });
+    expect(resting.state.phase).toBe('idle');
+
+    // Rest completes/skips -> starts 8s GET READY count-in immediately
+    const started = m.tick(2000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(started.state.phase).toBe('count_in');
+    expect(started.state.displaySeconds).toBe(8);
+    expect(timedPhaseLabel(started.state.phase, true, false)).toBe('GET READY');
+
+    // Advancing to next off-Tonal step auto-starts cleanly
+    m.syncContext('step-2', 30, true, false);
+    const step2 = m.tick(15000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(step2.state.phase).toBe('count_in');
+    expect(step2.state.displaySeconds).toBe(8);
+  });
+
+  it('never auto-starts when paused, skip-reset, weight engaged, or on-Tonal', () => {
+    const m = new TimedSetMachine(8);
+    m.syncContext('off-tonal-guards', 20, true, false);
+
+    // Weight engaged -> does not auto-start
+    const weightOn = m.tick(1000, {
+      weightEnabled: true,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(weightOn.state.phase).toBe('idle');
+
+    // Skip-reset suppresses auto-start for that same step
+    m.reset(true);
+    const skipped = m.tick(2000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(skipped.state.phase).toBe('idle');
+
+    // Manual start -> work -> pause stays paused
+    m.startOrToggle(3000, true);
+    m.skipCountIn(4000);
+    const paused = m.startOrToggle(6000);
+    expect(paused.state.phase).toBe('paused');
+    const stillPaused = m.tick(8000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(stillPaused.state.phase).toBe('paused');
+
+    // On-Tonal move waits for confirmed weight engage
+    m.syncContext('on-tonal-step', 20, false, false);
+    const onTonal = m.tick(10000, {
+      weightEnabled: false,
+      hardwareConnected: true,
+      resting: false,
+      autoStartOffTonal: true,
+    });
+    expect(onTonal.state.phase).toBe('idle');
+  });
+
+  it('resolves auto-log reps to 1 when none entered and preserves entered reps', () => {
+    expect(resolveTimedAutoLogReps(0)).toBe(1);
+    expect(resolveTimedAutoLogReps(-1)).toBe(1);
+    expect(resolveTimedAutoLogReps(1)).toBe(1);
+    expect(resolveTimedAutoLogReps(6)).toBe(6);
+  });
+
+  it('increments completedRunId once per completion to guard duplicate logging', () => {
+    const m = new TimedSetMachine(0);
+    m.syncContext('dup-guard', 10, true, false);
+    m.tick(1000, { weightEnabled: false, hardwareConnected: true, resting: false, autoStartOffTonal: true });
+    const done = m.tick(11000, { weightEnabled: false, hardwareConnected: true, resting: false, autoStartOffTonal: true });
+    expect(done.state.phase).toBe('completed');
+    expect(done.state.completedRunId).toBe(1);
+    expect(done.workCompletedNow).toBe(true);
+
+    const repeat = m.tick(12000, { weightEnabled: false, hardwareConnected: true, resting: false, autoStartOffTonal: true });
+    expect(repeat.state.phase).toBe('completed');
+    expect(repeat.state.completedRunId).toBe(1);
+    expect(repeat.workCompletedNow).toBe(false);
+  });
+
+  it('ProgramInterval keeps Start/Pause and Skip buttons single-line and non-shrinking', () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../src/client/src/components/ProgramInterval.tsx'),
+      'utf8',
+    );
+    expect(src).toContain('whitespace-nowrap shrink-0');
+    expect(src).toContain("backgroundColor: 'var(--accent-primary)'");
+    expect(src).toContain('min-w-[88px]');
+    expect(src).toContain('min-w-[68px]');
   });
 });

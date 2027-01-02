@@ -2848,7 +2848,9 @@ class MainActivity : AppCompatActivity() {
             }
             binding.tvRepsLabel.setTextColor(if (hideRepsForTimed && circleActive) p.accentInk else p.textMuted)
             binding.btnTimedPrimary.visibility = View.VISIBLE
-            binding.btnTimedPrimary.isEnabled = ui.restSecondsRemaining == 0
+            val primaryEnabled = ui.restSecondsRemaining == 0
+            binding.btnTimedPrimary.isEnabled = primaryEnabled
+            binding.btnTimedPrimary.alpha = if (primaryEnabled) 1f else 0.45f
             binding.btnTimedPrimary.text = when (timed.phase) {
                 TimedSetPhase.COUNT_IN -> "Start Now"
                 TimedSetPhase.WORK -> "Pause"
@@ -3794,10 +3796,10 @@ class MainActivity : AppCompatActivity() {
         timedCircleActiveShown = null
         binding.tvTimedCountdownCircle.background = timedCircleIdleBg
         binding.tvTimedCountdownCircle.setTextColor(p.textPrimary)
-        binding.btnTimedPrimary.background = p.elevatedPillDrawable(d, 12f)
-        binding.btnTimedPrimary.setTextColor(p.accentInk)
+        binding.btnTimedPrimary.background = p.accentPillDrawable(d, 12f)
+        binding.btnTimedPrimary.setTextColor(p.accentTextColor)
         binding.btnTimedSkip.background = p.elevatedPillDrawable(d, 12f)
-        binding.btnTimedSkip.setTextColor(p.textMuted)
+        binding.btnTimedSkip.setTextColor(p.textPrimary)
         binding.btnFreeLiftTimer.background = p.elevatedPillDrawable(d, 12f)
         binding.btnFreeLiftTimer.setTextColor(p.textPrimary)
         lastRepAdjustButtons = null

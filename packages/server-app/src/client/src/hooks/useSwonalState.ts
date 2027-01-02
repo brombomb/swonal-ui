@@ -4,6 +4,7 @@ import {
   isOffTonalTimedExercise,
   nextFreeLiftTimedDuration,
   resolveEffectiveTimedSeconds,
+  resolveTimedAutoLogReps,
 } from '../utils/timedSet';
 import { requiresProgramTargets } from '../../../routineCompatibility';
 import { programWeight } from '../../../programModes';
@@ -839,20 +840,29 @@ export function useSwonalState() {
     setFreeLiftTimedSeconds((prev) => nextFreeLiftTimedDuration(prev));
   }, []);
   const effectiveTimedSeconds = resolveEffectiveTimedSeconds(currentStep, freeLiftTimedSeconds);
+  const timedIntervalKey = JSON.stringify([
+    sessionState.activeSessionId,
+    activeUser?.id,
+    currentStepIdx,
+    currentStep?.exerciseId ?? selectedExerciseId,
+    effectiveTimedSeconds,
+    currentStep ? 0 : setGeneration,
+  ]);
+  const restingForTimed =
+    restSecondsRemaining > 0 ||
+    (sessionState.restTimerEndsAt != null && sessionState.restTimerEndsAt > Date.now());
+  const timedBlocked =
+    !activeExercise ||
+    (currentStep != null && (!sessionState.activeSessionId || activeExercise.id !== currentStep.exerciseId));
   const interval = useProgramInterval(
-    JSON.stringify([
-      sessionState.activeSessionId,
-      activeUser?.id,
-      currentStepIdx,
-      currentStep?.exerciseId ?? selectedExerciseId,
-      effectiveTimedSeconds,
-      currentStep ? 0 : setGeneration,
-    ]),
+    timedIntervalKey,
     effectiveTimedSeconds,
     {
       isOffTonal: isOffTonalTimedExercise(activeExercise),
       hardwareConnected: wsConnected,
-      resting: restSecondsRemaining > 0,
+      resting: restingForTimed,
+      blocked: timedBlocked,
+      autoStartOffTonal: currentStep != null,
     },
   );
   const intervalFrame = useRef(interval.frame);
@@ -3317,6 +3327,35 @@ export function useSwonalState() {
     };
   }, [activeTemplateName, currentStep, activeExercise, logSetOnce, logCompletedSet]);
 
+  const autoLoggedTimedRunRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (interval.phase !== 'completed' || interval.completedRunId <= 0) return;
+    if (!activeUser || !activeExercise) return;
+    if (currentStep && !sessionState.activeSessionId) return;
+    // Hardware safety: on an on-Tonal move, never auto-log while weight is engaged.
+    if (telemetry.weight_enabled) return;
+    // Guard strictly against duplicate logging or an in-flight workout finish.
+    if (busy !== null || completeSetInFlightRef.current !== null || finishesInFlightRef.current > 0) return;
+    const runKey = `${timedIntervalKey}#${interval.completedRunId}`;
+    if (autoLoggedTimedRunRef.current === runKey) return;
+    autoLoggedTimedRunRef.current = runKey;
+    const countedReps = setRepTrackerRef.current.setReps;
+    const repsOverride = countedReps > 0 ? undefined : resolveTimedAutoLogReps(countedReps);
+    void logSetOnce(() => logCompletedSet(repsOverride));
+  }, [
+    interval.phase,
+    interval.completedRunId,
+    timedIntervalKey,
+    activeUser,
+    activeExercise,
+    currentStep,
+    sessionState.activeSessionId,
+    telemetry.weight_enabled,
+    busy,
+    logSetOnce,
+    logCompletedSet,
+  ]);
+
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.
   useEffect(() => {
@@ -3559,7 +3598,7 @@ export function useSwonalState() {
         stepRoutine(1);
         return;
       }
-      interval.reset();
+      interval.reset(true);
     },
     logCompletedSet,
     completeSet,

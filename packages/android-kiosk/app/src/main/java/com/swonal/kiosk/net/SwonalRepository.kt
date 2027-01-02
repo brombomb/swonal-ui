@@ -4495,6 +4495,7 @@ class SwonalRepository(
     // the lifter to release and for the same fresh-off gate used for screen changes.
     private val timedSetController = TimedSetController()
     private var timedCompletionOwner: KioskUiState? = null
+    private var timedCompletionRunId: Long = 0L
     private var timedCompletionConsumed = false
     private var restOwner: KioskUiState? = null
     @Volatile private var frozenRest = 0
@@ -4577,9 +4578,10 @@ class SwonalRepository(
             return
         }
         synchronized(this) {
-            timedSetController.reset()
+            timedSetController.reset(suppressAutoStart = true)
             timedCompletionConsumed = false
             timedCompletionOwner = null
+            timedCompletionRunId = 0L
             publishTimedState(_uiStateFlow.value, timedSetController.snapshot(monotonicNowMs()), TimedSetCue.NONE)
         }
     }
@@ -4682,35 +4684,42 @@ class SwonalRepository(
         if (prevPhase == TimedSetPhase.COMPLETED && timedSetController.currentPhase() != TimedSetPhase.COMPLETED) {
             timedCompletionConsumed = false
             timedCompletionOwner = null
+            timedCompletionRunId = 0L
         }
+        val restEndsAt = ui.sessionState.restTimerEndsAt
+        val restingNow = ui.restSecondsRemaining > 0 || frozenRest > 0 || (restEndsAt != null && restEndsAt > System.currentTimeMillis())
         val res = timedSetController.tick(
             nowMs = now,
             weightEnabled = isWeightCurrentlyEngaged(),
             hardwareConnected = ui.hardwareConnected,
-            resting = ui.restSecondsRemaining > 0,
-            blocked = intervalBlocked
+            resting = restingNow,
+            blocked = intervalBlocked,
+            autoStartOffTonal = inRoutine
         )
         publishTimedState(ui, res.state, res.cue)
 
         val completedAt = res.workCompletedAtMs
         if (res.state.phase != TimedSetPhase.COMPLETED || completedAt == null || timedCompletionConsumed) return
         // A stalled or disconnected timer must never log a set much later on reconnect.
-        if (now - completedAt > 30_000L || !ui.hardwareConnected) {
+        if (now - completedAt > 30_000L || (!isOffTonal && !ui.hardwareConnected)) {
             timedCompletionConsumed = true
             return
         }
         if (!workoutScreenMayChange() || isWeightCurrentlyEngaged()) return
-        // Free Lift timed sets finish cleanly at 0s without silently logging an unconfirmed set.
-        if (step == null) {
+        val user = ui.activeUser
+        val exercise = ui.activeExercise
+        if (user == null || exercise == null) {
             timedCompletionConsumed = true
             return
         }
         val expiredOwner = ui
+        val expiredRunId = res.state.completedRunId
         timedCompletionOwner = expiredOwner
+        timedCompletionRunId = expiredRunId
         timedCompletionConsumed = true
-        // Never infer a cable rep from time. With no count, leave the regular manual log action available.
-        if (step.targetReps != 1 || (!isOffTonal && setRepCountFlow.value <= 0)) return
         val tap = tapSet()
+        val countedReps = synchronized(telemetryLock) { syncSetRepKey(ui).reps }
+        val repsOverride = if (countedReps > 0) null else TimedSetFormat.resolveAutoLogReps(countedReps)
         fun sameOpenSet(): Boolean {
             val current = _uiStateFlow.value
             return current.sameInterval(ui) && current.currentStep === step && !current.authRequired &&
@@ -4718,14 +4727,28 @@ class SwonalRepository(
         }
         fun ready(): Boolean = sameOpenSet() && !isWeightCurrentlyEngaged() && workoutScreenMayChange()
         fun retryUncommitted(): Unit = synchronized(this@SwonalRepository) {
-            if (timedCompletionConsumed && timedCompletionOwner === expiredOwner && sameOpenSet()) {
+            if (timedCompletionConsumed && timedCompletionOwner === expiredOwner && timedCompletionRunId == expiredRunId && sameOpenSet()) {
                 timedCompletionConsumed = false
             }
         }
         scope.launch {
-            logCompletedSetInternal(if (isOffTonal) 1 else null, guard = { _, _ -> ready() },
-                stillValidAtSave = ::ready, askIfNoneCounted = false,
-                onBusy = ::retryUncommitted, onUncommitted = ::retryUncommitted)
+            val autoOffTonalWeightLb = if (OffTonal.isOffTonal(exercise)) {
+                val lastLoggedLb = runCatchingCancellable { localEngine.lastSetWeightLb(user.id, exercise.id) }.getOrNull()
+                synchronized(telemetryLock) {
+                    offTonalEntryLocked(user.id, exercise, step, lastLoggedLb).suggestedWeightLb
+                } ?: Units.MIN_WEIGHT_LB
+            } else {
+                null
+            }
+            logCompletedSetInternal(
+                repsOverride = repsOverride,
+                guard = { _, _ -> ready() },
+                stillValidAtSave = ::ready,
+                askIfNoneCounted = false,
+                onBusy = ::retryUncommitted,
+                onUncommitted = ::retryUncommitted,
+                offTonalWeightLb = autoOffTonalWeightLb
+            )
         }
     }
 

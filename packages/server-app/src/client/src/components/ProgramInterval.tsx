@@ -9,6 +9,7 @@ export function ProgramInterval({
   compact = false,
   freeLiftDuration,
   onCycleFreeLiftDuration,
+  accentTextColor = '#061018',
 }: {
   interval: ReturnType<typeof useProgramInterval>;
   resting: boolean;
@@ -17,6 +18,7 @@ export function ProgramInterval({
   compact?: boolean;
   freeLiftDuration?: number | null;
   onCycleFreeLiftDuration?: () => void;
+  accentTextColor?: string;
 }) {
   const { phase, formatted, isOffTonal, progress, toggle } = interval;
   const active = phase === 'count_in' || phase === 'work';
@@ -100,8 +102,12 @@ export function ProgramInterval({
       <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
-          className="elevated-pill min-h-12 rounded-xl font-bold px-3.5 text-sm transition hover:opacity-90 disabled:opacity-45"
-          style={{ color: 'var(--accent-ink)' }}
+          className="min-h-12 min-w-[88px] rounded-xl font-extrabold px-4 text-sm whitespace-nowrap shrink-0 border-2 transition hover:opacity-90 disabled:opacity-45"
+          style={{
+            backgroundColor: 'var(--accent-primary)',
+            borderColor: 'var(--accent-primary)',
+            color: accentTextColor,
+          }}
           disabled={resting}
           onClick={toggle}
         >
@@ -110,7 +116,7 @@ export function ProgramInterval({
         {showSkip && (
           <button
             type="button"
-            className="elevated-pill min-h-12 rounded-xl font-bold px-3 text-sm opacity-85 hover:opacity-100 transition"
+            className="elevated-pill min-h-12 min-w-[68px] rounded-xl font-bold px-3.5 text-sm whitespace-nowrap shrink-0 opacity-90 hover:opacity-100 transition"
             onClick={onSkip}
           >
             Skip
@@ -119,7 +125,7 @@ export function ProgramInterval({
         {onCycleFreeLiftDuration && freeLiftDuration != null && (
           <button
             type="button"
-            className="elevated-pill min-h-12 rounded-xl font-bold px-3 text-xs font-mono tabular-nums opacity-85 hover:opacity-100 transition"
+            className="elevated-pill min-h-12 rounded-xl font-bold px-3 text-xs font-mono tabular-nums whitespace-nowrap shrink-0 opacity-85 hover:opacity-100 transition"
             title="Cycle Free Lift timer duration or turn off"
             onClick={onCycleFreeLiftDuration}
           >

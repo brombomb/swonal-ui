@@ -14,6 +14,7 @@ export interface TimedSetSnapshot {
   isOffTonal: boolean;
   progress: number;
   isActiveTimedSet: boolean;
+  completedRunId: number;
 }
 
 export interface TimedSetTickResult {
@@ -62,6 +63,11 @@ export function resolveEffectiveTimedSeconds(
   return freeLiftTimedSeconds != null && freeLiftTimedSeconds > 0 ? Math.round(freeLiftTimedSeconds) : 0;
 }
 
+/** Auto-log reps when a timed set completes: preserve entered/counted reps, otherwise default to 1. */
+export function resolveTimedAutoLogReps(completedReps: number): number {
+  return completedReps > 0 ? Math.round(completedReps) : 1;
+}
+
 export function timedPhaseLabel(
   phase: TimedSetPhase,
   offTonal: boolean,
@@ -102,12 +108,14 @@ export class TimedSetMachine {
   private lastCuedSecond: number | null = null;
   private manualStartedOnTonal = false;
   private manualPaused = false;
+  private autoStartSuppressed = false;
+  private completedRunId = 0;
 
   constructor(defaultCountInSeconds = DEFAULT_COUNT_IN_SECONDS) {
     this.defaultCountInSeconds = defaultCountInSeconds;
   }
 
-  reset(): void {
+  reset(suppressAutoStart = false): void {
     this.phase = 'idle';
     this.countInDeadlineMs = 0;
     this.workDeadlineMs = 0;
@@ -116,6 +124,7 @@ export class TimedSetMachine {
     this.lastCuedSecond = null;
     this.manualStartedOnTonal = false;
     this.manualPaused = false;
+    this.autoStartSuppressed = suppressAutoStart;
   }
 
   syncContext(ownerKey: string | null, targetSeconds: number | null, offTonal: boolean, blocked = false): void {
@@ -130,7 +139,7 @@ export class TimedSetMachine {
       this.ownerKey = ownerKey;
       this.targetSeconds = validDuration;
       this.offTonal = offTonal;
-      this.reset();
+      this.reset(false);
     }
   }
 
@@ -142,6 +151,7 @@ export class TimedSetMachine {
       this.pausedRemainingMs = 0;
       this.lastCuedPhase = null;
       this.lastCuedSecond = null;
+      this.autoStartSuppressed = false;
       if (this.offTonal && useCountInForOffTonal && this.defaultCountInSeconds > 0) {
         this.phase = 'count_in';
         this.countInDeadlineMs = nowMs + this.defaultCountInSeconds * 1000;
@@ -162,6 +172,7 @@ export class TimedSetMachine {
         this.phase = 'completed';
         this.workDeadlineMs = 0;
         this.pausedRemainingMs = 0;
+        this.completedRunId += 1;
         this.manualStartedOnTonal = false;
         this.manualPaused = false;
         this.lastCuedPhase = 'work';
@@ -180,6 +191,7 @@ export class TimedSetMachine {
       this.phase = 'work';
       this.manualStartedOnTonal = !this.offTonal;
       this.manualPaused = false;
+      this.autoStartSuppressed = false;
     }
 
     return { state: this.snapshot(nowMs), cue: 'none', workCompletedNow: false };
@@ -197,6 +209,7 @@ export class TimedSetMachine {
     this.lastCuedSecond = null;
     this.manualStartedOnTonal = false;
     this.manualPaused = false;
+    this.autoStartSuppressed = false;
     return { state: this.snapshot(nowMs), cue: 'final', workCompletedNow: false };
   }
 
@@ -207,6 +220,7 @@ export class TimedSetMachine {
       hardwareConnected: boolean;
       resting: boolean;
       blocked?: boolean;
+      autoStartOffTonal?: boolean;
     },
   ): TimedSetTickResult {
     const duration = this.targetSeconds;
@@ -214,7 +228,33 @@ export class TimedSetMachine {
       return { state: this.snapshot(nowMs), cue: 'none', workCompletedNow: false };
     }
 
-    if (!this.offTonal) {
+    if (this.offTonal) {
+      if (options.resting) {
+        if (this.phase === 'count_in') {
+          this.phase = 'idle';
+          this.countInDeadlineMs = 0;
+          this.lastCuedPhase = null;
+          this.lastCuedSecond = null;
+        }
+      } else if (
+        options.autoStartOffTonal &&
+        this.phase === 'idle' &&
+        !options.weightEnabled &&
+        !this.manualPaused &&
+        !this.autoStartSuppressed
+      ) {
+        this.pausedRemainingMs = 0;
+        this.lastCuedPhase = null;
+        this.lastCuedSecond = null;
+        if (this.defaultCountInSeconds > 0) {
+          this.phase = 'count_in';
+          this.countInDeadlineMs = nowMs + this.defaultCountInSeconds * 1000;
+        } else {
+          this.phase = 'work';
+          this.workDeadlineMs = nowMs + duration * 1000;
+        }
+      }
+    } else {
       if (options.weightEnabled && options.hardwareConnected && !options.resting) {
         if (this.phase === 'idle') {
           this.phase = 'work';
@@ -267,6 +307,7 @@ export class TimedSetMachine {
         this.phase = 'completed';
         this.workDeadlineMs = 0;
         this.pausedRemainingMs = 0;
+        this.completedRunId += 1;
         this.manualStartedOnTonal = false;
         this.manualPaused = false;
         this.lastCuedPhase = 'work';
@@ -293,6 +334,7 @@ export class TimedSetMachine {
         isOffTonal: this.offTonal,
         progress: 1,
         isActiveTimedSet: false,
+        completedRunId: 0,
       };
     }
 
@@ -305,6 +347,7 @@ export class TimedSetMachine {
           isOffTonal: this.offTonal,
           progress: 1,
           isActiveTimedSet: true,
+          completedRunId: 0,
         };
       case 'count_in': {
         const remMs = Math.max(0, this.countInDeadlineMs - nowMs);
@@ -317,6 +360,7 @@ export class TimedSetMachine {
           isOffTonal: this.offTonal,
           progress: Math.max(0, Math.min(1, remMs / totalMs)),
           isActiveTimedSet: true,
+          completedRunId: 0,
         };
       }
       case 'work': {
@@ -330,6 +374,7 @@ export class TimedSetMachine {
           isOffTonal: this.offTonal,
           progress: Math.max(0, Math.min(1, remMs / totalMs)),
           isActiveTimedSet: true,
+          completedRunId: 0,
         };
       }
       case 'paused': {
@@ -342,6 +387,7 @@ export class TimedSetMachine {
           isOffTonal: this.offTonal,
           progress: Math.max(0, Math.min(1, this.pausedRemainingMs / totalMs)),
           isActiveTimedSet: true,
+          completedRunId: 0,
         };
       }
       case 'completed':
@@ -352,6 +398,7 @@ export class TimedSetMachine {
           isOffTonal: this.offTonal,
           progress: 0,
           isActiveTimedSet: true,
+          completedRunId: this.completedRunId,
         };
     }
   }

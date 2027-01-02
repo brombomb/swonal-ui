@@ -238,4 +238,156 @@ class TimedSetTimerTest {
         assertEquals(TimedSetPhase.COMPLETED, afterTick.state.phase)
         assertEquals("0s", afterTick.state.formattedSeconds())
     }
+
+    @Test
+    fun `off-Tonal timed step auto-starts count-in on step activation and after rest finishes`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("step-1", targetSeconds = 20, isOffTonal = true, blocked = false)
+
+        // While rest timer is active, must NOT auto-start
+        val duringRest = controller.tick(
+            nowMs = 1_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = true,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.IDLE, duringRest.state.phase)
+
+        // Rest timer finishes/skips -> immediately starts 8s GET READY count-in
+        val afterRest = controller.tick(
+            nowMs = 2_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.COUNT_IN, afterRest.state.phase)
+        assertEquals("8s", afterRest.state.formattedSeconds())
+        assertEquals("GET READY", afterRest.state.phaseLabel(weightEngaged = false))
+
+        // Advancing to a new off-Tonal timed step with no rest auto-starts immediately
+        controller.syncContext("step-2", targetSeconds = 30, isOffTonal = true, blocked = false)
+        val step2 = controller.tick(
+            nowMs = 15_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.COUNT_IN, step2.state.phase)
+        assertEquals("8s", step2.state.formattedSeconds())
+    }
+
+    @Test
+    fun `off-Tonal auto-start respects pause, skip-reset, engaged weight, and never applies to on-Tonal`() {
+        val controller = TimedSetController(defaultCountInSeconds = 8)
+        controller.syncContext("off-tonal-guards", targetSeconds = 20, isOffTonal = true, blocked = false)
+
+        // Weight engaged -> must NOT auto-start
+        val weightOn = controller.tick(
+            nowMs = 1_000L,
+            weightEnabled = true,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.IDLE, weightOn.state.phase)
+
+        // Skip-reset suppresses auto-start on the same step
+        controller.reset(suppressAutoStart = true)
+        val afterSkipReset = controller.tick(
+            nowMs = 2_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.IDLE, afterSkipReset.state.phase)
+
+        // Manual start -> skip into work -> explicit pause must NOT auto-resume or auto-restart
+        controller.startOrToggle(nowMs = 3_000L)
+        controller.skipCountIn(nowMs = 4_000L)
+        val paused = controller.startOrToggle(nowMs = 6_000L)
+        assertEquals(TimedSetPhase.PAUSED, paused.state.phase)
+        val stillPaused = controller.tick(
+            nowMs = 8_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.PAUSED, stillPaused.state.phase)
+
+        // On-Tonal timed step must NEVER auto-start while weight is off
+        controller.syncContext("on-tonal-step", targetSeconds = 20, isOffTonal = false, blocked = false)
+        val onTonalIdle = controller.tick(
+            nowMs = 10_000L,
+            weightEnabled = false,
+            hardwareConnected = true,
+            resting = false,
+            blocked = false,
+            autoStartOffTonal = true
+        )
+        assertEquals(TimedSetPhase.IDLE, onTonalIdle.state.phase)
+    }
+
+    @Test
+    fun `resolveAutoLogReps defaults to 1 when zero and preserves entered reps`() {
+        assertEquals(1, TimedSetFormat.resolveAutoLogReps(0))
+        assertEquals(1, TimedSetFormat.resolveAutoLogReps(-2))
+        assertEquals(1, TimedSetFormat.resolveAutoLogReps(1))
+        assertEquals(8, TimedSetFormat.resolveAutoLogReps(8))
+    }
+
+    @Test
+    fun `completedRunId increments once per timed completion to guard duplicate logging`() {
+        val controller = TimedSetController(defaultCountInSeconds = 0)
+        controller.syncContext("dup-guard", targetSeconds = 10, isOffTonal = true, blocked = false)
+
+        controller.tick(nowMs = 1_000L, weightEnabled = false, hardwareConnected = true, resting = false, blocked = false, autoStartOffTonal = true)
+        val done1 = controller.tick(nowMs = 11_000L, weightEnabled = false, hardwareConnected = true, resting = false, blocked = false, autoStartOffTonal = true)
+        assertEquals(TimedSetPhase.COMPLETED, done1.state.phase)
+        assertEquals(1L, done1.state.completedRunId)
+
+        // Subsequent ticks on the same completed run keep the exact same completedRunId
+        val doneRepeat = controller.tick(nowMs = 12_000L, weightEnabled = false, hardwareConnected = true, resting = false, blocked = false, autoStartOffTonal = true)
+        assertEquals(TimedSetPhase.COMPLETED, doneRepeat.state.phase)
+        assertEquals(1L, doneRepeat.state.completedRunId)
+    }
+
+    @Test
+    fun `activity_kiosk timed primary and skip buttons prevent wrapping and maintain touch targets`() {
+        val layoutFile = java.io.File("src/main/res/layout/activity_kiosk.xml").let { f ->
+            if (f.exists()) f else java.io.File("app/src/main/res/layout/activity_kiosk.xml")
+        }
+        assertTrue(layoutFile.exists(), "Expected activity_kiosk.xml at ${layoutFile.absolutePath}")
+        val xml = layoutFile.readText()
+
+        fun blockFor(id: String): String {
+            val start = xml.indexOf("android:id=\"@+id/$id\"")
+            assertTrue(start >= 0, "Missing view $id in activity_kiosk.xml")
+            val end = xml.indexOf("/>", start)
+            assertTrue(end > start, "Malformed view block for $id")
+            return xml.substring(start, end)
+        }
+
+        val skipBlock = blockFor("btnTimedSkip")
+        assertTrue(skipBlock.contains("android:maxLines=\"1\""), "btnTimedSkip must have maxLines=1")
+        assertTrue(skipBlock.contains("android:ellipsize=\"none\""), "btnTimedSkip must have ellipsize=none")
+        assertTrue(skipBlock.contains("android:minWidth=\"72dp\""), "btnTimedSkip must have generous minWidth")
+        assertTrue(skipBlock.contains("android:paddingHorizontal=\"14dp\""), "btnTimedSkip must have paddingHorizontal=14dp")
+
+        val primaryBlock = blockFor("btnTimedPrimary")
+        assertTrue(primaryBlock.contains("android:maxLines=\"1\""), "btnTimedPrimary must have maxLines=1")
+        assertTrue(primaryBlock.contains("android:layout_height=\"48dp\""), "btnTimedPrimary must be >= 48dp tall")
+        assertTrue(primaryBlock.contains("android:minWidth=\"88dp\""), "btnTimedPrimary must have minWidth=88dp")
+        assertTrue(primaryBlock.contains("android:paddingHorizontal=\"16dp\""), "btnTimedPrimary must have paddingHorizontal=16dp")
+    }
 }

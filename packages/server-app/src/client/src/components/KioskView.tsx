@@ -2026,6 +2026,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 onSkip={swonal.skipTimedSet}
                 freeLiftDuration={currentStep ? undefined : swonal.freeLiftTimedSeconds}
                 onCycleFreeLiftDuration={currentStep ? undefined : swonal.cycleFreeLiftTimedSeconds}
+                accentTextColor={accentTextColor}
               />
             )}
           </div>
