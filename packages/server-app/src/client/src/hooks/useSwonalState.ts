@@ -2108,6 +2108,7 @@ export function useSwonalState() {
       ws.onclose = () => {
         if (wsRef.current !== ws) return;
         reconnecting = true;
+        prevConfirmedWeightEnabledRef.current = null;
         setRestSnapshotReady(false);
         setWsConnected(false);
         declarationLinkUpRef.current = false;

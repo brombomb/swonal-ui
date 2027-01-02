@@ -341,10 +341,8 @@ export async function createSwonalServer(
     },
   };
 
-  const prevConfirmedWeightEngaged: Record<'daemon' | 'kiosk_sync', boolean> = {
-    daemon: false,
-    kiosk_sync: false,
-  };
+  let prevConfirmedWeightEngaged: boolean | null = null;
+  let lastTelemetrySource: 'daemon' | 'kiosk_sync' | null = null;
 
   const cancelRestIfWeightEngaged = (
     source: 'daemon' | 'kiosk_sync',
@@ -353,9 +351,10 @@ export async function createSwonalServer(
     const engaged =
       typeof frame.weight_enabled === 'boolean' ? frame.weight_enabled : frame.device_enabled === true;
     const confirmedEngaged = engaged && frame.held_press_confirming !== true;
-    const wasConfirmedEngaged = prevConfirmedWeightEngaged[source];
-    prevConfirmedWeightEngaged[source] = confirmedEngaged;
-    if (!wasConfirmedEngaged && confirmedEngaged) {
+    const wasConfirmedEngaged = prevConfirmedWeightEngaged;
+    prevConfirmedWeightEngaged = confirmedEngaged;
+    lastTelemetrySource = source;
+    if (wasConfirmedEngaged === false && confirmedEngaged) {
       sessionCoordinator.clearRestTimerIfActive();
     }
   };
@@ -803,7 +802,10 @@ export async function createSwonalServer(
         daemonConnected = false;
         daemonLinkId = null;
         commandDaemon.reset();
-        prevConfirmedWeightEngaged.daemon = false;
+        if (lastTelemetrySource === 'daemon') {
+          prevConfirmedWeightEngaged = null;
+          lastTelemetrySource = null;
+        }
         daemonWs = null;
         // A load forwarded on that link is never answered on the next one.
         loadAckRoutes.clear();
@@ -1293,8 +1295,9 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       tonalSyncClients.delete(client);
-      if (tonalSyncClients.size === 0) {
-        prevConfirmedWeightEngaged.kiosk_sync = false;
+      if (tonalSyncClients.size === 0 && lastTelemetrySource === 'kiosk_sync') {
+        prevConfirmedWeightEngaged = null;
+        lastTelemetrySource = null;
       }
       broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     });

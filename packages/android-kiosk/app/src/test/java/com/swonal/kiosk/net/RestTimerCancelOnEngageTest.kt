@@ -280,15 +280,21 @@ class RestTimerCancelOnEngageTest {
         repo.addRestSeconds(60)
         val endsAt = repo.localEngine.getSessionState().restTimerEndsAt
         assertNotNull(endsAt)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.restSecondsRemaining <= 0) delay(20) }
 
-        // Subsequent already-engaged frames must not cancel the preserved rest timer.
+        // Subsequent already-engaged frames must not cancel or hide the preserved rest timer.
         repo.handleLocalTelemetryFrame(
             TelemetryFrame(weightEnabled = true, repCount = 1, heldPressConfirming = false)
         )
         repo.handleLocalTelemetryFrame(
             TelemetryFrame(weightEnabled = true, repCount = 2, heldPressConfirming = false)
         )
+        delay(350)
         assertEquals(endsAt, repo.localEngine.getSessionState().restTimerEndsAt)
+        assertTrue(
+            repo.uiStateFlow.value.restSecondsRemaining > 0,
+            "rest timer started while engaged must stay visible (restSecondsRemaining > 0)"
+        )
     }
 
     @Test

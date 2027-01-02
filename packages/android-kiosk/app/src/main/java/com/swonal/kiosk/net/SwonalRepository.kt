@@ -4624,13 +4624,7 @@ class SwonalRepository(
             while (isActive) {
                 tickInterval()
                 val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
-                val weightEngaged = isConfirmedWeightEngaged()
-                if (weightEngaged && endsAt != null && endsAt <= System.currentTimeMillis()) {
-                    cancelRestTimerIfActive()
-                }
-                val remaining = if (weightEngaged) {
-                    0
-                } else if (frozenRest > 0) {
+                val remaining = if (frozenRest > 0) {
                     frozenRest
                 } else if (endsAt != null) {
                     val diff = endsAt - System.currentTimeMillis()
@@ -4638,14 +4632,14 @@ class SwonalRepository(
                 } else {
                     0
                 }
-                if (endsAt == null || weightEngaged) {
+                if (endsAt == null) {
                     prevRestCountdown = 0
                 }
                 if (remaining != _uiStateFlow.value.restSecondsRemaining) {
                     _uiStateFlow.update { it.copy(restSecondsRemaining = remaining) }
-                    if (!weightEngaged && remaining in 1..3 && remaining < prevRestCountdown) {
+                    if (remaining in 1..3 && remaining < prevRestCountdown) {
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
-                    } else if (!weightEngaged && remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
+                    } else if (remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
                         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
                         localEngine.setRestTimer(null)
                         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
@@ -4706,23 +4700,6 @@ class SwonalRepository(
     fun isWeightCurrentlyEngaged(): Boolean {
         if (_telemetryFlow.value.weightEnabled) return true
         if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
-        val now = monotonicNowMs()
-        val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
-            localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)
-        if (localFresh) return true
-        val serverTelemetryLive = (now - lastServerTelemetryAtMs) in 0L..500L
-        return localDaemon.connected.value || !serverTelemetryLive
-    }
-
-    /**
-     * Same engagement check as [isWeightCurrentlyEngaged] for rest-timer display, excluding a
-     * refused handle-press latch (`heldPressConfirming`) so countdown completion is not suppressed.
-     */
-    private fun isConfirmedWeightEngaged(): Boolean {
-        val shown = _telemetryFlow.value
-        if (shown.weightEnabled && !shown.heldPressConfirming) return true
-        val local = localDaemon.lastLocalTelemetry.value
-        if (local == null || !local.weightEnabled || local.heldPressConfirming) return false
         val now = monotonicNowMs()
         val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
             localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)

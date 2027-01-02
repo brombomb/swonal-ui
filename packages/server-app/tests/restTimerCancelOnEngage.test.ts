@@ -215,6 +215,12 @@ describe('Rest timer auto-cancellation on weight engage and set start', () => {
     it('cancels active rest timer when paired kiosk sync telemetry reports weight_enabled=true', async () => {
       const kioskSync = await openClient(srv, '/ws/sync');
       try {
+        kioskSync.ws.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, target_weight_lb: 50 }));
+        await until('kiosk sync disengaged frame', () =>
+          browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === false && m.target_weight_lb === 50)
+        );
+        browser.got.length = 0;
+
         sessionCoordinator.setRestTimer(Date.now() + 60_000);
         await until('active rest broadcast', () =>
           browser.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt !== null)
@@ -230,6 +236,63 @@ describe('Rest timer auto-cancellation on weight engage and set start', () => {
         expect(sessionCoordinator.getState().restTimerEndsAt).toBeNull();
       } finally {
         kioskSync.ws.close();
+        await until('kiosk sync closed', () =>
+          browser.got.some((m) => m.type === 'tonal_sync_status' && m.connected === false)
+        );
+      }
+    });
+
+    it('preserves rest timer across daemon-to-kiosk handoff and kiosk reconnect while already engaged', async () => {
+      // Ensure daemon is the active source and reports engaged weight.
+      daemonFrame({ weight_enabled: false, target_weight_lb: 45 });
+      await until('daemon disengaged', () =>
+        browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === false && m.target_weight_lb === 45)
+      );
+      daemonFrame({ weight_enabled: true, target_weight_lb: 45 });
+      await until('daemon engaged', () =>
+        browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true && m.target_weight_lb === 45)
+      );
+      browser.got.length = 0;
+
+      // Start a rest timer while weight is already engaged.
+      const endsAt = Date.now() + 60_000;
+      sessionCoordinator.setRestTimer(endsAt);
+      await until('active rest broadcast', () =>
+        browser.got.some((m) => m.type === 'session_state' && (m.state as { restTimerEndsAt: number | null }).restTimerEndsAt === endsAt)
+      );
+      browser.got.length = 0;
+
+      // Handoff to kiosk_sync while weight stays engaged must not cancel the rest timer.
+      const kioskSync1 = await openClient(srv, '/ws/sync');
+      try {
+        kioskSync1.ws.send(JSON.stringify({ type: 'telemetry', weight_enabled: true, target_weight_lb: 55 }));
+        await until('kiosk sync handoff engaged frame', () =>
+          browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true && m.target_weight_lb === 55)
+        );
+        expect(sessionCoordinator.getState().restTimerEndsAt).toBe(endsAt);
+        expect(browser.got.filter((m) => m.type === 'session_state')).toHaveLength(0);
+      } finally {
+        kioskSync1.ws.close();
+      }
+      await until('kiosk sync disconnected', () =>
+        browser.got.some((m) => m.type === 'tonal_sync_status' && m.connected === false)
+      );
+      browser.got.length = 0;
+
+      // Reconnecting kiosk_sync while weight is still engaged establishes unknown->true history without cancelling.
+      const kioskSync2 = await openClient(srv, '/ws/sync');
+      try {
+        kioskSync2.ws.send(JSON.stringify({ type: 'telemetry', weight_enabled: true, target_weight_lb: 60 }));
+        await until('kiosk sync reconnect engaged frame', () =>
+          browser.got.some((m) => m.type === 'telemetry' && m.weight_enabled === true && m.target_weight_lb === 60)
+        );
+        expect(sessionCoordinator.getState().restTimerEndsAt).toBe(endsAt);
+        expect(browser.got.filter((m) => m.type === 'session_state')).toHaveLength(0);
+      } finally {
+        kioskSync2.ws.close();
+        await until('kiosk sync 2 closed', () =>
+          browser.got.some((m) => m.type === 'tonal_sync_status' && m.connected === false)
+        );
       }
     });
 
