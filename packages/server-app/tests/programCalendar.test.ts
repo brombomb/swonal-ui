@@ -4,7 +4,9 @@ import {
   civilDayOfMonth,
   dayMs,
   localDay,
+  programDayTabAriaLabel,
   programSlotDateLabel,
+  programUpcomingOptionLabel,
   programWeekCount,
   programWeekDays,
   programWeekdayDateLabel,
@@ -119,4 +121,31 @@ it('computes week counts and clamps page lookup for today and shifted dates', ()
   expect(programWeekPageForDay(start, start + 7, totalPages)).toBe(1);
   expect(programWeekPageForDay(start, start - 5, totalPages)).toBe(0);
   expect(programWeekPageForDay(start, start + 99, totalPages)).toBe(4);
+});
+
+it('includes month and workout number in upcoming workout option labels so repeated routines on different dates stay distinct', () => {
+  const feb1 = Date.UTC(2027, 1, 1) / dayMs; // Mon, Feb 1, 2027
+  const mar1 = Date.UTC(2027, 2, 1) / dayMs; // Mon, Mar 1, 2027
+  const optA = programUpcomingOptionLabel(0, feb1, 'Upper Push', 'en-US');
+  const optB = programUpcomingOptionLabel(12, mar1, 'Upper Push', 'en-US');
+  expect(optA).toBe('Workout 1 · Mon, Feb 1 · Upper Push');
+  expect(optB).toBe('Workout 13 · Mon, Mar 1 · Upper Push');
+  expect(optA).not.toBe(optB);
+  expect(programUpcomingOptionLabel(3, undefined, 'Legs', 'en-US')).toBe('Workout 4 · Legs');
+});
+
+it('exposes completed, scheduled, and rest status in calendar day tab accessible labels', () => {
+  const day = Date.UTC(2026, 11, 30) / dayMs; // Wed, Dec 30, 2026
+  expect(programDayTabAriaLabel(day, { isToday: false, hasWorkout: true, allDone: true }, 'en-US')).toBe(
+    'Wed, Dec 30, workout completed',
+  );
+  expect(programDayTabAriaLabel(day, { isToday: true, hasWorkout: true, allDone: true }, 'en-US')).toBe(
+    'Today, Wed, Dec 30, workout completed',
+  );
+  expect(programDayTabAriaLabel(day, { isToday: false, hasWorkout: true, allDone: false }, 'en-US')).toBe(
+    'Wed, Dec 30, workout scheduled',
+  );
+  expect(programDayTabAriaLabel(day, { isToday: false, hasWorkout: false, allDone: false }, 'en-US')).toBe(
+    'Wed, Dec 30, rest',
+  );
 });

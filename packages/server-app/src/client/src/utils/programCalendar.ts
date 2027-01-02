@@ -53,6 +53,33 @@ export function programSlotDateLabel(civilDay: number, today: number, locale?: s
   return stamp;
 }
 
+/** Option label for an upcoming workout slot, including month and workout number so repeated routines remain distinguishable. */
+export function programUpcomingOptionLabel(
+  slotIndex: number,
+  scheduledDate: number | null | undefined,
+  routineName?: string,
+  locale?: string,
+): string {
+  const workoutNum = `Workout ${slotIndex + 1}`;
+  const prefix =
+    scheduledDate != null ? `${workoutNum} · ${programFullDateLabel(scheduledDate, locale)}` : workoutNum;
+  return routineName ? `${prefix} · ${routineName}` : prefix;
+}
+
+/** Accessible label for a program calendar day tab, exposing today, date, and completion/scheduled/rest status. */
+export function programDayTabAriaLabel(
+  civilDay: number,
+  options: { isToday: boolean; hasWorkout: boolean; allDone: boolean },
+  locale?: string,
+): string {
+  const status = options.allDone
+    ? 'workout completed'
+    : options.hasWorkout
+      ? 'workout scheduled'
+      : 'rest';
+  return `${options.isToday ? 'Today, ' : ''}${programFullDateLabel(civilDay, locale)}, ${status}`;
+}
+
 /** Total 7-day pages covering authored weeks, shifted sessions, and extra workouts. */
 export function programWeekCount(
   startDay: number,

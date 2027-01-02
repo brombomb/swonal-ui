@@ -9,11 +9,12 @@ import {
   civilDayOfMonth,
   dayMs,
   localDay,
+  programDayTabAriaLabel,
   programFullDateLabel,
   programSlotDateLabel,
+  programUpcomingOptionLabel,
   programWeekCount,
   programWeekDays,
-  programWeekdayDateLabel,
   programWeekPageForDay,
   weekdayShortName,
   type ProgramHistory,
@@ -240,8 +241,7 @@ function RunControls({
               (id, i) =>
                 i >= plan.completed && (
                   <option key={i} value={i}>
-                    {scheduledDates[i] != null ? programWeekdayDateLabel(scheduledDates[i]) : `Workout ${i + 1}`} ·{' '}
-                    {templates.get(id)?.name}
+                    {programUpcomingOptionLabel(i, scheduledDates[i], templates.get(id)?.name)}
                   </option>
                 ),
             )}
@@ -446,7 +446,7 @@ function WeeklyCalendar({
               type="button"
               role="tab"
               aria-selected={isSelected}
-              aria-label={`${isToday ? 'Today, ' : ''}${label(date)}${hasWorkout ? ', workout scheduled' : ', rest'}`}
+              aria-label={programDayTabAriaLabel(date, { isToday, hasWorkout, allDone })}
               onClick={() => setSelectedDay(date)}
               className="elevated-pill rounded-xl px-1 py-2 min-h-14 flex flex-col items-center justify-center text-center border transition-colors"
               style={
