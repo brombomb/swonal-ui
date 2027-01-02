@@ -3,6 +3,7 @@ import { Award, CheckCircle2, Clock, Download, Flame, Layers, Trophy, X } from '
 import { WorkoutSummaryData } from '../types';
 import { formatDisplayWeight, getContrastTextColor, WeightUnit } from '../utils/units';
 import { shownWeight, totalSuffix } from '../utils/barWeight';
+import { formatTut } from '../utils/timeUnderTension';
 
 interface PostWorkoutSummaryModalProps {
   summary: WorkoutSummaryData | null;
@@ -129,6 +130,11 @@ export const PostWorkoutSummaryModal: React.FC<PostWorkoutSummaryModalProps> = (
           <p className="text-2xl font-black font-mono tabular-nums">
             {formatDuration(summary.durationSeconds)}
           </p>
+          {formatTut(summary.totalTutSeconds) && (
+            <p className="text-xs opacity-65 font-mono tabular-nums">
+              {formatTut(summary.totalTutSeconds)} TUT
+            </p>
+          )}
         </div>
 
         <div className="elevated-pill rounded-2xl p-4">

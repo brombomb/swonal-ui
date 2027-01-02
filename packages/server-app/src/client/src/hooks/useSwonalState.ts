@@ -31,6 +31,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
+import { TimeUnderTensionTracker, sumTutSeconds } from '../utils/timeUnderTension';
 import { isWorkoutScreenPrefs, WorkoutScreenPrefs, WorkoutScreenSaver } from '../utils/workoutScreen';
 import {
   AccessoryDeclaration,
@@ -320,6 +321,7 @@ function buildWorkoutSummary(
     totalVolumeLb: Math.round(session.totalVolume),
     totalSets: loggedSetCount(logs),
     totalReps,
+    totalTutSeconds: sumTutSeconds(logs),
     avgRpe,
     prsHit,
     muscleBreakdown,
@@ -865,6 +867,7 @@ export function useSwonalState() {
   // COMPLETED REPS for the current set. Unlike telemetry.rep_count it is kept after the weight
   // turns off (the V1 board zeroes its counter in that frame) until the set is logged.
   const setRepTrackerRef = useRef(new SetRepTracker());
+  const tutTrackerRef = useRef(new TimeUnderTensionTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
   // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
@@ -901,6 +904,7 @@ export function useSwonalState() {
   /** Start the next set's rep count at 0 (set logged, reps reset, workout ended, exercise changed). */
   const resetSetReps = useCallback(() => {
     setRepTrackerRef.current.reset();
+    tutTrackerRef.current.reset();
     publishSetReps(setRepTrackerRef.current.setReps);
     setSetGeneration(setRepTrackerRef.current.generation);
   }, [publishSetReps]);
@@ -1840,6 +1844,7 @@ export function useSwonalState() {
               Math.abs(prev.right_cable.velocity - frame.right_cable.velocity) >= 0.2;
 
             const now = Date.now();
+            tutTrackerRef.current.recordTelemetry(frame.weight_enabled, performance.now());
             liveTelemetryListenersRef.current.forEach((cb) => cb(frame));
             if (discreteChanged || (cableChanged && now - lastTelemetryCommitMsRef.current >= 250)) {
               telemetryRef.current = frame;
@@ -2806,6 +2811,9 @@ export function useSwonalState() {
       // Off the Tonal: the step's own weight (the one picked up); the motor only had its lowest. Worked out once, for
       // the log and the workout summary's PR alike.
       const loggedWeight = loggedWeightLb(activeExercise, currentStep, telemetry.target_weight_lb);
+      const timeUnderTensionSec = isOffTonal(activeExercise)
+        ? null
+        : tutTrackerRef.current.elapsedSeconds();
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2818,6 +2826,7 @@ export function useSwonalState() {
           modifierPct: isOffTonal(activeExercise) ? 0 : telemetry.modifier_pct,
           weightLb: loggedWeight,
           repsCompleted,
+          ...(timeUnderTensionSec != null ? { timeUnderTensionSec } : {}),
           rpe: rpe ?? null,
           // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
           ...restFieldForStep(currentStep),

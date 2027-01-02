@@ -104,7 +104,7 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
                sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")},
-               $LIGHTER_REPS_SQL, sl.side
+               $LIGHTER_REPS_SQL, sl.side, sl.time_under_tension_sec
         $OWN_SETS
           AND sl.session_id = ?
         ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
@@ -128,7 +128,8 @@ internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sess
                 volumeLb = s.getDouble(10),
                 timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11)),
                 assistedReps = s.getInt(12),
-                side = getNullableInt(s, 13)?.takeIf { it == 1 || it == 2 }
+                side = getNullableInt(s, 13)?.takeIf { it == 1 || it == 2 },
+                timeUnderTensionSec = getNullableInt(s, 14)
             )
         }
         out

@@ -12,6 +12,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TimeUnderTensionTracker
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutLayoutCodec
 import com.swonal.kiosk.util.IsoTime
@@ -382,7 +383,7 @@ suspend fun SwonalDatabase.updateFriendLastSeen(userId: String, pubkeyHex: Strin
 private const val SET_LOG_SYNC_COLUMNS =
     "id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, " +
         "timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index, side, " +
-        "CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END, deleted_at_ms, assisted_reps, assisted_volume_lb"
+        "CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END, deleted_at_ms, assisted_reps, assisted_volume_lb, time_under_tension_sec"
 
 private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLogSyncRecord {
     val plan = readSetPlan(s, 12)
@@ -393,7 +394,8 @@ private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLo
         targetReps = plan.targetReps, targetWeightLb = plan.targetWeightLb,
         blockIndex = plan.blockIndex, stepIndex = plan.stepIndex, side = plan.side,
         userId = getNullableText(s, 17), deletedAtMs = getNullableLong(s, 18), revisionMs = s.getLong(11),
-        assistedReps = getNullableInt(s, 19), assistedVolumeLb = getNullableDouble(s, 20)
+        assistedReps = getNullableInt(s, 19), assistedVolumeLb = getNullableDouble(s, 20),
+        timeUnderTensionSec = getNullableInt(s, 21)
     )
 }
 
@@ -1399,10 +1401,10 @@ suspend fun SwonalDatabase.applyPulledSync(
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id, user_id_inferred,
-                deleted_at_ms, target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb
+                deleted_at_ms, target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb, time_under_tension_sec
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
                 COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)), ?13 IS NULL,
-                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
             ON CONFLICT(id) DO UPDATE SET
                 user_id = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
                         AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
@@ -1424,6 +1426,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             if (assistedReps != null) s.bindInt(20, assistedReps) else s.bindNull(20)
             val assistedVolumeLb = SetVolume.storedAssistedVolumeLb(assistedReps, sl.assistedVolumeLb)
             if (assistedVolumeLb != null) s.bindDouble(21, assistedVolumeLb) else s.bindNull(21)
+            val tutSec = TimeUnderTensionTracker.sanitizeSeconds(sl.timeUnderTensionSec)
+            if (tutSec != null) s.bindInt(22, tutSec) else s.bindNull(22)
             s.step()
         }
         HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)

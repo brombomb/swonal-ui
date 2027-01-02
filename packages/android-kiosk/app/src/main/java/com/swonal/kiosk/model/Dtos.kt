@@ -445,6 +445,8 @@ data class SetLog(
     /** Lighter reps an assist gave the set, apart from [repsCompleted] ([SetVolume]); null = not measured. */
     val assistedReps: Int? = null,
     val assistedVolumeLb: Double? = null,
+    /** Active Time Under Tension (seconds) accumulated while weight was engaged during the set. */
+    val timeUnderTensionSec: Int? = null,
     /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
     val targetReps: Int? = null,
     val targetWeightLb: Double? = null,

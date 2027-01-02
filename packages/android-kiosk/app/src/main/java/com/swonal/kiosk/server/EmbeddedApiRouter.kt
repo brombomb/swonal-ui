@@ -33,6 +33,7 @@ import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.model.TimeUnderTensionTracker
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.RoutineStep
 import com.swonal.kiosk.model.SetPlan
@@ -1086,7 +1087,13 @@ class EmbeddedApiRouter(
                 // or not a whole count = not measured. Out-of-range values are clamped like repsCompleted (SetVolume),
                 // where server-app answers 400.
                 assistedReps = (b["assistedReps"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it % 1.0 == 0.0 }?.toInt(),
-                assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull
+                assistedVolumeLb = (b["assistedVolumeLb"] as? JsonPrimitive)?.doubleOrNull,
+                timeUnderTensionSec = (b["timeUnderTensionSec"] as? JsonPrimitive)
+                    ?.takeUnless { it.isString }
+                    ?.doubleOrNull
+                    ?.takeIf { it.isFinite() && it % 1.0 == 0.0 }
+                    ?.toInt()
+                    ?.let { TimeUnderTensionTracker.sanitizeSeconds(it) }
             )
             kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
             logged

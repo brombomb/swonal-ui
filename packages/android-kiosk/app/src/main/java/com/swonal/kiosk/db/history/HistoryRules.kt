@@ -57,7 +57,9 @@ data class HistorySet(
     /** Lighter reps an assist gave the set, apart from [reps], as [LIGHTER_REPS_SQL] counts them; 0 when none or not measured (older sets). */
     val assistedReps: Int = 0,
     /** Side 1 or 2 of a one-side move's set (set_logs.side); null for any other set. */
-    val side: Int? = null
+    val side: Int? = null,
+    /** Active Time Under Tension (seconds) accumulated while weight was engaged; null when not measured. */
+    val timeUnderTensionSec: Int? = null
 )
 
 data class HistoryTotals(

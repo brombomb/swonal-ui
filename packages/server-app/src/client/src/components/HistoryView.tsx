@@ -4,6 +4,7 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { formatDisplayWeight, getContrastTextColor } from '../utils/units';
 import { isBarExerciseId, shownWeight, totalSuffix } from '../utils/barWeight';
+import { formatTut, sumTutSeconds } from '../utils/timeUnderTension';
 
 interface HistoryViewProps {
   swonal: ReturnType<typeof useSwonalState>;
@@ -184,7 +185,9 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
             </p>
           ) : (
             <div className="space-y-2.5">
-              {sessions.slice(0, 15).map((s) => (
+              {sessions.slice(0, 15).map((s) => {
+                const tutLabel = formatTut(sumTutSeconds(s.setLogs));
+                return (
                 <div
                   key={s.id}
                   className="elevated-pill rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
@@ -196,7 +199,7 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
                         {s.template?.name ?? 'Free Lift Session'}
                       </p>
                       <p className="text-xs opacity-65">
-                        {new Date(s.startedAt).toLocaleDateString()} • {s.setLogs?.length ?? 0} sets
+                        {new Date(s.startedAt).toLocaleDateString()} • {s.setLogs?.length ?? 0} sets{tutLabel ? ` • ${tutLabel} TUT` : ''}
                       </p>
                     </div>
                   </div>
@@ -204,7 +207,8 @@ export const HistoryView: React.FC<HistoryViewProps> = ({ swonal }) => {
                     {formatDisplayWeight(s.totalVolume ?? 0, activeUnit)} {activeUnit}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
