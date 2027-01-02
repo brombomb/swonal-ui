@@ -155,7 +155,7 @@ describe('expect_accessory with a daemon link', () => {
           type: 'error',
           code: 'INVALID',
           command: 'expect_accessory',
-          message: 'Invalid accessory: expected one of HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT or null',
+          message: 'Invalid accessory: expected one of HANDLES, BAR, ROPE, ANKLE_STRAPS, PILATES_LOOPS, BODYWEIGHT or null',
         },
       ]);
       expect(other.got.some((m) => m.type === 'error')).toBe(false);

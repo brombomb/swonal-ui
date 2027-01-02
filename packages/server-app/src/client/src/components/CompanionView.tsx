@@ -79,6 +79,7 @@ import {
   WorkoutTemplate,
 } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
+import { accessoryLabel } from '../utils/accessoryLabels';
 import {
   isOneSideMove,
   itemIsPerSide,
@@ -1526,7 +1527,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 }`}
               >
                 <span>
-                  {activeAccessory ?? activeExercise.accessory} • {target}
+                  {accessoryLabel(activeAccessory ?? activeExercise.accessory)} • {target}
                 </span>
                 <Info size={12} />
               </button>
@@ -3089,7 +3090,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     className="elevated-pill px-1.5 py-1 rounded-lg text-xs font-mono"
                                   >
                                     {/* Shown in the label, not only the tooltip, so touch screens see it too. */}
-                                    <option value="">Default ({ex.accessory.toUpperCase()})</option>
+                                    <option value="">Default ({accessoryLabel(ex.accessory.toUpperCase())})</option>
                                     {SELECTABLE_ACCESSORIES.map((acc) => (
                                       <option key={acc} value={acc}>
                                         {acc}
@@ -3285,7 +3286,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                   >
                                     <span className="truncate">{ex.name}</span>
                                     <span className="flex items-center gap-1 shrink-0 text-[10px] opacity-65">
-                                      <span>{ex.accessory}</span>
+                                      <span>{accessoryLabel(ex.accessory)}</span>
                                       <Plus size={12} style={{ color: 'var(--accent-ink)' }} />
                                     </span>
                                   </button>

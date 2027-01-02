@@ -31,6 +31,7 @@ class BarWeightTest {
         assertFalse(BarWeight.isBarMove(ex(accessory = "HANDLES")))
         assertFalse(BarWeight.isBarMove(ex(accessory = "ROPE")))
         assertFalse(BarWeight.isBarMove(ex(accessory = "ANKLE_STRAPS")))
+        assertFalse(BarWeight.isBarMove(ex(accessory = "PILATES_LOOPS")))
         assertFalse(BarWeight.isBarMove(ex(accessory = "BODYWEIGHT")))
         assertFalse(BarWeight.isBarMove(ex(accessory = "")))
         assertFalse(BarWeight.isBarMove(ex(accessory = "STRAIGHT_BAR")))

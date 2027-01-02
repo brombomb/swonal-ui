@@ -88,8 +88,9 @@ describe('MCP resistance mode guidance', () => {
       expect(item.targetWeightLb.description).toMatch(/always send the per-arm number/);
       expect(item.targetWeightLb.description).not.toMatch(/not per arm/);
       expect(item.accessory.description).toMatch(/ANKLE_STRAPS/);
-      // An item override wins even for ankle-strap and bodyweight moves (both engines' resolvers).
-      expect(item.accessory.description).toMatch(/ankle-strap and bodyweight moves included/);
+      expect(item.accessory.description).toMatch(/PILATES_LOOPS/);
+      // An item override wins even for ankle-strap, pilates-loop and bodyweight moves (both engines' resolvers).
+      expect(item.accessory.description).toMatch(/ankle-strap, pilates-loop and bodyweight moves included/);
       expect(item.accessory.description).not.toMatch(/those exercises keep their own/);
       // A left-out unit is the lifter's setting, not LB.
       const unit = (tool!.inputSchema as JsonSchema).properties!.unit;

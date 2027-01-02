@@ -5,7 +5,7 @@ export type ExercisePlace = NonNullable<Exercise['place']>;
 export type ExerciseTracking = NonNullable<Exercise['tracking']>;
 
 /** The Admin "Add Custom Exercise" form's attachment choices (BODYWEIGHT: a move with no Tonal attachment). */
-export const CUSTOM_EXERCISE_ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'BODYWEIGHT'];
+export const CUSTOM_EXERCISE_ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'PILATES_LOOPS', 'BODYWEIGHT'];
 
 export const PLACE_LABELS: Record<ExercisePlace, string> = {
   tonal: 'On the Tonal',

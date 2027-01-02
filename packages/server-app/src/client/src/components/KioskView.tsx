@@ -1863,7 +1863,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             )}
 
             {/* Consolidated Attachment Selector */}
-            <div className="w-full grid grid-cols-4 gap-2">
+            <div className="w-full grid grid-cols-5 gap-2">
               {ATTACHMENT_BUTTONS.map((acc) => {
                 const active = telemetry.accessory === acc;
                 return (
@@ -1871,7 +1871,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     key={acc}
                     type="button"
                     onClick={() => setAccessory(acc)}
-                    className={`min-h-14 px-2 rounded-xl font-mono text-xs font-black text-center ${
+                    className={`min-h-14 px-1.5 rounded-xl font-mono text-xs font-black text-center whitespace-nowrap ${
                       active ? 'border-2' : 'elevated-pill opacity-75 hover:opacity-100'
                     }`}
                     style={
@@ -2964,7 +2964,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 onChange={(e) => setAccessoryFilter(e.target.value)}
                 className="elevated-pill px-3 py-2.5 rounded-xl text-sm font-semibold"
               >
-                {['ALL', 'HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'BODYWEIGHT'].map((acc) => (
+                {['ALL', 'HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'PILATES_LOOPS', 'BODYWEIGHT'].map((acc) => (
                   <option key={acc} value={acc}>
                     {acc === 'ALL' ? 'All Accessories' : accessoryLabel(acc)}
                   </option>

@@ -1063,6 +1063,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnAccBar,
             binding.btnAccRope,
             binding.btnAccStraps,
+            binding.btnAccLoops,
             binding.tvModifierModeLabel,
             binding.btnModifierMinus,
             binding.tvModifierValue,
@@ -1331,6 +1332,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnAccBar.setOnClickListener { confirmAttachment("BAR") }
         binding.btnAccRope.setOnClickListener { confirmAttachment("ROPE") }
         binding.btnAccStraps.setOnClickListener { confirmAttachment(AccessoryCatalog.ANKLE_STRAPS) }
+        binding.btnAccLoops.setOnClickListener { confirmAttachment(AccessoryCatalog.PILATES_LOOPS) }
 
         // Docked Stepper & Form Demo Row
         binding.btnPrevExercise.setOnClickListener { repo.stepRoutine(-1) }
@@ -1607,6 +1609,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnAccBar,
             binding.btnAccRope,
             binding.btnAccStraps,
+            binding.btnAccLoops,
             binding.btnPrevExercise,
             binding.btnNextExercise,
             binding.btnCloseFormDemo,
@@ -3216,7 +3219,8 @@ class MainActivity : AppCompatActivity() {
             "HANDLES" to binding.btnAccHandles,
             "BAR" to binding.btnAccBar,
             "ROPE" to binding.btnAccRope,
-            AccessoryCatalog.ANKLE_STRAPS to binding.btnAccStraps
+            AccessoryCatalog.ANKLE_STRAPS to binding.btnAccStraps,
+            AccessoryCatalog.PILATES_LOOPS to binding.btnAccLoops
         )
         mapping.forEach { (acc, view) ->
             // Only the attachment that is actually selected is highlighted. The exercise's

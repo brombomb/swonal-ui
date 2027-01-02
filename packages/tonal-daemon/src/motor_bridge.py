@@ -40,7 +40,7 @@ logger = logging.getLogger("tonal-daemon.motor")
 
 # What the kiosk/companion says is attached; the Tonal does not detect attachments. It only
 # changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
-VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
+VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "PILATES_LOOPS", "BODYWEIGHT"}
 # A combined profile ("chains+burnout", see src/profile_modes.py) is its weight mode's profile
 # with the assist's flags (and, for Burnout, drop set's unknown_06/unknown_08) added
 # (ResistanceProfile.for_mode's assist): base, modifier, cap and peak are the weight mode's.
@@ -5894,7 +5894,7 @@ class MotorBridge:
                 tap.stop()
 
     async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
-        """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
+        """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, PILATES_LOOPS, BODYWEIGHT).
 
         Changing the attachment while resistance is on turns resistance off first, so a switch
         away from BAR can't drop the bar-tilt cutout mid-set. If that WEIGHT OFF returns without

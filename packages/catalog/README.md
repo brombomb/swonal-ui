@@ -69,7 +69,7 @@ Each entry has the same fields as an exercise row, plus `key` and `rev`:
 | `muscleGroup` | the main group, e.g. `Chest`, `Back`, `Legs / Posterior`; must be `muscleGroups[0]` |
 | `muscleGroups` | exercise category tags, main one first. Entries are unique and nonblank |
 | `muscleProfile` | readiness metadata with `primary` and `secondary` muscle lists. Both engines read it directly from the catalog |
-| `accessory` | `HANDLES`, `BAR`, `ROPE`, `ANKLE_STRAPS` or `BODYWEIGHT` |
+| `accessory` | `HANDLES`, `BAR`, `ROPE`, `ANKLE_STRAPS`, `PILATES_LOOPS` or `BODYWEIGHT` |
 | `recommendedHeight` / `recommendedRotation` / `recommendedAngle` | arm positions (height 1-12, rotation 1-6, angle 1-5) |
 | `allowedHeights` / `allowedRotations` / `allowedAngles` | acceptable positions; `[]` = only the recommended value. A non-empty set must contain the recommended value |
 | `unilateral` | `true` for one arm or leg at a time; must be `sides != "together"` |

@@ -22,10 +22,15 @@ class AccessoriesTest {
     }
 
     @Test
-    fun `ankle-strap moves ignore the lifter default but honor an explicit item pick`() {
+    fun `ankle-strap and pilates-loop moves ignore the lifter default but honor an explicit item pick`() {
         assertEquals("ANKLE_STRAPS", Accessories.resolve("ANKLE_STRAPS", null, "HANDLES"))
         assertEquals("ANKLE_STRAPS", Accessories.resolve("ankle_straps", null, "BAR"))
         assertEquals("ROPE", Accessories.resolve("ANKLE_STRAPS", "ROPE", "HANDLES"))
+        assertEquals("PILATES_LOOPS", Accessories.resolve("PILATES_LOOPS", null, "HANDLES"))
+        assertEquals("PILATES_LOOPS", Accessories.resolve("pilates_loops", null, "BAR"))
+        assertEquals("PILATES_LOOPS", Accessories.resolve("pilates loops", null, "BAR"))
+        assertEquals("PILATES_LOOPS", Accessories.resolve("loops", null, "HANDLES"))
+        assertEquals("ROPE", Accessories.resolve("PILATES_LOOPS", "ROPE", "HANDLES"))
     }
 
     @Test

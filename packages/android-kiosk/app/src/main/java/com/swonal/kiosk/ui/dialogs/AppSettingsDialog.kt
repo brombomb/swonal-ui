@@ -3247,7 +3247,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 14.5f
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         }
-        val newAccIn = makeInput("Accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS)", "ROPE").apply {
+        val newAccIn = makeInput("Accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, PILATES_LOOPS)", "ROPE").apply {
             textSize = 14.5f
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
         }

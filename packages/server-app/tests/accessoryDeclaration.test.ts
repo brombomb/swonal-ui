@@ -1026,6 +1026,9 @@ describe('accessoryPendingNotice', () => {
     expect(accessoryPendingNotice('ANKLE_STRAPS', true)).toBe(
       "The button didn't turn the weight on: this step's attachment (ankle straps) isn't set yet. Set it first."
     );
+    expect(accessoryPendingNotice('PILATES_LOOPS', true)).toBe(
+      "The button didn't turn the weight on: this step's attachment (pilates loops) isn't set yet. Set it first."
+    );
   });
 
   it("names another app's declared attachment without calling it this step's", () => {
@@ -1116,6 +1119,7 @@ describe('expectedAccessoryOf', () => {
   it('normalizes a known attachment as the daemon does, and takes null as a clear', () => {
     expect(expectedAccessoryOf({ accessory: 'BAR' })).toBe('BAR');
     expect(expectedAccessoryOf({ accessory: ' ankle_straps ' })).toBe('ANKLE_STRAPS');
+    expect(expectedAccessoryOf({ accessory: ' pilates_loops ' })).toBe('PILATES_LOOPS');
     expect(expectedAccessoryOf({ accessory: null })).toBeNull();
   });
 

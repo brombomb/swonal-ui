@@ -54,6 +54,15 @@ class ExerciseSettingsPolicyTest {
         assertEquals("HANDLES" to true, ExerciseSettingsPolicy.accessoryFor(kickback, "HANDLES"))
         assertEquals(AccessoryCatalog.ANKLE_STRAPS to false, ExerciseSettingsPolicy.accessoryFor(kickback, null))
         assertEquals(AccessoryCatalog.ANKLE_STRAPS to false, ExerciseSettingsPolicy.accessoryFor(kickback, "Ankle-Straps"))
+
+        val legCircles = Exercise(id = "circles", name = "Pilates Leg Circles", muscleGroup = "Legs", accessory = AccessoryCatalog.PILATES_LOOPS)
+        assertEquals("BAR" to false, ExerciseSettingsPolicy.accessoryFor(bench, AccessoryCatalog.PILATES_LOOPS))
+        assertEquals(AccessoryCatalog.PILATES_LOOPS to true, ExerciseSettingsPolicy.accessoryFor(row, AccessoryCatalog.PILATES_LOOPS))
+        assertEquals(AccessoryCatalog.PILATES_LOOPS to true, ExerciseSettingsPolicy.accessoryFor(row, "pilates loops"))
+        assertEquals(AccessoryCatalog.PILATES_LOOPS to true, ExerciseSettingsPolicy.accessoryFor(row, "loops"))
+        assertEquals("HANDLES" to true, ExerciseSettingsPolicy.accessoryFor(legCircles, "HANDLES"))
+        assertEquals(AccessoryCatalog.PILATES_LOOPS to false, ExerciseSettingsPolicy.accessoryFor(legCircles, null))
+        assertEquals(AccessoryCatalog.PILATES_LOOPS to false, ExerciseSettingsPolicy.accessoryFor(legCircles, "Pilates-Loops"))
     }
 
     @Test
@@ -204,22 +213,25 @@ class ExerciseSettingsPolicyTest {
     }
 
     @Test
-    fun `bodyweight and ankle-strap moves keep their own accessory unless the item picks one`() {
+    fun `bodyweight, ankle-strap and pilates-loop moves keep their own accessory unless the item picks one`() {
         assertEquals("BODYWEIGHT", resolve("BODYWEIGHT", remembered = "HANDLES", default = "BAR"))
         assertEquals("ANKLE_STRAPS", resolve("ANKLE_STRAPS", remembered = "HANDLES", default = "ROPE"))
         assertEquals("ROPE", resolve("ANKLE_STRAPS", item = "ROPE"))
+        assertEquals("PILATES_LOOPS", resolve("PILATES_LOOPS", remembered = "HANDLES", default = "ROPE"))
+        assertEquals("ROPE", resolve("PILATES_LOOPS", item = "ROPE"))
     }
 
     @Test
     fun `an unknown or non-selectable remembered attachment is ignored`() {
         assertEquals("BAR", resolve("HANDLES", remembered = "ANKLE_STRAPS", default = "BAR"))
+        assertEquals("BAR", resolve("HANDLES", remembered = "PILATES_LOOPS", default = "BAR"))
         assertEquals("HANDLES", resolve("HANDLES", remembered = "  "))
         assertEquals("HANDLES", resolve("HANDLES", remembered = "KETTLEBELL"))
     }
 
     @Test
     fun `resolveAccessory with no memory matches Accessories resolve`() {
-        listOf("BAR", "HANDLES", "ROPE", "BODYWEIGHT", "ankle straps", "kettlebell", "").forEach { catalog ->
+        listOf("BAR", "HANDLES", "ROPE", "BODYWEIGHT", "ankle straps", "pilates loops", "loops", "kettlebell", "").forEach { catalog ->
             listOf(null, "HANDLES", "BAR", "ROPE", "SANDBAG").forEach { default ->
                 assertEquals(
                     Accessories.resolve(catalog, null, default),

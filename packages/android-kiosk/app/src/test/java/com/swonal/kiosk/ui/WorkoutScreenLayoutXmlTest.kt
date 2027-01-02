@@ -84,9 +84,9 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
-    fun `the attachments read bar, handles, rope, straps`() {
+    fun `the attachments read bar, handles, rope, straps, loops`() {
         val row = byId("btnAccBar")!!.parentNode as Element
-        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps"), row.children().map { it.id() })
+        assertEquals(listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps", "btnAccLoops"), row.children().map { it.id() })
     }
 
     @Test
@@ -121,7 +121,7 @@ class WorkoutScreenLayoutXmlTest {
             ids.forEach { assertTrue(it in inside, "$card does not hold $it") }
         }
         assertHolds("exerciseHeaderCard", "tvExerciseTitle", "upNextCard", "btnPrevExercise", "btnWorkoutLibrary", "btnNextExercise", "formDemoCard", "btnRestoreFormDemo")
-        assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps",
+        assertHolds("setupCard", "armSetupDiagram", "btnAccHandles", "btnAccBar", "btnAccRope", "btnAccStraps", "btnAccLoops",
             "btnModeStandard", "btnModeEccentric", "btnModeChains", "btnModeSmartFlex", "btnModeSpotter", "btnModeBurnout", "modifierControlRow")
         assertHolds("setControlDeck", "btnRepMinus", "tvCompletedReps", "btnRepPlus", "btnCompleteSet", "btnCancelAutoComplete", "btnFinishWorkout")
     }

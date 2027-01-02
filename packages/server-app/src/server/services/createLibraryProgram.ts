@@ -91,6 +91,7 @@ const equipment = new Map([
   ['HANDLES', 'Handles'],
   ['BAR', 'StraightBar'],
   ['ANKLE_STRAPS', 'AnkleStraps'],
+  ['PILATES_LOOPS', 'PilatesLoops'],
   ['ROPE', 'Rope'],
 ]);
 const builtins = new Map(CATALOG_EXERCISES.map((e) => [e.key, e]));
@@ -278,7 +279,7 @@ export async function createLibraryProgram(input: z.infer<typeof libraryProgramI
     for (const row of gear) {
       const raw = String(row.accessory);
       const value = equipment.get(raw.toUpperCase()) ?? raw;
-      if (['Handles', 'StraightBar', 'Rope', 'Bench', 'Roller', 'AnkleStraps'].includes(value))
+      if (['Handles', 'StraightBar', 'Rope', 'Bench', 'Roller', 'AnkleStraps', 'PilatesLoops'].includes(value))
         addGear.run(libraryId, value);
     }
     created = true;
