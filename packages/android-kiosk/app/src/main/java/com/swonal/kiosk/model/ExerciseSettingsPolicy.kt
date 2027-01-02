@@ -47,8 +47,8 @@ object ExerciseSettingsPolicy {
     /**
      * The attachment an exercise uses, most specific first: the routine item's own pick, then the lifter's
      * remembered attachment on this exercise ([remembered]: the one they last used on it, in Free Lift or a
-     * routine), then their default ([userDefault]), then the exercise's catalog accessory. Bodyweight and
-     * ankle-strap movements keep their own accessory unless the item itself picks one. A remembered
+     * routine), then their default ([userDefault]), then the exercise's catalog accessory. Bodyweight,
+     * ankle-strap and pilates-loop movements keep their own accessory unless the item itself picks one. A remembered
      * attachment never replaces the BAR on a BAR exercise (the daemon only runs its bar-tilt cutout with the
      * BAR active) and falls through to the default; an explicit pick or default is honoured as chosen. A
      * blank, unknown or non-selectable remembered value falls through too.
@@ -64,7 +64,10 @@ object ExerciseSettingsPolicy {
     ): String {
         Accessories.normalize(itemAccessory)?.let { return it }
         val catalog = Accessories.resolve(exerciseAccessory)
-        if (catalog == Accessories.BODYWEIGHT || catalog == AccessoryCatalog.ANKLE_STRAPS) return catalog
+        if (catalog == Accessories.BODYWEIGHT ||
+            catalog == AccessoryCatalog.ANKLE_STRAPS ||
+            catalog == AccessoryCatalog.PILATES_LOOPS
+        ) return catalog
         val memory = Accessories.normalize(remembered)?.takeUnless { catalog == Accessories.BAR && it != Accessories.BAR }
         return memory ?: Accessories.resolve(exerciseAccessory, null, userDefault)
     }

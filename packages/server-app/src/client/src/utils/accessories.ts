@@ -1,7 +1,7 @@
 import { AccessoryType } from '../types';
 
 /** Every attachment value, as the server's ACCESSORIES and the daemon's VALID_ACCESSORIES list them. */
-export const ALL_ACCESSORIES: readonly AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'BODYWEIGHT'];
+export const ALL_ACCESSORIES: readonly AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'PILATES_LOOPS', 'BODYWEIGHT'];
 
 /** Whether [value] is an attachment value ([ALL_ACCESSORIES]). */
 export function isAccessoryType(value: unknown): value is AccessoryType {

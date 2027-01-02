@@ -25,6 +25,7 @@ class PanelTextTest {
         val attachment = panel("Attachment", LayoutWidget.ATTACHMENT)
         assertEquals("Attachment: Handles", PanelText.button(attachment, "chains", "HANDLES"))
         assertEquals("Attachment: Straps", PanelText.button(attachment, "chains", "ANKLE_STRAPS"))
+        assertEquals("Attachment: Loops", PanelText.button(attachment, "chains", "PILATES_LOOPS"))
         assertEquals("Attachment: Rope", PanelText.button(attachment, null, "rope"))
     }
 

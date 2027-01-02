@@ -27,7 +27,7 @@ export const TRACKING_DESCRIPTION =
   'keeps the move out of the Strength Score, but Swonal has no set timer yet: sets are still logged with a rep count.';
 
 export const ACCESSORY_DESCRIPTION =
-  'The Tonal attachment the move uses: HANDLES (default for tonal), BAR, ROPE, ANKLE_STRAPS, or BODYWEIGHT for a move ' +
+  'The Tonal attachment the move uses: HANDLES (default for tonal), BAR, ROPE, ANKLE_STRAPS, PILATES_LOOPS, or BODYWEIGHT for a move ' +
   'with no weight to hold (default for off-tonal; see place for off-tonal moves with a weight). Records for a BODYWEIGHT move compare reps, not weight.';
 
 const sidesList = SIDES.map((s) => `${s} = ${SIDES_GUIDE[s]}`).join('; ');

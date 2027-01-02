@@ -230,10 +230,10 @@ export const TARGET_WEIGHT_DESCRIPTION =
 
 /** Description of WorkoutItem.accessory. */
 export const ITEM_ACCESSORY_DESCRIPTION =
-  'Optional attachment override for this item: HANDLES, BAR or ROPE. An override applies to any exercise, ankle-strap and bodyweight moves included. ' +
+  'Optional attachment override for this item: HANDLES, BAR or ROPE. An override applies to any exercise, ankle-strap, pilates-loop and bodyweight moves included. ' +
   'Leave it out (or null) to use the lifter\'s default attachment (Tonal app), else the exercise\'s own accessory from the catalog; ' +
-  'exercises whose own accessory is ANKLE_STRAPS or BODYWEIGHT keep it when no override is given (the lifter\'s default does not replace it). ' +
-  'ANKLE_STRAPS and BODYWEIGHT cannot be sent as overrides. Unknown values are dropped.';
+  'exercises whose own accessory is ANKLE_STRAPS, PILATES_LOOPS or BODYWEIGHT keep it when no override is given (the lifter\'s default does not replace it). ' +
+  'ANKLE_STRAPS, PILATES_LOOPS and BODYWEIGHT cannot be sent as overrides. Unknown values are dropped.';
 
 /** Description of the workout tools' unit field. */
 export const WEIGHT_UNIT_DESCRIPTION =

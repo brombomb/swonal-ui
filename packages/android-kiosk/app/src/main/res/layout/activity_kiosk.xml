@@ -778,7 +778,7 @@
                                     android:src="@drawable/ic_info" />
                             </FrameLayout>
 
-                            <!-- Attachment 4-column selector: BAR | HANDLES | ROPE | STRAPS (ankle straps) -->
+                            <!-- Attachment 5-column selector: BAR | HANDLES | ROPE | STRAPS | LOOPS -->
                             <LinearLayout
                                 android:layout_width="match_parent"
                                 android:layout_height="48dp"
@@ -795,6 +795,7 @@
                                     android:focusable="true"
                                     android:fontFamily="monospace"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="BAR"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
@@ -809,6 +810,7 @@
                                     android:focusable="true"
                                     android:fontFamily="monospace"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="HANDLES"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
@@ -823,6 +825,7 @@
                                     android:focusable="true"
                                     android:fontFamily="monospace"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="ROPE"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
@@ -831,13 +834,30 @@
                                     android:id="@+id/btnAccStraps"
                                     android:layout_width="0dp"
                                     android:layout_height="match_parent"
+                                    android:layout_marginEnd="5dp"
                                     android:layout_weight="1"
                                     android:clickable="true"
                                     android:contentDescription="@string/accessory_ankle_straps"
                                     android:focusable="true"
                                     android:fontFamily="monospace"
                                     android:gravity="center"
+                                    android:maxLines="1"
                                     android:text="STRAPS"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/btnAccLoops"
+                                    android:layout_width="0dp"
+                                    android:layout_height="match_parent"
+                                    android:layout_weight="1"
+                                    android:clickable="true"
+                                    android:contentDescription="@string/accessory_pilates_loops"
+                                    android:focusable="true"
+                                    android:fontFamily="monospace"
+                                    android:gravity="center"
+                                    android:maxLines="1"
+                                    android:text="LOOPS"
                                     android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>

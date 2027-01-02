@@ -39,10 +39,12 @@ describe('Ankle straps are a supported accessory', () => {
     await prisma.$disconnect();
   });
 
-  it('lists ANKLE_STRAPS with the other accessories the server accepts', () => {
-    expect(ACCESSORIES).toEqual(['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'BODYWEIGHT']);
+  it('lists ANKLE_STRAPS and PILATES_LOOPS with the other accessories the server accepts', () => {
+    expect(ACCESSORIES).toEqual(['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS', 'PILATES_LOOPS', 'BODYWEIGHT']);
     expect(AccessorySchema.parse('ANKLE_STRAPS')).toBe('ANKLE_STRAPS');
+    expect(AccessorySchema.parse('PILATES_LOOPS')).toBe('PILATES_LOOPS');
     expect(AccessorySchema.safeParse('ANKLE_STRAP').success).toBe(false);
+    expect(AccessorySchema.safeParse('PILATES_LOOP').success).toBe(false);
   });
 
   it('POST /api/exercises accepts ANKLE_STRAPS', async () => {
@@ -101,11 +103,46 @@ describe('Ankle straps are a supported accessory', () => {
     }
   });
 
-  it('labels ANKLE_STRAPS for display and offers it as an attachment button', () => {
-    expect(ATTACHMENT_BUTTONS).toEqual(['BAR', 'HANDLES', 'ROPE', 'ANKLE_STRAPS']);
+  it('labels ANKLE_STRAPS and PILATES_LOOPS for display and offers them as attachment buttons', () => {
+    expect(ATTACHMENT_BUTTONS).toEqual(['BAR', 'HANDLES', 'ROPE', 'ANKLE_STRAPS', 'PILATES_LOOPS']);
     expect(accessoryLabel('ANKLE_STRAPS')).toBe('ANKLE STRAPS');
     expect(accessoryLabel('ANKLE_STRAPS', { short: true })).toBe('STRAPS');
+    expect(accessoryLabel('PILATES_LOOPS')).toBe('PILATES LOOPS');
+    expect(accessoryLabel('PILATES_LOOPS', { short: true })).toBe('LOOPS');
     expect(accessoryLabel('HANDLES')).toBe('HANDLES');
     expect(accessoryLabel('BODYWEIGHT', { short: true })).toBe('BODYWEIGHT');
+  });
+
+  it('POST/PATCH/filter REST and MCP accept PILATES_LOOPS', async () => {
+    const ex = await createExercise({ name: 'Loops Test Leg Circles', accessory: 'PILATES_LOOPS' });
+    expect(ex.accessory).toBe('PILATES_LOOPS');
+
+    const toHandles = await send('PATCH', `/api/exercises/${ex.id}`, { accessory: 'HANDLES' });
+    expect(toHandles.status).toBe(200);
+    expect(((await toHandles.json()) as ExerciseRow).accessory).toBe('HANDLES');
+
+    const toLoops = await send('PATCH', `/api/exercises/${ex.id}`, { accessory: 'PILATES_LOOPS' });
+    expect(toLoops.status).toBe(200);
+    expect(((await toLoops.json()) as ExerciseRow).accessory).toBe('PILATES_LOOPS');
+
+    const rest = await fetch(`${baseUrl}/api/exercises?accessory=PILATES_LOOPS`);
+    const restRows = (await rest.json()) as ExerciseRow[];
+    expect(restRows.some((e) => e.id === ex.id)).toBe(true);
+    expect(restRows.every((e) => e.accessory === 'PILATES_LOOPS')).toBe(true);
+
+    const client = new Client({ name: 'pilates-loops-test', version: '1.0.0' });
+    await client.connect(new SSEClientTransport(new URL(`${baseUrl}/mcp/sse`)));
+    try {
+      const res = await client.callTool({
+        name: 'list_exercises',
+        arguments: { accessory: 'PILATES_LOOPS' },
+      });
+      expect(res.isError).toBeFalsy();
+      const rows = JSON.parse((res.content as Array<{ text: string }>)[0].text) as ExerciseRow[];
+      expect(rows.some((e) => e.id === ex.id)).toBe(true);
+      expect(rows.every((e) => e.accessory === 'PILATES_LOOPS')).toBe(true);
+    } finally {
+      await client.close();
+    }
   });
 });

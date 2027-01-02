@@ -46,7 +46,7 @@ export function modeSupportsModifier(mode: string): boolean {
   const weight = weightPart(mode);
   return weight === 'eccentric' || weight === 'chains' || weight === 'smart_flex' || EXPERIMENTAL_MODE_SET.has(weight);
 }
-export type AccessoryType = 'HANDLES' | 'BAR' | 'ROPE' | 'ANKLE_STRAPS' | 'BODYWEIGHT';
+export type AccessoryType = 'HANDLES' | 'BAR' | 'ROPE' | 'ANKLE_STRAPS' | 'PILATES_LOOPS' | 'BODYWEIGHT';
 export type BlockType = 'WARMUP' | 'STRAIGHT_SET' | 'SUPERSET' | 'CIRCUIT';
 
 export interface UserProfile {

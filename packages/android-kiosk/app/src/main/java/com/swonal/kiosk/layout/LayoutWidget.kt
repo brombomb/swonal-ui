@@ -152,10 +152,10 @@ enum class LayoutWidget(
         )
     ),
     ATTACHMENT(
-        "attachment", "Bar, Handles, Rope, Straps",
+        "attachment", "Bar, Handles, Rope, Straps, Loops",
         LayoutLevel.Reachable(),
         rows("buttons", 280, 48),
-        listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps")
+        listOf("btnAccBar", "btnAccHandles", "btnAccRope", "btnAccStraps", "btnAccLoops")
     ),
     NAVIGATE(
         "navigate", "Previous, next, routines and exercises, and today's routine",

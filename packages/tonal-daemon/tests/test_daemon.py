@@ -302,6 +302,57 @@ def test_websocket_set_accessory_ankle_straps_reported_in_telemetry(monkeypatch)
         daemon_main.motor.active_accessory = "HANDLES"
 
 
+@pytest.mark.asyncio
+async def test_set_accessory_accepts_pilates_loops_and_keeps_bar_tilt_off():
+    """Pilates loops are a non-bar attachment: accepted, normalized, and never trip BAR_TILT_CUTOUT."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    events = []
+    bridge.register_telemetry_callback(events.append)
+
+    await bridge.set_accessory("PILATES_LOOPS")
+    assert bridge.active_accessory == "PILATES_LOOPS"
+
+    await bridge.set_accessory("  pilates_loops ")
+    assert bridge.active_accessory == "PILATES_LOOPS"
+
+    await bridge.enable_resistance()
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
+    await asyncio.sleep(0.28)
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
+    assert bridge.weight_enabled is True
+    assert not [e for e in events if e.get("type") == "safety_event"]
+
+    # Switching from BAR to PILATES_LOOPS while weight is on disengages resistance first.
+    await bridge.disable_resistance()
+    await bridge.set_accessory("BAR")
+    await bridge.enable_resistance()
+    await bridge.set_accessory("PILATES_LOOPS")
+    assert bridge.active_accessory == "PILATES_LOOPS"
+    assert bridge.weight_enabled is False
+    assert bridge.state == "IDLE_WEIGHT_OFF"
+
+
+def test_websocket_set_accessory_pilates_loops_reported_in_telemetry(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "set_accessory", "accessory": "PILATES_LOOPS"})
+            reported = None
+            for _ in range(15):
+                msg = ws.receive_json()
+                assert msg.get("type") != "error", msg
+                if msg.get("type") == "telemetry" and msg.get("accessory") == "PILATES_LOOPS":
+                    reported = msg
+                    break
+            assert reported is not None
+            assert daemon_main.motor.active_accessory == "PILATES_LOOPS"
+
+        assert client.get("/health").json()["accessory"] == "PILATES_LOOPS"
+        daemon_main.motor.active_accessory = "HANDLES"
+
+
 # --- require_disengaged: app-initiated loads never reach an engaged motor (review on PR #73) ------
 
 
