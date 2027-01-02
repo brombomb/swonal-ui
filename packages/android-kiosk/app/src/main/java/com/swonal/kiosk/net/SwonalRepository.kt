@@ -1440,6 +1440,7 @@ class SwonalRepository(
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
     private var prevWeightEnabled = false
+    private var prevConfirmedWeightEnabled = false
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
@@ -2267,6 +2268,7 @@ class SwonalRepository(
                                 put("link_lost", frame.linkLost)
                                 frame.motorState?.let { put("motor_state", it) }
                                 put("start_point_moved", frame.startPointMoved)
+                                put("held_press_confirming", frame.heldPressConfirming)
                             }
                         )
                     )
@@ -3556,7 +3558,10 @@ class SwonalRepository(
     ) {
         if (live) lastLiveFrameAtMs = arrivedAtMs
         afterFrameArrivedForTest?.invoke(frame)
-        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs, fromPairedKiosk) }
+        val shouldCancelRest = synchronized(frameAdmissionLock) {
+            handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs, fromPairedKiosk)
+        }
+        if (shouldCancelRest) cancelRestTimerIfActive()
     }
 
     private fun handleTelemetryFrameLocked(
@@ -3566,13 +3571,14 @@ class SwonalRepository(
         beforeFlush: (() -> Unit)?,
         arrivedAtMs: Long,
         fromPairedKiosk: Boolean
-    ) {
+    ): Boolean {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogClaim: SetClaim? = null
         var shouldAutoLogCount: CountedLift? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
         var frameSourceSwitched = false
+        var shouldCancelRest = false
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
@@ -3580,6 +3586,8 @@ class SwonalRepository(
             activeTelemetrySource = source
 
             val wasEnabled = prevWeightEnabled
+            val wasConfirmedEnabled = prevConfirmedWeightEnabled
+            val isConfirmedEnabled = frame.weightEnabled && !frame.heldPressConfirming
             val oldReps = prevRepCount
 
             // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
@@ -3645,6 +3653,9 @@ class SwonalRepository(
             _vbtFlow.value = vbtTracker.update(frame)
 
             if (live && !wasEnabled && frame.weightEnabled) onEngageLocked()
+            if (live && !wasConfirmedEnabled && isConfirmedEnabled) {
+                shouldCancelRest = true
+            }
             if (live) noteLiftRepsLocked(frame, oldReps, wasEnabled)
             if (live && wasEnabled && !frame.weightEnabled) onReleaseLocked(frame, ui, setReps)
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -3696,6 +3707,7 @@ class SwonalRepository(
 
             if (live) {
                 prevWeightEnabled = frame.weightEnabled
+                prevConfirmedWeightEnabled = isConfirmedEnabled
                 prevRepCount = frame.repCount
                 // Quiet only from a quiet engage to its own weight off within the daemon's confirmation: never past a frame
                 // reading off, a source switch, or a frame the daemon no longer marks (a confirmation that ended with the
@@ -3703,7 +3715,7 @@ class SwonalRepository(
                 if (!frame.weightEnabled || !frame.heldPressConfirming || sourceSwitched) heldPressLatchQuiet = false
             }
         }
-        if (!live) return
+        if (!live) return false
 
         // The frame's attachment report is reconciled before its timestamp is stamped, so an engage
         // (which needs a fresh timestamp) can't accept this frame's "off" before then; the weight
@@ -3816,6 +3828,7 @@ class SwonalRepository(
                 )
             }
         }
+        return shouldCancelRest
     }
 
     /**
@@ -4611,7 +4624,9 @@ class SwonalRepository(
             while (isActive) {
                 tickInterval()
                 val endsAt = _uiStateFlow.value.sessionState.restTimerEndsAt
-                val remaining = if (frozenRest>0) frozenRest else if (endsAt != null) {
+                val remaining = if (frozenRest > 0) {
+                    frozenRest
+                } else if (endsAt != null) {
                     val diff = endsAt - System.currentTimeMillis()
                     if (diff > 0L) ceil(diff / 1000.0).toInt() else 0
                 } else {
@@ -5001,17 +5016,16 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
             return
         }
-        if (!engaged) {
-            val stranded = motorAccessoryGate.stranded
-            val msg = if (stranded != null) {
-                // Its connection closed before telemetry showed it; it may still land, so don't
-                // start a set until it shows up or the lifter picks again.
-                "The ${stranded.lowercase(Locale.US).replace('_', ' ')} change may not have reached the motor. Pick the attachment again, then engage."
-            } else {
-                "Unable to reach the motor to engage. Try again."
-            }
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+        if (engaged) return
+        val stranded = motorAccessoryGate.stranded
+        val msg = if (stranded != null) {
+            // Its connection closed before telemetry showed it; it may still land, so don't
+            // start a set until it shows up or the lifter picks again.
+            "The ${stranded.lowercase(Locale.US).replace('_', ' ')} change may not have reached the motor. Pick the attachment again, then engage."
+        } else {
+            "Unable to reach the motor to engage. Try again."
         }
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
     }
 
     /** Tells the lifter Weight On waits for a Companion's [accessory] to go out flagged ([toggleWeight]). */
@@ -14469,17 +14483,49 @@ class SwonalRepository(
         )
     }
 
+    private fun hasActiveRestTimer(): Boolean {
+        val ui = _uiStateFlow.value
+        return ui.sessionState.restTimerEndsAt != null ||
+            ui.restSecondsRemaining > 0 ||
+            frozenRest > 0 ||
+            ui.restPaused ||
+            localEngine.getSessionState().restTimerEndsAt != null
+    }
+
+    /**
+     * Cancels any active or paused rest timer when weight engages or a new set starts.
+     * No-op when no rest timer is active so idle engagements emit no spurious WS traffic.
+     */
+    @Synchronized
+    internal fun cancelRestTimerIfActive(): Boolean {
+        if (!hasActiveRestTimer()) return false
+        frozenRest = 0
+        restOwner = null
+        prevRestCountdown = 0
+        localEngine.setRestTimer(null)
+        sendWs(buildJsonObject { put("type", "skip_rest_timer") })
+        _uiStateFlow.update {
+            it.copy(
+                restSecondsRemaining = 0,
+                restPaused = false,
+                sessionState = it.sessionState.copy(restTimerEndsAt = null)
+            )
+        }
+        return true
+    }
+
     @Synchronized
     fun skipRestTimer() {
         if (_uiStateFlow.value.authRequired) return
-        frozenRest=0
-        restOwner=null
+        frozenRest = 0
+        restOwner = null
         prevRestCountdown = 0
         val nextState = localEngine.setRestTimer(null)
         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
         _uiStateFlow.update {
             it.copy(
                 restSecondsRemaining = 0,
+                restPaused = false,
                 sessionState = nextState
             )
         }

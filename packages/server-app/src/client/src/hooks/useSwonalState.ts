@@ -738,6 +738,7 @@ export function useSwonalState() {
 
   const prevRepCountRef = useRef<number>(0);
   const prevWeightEnabledRef = useRef<boolean>(false);
+  const prevConfirmedWeightEnabledRef = useRef<boolean | null>(null);
   const prevCountdownTickRef = useRef<number>(0);
   const autoLogCallbackRef = useRef<(reps: number) => void>(() => {});
   const telemetryRef = useRef<TelemetryFrame>(DEFAULT_TELEMETRY);
@@ -1583,6 +1584,9 @@ export function useSwonalState() {
     } catch { /* memory only */ }
   }
 
+  const restTimerEndsAtRef = useRef<number | null>(null);
+  restTimerEndsAtRef.current = sessionState.restTimerEndsAt;
+
   // Live Rest Timer ticker + 3-2-1 audio cue
   useEffect(() => {
     const updateTimer = () => {
@@ -1759,7 +1763,9 @@ export function useSwonalState() {
               // Only the command daemon's own frame counts for the owed step load (a paired kiosk's doesn't).
               if (isCommandDaemonReading(frame, daemonLinkIdRef.current)) owedLoadReading(frame, messageSeq);
               if (frame.weight_enabled && !prevWeightEnabledRef.current) {
-                soundEngine.playWeightEngage();
+                if (frame.held_press_confirming !== true) {
+                  soundEngine.playWeightEngage();
+                }
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
                 soundEngine.playWeightDisengage();
                 weightOffCueAtRef.current = performance.now();
@@ -1767,6 +1773,21 @@ export function useSwonalState() {
                 if (setReps > 0) {
                   autoLogCallbackRef.current(setReps);
                 }
+              }
+              const confirmedWeightEnabled =
+                frame.weight_enabled && frame.held_press_confirming !== true;
+              if (
+                confirmedWeightEnabled &&
+                prevConfirmedWeightEnabledRef.current === false &&
+                restTimerEndsAtRef.current !== null
+              ) {
+                restTimerEndsAtRef.current = null;
+                setRestSecondsRemaining(0);
+                prevCountdownTickRef.current = 0;
+                setSessionState((prev) =>
+                  prev.restTimerEndsAt !== null ? { ...prev, restTimerEndsAt: null } : prev
+                );
+                sendWs({ type: 'skip_rest_timer' });
               }
               if (frame.rep_count > prevRepCountRef.current) {
                 // This frame may have started a new set: then it counts from 0.
@@ -1812,12 +1833,14 @@ export function useSwonalState() {
                 }));
               }
               prevWeightEnabledRef.current = frame.weight_enabled;
+              prevConfirmedWeightEnabledRef.current = confirmedWeightEnabled;
               prevRepCountRef.current = frame.rep_count;
             }
 
             const prev = telemetryRef.current;
             const discreteChanged =
               prev.weight_enabled !== frame.weight_enabled ||
+              prev.held_press_confirming !== frame.held_press_confirming ||
               prev.target_weight_lb !== frame.target_weight_lb ||
               prev.applied_resistance_lb !== frame.applied_resistance_lb ||
               prev.profile_mode !== frame.profile_mode ||
@@ -1993,6 +2016,7 @@ export function useSwonalState() {
             sessionStateWsSeqRef.current += 1;
             sessionSeenForOwedLoad(nextSessionId);
             applySharedSessionId(nextSessionId);
+            restTimerEndsAtRef.current = (msg.state as SharedSessionState | undefined)?.restTimerEndsAt ?? null;
             setSessionState(msg.state);
             if (!receivedSession) {
               receivedSession = true;
@@ -2084,6 +2108,7 @@ export function useSwonalState() {
       ws.onclose = () => {
         if (wsRef.current !== ws) return;
         reconnecting = true;
+        prevConfirmedWeightEnabledRef.current = null;
         setRestSnapshotReady(false);
         setWsConnected(false);
         declarationLinkUpRef.current = false;
@@ -2569,7 +2594,13 @@ export function useSwonalState() {
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
       setCurrentStepIdx(0);
-      if (session?.id) setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
+      if (session?.id) {
+        setSessionState((prev) => ({
+          ...prev,
+          activeSessionId: session.id,
+          restTimerEndsAt: prev.activeSessionId !== session.id ? null : prev.restTimerEndsAt,
+        }));
+      }
       if (steps[0]) {
         const firstStep = steps[0];
         setSelectedExerciseId(firstStep.exerciseId);

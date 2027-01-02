@@ -124,7 +124,9 @@ class CloudSyncManager(
     @Volatile private var catalogJob: Job? = null
     private val syncMutex = Mutex()
     private val running = AtomicBoolean(false)
-    private val lastTelemetrySentMs = AtomicLong(0L)
+    private val telemetryThrottleLock = Any()
+    private var lastTelemetrySentMs = 0L
+    private var lastForwardedConfirmedEngaged: Boolean? = null
 
     @Volatile
     private var syncWs: WebSocket? = null
@@ -257,6 +259,10 @@ class CloudSyncManager(
         periodicJob = null
         wsLoopJob = null
         wsConnected = false
+        synchronized(telemetryThrottleLock) {
+            lastTelemetrySentMs = 0L
+            lastForwardedConfirmedEngaged = null
+        }
         socketPeer = null
         syncWs?.cancel()
         syncWs = null
@@ -856,8 +862,19 @@ class CloudSyncManager(
         val ws = syncWs ?: return
         if (!wsConnected || ws.request().tag(Peer::class.java)?.current() != true) return
         val now = System.currentTimeMillis()
-        if (now - lastTelemetrySentMs.get() < 500L) return
-        lastTelemetrySentMs.set(now)
+        val confirmedEngaged = frame.weightEnabled && !frame.heldPressConfirming
+        val shouldSend = synchronized(telemetryThrottleLock) {
+            val prev = lastForwardedConfirmedEngaged
+            val engagementChanged = prev != null && prev != confirmedEngaged
+            if (!engagementChanged && now - lastTelemetrySentMs < 500L) {
+                false
+            } else {
+                lastTelemetrySentMs = now
+                lastForwardedConfirmedEngaged = confirmedEngaged
+                true
+            }
+        }
+        if (!shouldSend) return
         val frameObj = SwonalJson.encodeToJsonElement(TelemetryFrame.serializer(), frame).jsonObject
         val json = SwonalJson.encodeToString(
             buildJsonObject {
@@ -1034,6 +1051,10 @@ class CloudSyncManager(
             private fun clearSocket(socket: WebSocket) = synchronized(this@CloudSyncManager) {
                 if (syncWs === socket) {
                     wsConnected = false
+                    synchronized(telemetryThrottleLock) {
+                        lastTelemetrySentMs = 0L
+                        lastForwardedConfirmedEngaged = null
+                    }
                     socketPeer = null
                     syncWs = null
                 }

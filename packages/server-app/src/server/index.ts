@@ -341,6 +341,24 @@ export async function createSwonalServer(
     },
   };
 
+  let prevConfirmedWeightEngaged: boolean | null = null;
+  let lastTelemetrySource: 'daemon' | 'kiosk_sync' | null = null;
+
+  const cancelRestIfWeightEngaged = (
+    source: 'daemon' | 'kiosk_sync',
+    frame: Record<string, unknown>
+  ): void => {
+    const engaged =
+      typeof frame.weight_enabled === 'boolean' ? frame.weight_enabled : frame.device_enabled === true;
+    const confirmedEngaged = engaged && frame.held_press_confirming !== true;
+    const wasConfirmedEngaged = prevConfirmedWeightEngaged;
+    prevConfirmedWeightEngaged = confirmedEngaged;
+    lastTelemetrySource = source;
+    if (wasConfirmedEngaged === false && confirmedEngaged) {
+      sessionCoordinator.clearRestTimerIfActive();
+    }
+  };
+
   const normalizeTelemetryFrame = (
     incoming: Record<string, unknown>,
     fallback: Record<string, unknown>
@@ -687,6 +705,7 @@ export async function createSwonalServer(
               return;
             }
             latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+            cancelRestIfWeightEngaged('daemon', msg);
             publishHaState();
           } else if (msg.type === 'error') {
             // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
@@ -783,6 +802,10 @@ export async function createSwonalServer(
         daemonConnected = false;
         daemonLinkId = null;
         commandDaemon.reset();
+        if (lastTelemetrySource === 'daemon') {
+          prevConfirmedWeightEngaged = null;
+          lastTelemetrySource = null;
+        }
         daemonWs = null;
         // A load forwarded on that link is never answered on the next one.
         loadAckRoutes.clear();
@@ -1126,17 +1149,21 @@ export async function createSwonalServer(
             };
             broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && (type === 'toggle_weight' || type === 'enable_weight' || type === 'disable_weight')) {
+            const wasEnabled = Boolean(latestTelemetry.weight_enabled);
             const nextEnabled =
               type === 'enable_weight'
                 ? true
                 : type === 'disable_weight'
                   ? false
-                  : !Boolean(latestTelemetry.weight_enabled);
+                  : !wasEnabled;
             latestTelemetry = {
               ...latestTelemetry,
               weight_enabled: nextEnabled,
               applied_resistance_lb: nextEnabled ? Number(latestTelemetry.target_weight_lb ?? 45) : 0,
             };
+            if (nextEnabled && !wasEnabled) {
+              sessionCoordinator.clearRestTimerIfActive();
+            }
             broadcastToClients({ ...latestTelemetry, snapshot: true });
           }
           return;
@@ -1216,6 +1243,7 @@ export async function createSwonalServer(
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
           latestTelemetry = normalizeTelemetryFrame(untaggedFrame(msg), latestTelemetry);
+          cancelRestIfWeightEngaged('kiosk_sync', msg);
           // The kiosk's frame, not the daemon's, though merged over its last one (daemonDecision.ts).
           broadcastToClients(tagKioskFrame(latestTelemetry));
           publishHaState();
@@ -1267,6 +1295,10 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       tonalSyncClients.delete(client);
+      if (tonalSyncClients.size === 0 && lastTelemetrySource === 'kiosk_sync') {
+        prevConfirmedWeightEngaged = null;
+        lastTelemetrySource = null;
+      }
       broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     });
   });

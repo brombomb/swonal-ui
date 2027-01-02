@@ -344,7 +344,13 @@ class LocalWorkoutEngine(
         activeWorkoutGuard.activating {
             updateSessionState {
                 val s = if (userId != null) withActiveUser(userId) else this
-                s.copy(activeSessionId = sessionId, activeExerciseId = exerciseId ?: s.activeExerciseId)
+                val startingNew = sessionId != null && sessionId != s.activeSessionId
+                if (startingNew && s.restTimerEndsAt != null) restTimerEdits++
+                s.copy(
+                    activeSessionId = sessionId,
+                    activeExerciseId = exerciseId ?: s.activeExerciseId,
+                    restTimerEndsAt = if (startingNew) null else s.restTimerEndsAt
+                )
             }
         }
 
@@ -386,6 +392,17 @@ class LocalWorkoutEngine(
         }
     }
 
+    /** Clears the rest timer only if one is active; returns the updated state or null if already idle. */
+    fun clearRestTimerIfActive(): SharedSessionState? {
+        var cleared: SharedSessionState? = null
+        updateSessionState {
+            if (restTimerEndsAt == null) return@updateSessionState this
+            restTimerEdits++
+            copy(restTimerEndsAt = null).also { cleared = it }
+        }
+        return cleared
+    }
+
     fun startRestTimerSeconds(seconds: Int): SharedSessionState {
         val clamped = seconds.coerceIn(0, 3600)
         return setRestTimer(if (clamped > 0) System.currentTimeMillis() + clamped * 1000L else null)
@@ -395,9 +412,12 @@ class LocalWorkoutEngine(
         // Never between a History edit's in-progress check and its write.
         return activeWorkoutGuard.activating {
             updateSessionState {
+                val startingNew = sessionId != null && sessionId != activeSessionId
+                if (startingNew && restTimerEndsAt != null) restTimerEdits++
                 copy(
                     activeSessionId = sessionId,
-                    activeExerciseId = exerciseId ?: this.activeExerciseId
+                    activeExerciseId = exerciseId ?: this.activeExerciseId,
+                    restTimerEndsAt = if (startingNew) null else restTimerEndsAt
                 )
             }
         }
@@ -790,8 +810,17 @@ class LocalWorkoutEngine(
     fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
         activeWorkoutGuard.activating {
             updateSessionState {
-                val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
-                withActiveUser(user.id).copy(activeSessionId = prepared.session.id)
+                val startingNew = prepared.session.id != activeSessionId
+                if (startingNew && restTimerEndsAt != null) restTimerEdits++
+                val nextRest = if (startingNew) null else restTimerEndsAt
+                val user = prepared.user ?: return@updateSessionState copy(
+                    activeSessionId = prepared.session.id,
+                    restTimerEndsAt = nextRest
+                )
+                withActiveUser(user.id).copy(
+                    activeSessionId = prepared.session.id,
+                    restTimerEndsAt = nextRest
+                )
             }
         }
 
