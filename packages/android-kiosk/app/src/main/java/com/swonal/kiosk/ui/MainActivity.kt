@@ -282,6 +282,7 @@ class MainActivity : AppCompatActivity() {
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
     private var audioPopup: AudioControlsPopup? = null
+    private var modeFanoutPopup: ModeFanoutPopup? = null
     /** The panels of a screen a layout built; null when it has none. */
     private var panelHost: PanelHost? = null
 
@@ -359,6 +360,20 @@ class MainActivity : AppCompatActivity() {
                 binding.centerLoadStage
             )
         )
+        modeFanoutPopup = ModeFanoutPopup(
+            keepClear = listOf(
+                binding.queuedWorkoutBanner,
+                binding.safetyCutoutBanner,
+                binding.motorUnreachableBanner,
+                binding.bootMotorNoticeBanner,
+                binding.startPointBanner,
+                binding.centerLoadStage,
+                binding.loadDialView
+            ),
+            isWeightEngaged = { app.repository.isWeightCurrentlyEngaged() },
+            onSelectMode = { mode -> app.repository.setDynamicMode(mode) },
+            onStepModifier = { delta -> app.repository.stepModifierPct(delta) }
+        )
         if (screen.panels.isNotEmpty()) {
             panelHost = PanelHost(
                 root = binding.rootContainer,
@@ -376,7 +391,7 @@ class MainActivity : AppCompatActivity() {
                     binding.authLockScrim
                 ),
                 below = binding.authLockScrim,
-                beforeOpen = { audioPopup?.dismiss() },
+                beforeOpen = { audioPopup?.dismiss(); modeFanoutPopup?.dismiss() },
                 onNoRoom = { Toast.makeText(this, "No room to open this while a banner is showing", Toast.LENGTH_SHORT).show() },
                 onEmpty = { Toast.makeText(this, "Nothing in here right now", Toast.LENGTH_SHORT).show() }
             )
@@ -608,6 +623,7 @@ class MainActivity : AppCompatActivity() {
         quickPrefsMenu?.dismiss()
         super.onStop()
         audioPopup?.dismiss()
+        modeFanoutPopup?.dismiss()
         panelHost?.close()
         app.repository.markUiHeartbeat(false)
         app.repository.trainerCamera.stop()
@@ -927,7 +943,7 @@ class MainActivity : AppCompatActivity() {
             autoCompleteRunning = ui.autoCompleteCountdown != null,
             screenCovered = !hasWindowFocus() || supportFragmentManager.isStateSaved ||
                 supportFragmentManager.fragments.any { it is androidx.fragment.app.DialogFragment } ||
-                audioPopup?.isShowing == true || panelHost?.isOpen == true ||
+                audioPopup?.isShowing == true || modeFanoutPopup?.isShowing == true || panelHost?.isOpen == true ||
                 profileMenu?.isShowing == true ||
                 prCelebration?.visibility == View.VISIBLE || screenSleepController.isSleepingOrWarning ||
                 app.mediaStageController.stateFlow.value.let { it.isActive && it.isExpanded },
@@ -965,6 +981,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         audioPopup?.dismiss()
         audioPopup = null
+        modeFanoutPopup?.dismiss()
+        modeFanoutPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
         stopInlineVoiceControl()
@@ -1410,6 +1428,20 @@ class MainActivity : AppCompatActivity() {
         binding.btnModePerturbation.setOnClickListener { repo.setDynamicMode("perturbation") }
         binding.btnModeRevChains.setOnClickListener { repo.setDynamicMode("reverse_chains") }
         binding.btnModeEccReduction.setOnClickListener { repo.setDynamicMode("eccentric_reduction") }
+        binding.btnModeCompactPill.setOnClickListener { anchor ->
+            if (repo.isWeightCurrentlyEngaged() || repo.uiStateFlow.value.authRequired) {
+                modeFanoutPopup?.dismiss()
+                return@setOnClickListener
+            }
+            val ui = repo.uiStateFlow.value
+            val tel = repo.telemetryFlow.value
+            val snap = ModeFanoutPopup.Snapshot(
+                activeMode = tel.profileMode,
+                modifierPct = tel.modifierPct,
+                experimentalEnabled = ui.experimentalModesEnabled
+            )
+            modeFanoutPopup?.toggle(anchor, snap, currentPalette)
+        }
         binding.btnModifierMinus.setOnClickListener { repo.stepModifierPct(-5) }
         binding.btnModifierPlus.setOnClickListener { repo.stepModifierPct(5) }
 
@@ -2602,6 +2634,7 @@ class MainActivity : AppCompatActivity() {
             // The lock also stops the sound of a pop-up it hides (once: this runs on every state change).
             if (prCelebration?.visibility == View.VISIBLE) stepCelebrationAside()
             audioPopup?.dismiss()
+            modeFanoutPopup?.dismiss()
             panelHost?.close()
             hideWorkoutSummaryForLock()
         } else {
@@ -2905,6 +2938,7 @@ class MainActivity : AppCompatActivity() {
         if (!engagedNow) floatingTrainerCamera.reconcile()
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
+            if (modeFanoutPopup?.isShowing == true) modeFanoutPopup?.dismiss()
         } else if (layoutGate.pending != null || coachBarGate.pending != null) {
             val repo = app.repository
             if (!repo.workoutScreenMayChange()) return
@@ -2916,6 +2950,8 @@ class MainActivity : AppCompatActivity() {
     /** The parts of a layout that don't depend on other state; the rest is read by the render functions. */
     private fun applyWorkoutLayout(layout: WorkoutLayout) {
         audioPopup?.dismiss()
+        modeFanoutPopup?.dismiss()
+        lastModeKey = ""
         layoutShowsSymmetry = layout.isShown(WorkoutCard.SYMMETRY)
         layoutShowsVelocity = layout.isShown(WorkoutCard.VELOCITY)
         binding.symmetryColumn.visibility = if (layoutShowsSymmetry) View.VISIBLE else View.GONE
@@ -3262,56 +3298,107 @@ class MainActivity : AppCompatActivity() {
     ) {
         val norm = activeMode.lowercase(Locale.US)
         val effPct = Units.effectiveModifierPct(norm, modifierPct)
-        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled|$barTotal"
+        val compactIcons = shownLayout.compactModeIcons
+        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled|$barTotal|$compactIcons"
         if (key == lastModeKey) return
         lastModeKey = key
         panelHost?.showMode(norm)
 
         val p = currentPalette
         val d = resources.displayMetrics.density
-        // A weight pill lights for the weight part, an assist pill for the assist: "chains+burnout" lights both.
-        val weightPart = ModeCombos.weightPart(norm)
-        val assistPart = ModeCombos.assistPart(norm)
-        val modes = listOf(
-            Triple("standard", "Standard", binding.btnModeStandard),
-            Triple("eccentric", "Eccentric", binding.btnModeEccentric),
-            Triple("chains", "Chains", binding.btnModeChains),
-            Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex),
-            Triple("spotter", "Spotter", binding.btnModeSpotter),
-            Triple("burnout", "Burnout", binding.btnModeBurnout)
-        )
-        modes.forEach { (id, label, view) ->
-            val selected = id == weightPart || id == assistPart
-            view.text = label
-            view.isSelected = selected
-            view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
-            view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
-        }
+        val expandedModesView = screen.modeExpandedView ?: binding.modeExpandedPanel
+        if (compactIcons) {
+            expandedModesView.visibility = View.GONE
+            binding.modeCompactContainer.visibility = View.VISIBLE
+            binding.experimentalModesRow.visibility = View.GONE
 
-        binding.experimentalModesRow.visibility = if (experimentalEnabled) View.VISIBLE else View.GONE
-        if (experimentalEnabled) {
-            binding.tvExperimentalModesBadge.background = GradientDrawable().apply {
-                setColor(ColorMath.withAlpha(0xFFF59E0B.toInt(), if (p.isDark) 0.18f else 0.15f))
-                cornerRadius = 8f * d
-                setStroke((1f * d).toInt(), ColorMath.withAlpha(0xFFF59E0B.toInt(), 0.7f))
+            val presentation = com.swonal.kiosk.model.ModeIconSpec.resolveCollapsed(norm, effPct)
+            val isNonStandard = norm != ModeCombos.STANDARD
+            val fgColor = if (isNonStandard) p.accentTextColor else p.textPrimary
+            binding.btnModeCompactPill.background =
+                if (isNonStandard) p.accentPillDrawable(d, 14f) else p.elevatedPillDrawable(d, 14f)
+            binding.btnModeCompactPill.contentDescription = presentation.contentDescription
+
+            binding.ivModeCompactWeightIcon.setImageResource(presentation.icons.first().drawableRes)
+            binding.ivModeCompactWeightIcon.setColorFilter(fgColor, android.graphics.PorterDuff.Mode.SRC_IN)
+
+            if (presentation.icons.size > 1) {
+                binding.tvModeCompactPlus.visibility = View.VISIBLE
+                binding.tvModeCompactPlus.setTextColor(ColorMath.withAlpha(fgColor, 0.85f))
+                binding.ivModeCompactAssistIcon.visibility = View.VISIBLE
+                binding.ivModeCompactAssistIcon.setImageResource(presentation.icons[1].drawableRes)
+                binding.ivModeCompactAssistIcon.setColorFilter(fgColor, android.graphics.PorterDuff.Mode.SRC_IN)
+            } else {
+                binding.tvModeCompactPlus.visibility = View.GONE
+                binding.ivModeCompactAssistIcon.visibility = View.GONE
             }
-            binding.tvExperimentalModesBadge.setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
 
-            val expModes = listOf(
-                Triple("bell_eccentric", "Bell + Ecc", binding.btnModeBellEccentric),
-                Triple("reverse_chains_eccentric", "Rev Chains + Ecc", binding.btnModeRevChainsEcc),
-                Triple("chains_eccentric", "Chains + Ecc", binding.btnModeChainsEcc),
-                Triple("quadratic_eccentric", "Quad + Ecc", binding.btnModeQuadEcc),
-                Triple("perturbation", "Perturbation", binding.btnModePerturbation),
-                Triple("reverse_chains", "Rev Chains", binding.btnModeRevChains),
-                Triple("eccentric_reduction", "Ecc Reduction", binding.btnModeEccReduction)
+            if (presentation.modifierBadge != null) {
+                binding.tvModeCompactModBadge.visibility = View.VISIBLE
+                binding.tvModeCompactModBadge.text = presentation.modifierBadge
+                binding.tvModeCompactModBadge.setTextColor(fgColor)
+            } else {
+                binding.tvModeCompactModBadge.visibility = View.GONE
+            }
+
+            binding.ivModeCompactChevron.setColorFilter(
+                ColorMath.withAlpha(fgColor, 0.75f),
+                android.graphics.PorterDuff.Mode.SRC_IN
             )
-            expModes.forEach { (id, label, view) ->
-                val selected = norm == id
+
+            modeFanoutPopup?.updateIfShowing(
+                ModeFanoutPopup.Snapshot(norm, effPct, experimentalEnabled),
+                p
+            )
+        } else {
+            expandedModesView.visibility = View.VISIBLE
+            binding.modeCompactContainer.visibility = View.GONE
+            modeFanoutPopup?.dismiss()
+
+            // A weight pill lights for the weight part, an assist pill for the assist: "chains+burnout" lights both.
+            val weightPart = ModeCombos.weightPart(norm)
+            val assistPart = ModeCombos.assistPart(norm)
+            val modes = listOf(
+                Triple("standard", "Standard", binding.btnModeStandard),
+                Triple("eccentric", "Eccentric", binding.btnModeEccentric),
+                Triple("chains", "Chains", binding.btnModeChains),
+                Triple("smart_flex", "Smart Flex", binding.btnModeSmartFlex),
+                Triple("spotter", "Spotter", binding.btnModeSpotter),
+                Triple("burnout", "Burnout", binding.btnModeBurnout)
+            )
+            modes.forEach { (id, label, view) ->
+                val selected = id == weightPart || id == assistPart
                 view.text = label
                 view.isSelected = selected
-                view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
+                view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
                 view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
+            }
+
+            binding.experimentalModesRow.visibility = if (experimentalEnabled) View.VISIBLE else View.GONE
+            if (experimentalEnabled) {
+                binding.tvExperimentalModesBadge.background = GradientDrawable().apply {
+                    setColor(ColorMath.withAlpha(0xFFF59E0B.toInt(), if (p.isDark) 0.18f else 0.15f))
+                    cornerRadius = 8f * d
+                    setStroke((1f * d).toInt(), ColorMath.withAlpha(0xFFF59E0B.toInt(), 0.7f))
+                }
+                binding.tvExperimentalModesBadge.setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
+
+                val expModes = listOf(
+                    Triple("bell_eccentric", "Bell + Ecc", binding.btnModeBellEccentric),
+                    Triple("reverse_chains_eccentric", "Rev Chains + Ecc", binding.btnModeRevChainsEcc),
+                    Triple("chains_eccentric", "Chains + Ecc", binding.btnModeChainsEcc),
+                    Triple("quadratic_eccentric", "Quad + Ecc", binding.btnModeQuadEcc),
+                    Triple("perturbation", "Perturbation", binding.btnModePerturbation),
+                    Triple("reverse_chains", "Rev Chains", binding.btnModeRevChains),
+                    Triple("eccentric_reduction", "Ecc Reduction", binding.btnModeEccReduction)
+                )
+                expModes.forEach { (id, label, view) ->
+                    val selected = norm == id
+                    view.text = label
+                    view.isSelected = selected
+                    view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
+                    view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
+                }
             }
         }
 
@@ -3627,6 +3714,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnQuickPrefs.background = p.elevatedPillDrawable(d, 12f)
         binding.ivQuickPrefs.setColorFilter(p.accentInk)
         audioPopup?.dismiss()
+        modeFanoutPopup?.dismiss()
 
         // Exercise Header
         binding.tvRoutinePill.background = p.accentPillDrawable(d, 99f, interactive = false)

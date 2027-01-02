@@ -51,7 +51,9 @@ import { isBarExerciseId, shownLb, totalSuffix } from '../utils/barWeight';
 import {
   cycleCardMode,
   DEFAULT_WORKOUT_SCREEN,
+  isCompactModeIcons,
   modeLabel,
+  withCompactModeIcons,
   WORKOUT_SCREEN_CARDS,
 } from '../utils/workoutScreen';
 
@@ -1249,6 +1251,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                       <span style={{ color: 'var(--accent-ink)' }}>{modeLabel(activeScreenPrefs, card.id)}</span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    disabled={activeScreenPrefs === undefined}
+                    onClick={() => {
+                      if (activeScreenPrefs !== undefined) {
+                        void setActiveScreenPrefs(
+                          withCompactModeIcons(activeScreenPrefs, !isCompactModeIcons(activeScreenPrefs))
+                        );
+                      }
+                    }}
+                    className="elevated-pill rounded-xl px-3 py-2.5 flex items-center justify-between text-xs font-bold hover:opacity-90 disabled:opacity-50"
+                  >
+                    <span>Compact icon lift modes</span>
+                    <span style={{ color: 'var(--accent-ink)' }}>
+                      {isCompactModeIcons(activeScreenPrefs) ? 'Compact icons' : 'Expanded pills'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     disabled={activeScreenPrefs === undefined}

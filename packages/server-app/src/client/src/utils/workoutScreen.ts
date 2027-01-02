@@ -94,6 +94,26 @@ export function modeLabel(prefs: WorkoutScreenPrefs | null | undefined, cardId: 
   return cardDef(cardId).modes.find((m) => m.id === mode)!.label;
 }
 
+/** Whether compact monotone icon lift modes are enabled for this lifter (defaults to false). */
+export function isCompactModeIcons(prefs: WorkoutScreenPrefs | null | undefined): boolean {
+  return prefs?.v === WORKOUT_SCREEN_VERSION && prefs.compactModeIcons === true;
+}
+
+/** [prefs] with `compactModeIcons` enabled or reset to default (omitted when false). */
+export function withCompactModeIcons(
+  prefs: WorkoutScreenPrefs | null | undefined,
+  enabled: boolean
+): WorkoutScreenPrefs {
+  const base = prefs?.v === WORKOUT_SCREEN_VERSION ? prefs : DEFAULT_WORKOUT_SCREEN;
+  const next: WorkoutScreenPrefs = { ...base, cards: { ...base.cards } };
+  if (enabled) {
+    next.compactModeIcons = true;
+  } else {
+    delete next.compactModeIcons;
+  }
+  return next;
+}
+
 /** Whether a value read from the server or a WS message is a stored layout. */
 export function isWorkoutScreenPrefs(value: unknown): value is WorkoutScreenPrefs {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;

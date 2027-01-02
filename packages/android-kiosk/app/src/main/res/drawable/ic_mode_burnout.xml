@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monotone flame for Burnout assist -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M12,2.5c0.4,3.2 -2.6,5 -2.6,7.8c0,1.4 1.1,2.5 2.4,2.5c1.6,0 2.5,-1.2 2.4,-2.8c2.4,1.6 3.8,3.9 3.8,6.5c0,3.1 -2.7,5.2 -6,5.2s-6,-2.1 -6,-5.2c0,-3.4 2.5,-6.4 6,-14z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+</vector>

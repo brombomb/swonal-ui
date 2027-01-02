@@ -951,15 +951,36 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             }
             if (note != null) screenCard.addView(makeRowNote(note))
         }
+        fun compactModesLabel(enabled: Boolean): String = if (enabled) "Compact icons" else "Expanded pills"
+        val (compactModesRow, compactModesValTv) = makeLargeToggleRow(
+            "Compact icon lift modes",
+            compactModesLabel(shownLayout().compactModeIcons)
+        )
+        compactModesRow.setOnClickListener {
+            val next = shownLayout().withCompactModeIcons(!shownLayout().compactModeIcons)
+            repo.setWorkoutLayout(cardUserId, next)
+            compactModesValTv.text = compactModesLabel(shownLayout().compactModeIcons)
+        }
+        screenCard.addView(compactModesRow)
+        screenCard.addView(makeRowNote(
+            "Compact icons: collapses lift modes to a single monotone icon pill for the active mode (and active assist). Tap to fan out all modes while the weight is off; auto-collapses when weight engages."
+        ))
         val (resetRow, _) = makeLargeToggleRow("Reset Workout Screen", "Default")
         resetRow.setOnClickListener {
             repo.resetWorkoutLayout(cardUserId)
             layoutValueViews.forEach { (card, tv) -> tv.text = card.label(shownLayout().modeOf(card)) }
+            compactModesValTv.text = compactModesLabel(shownLayout().compactModeIcons)
         }
         screenCard.addView(resetRow)
         bodyContainer.addView(screenCard)
         // Follows a change from a sync or the Companion while this is open.
-        liveLayoutRows = WorkoutScreenRowsSync(cardUserId) { card, label ->
+        liveLayoutRows = WorkoutScreenRowsSync(
+            userId = cardUserId,
+            showCompactModes = { enabled ->
+                val label = compactModesLabel(enabled)
+                if (compactModesValTv.text.toString() != label) compactModesValTv.text = label
+            }
+        ) { card, label ->
             layoutValueViews[card]?.let { if (it.text.toString() != label) it.text = label }
         }
 
@@ -3644,9 +3665,14 @@ internal class CoachRowSync(private val show: (configured: Boolean) -> Unit) {
 }
 
 /** Keeps the Workout Screen rows' labels showing [userId]'s stored layout while Settings is open. */
-internal class WorkoutScreenRowsSync(private val userId: String?, private val show: (WorkoutCard, String) -> Unit) {
+internal class WorkoutScreenRowsSync(
+    private val userId: String?,
+    private val showCompactModes: ((Boolean) -> Unit)? = null,
+    private val show: (WorkoutCard, String) -> Unit
+) {
     fun sync(layoutByUser: Map<String, WorkoutLayout>) {
         val layout = userId?.let { layoutByUser[it] } ?: WorkoutLayout.DEFAULT
         WorkoutCard.values().forEach { show(it, it.label(layout.modeOf(it))) }
+        showCompactModes?.invoke(layout.compactModeIcons)
     }
 }

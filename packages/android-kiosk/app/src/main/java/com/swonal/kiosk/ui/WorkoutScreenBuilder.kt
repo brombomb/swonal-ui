@@ -49,6 +49,7 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
     private val cards = mutableListOf<View>()
     private var exerciseAnchor: View? = null
     private var armDemo: ArmDemoCell? = null
+    private var modeExpandedView: View? = null
     private val panels = mutableListOf<WidgetPanel>()
 
     private fun parentOf(view: View) = view.parent as View
@@ -89,7 +90,8 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
             cards = cards,
             exerciseAnchor = exerciseAnchor,
             armDemo = armDemo,
-            panels = panels
+            panels = panels,
+            modeExpandedView = modeExpandedView
         )
     }
 
@@ -325,8 +327,16 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 detach(binding.modifierControlRow)
                 head.addView(binding.modifierControlRow)
                 box.addView(head, LayoutParams(match, dp(MODE_HEAD_HEIGHT)))
-                if (version == "row") box.addView(modeButtonsInARow(), LayoutParams(match, dp(48)).apply { topMargin = dp(6) })
-                else take(modeGrid, height = dimen(R.dimen.kiosk_setup_height))
+                if (version == "row") {
+                    val row = modeButtonsInARow()
+                    modeExpandedView = row
+                    box.addView(row, LayoutParams(match, dp(48)).apply { topMargin = dp(6) })
+                    take(binding.modeCompactContainer, height = dp(56)) { topMargin = dp(6) }
+                } else {
+                    modeExpandedView = modeGrid
+                    take(modeGrid, height = dimen(R.dimen.kiosk_setup_height))
+                    take(binding.modeCompactContainer, height = dimen(R.dimen.kiosk_setup_height))
+                }
                 take(binding.experimentalModesRow)
             }
             LayoutWidget.REPS -> {

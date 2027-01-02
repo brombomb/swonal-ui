@@ -61,6 +61,8 @@ import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import { ASSISTS, assistPart, isComposite, label as modeLabel, WEIGHT_MODES } from '../utils/modeCombos';
 import { isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
+import { isCompactModeIcons } from '../utils/workoutScreen';
+import { CompactModeSelector } from './CompactModeSelector';
 import {
   experimentalRoutineModeOptions,
   savesCombinedModes,
@@ -215,6 +217,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     daemonConnected,
     wsConnected,
     experimentalModesEnabled,
+    activeScreenPrefs,
     routineModes,
     activeExercise,
     activeAccessory,
@@ -2332,97 +2335,120 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
 
-              {/* Dynamic Mode Pills: a weight mode, then Spotter or Burnout beside it where combining is available. */}
-              <div className="flex flex-wrap gap-2">
-                {MODE_PILLS.map((id) => {
-                  const active = isPillLit(telemetry.profile_mode, id);
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => tapModePill(id)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-bold ${
-                        active ? '' : 'elevated-pill opacity-80'
-                      }${id === 'spotter' ? ' ml-2' : ''}`}
-                      style={
-                        active
-                          ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
-                          : undefined
-                      }
-                    >
-                      {modeLabel(id)}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
-              {experimentalModesEnabled && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
-                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
-                      EXP
-                    </span>
-                    <span>Experimental Firmware Modes</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
-                      const active = telemetry.profile_mode === m.id;
+              {/* Dynamic Mode Pills: expanded pills by default, or compact monotone icon pill with tap-to-expand fan-out */}
+              {isCompactModeIcons(activeScreenPrefs) ? (
+                <CompactModeSelector
+                  activeMode={telemetry.profile_mode}
+                  modifierPct={telemetry.modifier_pct}
+                  weightEnabled={telemetry.weight_enabled}
+                  assistAdds={combinedModes}
+                  experimentalModesEnabled={experimentalModesEnabled}
+                  accentTextColor={accentTextColor}
+                  variant="companion"
+                  onTapModePill={tapModePill}
+                  onSelectExperimentalMode={(modeId, defaultPct) =>
+                    setWeight(telemetry.target_weight_lb, modeId as DynamicMode, defaultPct)
+                  }
+                  onStepModifierPct={(delta) => {
+                    const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, delta);
+                    if (nextPct === null) return;
+                    setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                  }}
+                />
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {MODE_PILLS.map((id) => {
+                      const active = isPillLit(telemetry.profile_mode, id);
                       return (
                         <button
-                          key={m.id}
+                          key={id}
                           type="button"
-                          title={m.description}
-                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
-                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
-                          }`}
+                          aria-pressed={active}
+                          onClick={() => tapModePill(id)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-bold ${
+                            active ? '' : 'elevated-pill opacity-80'
+                          }${id === 'spotter' ? ' ml-2' : ''}`}
                           style={
                             active
                               ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
                               : undefined
                           }
                         >
-                          {m.label}
+                          {modeLabel(id)}
                         </button>
                       );
                     })}
                   </div>
-                </div>
-              )}
 
-              {modeSupportsModifier(telemetry.profile_mode) && (
-                <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
-                  <span className="font-bold uppercase tracking-wider opacity-75">
-                    {liveModeLabel(telemetry.profile_mode)} Extra Load
-                  </span>
-                  <div className="flex items-center gap-2 font-mono font-bold">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
-                        if (nextPct === null) return;
-                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
-                      }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
-                    >
-                      -5%
-                    </button>
-                    <span style={{ color: 'var(--accent-ink)' }}>+{telemetry.modifier_pct}%</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
-                        if (nextPct === null) return;
-                        setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
-                      }}
-                      className="surface-card px-2.5 py-1 rounded-lg"
-                    >
-                      +5%
-                    </button>
-                  </div>
-                </div>
+                  {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
+                  {experimentalModesEnabled && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
+                          EXP
+                        </span>
+                        <span>Experimental Firmware Modes</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                          const active = telemetry.profile_mode === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              title={m.description}
+                              onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                                active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
+                              }`}
+                              style={
+                                active
+                                  ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                                  : undefined
+                              }
+                            >
+                              {m.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {modeSupportsModifier(telemetry.profile_mode) && (
+                    <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
+                      <span className="font-bold uppercase tracking-wider opacity-75">
+                        {liveModeLabel(telemetry.profile_mode)} Extra Load
+                      </span>
+                      <div className="flex items-center gap-2 font-mono font-bold">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, -5);
+                            if (nextPct === null) return;
+                            setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                          }}
+                          className="surface-card px-2.5 py-1 rounded-lg"
+                        >
+                          -5%
+                        </button>
+                        <span style={{ color: 'var(--accent-ink)' }}>+{telemetry.modifier_pct}%</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, 5);
+                            if (nextPct === null) return;
+                            setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                          }}
+                          className="surface-card px-2.5 py-1 rounded-lg"
+                        >
+                          +5%
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {/* Rest Timer & Set Logging */}

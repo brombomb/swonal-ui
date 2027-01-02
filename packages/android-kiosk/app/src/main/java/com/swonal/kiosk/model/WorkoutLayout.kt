@@ -3,6 +3,7 @@ package com.swonal.kiosk.model
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -105,14 +106,17 @@ enum class WorkoutCard(
  * default are kept, so two layouts that look the same are equal, and [DEFAULT] (today's screen)
  * is the empty layout.
  */
-class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, CardMode>) {
+class WorkoutLayout private constructor(
+    private val modes: Map<WorkoutCard, CardMode>,
+    val compactModeIcons: Boolean = false
+) {
 
     fun modeOf(card: WorkoutCard): CardMode = modes[card] ?: card.defaultMode
 
     fun isShown(card: WorkoutCard): Boolean = modeOf(card) == CardMode.SHOWN
     fun isHidden(card: WorkoutCard): Boolean = modeOf(card) == CardMode.HIDDEN
 
-    val isDefault: Boolean get() = modes.isEmpty()
+    val isDefault: Boolean get() = modes.isEmpty() && !compactModeIcons
 
     /**
      * Whether the screen offers the Voice toggle (in the dock's audio row, or behind the speaker
@@ -125,8 +129,11 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
     /** This layout with [card] set to [mode]; a mode the card doesn't offer is refused. */
     fun with(card: WorkoutCard, mode: CardMode): WorkoutLayout {
         require(mode in card.modes) { "${card.wire} has no ${mode.wire} mode" }
-        return of(modes + (card to mode))
+        return of(modes + (card to mode), compactModeIcons)
     }
+
+    /** This layout with compact monotone icon lift modes enabled or disabled. */
+    fun withCompactModeIcons(enabled: Boolean): WorkoutLayout = of(modes, enabled)
 
     /** The next mode in [card]'s list (wrapping round to the default), as the Settings row cycles. */
     fun cycle(card: WorkoutCard): WorkoutLayout {
@@ -138,18 +145,24 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
     /** Cards set away from their default, in [WorkoutCard] order. */
     fun changedCards(): List<WorkoutCard> = WorkoutCard.values().filter { it in modes }
 
-    override fun equals(other: Any?): Boolean = other is WorkoutLayout && other.modes == modes
-    override fun hashCode(): Int = modes.hashCode()
-    override fun toString(): String =
-        "WorkoutLayout(" + changedCards().joinToString { "${it.wire}=${modes.getValue(it).wire}" } + ")"
+    override fun equals(other: Any?): Boolean =
+        other is WorkoutLayout && other.modes == modes && other.compactModeIcons == compactModeIcons
+
+    override fun hashCode(): Int = 31 * modes.hashCode() + compactModeIcons.hashCode()
+
+    override fun toString(): String {
+        val parts = changedCards().map { "${it.wire}=${modes.getValue(it).wire}" } +
+            if (compactModeIcons) listOf("compactModeIcons=true") else emptyList()
+        return "WorkoutLayout(" + parts.joinToString() + ")"
+    }
 
     companion object {
-        val DEFAULT = WorkoutLayout(emptyMap())
+        val DEFAULT = WorkoutLayout(emptyMap(), false)
 
         /** Builds a layout, dropping default modes and any mode a card doesn't offer (it stays default). */
-        fun of(modes: Map<WorkoutCard, CardMode>): WorkoutLayout {
+        fun of(modes: Map<WorkoutCard, CardMode>, compactModeIcons: Boolean = false): WorkoutLayout {
             val kept = modes.filter { (card, mode) -> mode != card.defaultMode && mode in card.modes }
-            return if (kept.isEmpty()) DEFAULT else WorkoutLayout(kept)
+            return if (kept.isEmpty() && !compactModeIcons) DEFAULT else WorkoutLayout(kept, compactModeIcons)
         }
     }
 }
@@ -186,6 +199,7 @@ object WorkoutLayoutCodec {
                 put(card.wire, buildJsonObject { put("mode", layout.modeOf(card).wire) })
             }
         })
+        if (layout.compactModeIcons) put("compactModeIcons", true)
     }.toString()
 
     /**
@@ -211,6 +225,10 @@ object WorkoutLayoutCodec {
                     if (card == null || (card !in changed && readableMode(card, value) == null)) put(key, value)
                 }
             })
+            if (layout.compactModeIcons) put("compactModeIcons", true)
+            for ((key, value) in stored) {
+                if (key != "v" && key != "cards" && key != "compactModeIcons") put(key, value)
+            }
         }.toString()
         if (merged.length <= MAX_CHARS) return merged
         logDiscard("cards this kiosk can't show were dropped: kept, the layout would pass $MAX_CHARS characters")
@@ -289,7 +307,8 @@ object WorkoutLayoutCodec {
             val mode = CardMode.fromWire(modeWire) ?: continue
             modes[card] = mode
         }
-        return WorkoutLayout.of(modes)
+        val compactModeIcons = (root["compactModeIcons"] as? JsonPrimitive)?.booleanOrNull == true
+        return WorkoutLayout.of(modes, compactModeIcons)
     }
 }
 

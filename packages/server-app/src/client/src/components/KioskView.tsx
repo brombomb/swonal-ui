@@ -99,6 +99,7 @@ import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
   Exercise,
+  type DynamicMode,
   EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
   modeSupportsModifier,
@@ -111,6 +112,8 @@ import { routineSetLine, switchSidesHint, upNextSideSuffix } from '../utils/perS
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import { label as modeLabel } from '../utils/modeCombos';
 import { isAssistMode, isPillLit, liveModeLabel, MODE_PILLS } from '../utils/modePicks';
+import { isCompactModeIcons } from '../utils/workoutScreen';
+import { CompactModeSelector } from './CompactModeSelector';
 import {
   dialUnitLabel,
   formatDisplayWeight,
@@ -168,6 +171,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     daemonConnected,
     wsConnected,
     experimentalModesEnabled,
+    activeScreenPrefs,
     safetyEvent,
     clearSafetyEvent,
     lastPrBanner,
@@ -1918,8 +1922,29 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             )}
           </div>
 
-          {/* Dynamic Mode Selector Pills: a weight mode, then Spotter or Burnout beside it where combining is available
-              (utils/modePicks) */}
+          {/* Dynamic Mode Selector Pills: expanded grid by default, or compact monotone icon pill with tap-to-expand fan-out */}
+          {isCompactModeIcons(activeScreenPrefs) ? (
+            <div className="flex items-center justify-center border-l pl-6" style={{ borderColor: 'var(--border-subtle)' }}>
+              <CompactModeSelector
+                activeMode={telemetry.profile_mode}
+                modifierPct={telemetry.modifier_pct}
+                weightEnabled={telemetry.weight_enabled}
+                assistAdds={assistAdds}
+                experimentalModesEnabled={experimentalModesEnabled}
+                accentTextColor={accentTextColor}
+                variant="kiosk"
+                onTapModePill={tapModePill}
+                onSelectExperimentalMode={(modeId, defaultPct) =>
+                  setWeight(telemetry.target_weight_lb, modeId as DynamicMode, defaultPct)
+                }
+                onStepModifierPct={(delta) => {
+                  const nextPct = liveModifierPctStep(telemetry.profile_mode, telemetry.modifier_pct, delta);
+                  if (nextPct === null) return;
+                  setWeight(telemetry.target_weight_lb, telemetry.profile_mode, nextPct);
+                }}
+              />
+            </div>
+          ) : (
           <div className="grid grid-cols-2 gap-x-3 gap-y-2 content-between border-l pl-6" style={{ borderColor: 'var(--border-subtle)' }}>
               {MODE_PILLS.map((id) => {
                 const active = isPillLit(telemetry.profile_mode, id);
@@ -1957,9 +1982,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 );
               })}
           </div>
+          )}
           </div>
 
-          {experimentalModesEnabled && (
+          {experimentalModesEnabled && !isCompactModeIcons(activeScreenPrefs) && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1">
               <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/40">
                 EXP
