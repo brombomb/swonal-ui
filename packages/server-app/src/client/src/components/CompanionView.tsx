@@ -2165,9 +2165,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     )}
                     {currentStep?.sourceSet && <div className="text-xs opacity-80">{currentStep.sourceSet}</div>}
                     {currentStep?.note && <div className="text-sm break-words max-h-16 overflow-auto">{currentStep.note}</div>}
-                    {!!currentStep?.targetSeconds && <ProgramInterval interval={swonal.interval} resting={restSecondsRemaining > 0} />}
                   </div>
-                  {!isTimedOnly(currentStep) && (!cameraEnabled || !cameraUsesTonalReps) && (
+                  {(!swonal.interval.isActiveTimedSet || (currentStep != null && !isTimedOnly(currentStep))) && (!cameraEnabled || !cameraUsesTonalReps) && (
                     <div className="text-right font-mono tabular-nums shrink-0">
                       <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                       <p className="text-4xl font-black leading-none mt-0.5">
@@ -2179,6 +2178,30 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     </div>
                   )}
                 </div>
+                {swonal.interval.isActiveTimedSet ? (
+                  <div className="mt-2.5">
+                    <ProgramInterval
+                      compact
+                      interval={swonal.interval}
+                      resting={restSecondsRemaining > 0}
+                      weightEngaged={telemetry.weight_enabled}
+                      onSkip={swonal.skipTimedSet}
+                      freeLiftDuration={currentStep ? undefined : swonal.freeLiftTimedSeconds}
+                      onCycleFreeLiftDuration={currentStep ? undefined : swonal.cycleFreeLiftTimedSeconds}
+                      accentTextColor={accentTextColor}
+                    />
+                  </div>
+                ) : !currentStep ? (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={swonal.cycleFreeLiftTimedSeconds}
+                      className="elevated-pill min-h-10 rounded-xl px-3 text-xs font-bold opacity-85 hover:opacity-100 transition"
+                    >
+                      Timed
+                    </button>
+                  </div>
+                ) : null}
 
                 {!cameraEnabled && <div className="mt-3">{workoutControls}</div>}
               </div>

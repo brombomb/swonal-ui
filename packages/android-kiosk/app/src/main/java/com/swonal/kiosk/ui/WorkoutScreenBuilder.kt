@@ -335,6 +335,10 @@ internal class WorkoutScreenBuilder(private val binding: ActivityKioskBinding, p
                 take(binding.btnRepMinus, width = binding.btnRepMinus.layoutParams.width)
                 take(binding.tvCompletedReps, width = wrap)
                 take(binding.btnRepPlus, width = binding.btnRepPlus.layoutParams.width)
+                take(binding.tvTimedCountdownCircle, width = binding.tvTimedCountdownCircle.layoutParams.width)
+                take(binding.btnTimedPrimary, width = wrap)
+                take(binding.btnTimedSkip, width = wrap)
+                take(binding.btnFreeLiftTimer, width = wrap)
                 take(repsTarget, width = 0, weight = 1f)
             }
             LayoutWidget.LOG_SET -> {

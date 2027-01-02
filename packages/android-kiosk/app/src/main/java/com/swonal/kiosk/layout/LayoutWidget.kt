@@ -120,7 +120,11 @@ enum class LayoutWidget(
         "reps", "Reps done, and −1/+1 to correct them after the set",
         LayoutLevel.OnScreen(setOf(LayoutMoment.LIFTING, LayoutMoment.SET)),
         rows("row", 360, 68),
-        listOf("tvCompletedReps", "tvRepsLabel", "tvLighterReps", "btnRepMinus", "btnRepPlus", "tvTargetReps")
+        listOf(
+            "tvCompletedReps", "tvRepsLabel", "tvLighterReps", "btnRepMinus", "btnRepPlus",
+            "tvTimedCountdownCircle", "btnTimedPrimary", "btnTimedSkip", "btnFreeLiftTimer",
+            "tvTargetReps"
+        )
     ),
     LOG_SET(
         "log-set", "Complete & Log Set, and stopping the automatic log",

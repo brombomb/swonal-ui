@@ -1,5 +1,11 @@
 import { canLogRoutineSet, invalidateWorkoutData, startOwnerMatches, verifyWorkoutRevision, canLoadExercise, sessionMatchesStart, workoutRevision } from '../utils/workoutStart';
 import { useProgramInterval } from './useProgramInterval';
+import {
+  isOffTonalTimedExercise,
+  nextFreeLiftTimedDuration,
+  resolveEffectiveTimedSeconds,
+  resolveTimedAutoLogReps,
+} from '../utils/timedSet';
 import { requiresProgramTargets } from '../../../routineCompatibility';
 import { programWeight } from '../../../programModes';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -826,10 +832,38 @@ export function useSwonalState() {
     }
     return exercises[0] ?? null;
   }, [exercises, currentStep, selectedExerciseId]);
+  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
+  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
+  const [setGeneration, setSetGeneration] = useState(0);
+  const [freeLiftTimedSeconds, setFreeLiftTimedSeconds] = useState<number | null>(null);
+  const cycleFreeLiftTimedSeconds = useCallback(() => {
+    setFreeLiftTimedSeconds((prev) => nextFreeLiftTimedDuration(prev));
+  }, []);
+  const effectiveTimedSeconds = resolveEffectiveTimedSeconds(currentStep, freeLiftTimedSeconds);
+  const timedIntervalKey = JSON.stringify([
+    sessionState.activeSessionId,
+    activeUser?.id,
+    currentStepIdx,
+    currentStep?.exerciseId ?? selectedExerciseId,
+    effectiveTimedSeconds,
+    currentStep ? 0 : setGeneration,
+  ]);
+  const restingForTimed =
+    restSecondsRemaining > 0 ||
+    (sessionState.restTimerEndsAt != null && sessionState.restTimerEndsAt > Date.now());
+  const timedBlocked =
+    !activeExercise ||
+    (currentStep != null && (!sessionState.activeSessionId || activeExercise.id !== currentStep.exerciseId));
   const interval = useProgramInterval(
-    JSON.stringify([sessionState.activeSessionId, activeUser?.id, currentStepIdx, currentStep?.exerciseId]),
-    currentStep?.targetSeconds ?? 0,
-    !!activeExercise && activeExercise.accessory !== 'BODYWEIGHT' && !restSecondsRemaining && wsConnected,
+    timedIntervalKey,
+    effectiveTimedSeconds,
+    {
+      isOffTonal: isOffTonalTimedExercise(activeExercise),
+      hardwareConnected: wsConnected,
+      resting: restingForTimed,
+      blocked: timedBlocked,
+      autoStartOffTonal: currentStep != null,
+    },
   );
   const intervalFrame = useRef(interval.frame);
   intervalFrame.current = interval.frame;
@@ -867,9 +901,6 @@ export function useSwonalState() {
   const setRepTrackerRef = useRef(new SetRepTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
-  // The tracker's generation as of its last reset: changes at each set boundary this client sees (a set logged
-  // here or by another client, reps reset, workout started or ended, a new set key), also in Free Lift.
-  const [setGeneration, setSetGeneration] = useState(0);
   const setKey = setKeyOf({
     userId: activeUser?.id,
     stepIdx: currentStepIdx,
@@ -3296,6 +3327,35 @@ export function useSwonalState() {
     };
   }, [activeTemplateName, currentStep, activeExercise, logSetOnce, logCompletedSet]);
 
+  const autoLoggedTimedRunRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (interval.phase !== 'completed' || interval.completedRunId <= 0) return;
+    if (!activeUser || !activeExercise) return;
+    if (currentStep && !sessionState.activeSessionId) return;
+    // Hardware safety: on an on-Tonal move, never auto-log while weight is engaged.
+    if (telemetry.weight_enabled) return;
+    // Guard strictly against duplicate logging or an in-flight workout finish.
+    if (busy !== null || completeSetInFlightRef.current !== null || finishesInFlightRef.current > 0) return;
+    const runKey = `${timedIntervalKey}#${interval.completedRunId}`;
+    if (autoLoggedTimedRunRef.current === runKey) return;
+    autoLoggedTimedRunRef.current = runKey;
+    const countedReps = setRepTrackerRef.current.setReps;
+    const repsOverride = countedReps > 0 ? undefined : resolveTimedAutoLogReps(countedReps);
+    void logSetOnce(() => logCompletedSet(repsOverride));
+  }, [
+    interval.phase,
+    interval.completedRunId,
+    timedIntervalKey,
+    activeUser,
+    activeExercise,
+    currentStep,
+    sessionState.activeSessionId,
+    telemetry.weight_enabled,
+    busy,
+    logSetOnce,
+    logCompletedSet,
+  ]);
+
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.
   useEffect(() => {
@@ -3529,6 +3589,17 @@ export function useSwonalState() {
     selectExercise: selectFreeExercise,
     startWorkoutTemplate,
     stepRoutine,
+    freeLiftTimedSeconds,
+    setFreeLiftTimedSeconds,
+    cycleFreeLiftTimedSeconds,
+    skipTimedSet: () => {
+      if (telemetry.weight_enabled) return;
+      if (currentStep && currentStepIdx < routineSteps.length - 1) {
+        stepRoutine(1);
+        return;
+      }
+      interval.reset(true);
+    },
     logCompletedSet,
     completeSet,
     setRepCount,

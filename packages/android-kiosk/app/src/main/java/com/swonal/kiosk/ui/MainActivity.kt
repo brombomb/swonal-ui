@@ -60,6 +60,7 @@ import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AssistedRepTracker
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
+import com.swonal.kiosk.model.TimedSetPhase
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmDemoSwap
 import com.swonal.kiosk.model.ArmsAsk
@@ -287,6 +288,9 @@ class MainActivity : AppCompatActivity() {
 
     // Auto-Complete Set countdown on the Complete & Log Set button
     private var completeSetIdleBg: Drawable? = null
+    private var timedCircleIdleBg: Drawable? = null
+    private var timedCircleActiveBg: Drawable? = null
+    private var timedCircleActiveShown: Boolean? = null
     private var completeSetCountdownBg: LayerDrawable? = null
     private var lastAutoCompleteActive: Boolean = false
     private var lastAutoCompleteLabel: String = ""
@@ -1356,8 +1360,12 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Rest Timer Controls
-        binding.tvTargetReps.setOnClickListener { repo.toggleInterval() }
+        // Rest Timer & Timed Set Controls
+        binding.tvTargetReps.setOnClickListener { repo.toggleTimedSet() }
+        binding.tvTimedCountdownCircle.setOnClickListener { repo.toggleTimedSet() }
+        binding.btnTimedPrimary.setOnClickListener { repo.toggleTimedSet() }
+        binding.btnTimedSkip.setOnClickListener { repo.skipTimedSet() }
+        binding.btnFreeLiftTimer.setOnClickListener { repo.cycleFreeLiftTimedSeconds() }
         binding.tvRestCountdown.setOnClickListener { repo.toggleRestPause() }
         binding.btnRestAdd15.setOnClickListener { repo.addRestSeconds(15) }
         binding.btnRestSkip.setOnClickListener { repo.skipRestTimer() }
@@ -1956,7 +1964,9 @@ class MainActivity : AppCompatActivity() {
                 // one the count shown no longer has.
                 launch {
                     repo.lighterRepsFlow.collect { shown ->
-                        binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
+                        if (!repo.uiStateFlow.value.timedSetState.isActiveTimedSet) {
+                            binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
+                        }
                         renderCompletedReps(shown.fullReps)
                         renderLighterReps(shown)
                     }
@@ -1965,7 +1975,9 @@ class MainActivity : AppCompatActivity() {
                 // 1b'. The lifter's −1 / +1 correction: named in the label, and it can enable −1 at 0 reps.
                 launch {
                     repo.setRepAdjustmentFlow.collect { adjustment ->
-                        binding.tvRepsLabel.text = RepAdjustPolicy.label(adjustment)
+                        if (!repo.uiStateFlow.value.timedSetState.isActiveTimedSet) {
+                            binding.tvRepsLabel.text = RepAdjustPolicy.label(adjustment)
+                        }
                         renderRepAdjust()
                     }
                 }
@@ -2802,16 +2814,66 @@ class MainActivity : AppCompatActivity() {
         // Its visibility follows the dial: renderTelemetryHotPath (also re-run below)
 
         // 12. Set Control Deck
-        if (step != null) {
-            binding.tvTargetReps.visibility = View.VISIBLE
-            binding.tvTargetReps.text = when {
-                step.targetSeconds == null -> "/ ${step.targetReps}"
-                ui.intervalSeconds==null -> "▶ ${step.targetLabel()}"
-                ui.intervalSeconds==0 -> "Time · Release"
-                else -> (if(ui.intervalPaused) "▶ " else "Ⅱ ") + Units.formatCountdown(ui.intervalSeconds)
+        val timed = ui.timedSetState
+        val hideRepsForTimed = timed.isActiveTimedSet && (step == null || step.targetReps <= 1)
+        if (hideRepsForTimed) {
+            binding.btnRepMinus.visibility = View.GONE
+            binding.tvCompletedReps.visibility = View.GONE
+            binding.btnRepPlus.visibility = View.GONE
+            binding.tvTargetReps.visibility = View.GONE
+        } else {
+            binding.btnRepMinus.visibility = View.VISIBLE
+            binding.tvCompletedReps.visibility = View.VISIBLE
+            binding.btnRepPlus.visibility = View.VISIBLE
+            if (step != null) {
+                binding.tvTargetReps.visibility = View.VISIBLE
+                binding.tvTargetReps.text = "/ ${step.targetReps}"
+            } else {
+                binding.tvTargetReps.visibility = View.GONE
+            }
+        }
+        if (timed.isActiveTimedSet) {
+            binding.tvTimedCountdownCircle.visibility = View.VISIBLE
+            binding.tvTimedCountdownCircle.text = timed.formattedSeconds() ?: "0s"
+            val circleActive = timed.phase == TimedSetPhase.COUNT_IN || timed.phase == TimedSetPhase.WORK
+            if (timedCircleActiveShown != circleActive) {
+                timedCircleActiveShown = circleActive
+                binding.tvTimedCountdownCircle.background = if (circleActive) timedCircleActiveBg else timedCircleIdleBg
+                binding.tvTimedCountdownCircle.setTextColor(if (circleActive) p.accentInk else p.textPrimary)
+            }
+            binding.tvRepsLabel.text = if (hideRepsForTimed) {
+                timed.phaseLabel(telemetry.weightEnabled)
+            } else {
+                RepAdjustPolicy.label(app.repository.setRepAdjustmentFlow.value)
+            }
+            binding.tvRepsLabel.setTextColor(if (hideRepsForTimed && circleActive) p.accentInk else p.textMuted)
+            binding.btnTimedPrimary.visibility = View.VISIBLE
+            val primaryEnabled = ui.restSecondsRemaining == 0
+            binding.btnTimedPrimary.isEnabled = primaryEnabled
+            binding.btnTimedPrimary.alpha = if (primaryEnabled) 1f else 0.45f
+            binding.btnTimedPrimary.text = when (timed.phase) {
+                TimedSetPhase.COUNT_IN -> "Start Now"
+                TimedSetPhase.WORK -> "Pause"
+                TimedSetPhase.PAUSED -> "Resume"
+                TimedSetPhase.COMPLETED -> "Restart"
+                TimedSetPhase.IDLE -> "Start"
+            }
+            val showSkip = (timed.isOffTonal || timed.phase == TimedSetPhase.COUNT_IN) && !telemetry.weightEnabled
+            binding.btnTimedSkip.visibility = if (showSkip) View.VISIBLE else View.GONE
+            binding.btnFreeLiftTimer.visibility = if (step == null) View.VISIBLE else View.GONE
+            if (step == null) {
+                binding.btnFreeLiftTimer.text = "${timed.targetSeconds}s ↻"
             }
         } else {
-            binding.tvTargetReps.visibility = View.GONE
+            binding.tvTimedCountdownCircle.visibility = View.GONE
+            binding.btnTimedPrimary.visibility = View.GONE
+            binding.btnTimedSkip.visibility = View.GONE
+            binding.tvRepsLabel.text = RepAdjustPolicy.label(app.repository.setRepAdjustmentFlow.value)
+            binding.tvRepsLabel.setTextColor(p.textMuted)
+            binding.btnFreeLiftTimer.visibility = if (step == null) View.VISIBLE else View.GONE
+            if (step == null) {
+                binding.btnFreeLiftTimer.text = "Timed"
+            }
         }
         binding.btnFinishWorkout.visibility =
             if (ui.sessionState.activeSessionId != null) View.VISIBLE else View.GONE
@@ -2876,6 +2938,16 @@ class MainActivity : AppCompatActivity() {
                 ui.activeAutoAdjustSetting
             )
         )
+        val dialTimed = ui.timedSetState
+        if (dialTimed.isActiveTimedSet && dialTimed.isOffTonal) {
+            binding.loadDialView.setTimedCountdown(
+                value = dialTimed.formattedSeconds(),
+                label = dialTimed.phaseLabel(telemetry.weightEnabled),
+                progress = dialTimed.progress
+            )
+        } else {
+            binding.loadDialView.setTimedCountdown(null, null, null)
+        }
         renderTelemetryHotPath(telemetry, ui)
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
@@ -3710,6 +3782,26 @@ class MainActivity : AppCompatActivity() {
         binding.tvLighterReps.setTextColor(p.textMuted)
         binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
         binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
+        val ringStrokePx = (3f * d).roundToInt().coerceAtLeast(2)
+        timedCircleIdleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(p.bgElevated)
+            setStroke(ringStrokePx, p.borderSubtle)
+        }
+        timedCircleActiveBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(p.accentMuted)
+            setStroke(ringStrokePx, p.accentPrimary)
+        }
+        timedCircleActiveShown = null
+        binding.tvTimedCountdownCircle.background = timedCircleIdleBg
+        binding.tvTimedCountdownCircle.setTextColor(p.textPrimary)
+        binding.btnTimedPrimary.background = p.accentPillDrawable(d, 12f)
+        binding.btnTimedPrimary.setTextColor(p.accentTextColor)
+        binding.btnTimedSkip.background = p.elevatedPillDrawable(d, 12f)
+        binding.btnTimedSkip.setTextColor(p.textPrimary)
+        binding.btnFreeLiftTimer.background = p.elevatedPillDrawable(d, 12f)
+        binding.btnFreeLiftTimer.setTextColor(p.textPrimary)
         lastRepAdjustButtons = null
         renderRepAdjust()
         completeSetIdleBg = p.accentPillDrawable(d, 14f)

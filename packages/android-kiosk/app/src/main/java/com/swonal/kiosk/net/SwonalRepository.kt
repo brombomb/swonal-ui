@@ -132,6 +132,8 @@ data class KioskUiState(
     val restSecondsRemaining: Int = 0,
     val intervalSeconds: Int? = null,
     val intervalPaused: Boolean = false,
+    val timedSetState: TimedSetState = TimedSetState(),
+    val freeLiftTimedSeconds: Int? = null,
     val restPaused: Boolean = false,
     val showDemoPip: Boolean = true,
     /** Each lifter's default attachment (user id -> HANDLES / BAR / ROPE); absent = exercise's own. */
@@ -1436,6 +1438,7 @@ class SwonalRepository(
     private val telemetryLock = Any()
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
+    @Volatile private var currentSetGeneration: Long = 0L
     private val assistedRepTracker = AssistedRepTracker()
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
@@ -4412,6 +4415,7 @@ class SwonalRepository(
 
     /** Show the held count ([setRepCountFlow]), the lifter's correction in it, and its lighter reps ([lighterRepsFlow]). Under [telemetryLock]. */
     private fun publishSetRepsLocked() {
+        currentSetGeneration = setRepTracker.generation
         _setRepCountFlow.value = setRepTracker.setReps
         _setRepAdjustmentFlow.value = setRepTracker.adjustment
         _setRepHeldFlow.value = setRepTracker.isHeld
@@ -4489,37 +4493,155 @@ class SwonalRepository(
 
     // Elapsed time only. No timer sends a motor command. A cable interval waits for
     // the lifter to release and for the same fresh-off gate used for screen changes.
-    private var intervalOwner: KioskUiState? = null
-    private var intervalDeadline = 0L
-    private var intervalPausedMs = 0L
+    private val timedSetController = TimedSetController()
+    private var timedCompletionOwner: KioskUiState? = null
+    private var timedCompletionRunId: Long = 0L
+    private var timedCompletionConsumed = false
     private var restOwner: KioskUiState? = null
     @Volatile private var frozenRest = 0
     private fun KioskUiState.sameInterval(other: KioskUiState?) = other != null &&
-        isSameRoutineStepAs(other) && activeUser?.id == other.activeUser?.id &&
-        sessionState.activeSessionId == other.sessionState.activeSessionId && activeExerciseId == other.activeExerciseId
+        (isSameRoutineStepAs(other) || (currentStep == null && other.currentStep == null)) &&
+        activeUser?.id == other.activeUser?.id &&
+        sessionState.activeSessionId == other.sessionState.activeSessionId &&
+        activeExerciseId == other.activeExerciseId &&
+        effectiveTimedSeconds() == other.effectiveTimedSeconds()
 
     private fun KioskUiState.sameRest(other: KioskUiState?) = other != null &&
         (isSameRoutineStepAs(other) || (currentStep == null && other.currentStep == null)) &&
         activeUser?.id == other.activeUser?.id && sessionState.activeSessionId == other.sessionState.activeSessionId &&
         activeExerciseId == other.activeExerciseId
 
+    private fun timedOwnerKey(ui: KioskUiState, duration: Int): String {
+        val freeLiftGen = if (ui.currentStep == null) currentSetGeneration else 0L
+        return "${ui.activeUser?.id}|${ui.sessionState.activeSessionId}|${ui.routineSteps.size}|${ui.currentStepIdx}|${ui.activeExerciseId}|$duration|$freeLiftGen"
+    }
+
+    private fun KioskUiState.effectiveTimedSeconds(): Int? =
+        TimedSetFormat.resolveEffectiveTimedSeconds(
+            stepTargetSeconds = currentStep?.targetSeconds,
+            inRoutine = currentStep != null,
+            freeLiftTimedSeconds = freeLiftTimedSeconds
+        )
+
+    /** Legacy direct work toggle (skips count-in) preserved for backward compatibility. */
     @Synchronized
     fun toggleInterval() {
+        toggleTimedSetInternal(useCountInForOffTonal = false)
+    }
+
+    /** Primary timed-set action: starts 8s count-in for off-Tonal, skips count-in if active, or pauses/resumes work. */
+    @Synchronized
+    fun toggleTimedSet() {
+        toggleTimedSetInternal(useCountInForOffTonal = true)
+    }
+
+    @Synchronized
+    private fun toggleTimedSetInternal(useCountInForOffTonal: Boolean) {
         val ui = _uiStateFlow.value
-        val duration = ui.currentStep?.targetSeconds ?: return
-        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || ui.restSecondsRemaining>0 ||
-            ui.sessionState.activeSessionId == null || ui.currentStep?.exerciseId != ui.activeExerciseId) return
+        val step = ui.currentStep
+        val duration = ui.effectiveTimedSeconds() ?: return
+        val inRoutine = step != null
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || ui.restSecondsRemaining > 0) return
+        if (inRoutine && (ui.sessionState.activeSessionId == null || step?.exerciseId != ui.activeExerciseId)) return
+        if (!inRoutine && ui.activeExerciseId == null) return
         val now = monotonicNowMs()
-        if (!ui.sameInterval(intervalOwner) || intervalDeadline < 0) {
-            intervalOwner = ui
-            intervalPausedMs = 0
-            intervalDeadline = now + duration * 1000L
-        } else if (intervalDeadline > now) {
-            intervalPausedMs = intervalDeadline-now
-            intervalDeadline = 0
-        } else if (intervalPausedMs > 0) {
-            intervalDeadline = now+intervalPausedMs
-            intervalPausedMs = 0
+        val isOffTonal = TimedSetFormat.isOffTonalTimed(ui.activeExercise)
+        val key = timedOwnerKey(ui, duration)
+        timedSetController.syncContext(key, duration, isOffTonal, blocked = false)
+        val res = timedSetController.startOrToggle(now, useCountInForOffTonal = useCountInForOffTonal)
+        if (res.state.phase != TimedSetPhase.COMPLETED) {
+            timedCompletionConsumed = false
+            timedCompletionOwner = null
+        }
+        publishTimedState(ui, res.state, res.cue)
+    }
+
+    @Synchronized
+    fun skipTimedCountIn() {
+        val ui = _uiStateFlow.value
+        val duration = ui.effectiveTimedSeconds() ?: return
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null) return
+        val now = monotonicNowMs()
+        val isOffTonal = TimedSetFormat.isOffTonalTimed(ui.activeExercise)
+        timedSetController.syncContext(timedOwnerKey(ui, duration), duration, isOffTonal, blocked = false)
+        val res = timedSetController.skipCountIn(now)
+        publishTimedState(ui, res.state, res.cue)
+    }
+
+    /** Skips the current timed set: advances routine step when safe (weight off), or resets timer in Free Lift. */
+    fun skipTimedSet() {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.authChecking) return
+        if (isWeightCurrentlyEngaged()) return
+        if (ui.currentStep != null && ui.currentStepIdx < ui.routineSteps.lastIndex) {
+            stepRoutine(+1)
+            return
+        }
+        synchronized(this) {
+            timedSetController.reset(suppressAutoStart = true)
+            timedCompletionConsumed = false
+            timedCompletionOwner = null
+            timedCompletionRunId = 0L
+            publishTimedState(_uiStateFlow.value, timedSetController.snapshot(monotonicNowMs()), TimedSetCue.NONE)
+        }
+    }
+
+    @Synchronized
+    fun setFreeLiftTimedSeconds(seconds: Int?) {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.authChecking) return
+        val sanitized = seconds?.takeIf { it in 1..3600 }
+        if (sanitized == ui.freeLiftTimedSeconds) return
+        timedSetController.reset()
+        timedCompletionConsumed = false
+        timedCompletionOwner = null
+        val updated = ui.copy(freeLiftTimedSeconds = sanitized)
+        val duration = updated.effectiveTimedSeconds()
+        val isOffTonal = TimedSetFormat.isOffTonalTimed(updated.activeExercise)
+        if (duration != null && updated.activeExerciseId != null) {
+            timedSetController.syncContext(timedOwnerKey(updated, duration), duration, isOffTonal, blocked = false)
+        } else {
+            timedSetController.syncContext(null, null, isOffTonal, blocked = true)
+        }
+        val snap = timedSetController.snapshot(monotonicNowMs())
+        val legacySeconds = if (snap.phase == TimedSetPhase.IDLE) null else snap.displaySeconds
+        _uiStateFlow.update {
+            it.copy(
+                freeLiftTimedSeconds = sanitized,
+                timedSetState = snap,
+                intervalSeconds = legacySeconds,
+                intervalPaused = snap.phase == TimedSetPhase.PAUSED
+            )
+        }
+    }
+
+    @Synchronized
+    fun cycleFreeLiftTimedSeconds() {
+        setFreeLiftTimedSeconds(TimedSetFormat.nextFreeLiftDuration(_uiStateFlow.value.freeLiftTimedSeconds))
+    }
+
+    private fun publishTimedState(ui: KioskUiState, snap: TimedSetState, cue: TimedSetCue) {
+        val legacySeconds = when {
+            !snap.isActiveTimedSet -> null
+            snap.phase == TimedSetPhase.IDLE -> null
+            else -> snap.displaySeconds
+        }
+        val paused = snap.phase == TimedSetPhase.PAUSED
+        val restIsPaused = frozenRest > 0
+        if (snap != ui.timedSetState || legacySeconds != ui.intervalSeconds || paused != ui.intervalPaused || restIsPaused != ui.restPaused) {
+            _uiStateFlow.update {
+                it.copy(
+                    timedSetState = snap,
+                    intervalSeconds = legacySeconds,
+                    intervalPaused = paused,
+                    restPaused = restIsPaused
+                )
+            }
+        }
+        when (cue) {
+            TimedSetCue.TICK -> _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+            TimedSetCue.FINAL -> _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
+            TimedSetCue.NONE -> Unit
         }
     }
 
@@ -4543,50 +4665,61 @@ class SwonalRepository(
     private fun tickInterval() {
         val ui = _uiStateFlow.value
         val step = ui.currentStep
-        val duration = step?.targetSeconds
+        val duration = ui.effectiveTimedSeconds()
         val now = monotonicNowMs()
-        val blocked = ui.authRequired || ui.authChecking || ui.safetyEvent!=null ||
-            ui.sessionState.activeSessionId==null
-        if (blocked || !ui.sameRest(restOwner) || ui.sessionState.restTimerEndsAt!=null || isWeightCurrentlyEngaged()) {
-            frozenRest=0
-            restOwner=null
+        val blockedBase = ui.authRequired || ui.authChecking || ui.safetyEvent != null
+        val restBlocked = blockedBase || ui.sessionState.activeSessionId == null
+        if (restBlocked || !ui.sameRest(restOwner) || ui.sessionState.restTimerEndsAt != null || isWeightCurrentlyEngaged()) {
+            frozenRest = 0
+            restOwner = null
         }
-        val intervalBlocked = blocked || ui.activeExerciseId != step?.exerciseId
-        if (intervalBlocked || !ui.sameInterval(intervalOwner) || duration==null) {
-            intervalOwner=null
-            intervalDeadline=0
-            intervalPausedMs=0
+        val inRoutine = step != null
+        val intervalBlocked = blockedBase ||
+            (inRoutine && (ui.sessionState.activeSessionId == null || ui.activeExerciseId != step?.exerciseId)) ||
+            (!inRoutine && ui.activeExerciseId == null)
+        val isOffTonal = TimedSetFormat.isOffTonalTimed(ui.activeExercise)
+        val ownerKey = duration?.let { timedOwnerKey(ui, it) }
+        val prevPhase = timedSetController.currentPhase()
+        timedSetController.syncContext(ownerKey, duration, isOffTonal, blocked = intervalBlocked)
+        if (prevPhase == TimedSetPhase.COMPLETED && timedSetController.currentPhase() != TimedSetPhase.COMPLETED) {
+            timedCompletionConsumed = false
+            timedCompletionOwner = null
+            timedCompletionRunId = 0L
         }
-        val body = ui.activeExercise?.accessory=="BODYWEIGHT"
-        if (!intervalBlocked && duration!=null && intervalOwner==null && !body && isWeightCurrentlyEngaged() &&
-            ui.hardwareConnected && ui.restSecondsRemaining==0) {
-            intervalOwner=ui
-            intervalDeadline=now+duration*1000L
-        }
-        val remaining = when {
-            intervalOwner==null || intervalDeadline<0 -> null
-            intervalPausedMs>0 -> ((intervalPausedMs+999)/1000).toInt()
-            else -> ((intervalDeadline-now+999)/1000).toInt().coerceAtLeast(0)
-        }
-        val paused = intervalPausedMs>0
-        if (remaining != ui.intervalSeconds || paused!=ui.intervalPaused || (frozenRest>0)!=ui.restPaused) {
-            _uiStateFlow.update { it.copy(intervalSeconds=remaining,intervalPaused=paused,restPaused=frozenRest>0) }
-            if (remaining!=null && remaining in 0..3 && remaining!=ui.intervalSeconds && !paused)
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(if(remaining==0) SwonalSoundEngine.Cue.COUNTDOWN_FINAL else SwonalSoundEngine.Cue.COUNTDOWN_TICK))
-        }
-        if (remaining!=0) return
+        val restEndsAt = ui.sessionState.restTimerEndsAt
+        val restingNow = ui.restSecondsRemaining > 0 || frozenRest > 0 || (restEndsAt != null && restEndsAt > System.currentTimeMillis())
+        val res = timedSetController.tick(
+            nowMs = now,
+            weightEnabled = isWeightCurrentlyEngaged(),
+            hardwareConnected = ui.hardwareConnected,
+            resting = restingNow,
+            blocked = intervalBlocked,
+            autoStartOffTonal = inRoutine
+        )
+        publishTimedState(ui, res.state, res.cue)
+
+        val completedAt = res.workCompletedAtMs
+        if (res.state.phase != TimedSetPhase.COMPLETED || completedAt == null || timedCompletionConsumed) return
         // A stalled or disconnected timer must never log a set much later on reconnect.
-        if (now-intervalDeadline>30_000L || !ui.hardwareConnected) {
-            intervalDeadline=-1L
+        if (now - completedAt > 30_000L || (!isOffTonal && !ui.hardwareConnected)) {
+            timedCompletionConsumed = true
             return
         }
         if (!workoutScreenMayChange() || isWeightCurrentlyEngaged()) return
-        val expiredDeadline = intervalDeadline
-        val expiredOwner = intervalOwner
-        intervalDeadline=-1L
-        // Never infer a cable rep from time. With no count, leave the regular manual log action available.
-        if (step?.targetReps!=1 || (!body && setRepCountFlow.value<=0)) return
-        val tap=tapSet()
+        val user = ui.activeUser
+        val exercise = ui.activeExercise
+        if (user == null || exercise == null) {
+            timedCompletionConsumed = true
+            return
+        }
+        val expiredOwner = ui
+        val expiredRunId = res.state.completedRunId
+        timedCompletionOwner = expiredOwner
+        timedCompletionRunId = expiredRunId
+        timedCompletionConsumed = true
+        val tap = tapSet()
+        val countedReps = synchronized(telemetryLock) { syncSetRepKey(ui).reps }
+        val repsOverride = if (countedReps > 0) null else TimedSetFormat.resolveAutoLogReps(countedReps)
         fun sameOpenSet(): Boolean {
             val current = _uiStateFlow.value
             return current.sameInterval(ui) && current.currentStep === step && !current.authRequired &&
@@ -4594,14 +4727,28 @@ class SwonalRepository(
         }
         fun ready(): Boolean = sameOpenSet() && !isWeightCurrentlyEngaged() && workoutScreenMayChange()
         fun retryUncommitted(): Unit = synchronized(this@SwonalRepository) {
-            if (intervalDeadline == -1L && intervalOwner === expiredOwner && sameOpenSet()) {
-                intervalDeadline = expiredDeadline
+            if (timedCompletionConsumed && timedCompletionOwner === expiredOwner && timedCompletionRunId == expiredRunId && sameOpenSet()) {
+                timedCompletionConsumed = false
             }
         }
         scope.launch {
-            logCompletedSetInternal(if (body) 1 else null, guard = { _, _ -> ready() },
-                stillValidAtSave = ::ready, askIfNoneCounted = false,
-                onBusy = ::retryUncommitted, onUncommitted = ::retryUncommitted)
+            val autoOffTonalWeightLb = if (OffTonal.isOffTonal(exercise)) {
+                val lastLoggedLb = runCatchingCancellable { localEngine.lastSetWeightLb(user.id, exercise.id) }.getOrNull()
+                synchronized(telemetryLock) {
+                    offTonalEntryLocked(user.id, exercise, step, lastLoggedLb).suggestedWeightLb
+                } ?: Units.MIN_WEIGHT_LB
+            } else {
+                null
+            }
+            logCompletedSetInternal(
+                repsOverride = repsOverride,
+                guard = { _, _ -> ready() },
+                stillValidAtSave = ::ready,
+                askIfNoneCounted = false,
+                onBusy = ::retryUncommitted,
+                onUncommitted = ::retryUncommitted,
+                offTonalWeightLb = autoOffTonalWeightLb
+            )
         }
     }
 

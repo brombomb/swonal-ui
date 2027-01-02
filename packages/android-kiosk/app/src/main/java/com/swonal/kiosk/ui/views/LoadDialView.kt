@@ -68,6 +68,10 @@ class LoadDialView @JvmOverloads constructor(
 
     /** The move shown is done off the Tonal: its target ([setOffTonalTarget]); null on the Tonal. */
     private var offTonalTarget: OffTonal.DialTarget? = null
+    /** Optional off-Tonal timed countdown shown inside the center circle while [offTonalLook] is active. */
+    private var timedCountdownValue: String? = null
+    private var timedCountdownLabel: String? = null
+    private var timedCountdownProgress: Float? = null
 
     /**
      * Whether the dial shows the off-Tonal look: an off-Tonal move, a frame reading the weight off and a known
@@ -222,18 +226,37 @@ class LoadDialView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * Off-Tonal timed countdown shown inside the center circle (e.g., `"8s"` / `"GET READY"` or `"30s"` / `"TIME LEFT"`)
+     * while [offTonalLook] is active (`!weightEnabled && !statusUnknown`). Never hides a live load or unknown status.
+     */
+    fun setTimedCountdown(value: String?, label: String?, progress: Float?) {
+        if (value == timedCountdownValue && label == timedCountdownLabel && progress == timedCountdownProgress) return
+        timedCountdownValue = value
+        timedCountdownLabel = label
+        timedCountdownProgress = progress
+        refreshLabels()
+        invalidate()
+    }
+
     /** Ring fill, weight number, unit label and pill text for the current telemetry and status. */
     private fun refreshLabels() {
         val enabled = weightEnabled
         val shown = if (enabled) appliedResistanceLb else targetWeightLb
+        val baseOffTonal = offTonalTarget?.takeIf { offTonalLook }
+        val timedProgress = if (baseOffTonal != null) timedCountdownProgress else null
         // A full ring is the top of the range you can dial (the daemon's cap when it reports one).
-        targetProgress = if (statusUnknown) {
-            MIN_PROGRESS
-        } else {
-            (shown / maxWeightLb.coerceAtLeast(1.0)).coerceIn(MIN_PROGRESS.toDouble(), 1.0).toFloat()
+        targetProgress = when {
+            statusUnknown -> MIN_PROGRESS
+            timedProgress != null -> timedProgress.coerceIn(MIN_PROGRESS, 1f)
+            else -> (shown / maxWeightLb.coerceAtLeast(1.0)).coerceIn(MIN_PROGRESS.toDouble(), 1.0).toFloat()
         }
 
-        val offTonal = offTonalTarget?.takeIf { offTonalLook }
+        val offTonal = baseOffTonal?.let { base ->
+            val v = timedCountdownValue
+            val l = timedCountdownLabel
+            if (v != null && l != null) OffTonal.DialTarget(v, l) else base
+        }
         // Off the Tonal (weight off): the move's target, never the motor's load, which goes on the motor line.
         // On a motor move, the ring is a fraction of the per-arm range; the number is the bar total on a bar move.
         val newWeightStr = when {
