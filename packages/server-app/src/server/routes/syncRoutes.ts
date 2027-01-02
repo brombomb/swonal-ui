@@ -250,6 +250,7 @@ const SyncSetLogSchema = z.object({
   // Bounded when stored (setVolume.ts); a value that isn't a number is stored as null, never failing the push.
   assistedReps: z.number().int().nullable().optional().catch(null),
   assistedVolumeLb: z.number().nullable().optional().catch(null),
+  timeUnderTensionSec: z.number().int().min(0).max(7200).nullable().optional().catch(null),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
@@ -989,6 +990,7 @@ export async function applySyncBundle(
             repsCompleted: log.repsCompleted,
             volumeLb: log.volumeLb,
             ...syncedAssistedColumns(log),
+            timeUnderTensionSec: log.timeUnderTensionSec ?? null,
             rpe: log.rpe ?? null,
             ...setPlanColumns(log),
             timestamp: toSafeDate(null, log.timestamp),
@@ -1392,6 +1394,7 @@ export async function buildPullPayload(
       rpe: l.rpe,
       assistedReps: l.assistedReps,
       assistedVolumeLb: l.assistedVolumeLb,
+      timeUnderTensionSec: l.timeUnderTensionSec ?? null,
       targetReps: l.targetReps,
       targetWeightLb: l.targetWeightLb,
       blockIndex: l.blockIndex,

@@ -1437,6 +1437,7 @@ class SwonalRepository(
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
     private val assistedRepTracker = AssistedRepTracker()
+    private val tutTracker = TimeUnderTensionTracker()
     /** Tests: the clock [assistedRepTracker] reads instead of each frame's arrival time. */
     @Volatile internal var assistedRepClockForTest: (() -> Long)? = null
     private var prevWeightEnabled = false
@@ -3610,12 +3611,15 @@ class SwonalRepository(
             ) else setRepTracker.setReps
             if (live) {
                 val clock = assistedRepClockForTest
+                val nowMs = if (clock == null) arrivedAtMs else clock()
                 assistedRepTracker.onFrame(
                     frame.weightEnabled, frame.linkLost, frame.targetWeightLb, frame.profileMode,
                     frame.motorBaseWeightLb, frame.spottedWeightLb, setRepTracker.countedReps,
-                    setRepTracker.generation, setRepTracker.countId, if (clock == null) arrivedAtMs else clock(),
+                    setRepTracker.generation, setRepTracker.countId, nowMs,
                     setRepTracker.carriedReps
                 )
+                if (setRepTracker.generation != generationBefore) tutTracker.reset()
+                tutTracker.recordTelemetry(frame.weightEnabled, nowMs)
             }
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
@@ -3672,7 +3676,12 @@ class SwonalRepository(
                     if (ui.autoCompleteTimerSec == 0 && finishHolds == 0 && autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
-                        shouldAutoLogClaim = syncSetRepKey(ui).let { it.claim.copy(held = AssistedRepTracker.split(it.reps, it.lighterReps, it.lighterVolumeLb)) }
+                        shouldAutoLogClaim = syncSetRepKey(ui).let {
+                            it.claim.copy(
+                                held = AssistedRepTracker.split(it.reps, it.lighterReps, it.lighterVolumeLb),
+                                tutSec = tutTracker.elapsedSeconds()
+                            )
+                        }
                         // The lift released with the count those reps are (this release's, or an earlier
                         // one's when this re-grip counted nothing), taken now: the log is at its load, also
                         // if another lift has counted or been released by the time it runs (a busy wait)
@@ -4358,7 +4367,7 @@ class SwonalRepository(
      * when it was queued. The log runs only if both still match (see [logCompletedSetInternal]). Only the
      * weight-off auto-log sets [held]: its count's split, used in place of the tracker's once both match.
      */
-    private data class SetClaim(val generation: Long, val sessionId: String?, val held: AssistedRepTracker.Split? = null)
+    private data class SetClaim(val generation: Long, val sessionId: String?, val held: AssistedRepTracker.Split? = null, val tutSec: Int? = null)
 
     /**
      * The current set's held count, the claim a log queued for it now carries, and the count's id
@@ -4372,7 +4381,9 @@ class SwonalRepository(
      */
     private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): CurrentSet =
         synchronized(telemetryLock) {
+            val genBefore = setRepTracker.generation
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
+            if (setRepTracker.generation != genBefore) tutTracker.reset()
             publishSetRepsLocked()
             val gen = setRepTracker.generation
             CurrentSet(
@@ -4406,6 +4417,7 @@ class SwonalRepository(
     /** [resetSetReps] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
     private fun resetSetRepsLocked() {
         setRepTracker.reset()
+        tutTracker.reset()
         publishSetRepsLocked()
         dismissRepPromptLocked()
     }
@@ -12841,6 +12853,8 @@ class SwonalRepository(
             // Done off the Tonal: the reps entered are the lifter's own, so none the cables counted lighter are taken from them.
             val split = if (offTonalLogWeightLb != null) AssistedRepTracker.split(reps, 0, 0.0)
                 else AssistedRepTracker.split(reps, held.assistedReps ?: 0, held.assistedVolumeLb ?: 0.0)
+            val timeUnderTensionSec = if (offTonalLogWeightLb != null) null
+                else (claim?.tutSec ?: tutTracker.elapsedSeconds())
             // Where this set was logged; the routine advances from here, not from wherever the UI is now.
             val loggedSteps = ui.routineSteps
             val loggedIdx = ui.currentStepIdx
@@ -13022,6 +13036,7 @@ class SwonalRepository(
                     plan = SetPlan.forLog(step, ui.currentStepIdx, exercise.id, ui.freeLiftSideShown),
                     assistedReps = split.assistedReps,
                     assistedVolumeLb = split.assistedVolumeLb,
+                    timeUnderTensionSec = timeUnderTensionSec,
                     onCommitted = { outcome ->
                         savedOutcome = outcome
                         committed = true

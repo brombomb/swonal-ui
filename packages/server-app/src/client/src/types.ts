@@ -163,6 +163,8 @@ export interface SetLogEntry {
   /** Reps Spotter or Burnout lightened, and their volume; null on a set that didn't measure them. */
   assistedReps?: number | null;
   assistedVolumeLb?: number | null;
+  /** Active Time Under Tension (seconds) accumulated while weight was engaged during the set. */
+  timeUnderTensionSec?: number | null;
   volumeLb: number;
   rpe?: number | null;
   /** The set's own lifter (partner mode); null for an older set = the session's owner. */
@@ -530,6 +532,7 @@ export interface WorkoutSummaryData {
   totalVolumeLb: number;
   totalSets: number;
   totalReps: number;
+  totalTutSeconds?: number | null;
   avgRpe: number | null;
   prsHit: SessionPrHit[];
   muscleBreakdown: MuscleGroupVolumeItem[];

@@ -198,6 +198,7 @@ const LogSetSchema = z.object({
   // volume; omitted or null = not measured. Clamped when saved (setVolume.ts).
   assistedReps: z.number().int().min(0).max(MAX_SET_REPS).optional().nullable(),
   assistedVolumeLb: z.number().min(0).optional().nullable(),
+  timeUnderTensionSec: z.number().int().min(0).max(7200).optional().nullable(),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(3600000).default(60),
   // Keep the legacy fallback for clients without a program prescription. The route
@@ -1214,6 +1215,7 @@ const PUBLIC_USER_SELECT = {
             repsCompleted: parsed.repsCompleted,
             volumeLb,
             ...assisted,
+            timeUnderTensionSec: parsed.timeUnderTensionSec ?? null,
             rpe: parsed.rpe ?? null,
             ...setPlanColumns(parsed),
             userId: effectiveUserId,
@@ -1816,6 +1818,7 @@ const PUBLIC_USER_SELECT = {
             reps: l.repsCompleted,
             volume: formatWeight(l.volumeLb, unit),
             timestamp: l.timestamp,
+            ...(l.timeUnderTensionSec != null ? { timeUnderTensionSec: l.timeUnderTensionSec } : {}),
             assistedReps: clampAssistedReps(l.assistedReps, l.repsCompleted),
             assistedVolume: exportedAssistedVolume(l, unit, null),
           })),

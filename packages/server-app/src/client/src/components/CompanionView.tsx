@@ -1,4 +1,5 @@
 import { isTimedOnly } from '../utils/setPlan';
+import { formatTut, sumTutSeconds } from '../utils/timeUnderTension';
 import { shouldQueueAfterStart } from '../utils/workoutStart';
 import { requiresProgramTargets, PROGRAM_TARGETS_TRAINER_NOTICE } from '../../../routineCompatibility';
 import { ProgramInterval } from './ProgramInterval';
@@ -3420,7 +3421,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 </div>
               </div>
               <div className="space-y-2.5">
-                {sessions.map((s) => (
+                {sessions.map((s) => {
+                  const tutLabel = formatTut(sumTutSeconds(s.setLogs));
+                  return (
                   <div key={s.id} className="elevated-pill rounded-2xl p-4 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-extrabold text-sm">
@@ -3434,10 +3437,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       </span>
                     </div>
                     <p className="text-xs opacity-65">
-                      {new Date(s.startedAt).toLocaleString()} • {s.setLogs?.length ?? 0} sets logged
+                      {new Date(s.startedAt).toLocaleString()} • {s.setLogs?.length ?? 0} sets logged{tutLabel ? ` • ${tutLabel} TUT` : ''}
                     </p>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
           </div>

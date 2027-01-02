@@ -177,8 +177,11 @@ model SetLog {
   stepIndex      Int?
   // Lighter reps an assist (Spotter, Burnout) gave the set, apart from repsCompleted (full-weight
   // reps only), and their volume, included in volumeLb. Null = not measured (src/server/setVolume.ts).
-  assistedReps     Int?
-  assistedVolumeLb Float?
+  assistedReps        Int?
+  assistedVolumeLb    Float?
+  // Active Time Under Tension (seconds) accumulated while weight was engaged during the set.
+  // Null = not measured (off-Tonal sets or sets logged before this column existed).
+  timeUnderTensionSec Int?
   // Which side of a one-side move's set this was: 1 = first side, 2 = second (a routine's per-side
   // steps, or the Free Lift side tag). Null = not a per-side set, or logged before this column existed.
   side           Int?

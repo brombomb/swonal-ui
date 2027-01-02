@@ -28,6 +28,7 @@ import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.SetPlan
+import com.swonal.kiosk.model.TimeUnderTensionTracker
 import com.swonal.kiosk.model.SetRepsPolicy
 import com.swonal.kiosk.model.SetVolume
 import com.swonal.kiosk.model.SharedSessionState
@@ -904,6 +905,8 @@ class LocalWorkoutEngine(
          */
         assistedReps: Int? = null,
         assistedVolumeLb: Double? = null,
+        /** Active Time Under Tension (seconds) while weight was engaged; null = not measured. */
+        timeUnderTensionSec: Int? = null,
         /** Called once the set transaction commits, before rotation or other follow-up work. */
         onCommitted: (SwonalDatabase.DbLoggedSetOutcome) -> Unit = {}
     ): SetLogResponse {
@@ -911,6 +914,7 @@ class LocalWorkoutEngine(
         val safeReps = repsCompleted.coerceIn(0, SetRepsPolicy.MAX_REPS)
         val safeAssistedReps = SetVolume.assistedReps(assistedReps, safeReps)
         val safeAssistedVolumeLb = SetVolume.assistedVolumeLb(safeWeight, safeAssistedReps, assistedVolumeLb)
+        val safeTutSec = TimeUnderTensionTracker.sanitizeSeconds(timeUnderTensionSec)
         val volumeLb = SetVolume.volumeLb(safeWeight, safeReps, safeAssistedReps, safeAssistedVolumeLb)
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val (state, revision) = withSessionStateLocked { it to workInRevision() }
@@ -951,6 +955,7 @@ class LocalWorkoutEngine(
             plan = plan.sanitized(),
             assistedReps = safeAssistedReps,
             assistedVolumeLb = safeAssistedVolumeLb,
+            timeUnderTensionSec = safeTutSec,
             onCommitted = onCommitted
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
@@ -1422,6 +1427,7 @@ class LocalWorkoutEngine(
                                     put("reps", l.repsCompleted)
                                     put("volume", Units.formatDisplayWeight(l.volumeLb ?: (l.weightLb * l.repsCompleted), unit, exact = true))
                                     put("timestamp", l.timestamp)
+                                    l.timeUnderTensionSec?.let { put("timeUnderTensionSec", it) }
                                     put("assistedReps", SetVolume.assistedReps(l.assistedReps, l.repsCompleted))
                                     put(
                                         "assistedVolume",

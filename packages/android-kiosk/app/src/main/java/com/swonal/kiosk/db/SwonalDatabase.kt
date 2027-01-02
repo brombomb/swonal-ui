@@ -366,7 +366,8 @@ class SwonalDatabase(
                 step_index INTEGER,
                 side INTEGER,
                 assisted_reps INTEGER,
-                assisted_volume_lb REAL
+                assisted_volume_lb REAL,
+                time_under_tension_sec INTEGER
             );
             """.trimIndent()
         )
@@ -380,6 +381,8 @@ class SwonalDatabase(
         // Existing installs: lighter reps an assist gave a set (SetVolume); older rows stay NULL = not measured.
         ensureColumnUnlocked(c, "set_logs", "assisted_reps", "INTEGER")
         ensureColumnUnlocked(c, "set_logs", "assisted_volume_lb", "REAL")
+        // Existing installs: active Time Under Tension (seconds) per set; older rows stay NULL = not measured.
+        ensureColumnUnlocked(c, "set_logs", "time_under_tension_sec", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -1962,7 +1965,7 @@ class SwonalDatabase(
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    ex.name, ex.muscle_group, ex.accessory,
                    sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index, sl.side,
-                   sl.assisted_reps, sl.assisted_volume_lb
+                   sl.assisted_reps, sl.assisted_volume_lb, sl.time_under_tension_sec
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
@@ -1991,6 +1994,7 @@ class SwonalDatabase(
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
                     assistedReps = getNullableInt(s, 20),
                     assistedVolumeLb = getNullableDouble(s, 21),
+                    timeUnderTensionSec = getNullableInt(s, 22),
                     targetReps = plan.targetReps,
                     targetWeightLb = plan.targetWeightLb,
                     blockIndex = plan.blockIndex,
@@ -2040,6 +2044,8 @@ class SwonalDatabase(
         /** Lighter reps and their volume, already clamped ([com.swonal.kiosk.model.SetVolume]); null = not measured. */
         assistedReps: Int? = null,
         assistedVolumeLb: Double? = null,
+        /** Active Time Under Tension (seconds) while weight was engaged; null = not measured. */
+        timeUnderTensionSec: Int? = null,
         onCommitted: (DbLoggedSetOutcome) -> Unit = {}
     ): DbLoggedSetOutcome? = withTx(afterCommit = { if (it != null) onCommitted(it) }) { c ->
         // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
@@ -2058,8 +2064,8 @@ class SwonalDatabase(
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id,
-                target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                target_reps, target_weight_lb, block_index, step_index, side, assisted_reps, assisted_volume_lb, time_under_tension_sec
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -2078,6 +2084,7 @@ class SwonalDatabase(
             bindSetPlan(s, 14, plan)
             if (assistedReps != null) s.bindInt(19, assistedReps) else s.bindNull(19)
             if (assistedVolumeLb != null) s.bindDouble(20, assistedVolumeLb) else s.bindNull(20)
+            if (timeUnderTensionSec != null) s.bindInt(21, timeUnderTensionSec) else s.bindNull(21)
             s.step()
         }
 
@@ -2150,6 +2157,7 @@ class SwonalDatabase(
             rpe = rpe,
             assistedReps = assistedReps,
             assistedVolumeLb = assistedVolumeLb,
+            timeUnderTensionSec = timeUnderTensionSec,
             targetReps = plan.targetReps,
             targetWeightLb = plan.targetWeightLb,
             blockIndex = plan.blockIndex,
@@ -2494,7 +2502,7 @@ class SwonalDatabase(
             SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index, sl.side,
-                   sl.assisted_reps, sl.assisted_volume_lb
+                   sl.assisted_reps, sl.assisted_volume_lb, sl.time_under_tension_sec
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
@@ -2523,6 +2531,7 @@ class SwonalDatabase(
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
                     assistedReps = getNullableInt(s, 17),
                     assistedVolumeLb = getNullableDouble(s, 18),
+                    timeUnderTensionSec = getNullableInt(s, 19),
                     targetReps = plan.targetReps,
                     targetWeightLb = plan.targetWeightLb,
                     blockIndex = plan.blockIndex,

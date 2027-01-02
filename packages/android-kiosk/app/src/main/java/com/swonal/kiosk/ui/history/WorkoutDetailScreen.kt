@@ -20,6 +20,7 @@ import com.swonal.kiosk.db.history.WorkoutDetailRules
 import com.swonal.kiosk.db.history.workoutDetail
 import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PerSide
+import com.swonal.kiosk.model.TimeUnderTensionTracker
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
@@ -251,6 +252,9 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             })
             set.side?.let { addView(tag(host, "SIDE $it", p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
+            TimeUnderTensionTracker.formatTut(set.timeUnderTensionSec)?.let { tut ->
+                addView(tag(host, "$tut TUT", p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted))
+            }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
             if (set.id in ex.prSetIds) addView(tag(host, "PR", p.successPillDrawable(d, 8f, interactive = false), p.successText))
             addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })

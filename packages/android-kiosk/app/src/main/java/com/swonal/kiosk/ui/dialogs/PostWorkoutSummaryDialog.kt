@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.BarWeight
 import com.swonal.kiosk.model.PerSide
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TimeUnderTensionTracker
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.ui.dialogs.summary.StatCell
 import com.swonal.kiosk.ui.dialogs.summary.SummaryMotion
@@ -116,12 +117,16 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         content.addView(hero)
         // The earlier workout's volume counts the owner's own live sets, so this one counts the same sets.
         VsLastTimeChip.attach(this, hero, session, ownSets.sumOf { setVolumeLb(it) }, repo, v)
-        content.addView(v.statStrip(listOf(
-            StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)),
-            StatCell("SETS", "$totalSets", "Sets"),
-            StatCell("REPS", "$totalReps", "Reps"),
-            StatCell("AVG RPE", avgRpe, "Average RPE")
-        )))
+        val totalTutSec = TimeUnderTensionTracker.sumSeconds(ownSets.map { it.timeUnderTensionSec })
+        val tutLabel = TimeUnderTensionTracker.formatTut(totalTutSec)
+        val statCells = ArrayList<StatCell>(5).apply {
+            add(StatCell("DURATION", stripDuration(durationSec), "Duration", spokenDuration(durationSec)))
+            add(StatCell("SETS", "$totalSets", "Sets"))
+            add(StatCell("REPS", "$totalReps", "Reps"))
+            if (tutLabel != null) add(StatCell("TUT", tutLabel, "Time under tension"))
+            add(StatCell("AVG RPE", avgRpe, "Average RPE"))
+        }
+        content.addView(v.statStrip(statCells))
         if (prHits.isNotEmpty()) {
             content.addView(v.prSection(prHits.map { prCardText(it, ownSets, unit, isBarMove) }, motion))
         }
