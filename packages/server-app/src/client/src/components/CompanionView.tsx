@@ -46,6 +46,7 @@ import {
   Trophy,
   Users,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { flattenTemplateBlocks, hasCompleteProgramTargets, useSwonalState } from '../hooks/useSwonalState';
@@ -225,6 +226,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     vbtMetrics,
     symmetryMetrics,
     soundMuted,
+    toggleSoundMuted,
+    kioskMuted,
+    kioskMuteSupported,
+    kioskSilentHold,
+    toggleKioskMuted,
     musicConfigured,
     musicState,
     musicError,
@@ -335,6 +341,26 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
+  const [audioPopoverOpen, setAudioPopoverOpen] = useState(false);
+  const audioPopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!audioPopoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (audioPopoverRef.current && !audioPopoverRef.current.contains(e.target as Node)) {
+        setAudioPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAudioPopoverOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [audioPopoverOpen]);
 
   const beginSelection = useWorkoutSelection(activeUser?.id, tab);
   const selectTab = useCallback((nextTab: CompanionTab) => {
@@ -1740,6 +1766,107 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <Music size={14} style={{ color: 'var(--accent-ink)' }} />
                   <span>Music</span>
                 </button>
+                <div ref={audioPopoverRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!soundMuted) soundEngine.unlock();
+                      setAudioPopoverOpen((open) => !open);
+                    }}
+                    title={
+                      kioskMuteSupported
+                        ? `Audio Controls (Phone: ${soundMuted ? 'Muted' : 'On'}, Tonal: ${kioskMuted ? 'Muted' : 'On'})`
+                        : `Phone Sound: ${soundMuted ? 'Muted' : 'On'}`
+                    }
+                    aria-label="Audio Controls"
+                    aria-expanded={audioPopoverOpen}
+                    aria-haspopup="dialog"
+                    className="elevated-pill relative p-1.5 rounded-xl flex items-center justify-center hover:opacity-90"
+                  >
+                    {soundMuted ? (
+                      <VolumeX size={15} className="opacity-60" />
+                    ) : (
+                      <Volume2 size={15} style={{ color: 'var(--accent-ink)' }} />
+                    )}
+                    {kioskMuteSupported && kioskMuted && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400"
+                        title="Tonal muted"
+                      />
+                    )}
+                  </button>
+                  {audioPopoverOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Audio Controls"
+                      className="absolute right-0 mt-2 w-60 rounded-2xl border p-3 shadow-xl z-40 space-y-2"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 min-h-[44px]">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold leading-tight">Phone Sound</div>
+                          <div className="text-[11px] opacity-65 leading-tight">
+                            {soundMuted ? 'Cues muted on this device' : 'Workout cues on this device'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={!soundMuted}
+                          aria-label="Toggle Phone Sound"
+                          onClick={() => toggleSoundMuted()}
+                          className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition"
+                          style={
+                            !soundMuted
+                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                              : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+                          }
+                        >
+                          {soundMuted ? 'Muted' : 'On'}
+                        </button>
+                      </div>
+                      {kioskMuteSupported && (
+                        <div
+                          className="flex items-center justify-between gap-2 pt-2 border-t min-h-[44px]"
+                          style={{ borderColor: 'var(--border-subtle)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold leading-tight">Tonal Sound</div>
+                            <div className="text-[11px] opacity-65 leading-tight">
+                              {kioskSilentHold
+                                ? 'Held silent by Silent Mode'
+                                : kioskMuted
+                                  ? 'Tonal speaker muted'
+                                  : 'Tonal speaker active'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={!kioskMuted}
+                            aria-label="Toggle Tonal Sound"
+                            disabled={kioskSilentHold}
+                            onClick={() => {
+                              void toggleKioskMuted();
+                            }}
+                            className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition disabled:opacity-50"
+                            style={
+                              !kioskMuted
+                                ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                                : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+                            }
+                          >
+                            {kioskSilentHold ? 'Silent' : kioskMuted ? 'Muted' : 'On'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </>
             )}
             <a

@@ -28,6 +28,25 @@ class SoundEngine {
     return this.muted;
   }
 
+  /**
+   * Explicitly creates and resumes the Web Audio AudioContext from a user gesture
+   * so subsequent WebSocket-relayed workout cues can play without autoplay blocks.
+   */
+  unlock(): boolean {
+    if (typeof window === 'undefined') return false;
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return false;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    return true;
+  }
+
   private playTone(
     freq: number,
     durationSec: number,
@@ -123,6 +142,12 @@ class SoundEngine {
     }
     this.playTone(310, 0.18, 'sawtooth', 0.16, 0);
     this.playTone(230, 0.28, 'sawtooth', 0.18, 0.2);
+  }
+
+  /** Matches SwonalSoundEngine.Cue.ARM_ALIGNED on the Android Kiosk. */
+  playArmAligned() {
+    this.playTone(659.25, 0.1, 'triangle', 0.13, 0);
+    this.playTone(880, 0.16, 'triangle', 0.16, 0.07);
   }
 
   playVoiceListeningStart() {

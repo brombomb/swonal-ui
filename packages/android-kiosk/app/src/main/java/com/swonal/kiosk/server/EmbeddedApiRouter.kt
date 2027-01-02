@@ -103,7 +103,9 @@ class EmbeddedApiRouter(
         authenticate: suspend () -> EmbeddedSwonalServer.RequestAuthContext?
     ): Response = runBlocking {
         val auth = authenticate()
-            ?: return@runBlocking server.jsonError(Status.UNAUTHORIZED, "Passcode authentication required")
+            ?: return@runBlocking server.jsonError(Status.UNAUTHORIZED, "Passcode authentication required").apply {
+                if (session.method != Method.GET && session.method != Method.HEAD) closeConnection(true)
+            }
         val segs = path.trim('/').split('/').map { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         val isReadiness = session.method == Method.GET && segs.size == 3 && segs[0] == "api" && segs[1] == "readiness"
         if (isReadiness && !repo.readinessReadMutex.tryLock()) {
@@ -190,6 +192,7 @@ class EmbeddedApiRouter(
             "friends" -> handleFriends(session, m, segs)
             "spotify" -> handleSpotify(session, m, segs, auth)
             "music" -> handleMusic(session, m, segs)
+            "audio" -> handleAudio(session, m, segs)
             "agent-call" -> handleAgentCall(session, m, segs)
             "tls" -> handleTls(m, segs)
             "themes" -> handleThemes(session, m, segs)
@@ -389,9 +392,52 @@ class EmbeddedApiRouter(
         val state = engine.getAppState(daemonOk).copy(
             heartRate = repo.freshLiveHeartRate(),
             experimentalModesEnabled = repo.prefs.experimentalModesEnabled,
-            routineModes = Units.ROUTINE_MODES
+            routineModes = Units.ROUTINE_MODES,
+            kioskMuted = repo.currentKioskMuted()
         )
         return jsonOk(SwonalJson.encodeToString(AppStateResponse.serializer(), state))
+    }
+
+    private suspend fun handleAudio(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        if (segs.size != 3 || segs[2] != "kiosk-mute") {
+            return server.jsonError(Status.NOT_FOUND, "Audio route not found")
+        }
+        if (m != Method.POST) {
+            return server.jsonError(Status.METHOD_NOT_ALLOWED, "Method not allowed")
+        }
+        if (repo.uiStateFlow.value.let { it.authRequired || it.authChecking }) {
+            return server.jsonError(Status.FORBIDDEN, "Kiosk is locked").apply { closeConnection(true) }
+        }
+        val body = parseJsonBody(session)
+        val rawMuted = body["muted"]
+        val targetMuted: Boolean? = when {
+            rawMuted == null || rawMuted is JsonNull -> null
+            rawMuted is JsonPrimitive && !rawMuted.isString && rawMuted.booleanOrNull != null -> rawMuted.booleanOrNull
+            else -> return server.jsonError(Status.BAD_REQUEST, "muted must be a boolean")
+        }
+        val result = repo.setKioskMuted(targetMuted)
+        if (!result.supported) {
+            return server.jsonResponse(
+                Status.NOT_IMPLEMENTED,
+                SwonalJson.encodeToString(
+                    buildJsonObject {
+                        put("supported", false)
+                        put("kioskMuted", JsonNull)
+                        put("error", "Kiosk audio control is not available")
+                    }
+                )
+            )
+        }
+        val payload = buildJsonObject {
+            put("supported", true)
+            if (result.kioskMuted != null) put("kioskMuted", result.kioskMuted) else put("kioskMuted", JsonNull)
+            put("silentHold", result.silentHold)
+            put("changed", result.changed)
+            if (result.silentHold) {
+                put("message", "Tonal is held silent by Silent Mode")
+            }
+        }
+        return jsonOk(SwonalJson.encodeToString(payload))
     }
 
     private suspend fun handleHeartRate(session: IHTTPSession, m: Method, segs: List<String>): Response {

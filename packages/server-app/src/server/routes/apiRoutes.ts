@@ -426,10 +426,20 @@ const PUBLIC_USER_SELECT = {
           scheduleDays: parseScheduleDays(t.scheduleDays),
         })),
         heartRate: liveHeartRate.getFresh(),
+        kioskMuted: null,
       });
     } catch (err) {
       next(err);
     }
+  });
+
+  // Kiosk device mute fallback (only implemented on the Android Tonal Kiosk embedded server)
+  router.post('/audio/kiosk-mute', (_req, res) => {
+    res.status(501).json({
+      supported: false,
+      kioskMuted: null,
+      error: 'Kiosk mute is only available when connected directly to a Tonal kiosk',
+    });
   });
 
   // Live Heart Rate Ingest & Query (for wearables / companion bridges)

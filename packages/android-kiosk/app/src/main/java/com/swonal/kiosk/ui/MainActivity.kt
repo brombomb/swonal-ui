@@ -3114,6 +3114,7 @@ class MainActivity : AppCompatActivity() {
         ) {
             app.soundEngine.muted = ui.soundMuted
             app.soundEngine.play(SwonalSoundEngine.Cue.ARM_ALIGNED)
+            app.repository.relayAudioCue(SwonalSoundEngine.Cue.ARM_ALIGNED)
             lastArmStatus = alignment.status
         } else {
             lastArmStatus = alignment.status

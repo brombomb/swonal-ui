@@ -892,9 +892,21 @@ class EmbeddedSwonalServer(
                                     ui.sessionState
                                 )
                             )
+                            repo.currentKioskMuted()?.let { put("kioskMuted", it) }
                         }
                     )
                 )
+                repo.currentKioskMuted()?.let { muted ->
+                    send(
+                        SwonalJson.encodeToString(
+                            buildJsonObject {
+                                put("type", "audio_state")
+                                put("kioskMuted", muted)
+                                put("silentHold", repo.kioskAudioController?.isSilentHold() == true)
+                            }
+                        )
+                    )
+                }
                 send(
                     SwonalJson.encodeToString(
                         buildJsonObject {
