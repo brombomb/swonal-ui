@@ -1116,14 +1116,29 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: `User not found: ${parsed.userId}` });
         return;
       }
+      let templateName: string | null = null;
+      let firstExerciseId: string | null = null;
       if (parsed.templateId) {
-        const tplExists = await prisma.workoutTemplate.findFirst({
+        const template = await prisma.workoutTemplate.findFirst({
           where: { id: parsed.templateId, deletedAt: null },
-          select: { id: true },
+          select: { id: true, name: true, blocksJson: true },
         });
-        if (!tplExists) {
+        if (!template) {
           res.status(404).json({ error: `Template not found: ${parsed.templateId}` });
           return;
+        }
+        templateName = template.name;
+        try {
+          const blocks = JSON.parse(template.blocksJson) as Array<{ items?: Array<{ exerciseId?: string }> }>;
+          for (const block of blocks) {
+            const exId = block.items?.find((item) => typeof item.exerciseId === 'string')?.exerciseId;
+            if (exId) {
+              firstExerciseId = exId;
+              break;
+            }
+          }
+        } catch {
+          // Keep null exerciseId if blocksJson is malformed.
         }
       }
       const supportsTargets = req.get('X-Swonal-Program-Targets') === '1';
@@ -1142,7 +1157,13 @@ const PUBLIC_USER_SELECT = {
         return;
       }
       sessionCoordinator.setActiveUser(parsed.userId);
-      sessionCoordinator.setActiveSession(session.id);
+      sessionCoordinator.setActiveSession(
+        session.id,
+        firstExerciseId,
+        parsed.templateId
+          ? { templateId: parsed.templateId, templateName, stepIndex: 0 }
+          : { templateId: null, templateName: null, stepIndex: null }
+      );
       res.status(201).json({ ...session, programClocks: undefined });
     } catch (err) {
       next(err);
