@@ -3691,10 +3691,24 @@ class SwonalRepository(
                     val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
+                if (!frame.linkLost && !frame.snapshot && weightReadyCue.hasPending) {
+                    val ready = synchronized(weightSendLock) {
+                        weightReadyCue.onFrame(
+                            targetWeightLb = frame.targetWeightLb,
+                            weightEnabled = frame.weightEnabled || isWeightCurrentlyEngaged(),
+                            heldForSwitchLoad = switchLoadWaitOnLocked(),
+                            nowMs = arrivedAtMs
+                        )
+                    }
+                    if (ready) _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_READY))
+                }
                 autoCompleteFire = updateAutoCompleteTimer(frame, paused)
             }
 
             if (live) {
+                if ((frame.weightEnabled || isWeightCurrentlyEngaged()) && weightReadyCue.hasPending) {
+                    synchronized(weightSendLock) { weightReadyCue.clear() }
+                }
                 prevWeightEnabled = frame.weightEnabled
                 prevRepCount = frame.repCount
                 // Quiet only from a quiet engage to its own weight off within the daemon's confirmation: never past a frame
@@ -6784,6 +6798,9 @@ class SwonalRepository(
     /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). Guarded by [weightSendLock]. */
     private var lastWeightSend: WeightSend? = null
 
+    /** Plays [SwonalSoundEngine.Cue.WEIGHT_READY] once a commanded target weight settles and confirms. Guarded by [weightSendLock]. */
+    private val weightReadyCue = WeightReadyCuePolicy()
+
     /**
      * Whether a live frame ([settleTapBase]: one late enough, or a server one since its daemon link changed,
      * [settleTapBaseOnNextFrame]) settled [lastWeightSend]: a change of the lifter's own goes from the load shown
@@ -6970,6 +6987,7 @@ class SwonalRepository(
             lastWeightSend = null
             lastWeightLoad = sent.loadBefore
             lastWeightLoadShownOn = sent.loadBeforeShownOn
+            weightReadyCue.clear()
             sent.seq
         }
         // Outside [weightSendLock]: [telemetryLock] is always taken before it. The change noted its carry in the same
@@ -7039,6 +7057,7 @@ class SwonalRepository(
         lastWeightLoadShownOn = null
         lastWeightSendSettled = false
         settleTapBaseOnNextFrame = false
+        weightReadyCue.onWeightCommanded(command.weightLb, atMs)
         return seq
     }
 
@@ -8875,6 +8894,7 @@ class SwonalRepository(
         lastWeightSend = null
         lastWeightLoad = sent.loadBefore
         lastWeightLoadShownOn = sent.loadBeforeShownOn
+        weightReadyCue.clear()
         if (sent.seq != weightIntentSeq.get() || staleSessionWeightLocked(sent.seq)) return false
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame

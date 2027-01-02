@@ -76,6 +76,12 @@ class SoundEngine {
     this.playTone(329.63, 0.16, 'sine', 0.12, 0.06);
   }
 
+  /** Target weight finished loading on the motor board while disengaged: crisp rising fifth chime. */
+  playWeightReady() {
+    this.playTone(698.46, 0.08, 'sine', 0.10, 0);
+    this.playTone(1046.5, 0.13, 'sine', 0.12, 0.065);
+  }
+
   playRepComplete() {
     this.playTone(880, 0.09, 'sine', 0.11, 0);
   }

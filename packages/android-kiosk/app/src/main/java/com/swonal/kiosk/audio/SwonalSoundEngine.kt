@@ -84,6 +84,8 @@ class SwonalSoundEngine(context: Context) {
     enum class Cue {
         WEIGHT_ENGAGE,
         WEIGHT_DISENGAGE,
+        /** Target weight finished loading on the motor board while disengaged: crisp rising fifth chime. */
+        WEIGHT_READY,
         REP_COMPLETE,
         /** A routine set's last reps before the final one (see RepCuePolicy): a higher rep beep. */
         REP_CLOSING_IN,
@@ -139,6 +141,10 @@ class SwonalSoundEngine(context: Context) {
             Cue.WEIGHT_DISENGAGE to listOf(
                 ToneSpec(440.00, 0.14, Wave.SINE, 0.60, 0.00),
                 ToneSpec(329.63, 0.18, Wave.SINE, 0.60, 0.07)
+            ),
+            Cue.WEIGHT_READY to listOf(
+                ToneSpec(698.46, 0.08, Wave.SINE, 0.42, 0.00),
+                ToneSpec(1046.50, 0.13, Wave.SINE, 0.50, 0.065)
             ),
             Cue.REP_COMPLETE to listOf(
                 ToneSpec(880.00, 0.10, Wave.SINE, 0.55, 0.00)

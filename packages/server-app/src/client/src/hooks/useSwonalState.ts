@@ -142,6 +142,7 @@ import {
   type StepLoadParts,
   type StepLoadRequests,
 } from '../utils/owedStepLoad';
+import { WeightReadyCueTracker } from '../utils/weightReadyCue';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -558,6 +559,9 @@ export function useSwonalState() {
   const owedStepLoadRef = useRef<OwedStepLoad | null>(null);
   if (owedStepLoadRef.current === null) owedStepLoadRef.current = new OwedStepLoad();
   const owedStepLoad = owedStepLoadRef.current;
+  const weightReadyCueRef = useRef<WeightReadyCueTracker | null>(null);
+  if (weightReadyCueRef.current === null) weightReadyCueRef.current = new WeightReadyCueTracker();
+  const weightReadyCue = weightReadyCueRef.current;
   // Messages received on the socket so far: a frame owes its delivery only to a refusal received before it.
   const wsMessageSeqRef = useRef(0);
   /**
@@ -1146,6 +1150,9 @@ export function useSwonalState() {
       // The lifter's own weight (setWeight, or a coach weight they tapped, setCoachWeight: the only set_weights sent
       // here): a lifter switch's pending load gives way.
       if (payload.type === 'set_weight') manualWeightSeqRef.current += 1;
+      if (payload.type === 'set_weight' && typeof payload.weight_lb === 'number') {
+        weightReadyCueRef.current?.onWeightCommanded(payload.weight_lb, performance.now());
+      }
       return true;
     }
     return false;
@@ -1268,8 +1275,9 @@ export function useSwonalState() {
       for (const message of flaggedStepLoadMessages({ accessory, load }, requests)) ws.send(JSON.stringify(message));
       // An owed load's delivery too: the last load sent, with its asked % (askedPctForShown).
       if (load) lastSentLoadRef.current = rememberSentLoad(lastSentLoadRef.current, sentWeightLoad(load.weightLb, load.mode, load.modifierPct));
+      if (load) weightReadyCue.onWeightCommanded(sentWeightLoad(load.weightLb, load.mode, load.modifierPct).weightLb, performance.now());
     },
-    [accessoryDeclaration]
+    [accessoryDeclaration, weightReadyCue]
   );
 
   /**
@@ -1302,7 +1310,13 @@ export function useSwonalState() {
       if (!accessory && !load) return true;
       if (stepLoadsSupportedRef.current) {
         // An AUTO step's kiosk loads the lifter's own AUTO weight, not this one, so only a set weight is checked.
-        if (load && !load.auto) noteWeightClamp(load.weightLb, load.mode, load.modifierPct);
+        if (load && !load.auto) {
+          noteWeightClamp(load.weightLb, load.mode, load.modifierPct);
+          weightReadyCue.onWeightCommanded(
+            sentWeightLoad(load.weightLb, load.mode, load.modifierPct).weightLb,
+            performance.now()
+          );
+        }
         stepLoadCounterRef.current += 1;
         const id = `${STEP_LOAD_ID_PREFIX}-${stepLoadCounterRef.current}`;
         lastStepLoadIdRef.current = id;
@@ -1349,7 +1363,7 @@ export function useSwonalState() {
       if (sentLoad) noteWeightClamp(sentLoad.weightLb, sentLoad.mode, sentLoad.modifierPct);
       return true;
     },
-    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied, noteWeightClamp]
+    [owedStepLoad, sendFlaggedStepLoad, owedLoadEmptied, noteWeightClamp, weightReadyCue]
   );
 
   const refreshBootstrap = useCallback(async () => {
@@ -1811,6 +1825,14 @@ export function useSwonalState() {
                   fatigueAlert: dropPct >= 25 && frame.rep_count >= 2,
                 }));
               }
+              if (frame.weight_enabled) {
+                weightReadyCue.clear();
+              } else if (
+                !frame.link_lost &&
+                weightReadyCue.onFrame(frame.target_weight_lb, frame.weight_enabled, false, performance.now())
+              ) {
+                soundEngine.playWeightReady();
+              }
               prevWeightEnabledRef.current = frame.weight_enabled;
               prevRepCountRef.current = frame.rep_count;
             }
@@ -1926,6 +1948,9 @@ export function useSwonalState() {
               return;
             }
             // Any load refused because the motor link is down (this client's or not): nothing owed survives it.
+            if (msg.command === 'set_weight') {
+              weightReadyCue.clear();
+            }
             if (msg.code === 'LINK_LOST' && (msg.command === 'set_weight' || msg.command === 'set_accessory')) {
               owedLoadDropped(owedStepLoad.clear(), true);
             }
@@ -2090,6 +2115,7 @@ export function useSwonalState() {
         accessoryDeclaration.linkDropped();
         // This client's link is gone: nothing stays owed (a reconnect would need fresh telemetry anyway).
         owedLoadDropped(owedStepLoad.clear(), false);
+        weightReadyCue.clear();
         if (pingTimer) clearInterval(pingTimer);
         if (!closed) {
           reconnectTimer = setTimeout(connect, 2000);
