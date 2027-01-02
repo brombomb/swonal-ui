@@ -102,6 +102,18 @@ internal object DeviceVolumePolicy {
             state.copy(savedIndex = level, muted = false)
         }
 
+    /**
+     * Sets an explicit mute state (e.g. from Companion): muting keeps [DeviceVolumeState.savedIndex],
+     * unmuting restores [DeviceVolumeState.savedIndex] or [unmuteIndex] when the saved level is 0.
+     */
+    fun setMuted(state: DeviceVolumeState, muted: Boolean, lastAudibleIndex: Int): DeviceVolumeState =
+        if (muted) {
+            if (state.muted) state else state.copy(muted = true)
+        } else {
+            val level = if (state.savedIndex > 0) state.savedIndex else unmuteIndex(lastAudibleIndex, state.maxIndex)
+            state.copy(savedIndex = level, muted = false)
+        }
+
     /** The coach / agent fallback for an unmuted level of 0: 60% of the maximum, at least 1. */
     fun speechFallbackIndex(maxIndex: Int): Int {
         val max = safeMax(maxIndex)

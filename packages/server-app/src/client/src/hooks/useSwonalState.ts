@@ -48,6 +48,7 @@ import {
   takeOverIfLeftBehind,
 } from '../utils/declarationOwner';
 import { soundEngine } from '../utils/soundEngine';
+import { AudioCueDeduplicator, playRelayedAudioCue } from '../utils/audioCueRelay';
 import {
   askedPctForShown,
   hexToRgba,
@@ -472,7 +473,21 @@ export function useSwonalState() {
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
-  const [soundMuted, setSoundMuted] = useState(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => {
+    try {
+      const saved = typeof window !== 'undefined' ? window.localStorage.getItem('swonal_sound_muted') : null;
+      const muted = saved === '1' || saved === 'true';
+      soundEngine.setMuted(muted);
+      return muted;
+    } catch {
+      return false;
+    }
+  });
+  const soundMutedRef = useRef<boolean>(soundMuted);
+  soundMutedRef.current = soundMuted;
+  const [kioskMuted, setKioskMuted] = useState<boolean | null>(null);
+  const [kioskSilentHold, setKioskSilentHold] = useState<boolean>(false);
+  const audioCueDeduplicatorRef = useRef<AudioCueDeduplicator>(new AudioCueDeduplicator());
   const [demoPipMap, setDemoPipMap] = useState<Record<string, boolean>>({});
   // Bumped on every `themes_updated` broadcast, so the Themes page refetches the household theme library.
   const [themesRevision, setThemesRevision] = useState(0);
@@ -1404,6 +1419,7 @@ export function useSwonalState() {
         heartRate?: HeartRateLive | null;
         experimentalModesEnabled?: boolean;
         routineModes?: unknown;
+        kioskMuted?: boolean | null;
       };
       if (bootstrapSeqRef.current !== seq) return;
       const nextServerMode = data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk';
@@ -1436,6 +1452,11 @@ export function useSwonalState() {
       }
       if (experimentalModesSeqRef.current === expSeqBefore) {
         setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
+      }
+      if (typeof data.kioskMuted === 'boolean') {
+        setKioskMuted(data.kioskMuted);
+      } else if (data.kioskMuted === null) {
+        setKioskMuted(null);
       }
       setRoutineModes(parseRoutineModes(data.routineModes));
 
@@ -1595,9 +1616,11 @@ export function useSwonalState() {
       setRestSecondsRemaining(rem);
       if (rem > 0 && rem <= 3 && rem !== prevCountdownTickRef.current) {
         prevCountdownTickRef.current = rem;
+        audioCueDeduplicatorRef.current.markPlayed('COUNTDOWN_TICK');
         soundEngine.playCountdownTick(false);
       } else if (rem === 0 && prevCountdownTickRef.current > 0) {
         prevCountdownTickRef.current = 0;
+        audioCueDeduplicatorRef.current.markPlayed('COUNTDOWN_FINAL');
         soundEngine.playCountdownTick(true);
         sendWs({ type: 'skip_rest_timer' });
       }
@@ -1994,6 +2017,11 @@ export function useSwonalState() {
             sessionSeenForOwedLoad(nextSessionId);
             applySharedSessionId(nextSessionId);
             setSessionState(msg.state);
+    if (typeof msg.kioskMuted === 'boolean') {
+      setKioskMuted(msg.kioskMuted);
+    } else if (msg.kioskMuted === null) {
+      setKioskMuted(null);
+    }
             if (!receivedSession) {
               receivedSession = true;
               if (receivedTelemetry) setRestSnapshotReady(true);
@@ -2019,7 +2047,25 @@ export function useSwonalState() {
               delta: typeof msg.delta === 'number' ? msg.delta : undefined,
               timestamp: Date.now(),
             });
+            audioCueDeduplicatorRef.current.markPlayed('SAFETY_CUTOUT');
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
+          } else if (msg.type === 'audio_state') {
+            if (typeof msg.kioskMuted === 'boolean') {
+              setKioskMuted(msg.kioskMuted);
+            } else if (msg.kioskMuted === null) {
+              setKioskMuted(null);
+            }
+            if (typeof msg.silentHold === 'boolean') {
+              setKioskSilentHold(msg.silentHold);
+            }
+          } else if (msg.type === 'audio_cue') {
+            playRelayedAudioCue(msg.cue, {
+              muted: soundMutedRef.current,
+              deduplicator: audioCueDeduplicatorRef.current,
+              player: soundEngine,
+              providerId: activeProviderIdRef.current,
+              userId: activeUserIdRef.current,
+            });
           } else if (msg.type === 'experimental_modes_updated') {
             if (typeof msg.enabled === 'boolean') {
               experimentalModesSeqRef.current += 1;
@@ -2861,6 +2907,7 @@ export function useSwonalState() {
         else play();
       };
       if (result.newPr) {
+        audioCueDeduplicatorRef.current.markPlayed('PERSONAL_RECORD');
         playEndOfSetCue(() => soundEngine.playPersonalRecord(activeProviderId, activeUser.id));
         setLastPrBanner(`NEW PR! ${activeExercise.name}`);
         setTimeout(() => setLastPrBanner(null), 5000);
@@ -2877,6 +2924,7 @@ export function useSwonalState() {
         // Kept per session: a workout whose finish failed keeps its PRs out of the next one's summary.
         sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
       } else {
+        audioCueDeduplicatorRef.current.markPlayed('SET_COMPLETE');
         playEndOfSetCue(() => soundEngine.playSetComplete(activeProviderId, activeUser.id));
       }
 
@@ -3221,10 +3269,48 @@ export function useSwonalState() {
   );
 
   const toggleSoundMuted = useCallback(() => {
-    const next = !soundMuted;
-    soundEngine.setMuted(next);
-    setSoundMuted(next);
-  }, [soundMuted]);
+    setSoundMuted((prev) => {
+      const next = !prev;
+      soundEngine.setMuted(next);
+      if (!next) {
+        soundEngine.unlock();
+      }
+      try {
+        window.localStorage.setItem('swonal_sound_muted', next ? '1' : '0');
+      } catch {
+        // Ignore storage failures in private browsing or test environments
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleKioskMuted = useCallback(async () => {
+    const target = kioskMuted === null ? undefined : !kioskMuted;
+    try {
+      const resp = await fetch('/api/audio/kiosk-mute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(target === undefined ? {} : { muted: target }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        supported?: boolean;
+        kioskMuted?: boolean | null;
+        silentHold?: boolean;
+      };
+      if (resp.status === 501 || data.supported === false) {
+        setKioskMuted(null);
+        return;
+      }
+      if (typeof data.kioskMuted === 'boolean') {
+        setKioskMuted(data.kioskMuted);
+      }
+      if (typeof data.silentHold === 'boolean') {
+        setKioskSilentHold(data.silentHold);
+      }
+    } catch {
+      // Ignore transient network errors; WS/state sync will reconcile
+    }
+  }, [kioskMuted]);
 
   const setShowDemoPip = useCallback(
     (enabled: boolean) => {
@@ -3467,6 +3553,10 @@ export function useSwonalState() {
     lastPrBanner,
     soundMuted,
     toggleSoundMuted,
+    kioskMuted,
+    kioskMuteSupported: kioskMuted !== null,
+    kioskSilentHold,
+    toggleKioskMuted,
     showDemoPip,
     setShowDemoPip,
     activeScreenPrefs,

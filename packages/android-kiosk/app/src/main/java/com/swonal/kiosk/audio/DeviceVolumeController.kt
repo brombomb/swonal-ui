@@ -155,6 +155,21 @@ class DeviceVolumeController(
     }
 
     /**
+     * Explicitly mutes or unmutes the Tonal's DEVICE volume (e.g. from Companion's `/api/audio/kiosk-mute`).
+     * Respects Silent Mode's hold: while held silent, returns false without modifying saved volume or mute.
+     */
+    fun setMuted(muted: Boolean): Boolean {
+        if (_state.value.silentHold) return false
+        if (!ensureKnown()) return false
+        val next = DeviceVolumePolicy.setMuted(_state.value, muted, lastAudibleIndex)
+        lastAudibleIndex = DeviceVolumePolicy.nextLastAudible(lastAudibleIndex, next.savedIndex)
+        persist(next)
+        applyToStreams(next)
+        publish(next)
+        return true
+    }
+
+    /**
      * A hardware volume key changed the stream itself: keep that level as the lifter's choice. Call it
      * only for a key that changed the stream ([VolumeKeyAdoption] decides). A stream already at the
      * effective level changes nothing, so it can't turn a mute into a level of 0 that the coach would

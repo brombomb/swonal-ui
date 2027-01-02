@@ -419,7 +419,9 @@ data class AppStateResponse(
     val users: List<User> = emptyList(),
     val exercises: List<Exercise> = emptyList(),
     val templates: List<WorkoutTemplate> = emptyList(),
-    val heartRate: HeartRateLiveSnapshot? = null
+    val heartRate: HeartRateLiveSnapshot? = null,
+    /** Whether the Tonal kiosk's device volume is currently muted/silent; null when not on a kiosk. */
+    val kioskMuted: Boolean? = null
 )
 
 @Serializable

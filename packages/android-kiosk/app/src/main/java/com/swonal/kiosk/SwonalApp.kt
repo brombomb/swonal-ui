@@ -24,7 +24,10 @@ import com.swonal.kiosk.net.SwonalTlsFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -127,6 +130,44 @@ class SwonalApp : Application(), ImageLoaderFactory {
         // ...and keep it there: a raise by a volume key in a window that doesn't consume it, or by another app,
         // is undone as soon as Android reports it.
         undoVolumeRaisesWhileHeld(deviceVolume)
+        // Expose Tonal device mute control to Companion (/api/audio/kiosk-mute) and broadcast mute changes.
+        repository.kioskAudioController = object : SwonalRepository.KioskAudioController {
+            override fun isKioskMuted(): Boolean = deviceVolume.state.value.isSilent
+            override fun isSilentHold(): Boolean = deviceVolume.state.value.silentHold
+            override suspend fun setKioskMuted(muted: Boolean?): SwonalRepository.KioskMuteResult =
+                withContext(Dispatchers.Main.immediate) {
+                    val current = deviceVolume.state.value
+                    if (current.silentHold) {
+                        return@withContext SwonalRepository.KioskMuteResult(
+                            supported = true,
+                            kioskMuted = true,
+                            silentHold = true,
+                            changed = false
+                        )
+                    }
+                    val before = current.isSilent
+                    if (muted == null) {
+                        deviceVolume.toggleMute()
+                    } else {
+                        deviceVolume.setMuted(muted)
+                    }
+                    val after = deviceVolume.state.value
+                    SwonalRepository.KioskMuteResult(
+                        supported = true,
+                        kioskMuted = after.isSilent,
+                        silentHold = after.silentHold,
+                        changed = after.isSilent != before
+                    )
+                }
+        }
+        appScope.launch {
+            deviceVolume.state
+                .distinctUntilChanged { a, b -> a.isSilent == b.isSilent && a.silentHold == b.silentHold }
+                .drop(1)
+                .collect { st ->
+                    repository.broadcastKioskAudioState(st.isSilent, st.silentHold)
+                }
+        }
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
             onSample = { bpm, elapsedMs, sensorName, ownerUserId ->

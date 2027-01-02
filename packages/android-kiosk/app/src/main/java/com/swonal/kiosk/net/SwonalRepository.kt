@@ -716,6 +716,52 @@ class SwonalRepository(
     private val _wsBroadcastFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val wsBroadcastFlow: SharedFlow<String> = _wsBroadcastFlow.asSharedFlow()
 
+    data class KioskMuteResult(
+        val supported: Boolean,
+        val kioskMuted: Boolean?,
+        val silentHold: Boolean = false,
+        val changed: Boolean = false
+    )
+
+    interface KioskAudioController {
+        fun isKioskMuted(): Boolean
+        fun isSilentHold(): Boolean
+        suspend fun setKioskMuted(muted: Boolean?): KioskMuteResult
+    }
+
+    @Volatile
+    var kioskAudioController: KioskAudioController? = null
+
+    fun currentKioskMuted(): Boolean? = kioskAudioController?.isKioskMuted()
+
+    suspend fun setKioskMuted(muted: Boolean?): KioskMuteResult =
+        kioskAudioController?.setKioskMuted(muted)
+            ?: KioskMuteResult(supported = false, kioskMuted = null)
+
+    fun broadcastKioskAudioState(kioskMuted: Boolean, silentHold: Boolean = false) {
+        emitLocalBroadcast("audio_state") {
+            put("kioskMuted", kioskMuted)
+            put("silentHold", silentHold)
+        }
+    }
+
+    /**
+     * Broadcasts a workout audio cue to connected Companion WebSocket clients even when the Tonal
+     * kiosk itself is muted, so Companion can play the cue locally on the user's phone.
+     */
+    fun relayAudioCue(cue: SwonalSoundEngine.Cue) {
+        if (cue !in RELAYED_AUDIO_CUES) return
+        emitLocalBroadcast("audio_cue") {
+            put("cue", cue.name)
+            put("ts", System.currentTimeMillis())
+        }
+    }
+
+    private fun emitPlayCue(cue: SwonalSoundEngine.Cue) {
+        _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+        relayAudioCue(cue)
+    }
+
     @Volatile
     var syncPokeListener: (() -> Unit)? = null
 
@@ -3973,7 +4019,7 @@ class SwonalRepository(
             val remaining = countdown.secondsRemaining(now)
             if (remaining != autoCompleteTickSec) {
                 if (remaining in 1..3 && remaining < autoCompleteTickSec) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+                    emitPlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK)
                 }
                 autoCompleteTickSec = remaining
             }
@@ -4318,13 +4364,13 @@ class SwonalRepository(
         val wait = RepCuePolicy.endOfSetCueDelayMs(now, weightOffCueAtMs)
         lastEndOfSetCue = EndOfSetCue(now + wait, cue == SwonalSoundEngine.Cue.PERSONAL_RECORD)
         if (wait <= 0L) {
-            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            emitPlayCue(cue)
             duckMusicForCue(duckMs)
             return
         }
         scope.launch {
             delay(wait)
-            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            emitPlayCue(cue)
             duckMusicForCue(duckMs)
         }
     }
@@ -4483,7 +4529,7 @@ class SwonalRepository(
             cutouts.onCutout(liftSeq.get(), monotonicNowMs())
             lastAutoLift?.let { if (!it.safetyCutout && cutouts.isCutout(it.liftId)) rememberLocked(it.copy(safetyCutout = true)) }
         }
-        _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SAFETY_CUTOUT))
+        emitPlayCue(SwonalSoundEngine.Cue.SAFETY_CUTOUT)
         duckMusicForCue(1800)
     }
 
@@ -4572,7 +4618,7 @@ class SwonalRepository(
         if (remaining != ui.intervalSeconds || paused!=ui.intervalPaused || (frozenRest>0)!=ui.restPaused) {
             _uiStateFlow.update { it.copy(intervalSeconds=remaining,intervalPaused=paused,restPaused=frozenRest>0) }
             if (remaining!=null && remaining in 0..3 && remaining!=ui.intervalSeconds && !paused)
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(if(remaining==0) SwonalSoundEngine.Cue.COUNTDOWN_FINAL else SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+                emitPlayCue(if(remaining==0) SwonalSoundEngine.Cue.COUNTDOWN_FINAL else SwonalSoundEngine.Cue.COUNTDOWN_TICK)
         }
         if (remaining!=0) return
         // A stalled or disconnected timer must never log a set much later on reconnect.
@@ -4623,9 +4669,9 @@ class SwonalRepository(
                 if (remaining != _uiStateFlow.value.restSecondsRemaining) {
                     _uiStateFlow.update { it.copy(restSecondsRemaining = remaining) }
                     if (remaining in 1..3 && remaining < prevRestCountdown) {
-                        _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+                        emitPlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK)
                     } else if (remaining == 0 && prevRestCountdown > 0 && endsAt != null) {
-                        _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL))
+                        emitPlayCue(SwonalSoundEngine.Cue.COUNTDOWN_FINAL)
                         localEngine.setRestTimer(null)
                         sendWs(buildJsonObject { put("type", "skip_rest_timer") })
                     }
@@ -15612,6 +15658,16 @@ class SwonalRepository(
                 else -> null
             }
         }
+
+        /** Workout cues relayed over WebSocket to Companion even when the kiosk itself is muted. */
+        val RELAYED_AUDIO_CUES: Set<SwonalSoundEngine.Cue> = setOf(
+            SwonalSoundEngine.Cue.SET_COMPLETE,
+            SwonalSoundEngine.Cue.PERSONAL_RECORD,
+            SwonalSoundEngine.Cue.ARM_ALIGNED,
+            SwonalSoundEngine.Cue.COUNTDOWN_TICK,
+            SwonalSoundEngine.Cue.COUNTDOWN_FINAL,
+            SwonalSoundEngine.Cue.SAFETY_CUTOUT
+        )
     }
 }
 
